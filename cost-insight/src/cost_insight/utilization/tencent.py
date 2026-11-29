@@ -43,7 +43,7 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 # Exact observed resource/service components, not a speculative family-name matcher.
 NATIVE_COMPONENTS = {
     f"sv_011691_{family}_{metric}{suffix}"
-    for family, fee in (("hn_sa2", "_fee"), ("hn_s5", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""))
+    for family, fee in (("hn_sa2", "_fee"), ("hn_s5", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""), ("nn_s9e", ""))
     for metric in ("cpu", "mem")
     for suffix in (fee, "_servicefee")
 }
@@ -110,11 +110,23 @@ def _metric_contract(kind, metric):
 def build_contracts(measurement: dict) -> dict:
     """No verified scale, alignment or horizon is inferred from a successful sample."""
     scales = measurement.get("source_scales", {})
+    machine_windows = measurement.get("machine_replay_windows", {})
+    fields = {"verified_horizon_seconds", "safety_margin_seconds", "horizon_verified_at",
+              "evidence_reference", "timestamp_alignment_verified"}
+    if (
+        not isinstance(machine_windows, dict)
+        or set(machine_windows) - {"cvm", "tke_native"}
+        or any(not isinstance(window, dict) or set(window) != fields for window in machine_windows.values())
+    ):
+        raise ValueError("machine_replay_windows must map cvm or tke_native to complete replay measurements")
     result = {}
     for kind, metrics in ALLOWED_METRICS.items():
-        if kind == "pod" and kind not in scales:
-            continue
-        evidence = {**measurement, **measurement.get("pod_replay_window", {})} if kind == "pod" else measurement
+        if kind == "pod":
+            if kind not in scales:
+                continue
+            evidence = {**measurement, **measurement.get("pod_replay_window", {})}
+        else:
+            evidence = machine_windows.get(kind, measurement)
         result[kind] = {}
         for metric in metrics:
             result[kind][metric] = {

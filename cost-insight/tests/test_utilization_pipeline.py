@@ -19,7 +19,7 @@ NOW = datetime(2026, 11, 25, 4, 30)
 
 
 @pytest.fixture
-def configured(tmp_path):
+def configured(tmp_path, request):
     raw = json.loads(
         (Path(__file__).parents[1] / "config/tencent-utilization.example.json").read_text()
     )
@@ -32,6 +32,16 @@ def configured(tmp_path):
         source_scales={kind: {"cpu": 1, "memory": 1} for kind in ("cvm", "tke_native", "pod")},
     )
     raw["pod_collection_enabled"] = True
+    if replay_windows := getattr(request, "param", None):
+        measurement = raw["measurement"]
+        measurement["machine_replay_windows"] = {
+            source: {"verified_horizon_seconds": days * 86400,
+                     "safety_margin_seconds": measurement["safety_margin_seconds"],
+                     "timestamp_alignment_verified": True,
+                     "horizon_verified_at": measurement["horizon_verified_at"],
+                     "evidence_reference": f"offline evidence: {source}"}
+            for source, days in replay_windows.items()
+        }
     path = tmp_path / "profile.json"
     path.write_text(json.dumps(raw))
     profile = tencent.load_profile(str(path))
@@ -61,6 +71,42 @@ def candidate(day):
         "observed_from": start,
         "observed_until": start + timedelta(minutes=30),
     }
+
+
+@pytest.mark.parametrize("configured", [{"cvm": 32, "tke_native": 4}], indirect=True)
+def test_split_machine_replay_plans_cvm_while_older_native_day_is_closed(configured):
+    engine, profile, _ = configured
+    old_day = NOW.date() - timedelta(days=8)
+    recent_day = NOW.date() - timedelta(days=2)
+
+    def call(service, action, region, params):
+        if service != "billing":
+            return api_call(service, action, region, params)
+        day = params["BeginTime"][:10]
+        rows = [bill(params["BusinessCode"], BillDay=f"{day} 00:00:00",
+                     FeeBeginTime=f"{day} 12:00:00", FeeEndTime=f"{day} 12:30:00")]
+        return {"DetailSet": rows, "Total": 1}
+
+    reader = tencent.TencentReader(profile, call=call, sleep=lambda _: None)
+    for expected in ((1, 2), (0, 0)):
+        result = runner.plan_machines(engine, profile, bill_days=[old_day, recent_day], now=NOW, reader=reader)
+        assert [day["planned"] for day in result["days"]] == list(expected)
+        assert [day["horizon_gaps"] for day in result["days"]] == [1, 0]
+        assert not any(day["errors"] for day in result["days"])
+    registered = store.load_state(engine)["contracts"]
+    for kind, days in (("cvm", 32), ("tke_native", 4), ("pod", 14)):
+        assert {entry["verified_horizon_seconds"] for entry in registered[kind].values()} == {days * 86400}
+        if kind != "pod":
+            assert {entry["evidence_reference"] for entry in registered[kind].values()} == {f"offline evidence: {kind}"}
+    with engine.connect() as connection:
+        rows = connection.execute(select(tasks)).mappings().all()
+    assert len(rows) == 3
+    assert sorted((policy.usage_date(row["window_start"]), row["payload_json"]["resource_class"],
+                   row["deadline_at"] - row["window_start"]) for row in rows) == [
+        (old_day, "cvm", timedelta(days=32, hours=-1)),
+        (recent_day, "cvm", timedelta(days=32, hours=-1)),
+        (recent_day, "tke_native", timedelta(days=4, hours=-1)),
+    ]
 
 
 def test_historical_plan_dispatch_consume_is_idempotent(configured):

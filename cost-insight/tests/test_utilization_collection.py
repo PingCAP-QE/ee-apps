@@ -231,6 +231,29 @@ def test_pod_horizon_leaves_time_after_maximum_window_and_reporting_lag(profile,
         tencent.validate_profile(profile)
 
 
+@pytest.mark.parametrize("invalid", [None, [], {"pod": {}}, {"tke_native": {"verified_horizon_seconds": 1}}])
+def test_invalid_machine_replay_override_is_rejected(tmp_path, raw_profile, invalid):
+    path = tmp_path / "invalid.json"
+    raw_profile["measurement"]["machine_replay_windows"] = invalid
+    path.write_text(json.dumps(raw_profile))
+    with pytest.raises(ValueError, match="machine_replay_windows"):
+        tencent.load_profile(str(path), probe=True)
+
+
+def test_single_machine_replay_override_preserves_other_contracts(tmp_path, raw_profile, profile):
+    measurement = raw_profile["measurement"]
+    replay = {key: value for key, value in measurement.items() if key != "source_scales"}
+    replay["verified_horizon_seconds"] = 30 * 86400
+    measurement["machine_replay_windows"] = {"cvm": replay}
+    path = tmp_path / "cvm-window.json"
+    path.write_text(json.dumps(raw_profile))
+    overridden = tencent.load_profile(str(path))
+    for kind in ("tke_native", "pod"):
+        assert overridden["contracts"][kind] == profile["contracts"][kind]
+    assert overridden["contract_version"] != profile["contract_version"]
+    assert overridden["pod_contract_version"] == profile["pod_contract_version"]
+
+
 def test_pod_replay_window_uses_its_own_measurement(tmp_path, raw_profile, profile):
     path = tmp_path / "pod-replay.json"
     raw_profile["measurement"]["pod_replay_window"] = {
@@ -386,6 +409,8 @@ def test_contract_version_tampering_and_v1_rejected(profile):
 @pytest.mark.parametrize("code", [
     "sv_011691_nn_sa9_cpu_servicefee", "sv_011691_hn_s5_cpu_fee", "sv_011691_hn_s5_cpu_servicefee",
     "sv_011691_hn_s5_mem_fee", "sv_011691_hn_s5_mem_servicefee",
+    "sv_011691_nn_s9e_cpu", "sv_011691_nn_s9e_cpu_servicefee",
+    "sv_011691_nn_s9e_mem", "sv_011691_nn_s9e_mem_servicefee",
 ])
 def test_billing_discovery_needs_only_identity_and_fee_interval(profile, code):
     cvm = bill()
@@ -505,6 +530,7 @@ def test_billing_complete_context_pagination_and_partition_filter(profile):
             "Conflicting billing region",
         ),
         (lambda r: r["ComponentSet"][0].update(ItemCode="sv_011691_unknown_cpu"), "Unreviewed"),
+        (lambda r: r["ComponentSet"][0].update(ItemCode="sv_011691_nn_s9e_cpu_new"), "Unreviewed"),
     ],
 )
 def test_bad_native_billing_fails_closed(profile, mutate, match):
