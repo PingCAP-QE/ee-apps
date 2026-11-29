@@ -210,6 +210,33 @@ def test_flaky_views_use_legacy_pd_issue_case_after_resync(sqlite_engine, client
     assert issue["metrics"][0]["flaky_runs"] == 1
 
 
+def test_cse_top_cases_link_issues_from_the_normal_sync(sqlite_engine, client):
+    repo = "tidbcloud/cloud-storage-engine"
+    branch = "release-nextgen-202603"
+    _report(sqlite_engine, repo=repo, branch=branch,
+            build_url=f"https://github.com/{repo}/actions/runs/8000/attempts/2")
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("""
+            INSERT INTO github_tickets
+              (type, repo, number, title, labels, state, created_at, updated_at)
+            VALUES ('issue', :repo, 42, 'Flaky test: TestHot in unit', '["flaky-test"]',
+                    'open', '2026-11-15 00:00:00', '2026-11-15 00:00:00')
+        """), {"repo": repo})
+    run_sync_flaky_issues(sqlite_engine, load_settings({"CI_DASHBOARD_DB_URL": "sqlite://"}))
+
+    response = client.get("/api/v1/flaky/top-cases", params={**WINDOW, "repo": repo, "branch": branch})
+    assert response.status_code == 200
+    row, = response.json()["rows"]
+    assert row["issues"] == [{
+        "issue_number": 42,
+        "issue_url": f"https://github.com/{repo}/issues/42",
+        "issue_status": "open",
+        "issue_title": "Flaky test: TestHot in unit",
+    }]
+    with sqlite_engine.connect() as connection:
+        assert connection.scalar(text("SELECT issue_branch FROM ci_l1_flaky_issues")) == "cloud-engine"
+
+
 def test_top_cases_limit_and_ties_are_stable_and_all_repos_stay_separate(sqlite_engine):
     for index in reversed(range(12)):
         _report(sqlite_engine, case=f"Test{index:02d}")

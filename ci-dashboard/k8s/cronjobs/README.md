@@ -255,7 +255,14 @@ Notes:
 
 ## Daily Flaky Issue Sync
 
-`sync-flaky-issues` keeps `ci_l1_flaky_issues` in sync from the read-only `github_tickets` source and enriches issue/PR metadata by calling the GitHub API when the source ticket payload is incomplete.
+`sync-flaky-issues` reconciles the labelled Issue snapshot in the read-only
+`github_tickets` source for `pingcap/tidb`, `tikv/pd`, and
+`tidbcloud/cloud-storage-engine`. No build or date-window backfill is needed
+when a repository joins the scope: the next scheduled run imports its existing
+and newly labelled Issues. Top Cases associates Issues by repository and case
+name, independently of the tested branch. CSE uses `cloud-engine` as the
+canonical Issue branch and reads linked PR metadata only from the imported
+snapshot, without requesting GitHub access for CSE.
 
 GitHub access goes through the in-cluster token broker: the CronJob runs as the
 `ci-dashboard` ServiceAccount in `apps`, and the job mints repository-scoped App
@@ -303,7 +310,9 @@ kubectl -n apps logs job/<latest-job-name>
 Notes:
 
 - The job is idempotent: rerunning the same issue set updates existing rows in `ci_l1_flaky_issues`.
-- Existing source tables remain read-only; only `ci_l1_flaky_issues` and `ci_job_state` are written.
+- Check the source and derived row counts for the target repo; then confirm known matching cases in the authenticated `/api/v1/flaky/top-cases` response. Do not force stale cleanup to fill missing Issues.
+- Stale cleanup checks each repository separately. An empty source is never eligible for cleanup, even if other repos are healthy or the force flag is set.
+- Source tables remain read-only; the job updates derived Issue/linked-PR tables and `ci_job_state`.
 
 ## Jenkins Error Log Archive
 
