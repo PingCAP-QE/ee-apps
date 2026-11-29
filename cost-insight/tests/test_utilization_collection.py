@@ -411,6 +411,10 @@ def test_contract_version_tampering_and_v1_rejected(profile):
     "sv_011691_hn_s5_mem_fee", "sv_011691_hn_s5_mem_servicefee",
     "sv_011691_nn_s9e_cpu", "sv_011691_nn_s9e_cpu_servicefee",
     "sv_011691_nn_s9e_mem", "sv_011691_nn_s9e_mem_servicefee",
+    "sv_011691_nn_s6_cpu_fee", "sv_011691_nn_s6_cpu_servicefee",
+    "sv_011691_nn_s6_mem_fee", "sv_011691_nn_s6_mem_servicefee",
+    "sv_011691_nn_sa9e_cpu", "sv_011691_nn_sa9e_cpu_servicefee",
+    "sv_011691_nn_sa9e_mem", "sv_011691_nn_sa9e_mem_servicefee",
 ])
 def test_billing_discovery_needs_only_identity_and_fee_interval(profile, code):
     cvm = bill()

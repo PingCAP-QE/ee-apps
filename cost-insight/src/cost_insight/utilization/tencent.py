@@ -38,12 +38,16 @@ ALLOWED_METRICS = {
     "pod": {"cpu": "K8sPodCpuCoreUsed", "memory": "K8sPodMemWorkingSetBytes"},
 }
 REGION_IDS = {"5": "ap-hongkong", "8": "ap-beijing"}
+MACHINE_BILLING_PRODUCTS = {"cvm": "p_cvm", "tke_native": "p_011691"}
 BILLING_ROW_LIMIT = 30_000  # Per product scan, including non-target rows in a month-wide reply.
 BEIJING = ZoneInfo("Asia/Shanghai")
 # Exact observed resource/service components, not a speculative family-name matcher.
 NATIVE_COMPONENTS = {
     f"sv_011691_{family}_{metric}{suffix}"
-    for family, fee in (("hn_sa2", "_fee"), ("hn_s5", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""), ("nn_s9e", ""))
+    for family, fee in (
+        ("hn_sa2", "_fee"), ("hn_s5", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""), ("nn_s9e", ""),
+        ("nn_s6", "_fee"), ("nn_sa9e", ""),
+    )
     for metric in ("cpu", "mem")
     for suffix in (fee, "_servicefee")
 }
@@ -385,14 +389,17 @@ class TencentReader:
         # kind does not verify another, even if they used the same namespace.
         self._verified_contract_kinds.update(kinds)
 
-    def billing_candidates(self, bill_day: date, *, merge=True) -> list[dict]:
-        """Read both products completely; the planner merges across BillDays per machine."""
+    def billing_candidates(self, bill_day: date, *, merge=True, resource_class=None) -> list[dict]:
+        """Read every selected product completely; the planner merges across BillDays."""
         if not isinstance(bill_day, date) or isinstance(bill_day, datetime):
             raise TypeError("Expected a Beijing BillDay")
+        if resource_class is not None and resource_class not in MACHINE_BILLING_PRODUCTS:
+            raise ValueError("Unsupported machine resource class")
+        products = (MACHINE_BILLING_PRODUCTS[resource_class],) if resource_class else MACHINE_BILLING_PRODUCTS.values()
         self.verify_account()
         snapshots = []
         page_size = 100
-        for product in ("p_cvm", "p_011691"):
+        for product in products:
             offset, expected_total, context = 0, 0, None
             pages_seen = set()
             while True:
