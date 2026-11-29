@@ -27,7 +27,6 @@ from cost_insight.utilization.schema import (
 )
 
 MAX_BATCH = 1000
-MAX_BILL_DAYS = 8
 MACHINE_FIELDS = ("region", "cluster_id", "machine_id", "resource_class")
 TERMINAL = ("done", "expired")
 
@@ -222,79 +221,6 @@ def deadline(state, target, start, end):
     return min(ends)
 
 
-def _machine_billing_key(region, cluster, machine):
-    return identity(region, cluster, machine)
-
-
-def _check_billing_generation(state, generation):
-    if state.get("machine_billing_generation", 0) != generation:
-        raise ValueError("billing conflicts changed during scan; rescan the complete BillDay set")
-
-
-def reconcile_machine_billing_conflicts(engine, scanned, detected, *, generation, now=None, dry_run=False):
-    """Only a complete rescan of every implicated BillDay can clear a conflict."""
-    with transaction(engine) if not dry_run else engine.connect() as connection:
-        state, clock = _state(connection, lock=not dry_run), database_now(connection, now)
-        if not dry_run:
-            _admit(state, clock)
-        _check_billing_generation(state, generation)
-        conflicts = {
-            key: entry for key, entry in state.get("machine_billing_conflicts", {}).items()
-            if policy.utc_naive(entry["until"]) > clock
-        }
-        for key, entry in list(conflicts.items()):
-            if key not in detected and set(entry["bill_days"]) <= scanned:
-                del conflicts[key]
-        hold = state.get("machine_billing_hold_until")
-        hold = hold if hold and policy.utc_naive(hold) > clock else None
-        reconfirmed = False
-        for key, entry in detected.items():
-            if policy.utc_naive(entry["until"]) <= clock:
-                continue
-            # New conflicting evidence invalidates older scans even if the
-            # window, known partitions and conservative hold are unchanged.
-            reconfirmed = True
-            old = conflicts.get(key)
-            if old:
-                entry = {
-                    "start": min(entry["start"], old["start"]),
-                    "end": max(entry["end"], old["end"]),
-                    "until": max(entry["until"], old["until"]),
-                    "bill_days": sorted(set(entry["bill_days"]) | set(old["bill_days"])),
-                }
-            if (old is None and len(conflicts) >= MAX_BATCH) or len(entry["bill_days"]) > MAX_BILL_DAYS:
-                # Never forget an unpersistable conflict and admit its windows.
-                hold = max(hold or entry["until"], entry["until"])
-            else:
-                conflicts[key] = entry
-        if not dry_run and (
-            reconfirmed or conflicts != state.get("machine_billing_conflicts", {})
-            or hold != state.get("machine_billing_hold_until")
-        ):
-            generation += 1
-            state.update(machine_billing_conflicts=conflicts, machine_billing_hold_until=hold,
-                         machine_billing_generation=generation)
-            _finish(connection, state, now)
-        return conflicts, hold, generation
-
-
-def _machine_bill_block(state, target, start, end, clock):
-    hold = state.get("machine_billing_hold_until")
-    if hold and policy.utc_naive(hold) > clock:
-        return "billing conflict storage limit exceeded; wait for the affected horizon to close"
-    key = _machine_billing_key(target["region"], target.get("cluster_id", ""), target["machine_id"])
-    conflict = state.get("machine_billing_conflicts", {}).get(key)
-    if (conflict and policy.utc_naive(conflict["until"]) > clock
-            and start < policy.utc_naive(conflict["end"]) and end > policy.utc_naive(conflict["start"])):
-        return "unresolved historical billing conflict; rescan BillDays together: " + ", ".join(conflict["bill_days"])
-    return None
-
-
-def _machine_snapshot(payload):
-    # Enclosing billing bounds never change the monitor query contract or identity.
-    return {k: v for k, v in payload.items() if k not in {"observed_from", "observed_until"}}
-
-
 def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
     start, end = policy.utc_naive(start), policy.utc_naive(end)
     if (
@@ -342,8 +268,6 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
             or (expected_cluster and payload["region"] != state["scope"]["cluster_region"])
         ):
             raise ValueError("invalid canonical machine identity or source scope")
-        if reason := _machine_bill_block(state, payload, start, end, clock):
-            raise ValueError(reason)
     selector = (
         kind,
         policy.ACCOUNT_ID,
@@ -356,8 +280,7 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
         select(tasks.c.payload_json, tasks.c.context_id).where(tasks.c.id == key)
     ).first()
     if previous:
-        snapshot = _machine_snapshot(previous.payload_json) if is_machine else previous.payload_json
-        if snapshot != payload or previous.context_id != context_id:
+        if previous.payload_json != payload or previous.context_id != context_id:
             raise ValueError("conflicting snapshot for existing window; explicit repair required")
         return 0
     if is_machine:
@@ -377,7 +300,7 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
                 first != cursor
                 or not cursor < stop <= end
                 or stop != minute(stop)
-                or _machine_snapshot(snapshot) != payload
+                or snapshot != payload
             ):
                 raise ValueError("overlapping task windows require explicit repair, never double-add")
             cursor = stop
@@ -413,7 +336,7 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
     return 1
 
 
-def enqueue_windows(engine, windows, *, now=None, dry_run=False, billing_generation=None):
+def enqueue_windows(engine, windows, *, now=None, dry_run=False):
     if len(windows) > MAX_BATCH:
         raise ValueError("bounded task batch required")
     if dry_run:
@@ -421,8 +344,6 @@ def enqueue_windows(engine, windows, *, now=None, dry_run=False, billing_generat
     with transaction(engine) as connection:
         state, clock = _state(connection, lock=True), database_now(connection, now)
         _admit(state, clock)
-        if billing_generation is not None:
-            _check_billing_generation(state, billing_generation)
         added = sum(
             _enqueue(connection, state, target, start, end, clock) for target, start, end in windows
         )

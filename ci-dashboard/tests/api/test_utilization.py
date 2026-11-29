@@ -107,7 +107,7 @@ def insert(engine, kind="machine", cpu=None, memory=None, **extra):
         ), row)
 
 
-def test_disabled_needs_no_database_and_weekly_is_retired(monkeypatch):
+def test_disabled_needs_no_database(monkeypatch):
     monkeypatch.delenv("CI_DASHBOARD_UTILIZATION_ENABLED", raising=False)
     monkeypatch.setattr(routes, "get_engine", lambda: pytest.fail("must not build engine"))
     with TestClient(create_app()) as client:
@@ -115,12 +115,8 @@ def test_disabled_needs_no_database_and_weekly_is_retired(monkeypatch):
             payload = client.get(f"/api/v1/utilization/{path}").json()
             assert payload["enabled"] is False and payload["available"] is False
             assert payload["reason"] == "disabled"
-        assert client.get("/api/v1/utilization/weekly").json()["reason"] == "not_supported"
     assert queries.get_daily(None)["reason"] == "disabled"
     assert queries.get_status(None)["reason"] == "disabled"
-    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
-    with TestClient(create_app()) as client:
-        assert client.get("/api/v1/utilization/weekly").json()["reason"] == "not_supported"
 
 
 def add_unsettled(engine, kind, start, end, *, account=queries.ACCOUNT_ID):
@@ -176,7 +172,6 @@ def test_machine_identity_observed_peak_and_derived_metrics(client, engine):
         "memory": {"avg": None, "peak": None, "sample_minutes": 0},
     }
     assert set(row) == {"account_id", "usage_date", "region", "cluster_id", "machine_id", "resource_class", "metrics"}
-    assert payload["cost"]["available"] is False
     assert client.get("/api/v1/utilization/daily", params={"machine_id": "' OR 1=1 --"}).json()["items"] == []
 
 
@@ -581,7 +576,7 @@ def test_status_missing_or_stale_maintenance_is_unhealthy(client, engine, mainte
     ("daily", {"kind": "workload", "label_key": "service"}),
     ("daily", {"kind": "workload", "label_value": "build"}),
     ("daily", {"resource_class": "pod"}), ("daily", {"machine_id": "x" * 513}),
-    ("daily", {"start_date": "not-a-date"}), ("weekly", {"metric": "cpu"}),
+    ("daily", {"start_date": "not-a-date"}),
     ("status", {"owner": "someone"}),
 ])
 def test_invalid_inputs_do_not_query_database(client, engine, path, params):
@@ -658,7 +653,6 @@ def test_missing_v3_schema_is_informative(client, engine, table):
     with engine.begin() as connection:
         connection.execute(text(f"DROP TABLE {table}"))
     assert client.get("/api/v1/utilization/status").json()["reason"] == "missing_schema"
-    assert client.get("/api/v1/utilization/weekly").json()["reason"] == "not_supported"
     if table in {"machine_utilization_daily", "workload_utilization_daily", "cost_job_state"}:
         kind = "workload" if table == "workload_utilization_daily" else "machine"
         assert client.get(f"/api/v1/utilization/daily?kind={kind}").json()["reason"] == "missing_schema"
@@ -715,5 +709,5 @@ def test_utilization_keeps_existing_company_auth_gate(monkeypatch):
     monkeypatch.delenv("CI_DASHBOARD_OIDC_CLIENT_ID", raising=False)
     get_identity_verifier.cache_clear()
     with TestClient(create_app()) as client:
-        for path in ("status", "daily", "weekly"):
+        for path in ("status", "daily"):
             assert client.get(f"/api/v1/utilization/{path}").status_code == 503

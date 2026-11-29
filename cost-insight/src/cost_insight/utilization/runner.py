@@ -9,6 +9,7 @@ from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.tencent import TencentReader
 
 LOG = logging.getLogger(__name__)
+MAX_BILL_DAYS = 8
 
 
 def _ready(engine, profile, now=None):
@@ -54,10 +55,10 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
     partitions = sorted(set(bill_days if bill_days is not None else (
         [bill_day] if bill_day else [today - timedelta(days=n) for n in (4, 3)]
     )))
-    if not 1 <= len(partitions) <= store.MAX_BILL_DAYS or any(
+    if not 1 <= len(partitions) <= MAX_BILL_DAYS or any(
         not date(1970, 1, 1) <= part <= today for part in partitions
     ):
-        raise ValueError(f"scan 1..{store.MAX_BILL_DAYS} distinct BillDays between 1970-01-01 and today")
+        raise ValueError(f"scan 1..{MAX_BILL_DAYS} distinct BillDays between 1970-01-01 and today")
     first_open = {
         kind: _first_open_machine_day(state, kind, clock, oldest)
         for kind in ("cvm", "tke_native")
@@ -82,30 +83,8 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
              "horizon_gaps": 0, "errors": []},
         )
 
-    merged, detected = [], {}
-    for (region, cluster, machine_id), (rows, source_days) in by_machine.items():
-        try:
-            merged.extend((row, source_days) for row in TencentReader._merge_snapshots(rows))
-        except ValueError as error:
-            start = min(row["observed_from"] for row in rows)
-            end = max(row["observed_until"] for row in rows)
-            last_day = policy.usage_date(end - timedelta(microseconds=1))
-            until = max(
-                store.deadline(state, {**row, "kind": "machine"}, policy.day_start(last_day), end)
-                for row in rows
-            )
-            detected[store._machine_billing_key(region, cluster, machine_id)] = {
-                "start": start.isoformat(), "end": end.isoformat(), "until": until.isoformat(),
-                "bill_days": [day.isoformat() for day in sorted(source_days)],
-            }
-            summary(policy.usage_date(start))["errors"].append(
-                {"machine_id": machine_id, "region": region, "error": str(error)}
-            )
-    conflicts, hold, generation = store.reconcile_machine_billing_conflicts(
-        engine, {day.isoformat() for day in partitions}, detected,
-        generation=state.get("machine_billing_generation", 0), now=now, dry_run=dry_run,
-    )
-    conflict_state = {"machine_billing_conflicts": conflicts, "machine_billing_hold_until": hold}
+    merged = ((row, source_days) for rows, source_days in by_machine.values()
+              for row in TencentReader._merge_snapshots(rows))
     for candidate, source_days in merged:
         start = minute(candidate["observed_from"], ceil=True)
         fee_end = minute(candidate["observed_until"])
@@ -141,11 +120,7 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
                 start = stop
             # A conflicting snapshot rolls back only this candidate's usage day.
             try:
-                if reason := store._machine_bill_block(conflict_state, target, windows[0][1], day_end, clock):
-                    raise ValueError(reason)
-                outcome = store.enqueue_windows(
-                    engine, windows, now=now, dry_run=dry_run, billing_generation=generation,
-                )
+                outcome = store.enqueue_windows(engine, windows, now=now, dry_run=dry_run)
                 result["planned"] += outcome["planned"]
             except ValueError as exc:
                 result["errors"].append(
@@ -155,7 +130,6 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
         "bill_days": [day.isoformat() for day in partitions],
         "days": [summaries[day] for day in sorted(summaries)],
         "deferred": deferred,
-        **({"billing_hold_until": hold} if hold else {}),
         "source": reader.stats,
         "dry_run": dry_run,
     }

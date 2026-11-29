@@ -33,32 +33,39 @@ V3 retains four tables:
   current and previous Beijing weeks are retained. Small label groups should not
   be called anonymous; use stable, approved non-personal values.
 
-The unapplied `sql/031_create_utilization.sql` creates the V3 tables. No DROP/ALTER
-or automatic migration of existing data. If a prior version was independently
-applied, inspect schema and state and review a separate migration; do not enable
-against a V1/V2 schema or reinterpret its registry.
+The unapplied [SQL 031](../sql/031_create_utilization.sql) creates only the four
+V3 tables and their indexes. No DROP/ALTER or automatic migration of existing data.
+If a prior version was independently applied, inspect schema and state and review
+an explicit migration; do not enable against a V1/V2 schema.
 
 ## Before opting in
 
 Validate in an isolated canary:
 
-1. Historical billing ID/region mapping, charge intervals and complete paging. Samples from
-   2026-11-20 are proven against the billing API, **not a COS export object**.
-   The bounded scan cap is 30,000 rows per product/day (300 pages of 100). The
-   verified `p_011691` sample had 8,804 rows: 29.3% of the cap, with 21,196 rows
-   of headroom (3.4x total capacity). Record each product/day's Total and remaining
-   headroom in the canary; above-cap scans still fail closed without partial candidates.
-2. Each source's 60-second average units, bucket timestamps, memory conversion,
-   reporting delay, minimum replay horizon and safety margin. Five-day sample
-   success is not a contractual fourteen-day guarantee.
-3. Real TiDB pessimistic transactions, lease fencing, JSON SQL, cleanup indexes,
-   concurrency and result-plus-checkpoint atomicity. Offline dialect compilation
-   does not prove runtime TiDB behavior.
-4. Tencent Kafka Ready/connectivity/TLS/SCRAM/ACLs, broker capacity and an isolated
+1. Real Tencent billing ID/region mapping, fee times, short-page completion and
+   headroom for both products. Record `Total` and actual rows/pages per partition;
+   the cap is 30,000 rows per product/day (300 pages of 100), and a scan that
+   cannot prove completion within it fails closed.
+2. Each source's 60-second average units, bucket alignment, memory conversion,
+   billing/reporting delay, minimum replay horizon and safety margin. Verify
+   enough replay time remains after billing discovery.
+3. Target TiDB query plans and cleanup indexes, pessimistic locking, lease
+   fencing, JSON SQL, concurrency, result-plus-checkpoint atomicity, and failure
+   recovery. Measure RU, backlog and cleanup throughput under realistic volumes;
+   cleanup must catch up faster than the workset can grow. Offline dialect
+   compilation does not prove runtime TiDB behavior.
+4. Watcher's bounded shared Node LIST volume, identity confirmation delay and
+   unresolved selector rate by Pod runtime, including short Pods. Verify expiry
+   and stop/drain behavior with backlog, Kafka redelivery and stale readers.
+5. Tencent Kafka Ready/connectivity/TLS/SCRAM/ACLs, broker capacity and an isolated
    end-to-end topic test. Earlier GKE Kafka health is not Tencent runtime proof.
-5. Actual candidate/label cardinality, API calls/bytes/QPS, job runtime, DB/index
-   storage and RU, backlog and cleanup throughput. ¥100/month is a calibration
-   budget, not measured cost or an enforced cloud billing cap.
+6. Actual candidate/label cardinality, API calls/bytes/QPS, job runtime and
+   data/index storage. ¥100/month is a calibration budget, not measured cost or a
+   billing cap.
+
+Each real-source or infrastructure canary and rollout requires separate opt-in;
+none has been run for V3. Keep production off until approved canaries pass and
+maintenance and alerts are working.
 
 ## Configuration and credentials
 
@@ -71,8 +78,9 @@ ISO verification time, evidence reference and timestamp-alignment confirmation.
 standard repo/job/test-project keys are defaults, not fixed schema columns.
 Configure watcher `CI_DASHBOARD_UTILIZATION_LABEL_KEYS` to the same comma-separated
 list. Use stable Repo/Job values, not person or run identifiers. Known identity
-keys such as `pod_uid`, `build_id` and `test_execution_id` are rejected; do not
-put instance or run identifiers in values of otherwise allowed keys. Empty
+keys such as `pod_uid`, `build_id` and `test_execution_id` are rejected regardless
+of case or `.`/`_`/`-` separators; approved business keys retain their original
+spelling. Do not encode instance or run identifiers in approved values. Empty
 labels and unknown requests remain valid; missing is not zero. `pod_collection_enabled`
 defaults to false, independently of machine collection. A machine-only profile
 can omit Pod metric settings.
@@ -120,8 +128,8 @@ After review and explicit production approval:
      --kafka-secret KAFKA_ENV_SECRET --kafka-ca-secret KAFKA_CA_SECRET
    ```
 
-   Schedules: maintenance every15min; historical machine planning daily06:30;
-   dispatcher and bounded worker batches everyminute, all Asia/Shanghai.
+   Schedules: maintenance every 15 min; historical machine planning daily at
+   06:30; dispatcher and bounded worker batches every minute, all Asia/Shanghai.
    The watcher and API opt-in remains `CI_DASHBOARD_UTILIZATION_ENABLED=true`.
    Watcher Pod export also requires the configured V3 registry to opt in.
 
@@ -132,7 +140,13 @@ After review and explicit production approval:
 
 ## Commands and recovery
 
+Run source commands only in an authorized canary; even a machine planner dry
+run reads Tencent billing.
+
 ```bash
+# A single BillDay capability sample; no database.
+cost-insight utilization-probe --profile PROFILE --bill-day 2026-11-21
+
 # Replay the original BillDay partitions together (not usage dates).
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22 --dry-run
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22
@@ -143,28 +157,31 @@ cost-insight utilization-worker --profile PROFILE --limit 100
 cost-insight utilization-maintain --dry-run
 ```
 
-By default the machine planner reads the D-4 and D-3 Beijing `BillDay`
-partitions. To override that set, repeat `--bill-day` (or its alias `--date`)
-for each partition, with at most eight distinct dates per invocation. The planner
-rejects dates before 1970-01-01 or after today in Beijing. Historical billing
-partitions are not limited by the reporting year or usage-day horizon, but Tencent
-can reject old partitions that are no longer available. Both products in every
-requested partition must complete bounded scans before creating any tasks. A
-product-filtered response can include other days in the same bill month; those
-rows count toward the pagination budget but are not evidence that the other
-partitions were requested. Machine planning
-`--dry-run` checks source reachability/contracts and counts candidate windows only;
-it does **not** validate enqueue scope, admission, expiry or existing-window
-snapshot/overlap conflicts. Configure/maintenance dry runs only return registry
-state. Dry-run success is not proof that the real planner will enqueue successfully;
-verify those invariants with an enabled, isolated canary registry before production.
-Source windows are
-at most30min; Pod windows are10min with10min reporting allowance. Short Pods still
-get a tail window for confirmed whole minutes. Selector evidence is refreshed by
-one shared, bounded Node LIST every minute when utilization is enabled. A new
-binding requires later Node evidence and a Node that predates the assignment;
-no bare IP fallback is used. Canary must measure Kubernetes LIST volume,
-selector confirmation delay and missing-selector rates, especially for short Pods.
+The machine planner defaults to Beijing `BillDay` partitions D-4 and D-3. To
+replace that set, repeat `--bill-day` for up to eight distinct dates from
+1970-01-01 through today in Beijing. The probe accepts one `--bill-day` (defaults
+to yesterday in Beijing), and samples capabilities; it does not verify the full
+horizon or metric units. Neither command has a usage-date option. A historical
+`BillDay` is valid independently of utilization retention; Tencent may still
+reject partitions it no longer serves.
+
+Complete bounded scans of both billing products for all selected partitions
+precede any task writes. Full pages continue past a cached `Total`; out-of-scope
+same-month partition rows count toward the page budget, not candidate discovery.
+Only overlapping or adjacent fee intervals of the same canonical machine are
+merged. The actual interval determines usage dates, including across months.
+Machine planner `--dry-run` checks source reachability/contracts and counts
+candidate windows; it does **not** exercise enqueue scope, admission, expiry or
+existing-window snapshot/overlap checks. Configure/maintenance dry runs only
+return registry state. Verify enqueue behavior against an enabled, isolated
+canary before production.
+
+Machine windows are at most 30 min; Pod windows are 10 min with a 10 min
+reporting allowance. Short Pods can have a tail of confirmed whole minutes.
+When Pod export is enabled, one shared bounded Node LIST refreshes selector
+evidence every minute. A new binding requires later Node evidence and a Node
+that predates the assignment. Missing trusted historical `node_instance_id`
+settles without a monitor query, never with an IP fallback.
 
 Tasks, daily contributions and completion use the shared V3 guard and DB clock.
 Lease/deadline fencing rejects stale workers. Broker-confirmed publish precedes
@@ -182,15 +199,8 @@ Do not clear done checkpoints or invent an ad-hoc repair.
 Machine planning reports per-candidate snapshot/overlap validation failures in each
 usage day's `errors` list (machine ID, region, reason), while continuing unrelated
 machines and days. Conflicts roll back the affected candidate/day transaction.
-A known billing discovery conflict persists across runs until a joint complete
-rescan finds no conflict or the affected usage-day horizon closes. Omitting one
-of its source partitions is not resolution. A scan must also retain its guard
-generation through enqueue; rescan if another process changes conflict evidence.
-At most 1,000 unresolved machines and eight BillDays per conflict are retained.
-Overflow fails closed for all machine planning until `billing_hold_until` (UTC),
-without blocking Pod dispatch or deleting existing results. Escalate repeated
-overflow for source reconciliation; never clear the hold to force a replay.
-The result separates scanned `bill_days` from the affected usage `days`.
+
+The JSON result separates scanned `bill_days` from the affected usage `days`.
 If a long fee interval has a tail after the source reporting cutoff, `deferred`
 reports the unplanned UTC range and BillDay partitions. Replay **all partitions
 in that entry's `bill_days` together in one invocation**, with one `--bill-day`
@@ -200,31 +210,37 @@ usage-day horizon closes. For long tails, run periodic retries before earlier
 usage days close. Nonempty `deferred` or `errors`, or nonzero `horizon_gaps`,
 makes the CLI exit 2. Retry the relevant original partition set before the
 usage-day planning deadline; the default D-4/D-3 scan does not revisit older
-failed partitions. `BillDay` determines which data is read; the actual fee
-interval determines which Beijing dates and windows are planned, including usage
-in a different month. A complete billing scan
-still does not prove an entire usage day's population is final: other partitions
-may contain late records. V3 plans to reuse completed importer evidence.
+failed partitions. A complete scan still does not prove an entire usage day's
+population is final: other partitions may contain late records.
 
-Ended contexts are removed by maintenance only after all confirmed whole minutes
-are finalized and their tasks are drained. Orphaned watcher intervals close at
-their last confirmation after15min; closed work has a24h evidence/deadline bound.
+## Maintenance and stop
+
+Ended contexts are removed by independent maintenance only after all confirmed
+whole minutes are finalized and their tasks are drained. Orphaned watcher
+intervals close at their last confirmation after 15 min; closed work has a 24 h
+evidence/deadline bound. The watcher cannot mutate expired contexts or revive
+purged intervals; genuine same-UID reobservation starts at the current observation
+clock.
 If a context expires before the dispatcher plans its entire tail, maintenance
 adds missing expected workload statistics directly for the **unplanned** whole
 minutes, with no fabricated observations and no overlap with planned tasks.
 Statistics and planning-cursor advancement commit atomically under the shared
 guard, even while collection is paused; dispatcher recovery is not required.
 Windows remain ten-minute-aligned and split at Beijing midnight. Dates outside
-anonymous workload retention (or before the configured start date) are advanced
-past without recreating results. Existing pending-task expiry remains separate.
+the current and prior Beijing weeks (or before the configured start date) are
+advanced past without recreating results. Pending-task expiry is handled separately.
 
-Maintenance commits small batches: at most `batch_size` context rows and
-`batch_size` unplanned-tail windows per transaction (`batch_size` defaults to
-1000, maximum1000), with 50,000 deleted rows or5min per run. Contexts are visited
-once per run; a tail exceeding the shared window budget remains for later
-maintenance calls, without repeating its committed contribution. Keep maintenance
-running while paused until this workset drains. No permanently retained DLQ, full
-Pod export, raw-minute archive or object-store quarantine.
+Maintenance commits small batches: at most 1,000 context rows and 1,000 unplanned
+windows per transaction (`batch_size` defaults to and caps at 1,000), with a
+50,000 deleted-row cap and a 5 min loop budget per run. Each context is visited
+once per run; a tail exceeding the window budget remains for later runs, without
+repeating committed contributions. Cleanup is independent of active cost sources
+and never deletes billing or lifecycle rows; the machine query's one-year horizon
+is not a dedicated machine fact sweep. Keep maintenance running while paused. Use
+bounded Kafka retention, Job history and logs; no permanent DLQ, full Pod export,
+raw-minute archive or object-store quarantine. Physical TiDB space can lag
+logical deletion because of MVCC/GC; measure both. After DB restore, keep producers
+off until maintenance has rechecked expiry and capacity.
 
 Watch backlog/oldest due task, source errors, workload time coverage, retained
 rows, table+index bytes, maintenance time
@@ -237,15 +253,50 @@ unsettled Pod windows or confirmed unplanned evidence in the range; this is a
 conservative warning across label filters. Coverage then describes settled windows
 only. Machine status is a latest-observed-day signal, not proof of complete
 coverage of that day or of the whole account.
-Current warning1M rows/4GiB (reported in maintenance output's `warnings` list);
-pause2M/8GiB or stale/unreliable maintenance/statistics after4h. All owned tables count toward the budget, including
-machine facts. A paused producer does not stop maintenance. To disable only Pod
-collection, register `pod_collection_enabled: false` with `--enable` so machines
-continue. The registry stops new Pod admission at its DB cutoff; keep workers and
-maintenance running for already registered windows and confirmed unplanned tails.
-Completed workload results retain their normal query lifetime. Wait for the old
-Pod workset to drain before re-enabling or changing its metric contract. Any
-consumer still holding the old reader retries new-version tasks without querying
-or writing results; a subsequent consumer with the new contract can settle them.
-To stop all new collection, configure without `--enable` and keep maintenance running.
-API disabled/missing-schema states must not break cost pages.
+Warn at 1M retained rows or 4 GiB of observed data plus indexes (maintenance
+`warnings`); pause at 2M rows or 8 GiB, when maintenance/statistics are more than
+4 h stale, when expiry backlog is more than 4 h overdue, or when counts/bytes
+are unreliable. All four tables count, including machine facts. Byte thresholds
+are observed limits, not physical quotas. Recover a paused producer only after
+healthy statistics, cleared overdue work and counts/bytes below warning levels.
+A DB outage can delay deletion; do not resume ingestion before maintenance recovers.
+
+To stop only Pod collection, configure `pod_collection_enabled: false` with
+`--enable` so machines continue. The shared DB cutoff blocks new Pod admission.
+Keep workers and maintenance running to drain registered tasks on their old Pod
+contract and settle only confirmed pre-cutoff unplanned tails. Completed workload
+history remains queryable; even before a first fact, a stopped source with pending
+retained work is still draining and its affected results are partial. Wait for
+that workset to drain before re-enabling or changing the Pod contract. Machine and
+Pod contract versions are independent; a stale reader retries new-version tasks
+without querying or settling them. To stop all new collection, configure without
+`--enable` and keep maintenance running. Disabled/missing-schema utilization
+states must not break ordinary cost pages.
+
+## Prior evidence (not rollout approval)
+
+- **Historical Tencent read-only sample (2026-11-25, BillDay 2026-11-20):**
+  `p_cvm` returned 96 records for four still-live CVMs; each had 1,440 distinct
+  CPU and memory minute points after excluding the closing boundary. The
+  `p_011691` `Total` of 8,804 was a sampled bill record count (29.3% of the cap),
+  not a full product scan or machine count. Three sampled native nodes no longer
+  appeared in the current instance query but had historical metric points.
+  [Earlier `un_instance_id` Pod samples](tencent-utilization-validation-and-cost-estimate.md#2-已验证的端到端链路)
+  prove the selector is usable, not the watcher's mapping or short-Pod coverage.
+  These probes used the billing and monitor APIs, not a COS object; five-day
+  sample success does not guarantee a fourteen-day horizon or establish D+3
+  billing availability.
+- **Independent offline check of pre-simplification `d3575e6e`:** a joint replay
+  grew one usage day from 10 to 1,070 minutes, then added zero on replay; an
+  incomplete last page wrote nothing. Small-batch maintenance left an expired
+  open context unchanged, ignored redelivery of the old task, and a new same-UID
+  observation added exactly 2 minutes to the prior 10. A stale reader made zero
+  SDK calls for new-version work; the new reader settled it at the correct scale.
+  Focused suites passed: Cost Insight 308, CI Dashboard 338, web 121, plus the web
+  build. Local evidence: `.review-loop/pr947-v3-session-loop/09-v3-change.out`
+  (ignored) and `/tmp/ee947-v3-d3575e.pExdRl/` on the verification host.
+- **Author's historical full offline suites:** Cost Insight 1,386 passed / 43
+  skipped (93.27% coverage); CI Dashboard 2,137 passed / 4 failed (92.47%). The
+  four renderer failures also reproduced on exact main; they are not passes.
+  Web 121 passed and the build succeeded. These results do not verify the
+  simplification or authorize migration, collection or deployment.

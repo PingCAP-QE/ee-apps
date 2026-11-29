@@ -562,7 +562,6 @@ def planning(monkeypatch, profile):
     enqueue = Mock(side_effect=lambda engine, windows, **kwargs: {"planned": len(windows)})
     monkeypatch.setattr(runner, "_ready", lambda engine, profile, now: (state, now))
     monkeypatch.setattr(store, "_admit", Mock())
-    monkeypatch.setattr(store, "reconcile_machine_billing_conflicts", lambda _, scanned, detected, **kw: (detected, None, 0))
     monkeypatch.setattr(store, "enqueue_windows", enqueue)
     return enqueue
 
@@ -681,22 +680,6 @@ def test_bill_partition_age_is_not_usage_date_retention(profile, planning):
     assert result["days"][0]["planned"] == 1
 
 
-def test_cross_partition_identity_conflict_does_not_block_unrelated_machine(profile, planning):
-    clock = policy.day_start(DAY + timedelta(days=4))
-    source = Mock(stats={})
-    start = policy.day_start(DAY) + timedelta(hours=3)
-    span = {"observed_from": start, "observed_until": start + timedelta(minutes=10)}
-    original = {**target("tke_native"), **span}
-    healthy = {**target("cvm"), **span}
-    source.billing_candidates.side_effect = [
-        [original], [{**original, "resource_class": "cvm"}, healthy],
-    ]
-    result = runner.plan_machines(None, profile, now=clock, reader=source)
-    assert sum(day["planned"] for day in result["days"]) == 1
-    assert [e["machine_id"] for day in result["days"] for e in day["errors"]] == [original["machine_id"]]
-    assert planning.call_args.args[1][0][0]["machine_id"] == healthy["machine_id"]
-
-
 def test_billing_spec_disagreements_do_not_conflict_or_reach_machine_planning(profile, planning):
     clock = policy.day_start(DAY + timedelta(days=4))
     cvm, native = bill(), bill("p_011691")
@@ -749,8 +732,6 @@ def test_bill_overlap_and_adjacent_merge_do_not_bridge_gaps():
     }
     merged = tencent.TencentReader._merge_snapshots([later, adjacent, row, {**row, "cpu_cores": 8}])
     assert merged == [{**row, "observed_until": extend}, later]
-    with pytest.raises(ValueError, match="Conflicting.*identity"):
-        tencent.TencentReader._merge_snapshots([row, {**row, "resource_class": "cvm"}])
 
 
 def test_machine_and_pod_queries_are_independent_exact_and_normalized(profile):

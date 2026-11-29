@@ -376,13 +376,7 @@ def get_daily(
         **({"partial": partial} if kind == "workload" else {}),
         "start_date": start.isoformat(), "end_date": end.isoformat(), "group_by": group_by,
         "page": page, "page_size": page_size, "has_more": has_more, "items": items,
-        "cost": {"available": False, "reason": "precise_job_cost_not_supported"},
     }
-
-
-def get_weekly(_engine: Engine | None = None) -> dict:
-    return {**unavailable("not_supported"),
-            "message": "Weekly summaries were retired; query machine daily facts for up to 365 days."}
 
 
 def get_status(engine: Engine | None, *, now: datetime | None = None) -> dict:

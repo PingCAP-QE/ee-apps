@@ -89,7 +89,6 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
       const content = JSON.stringify(renderer.toJSON());
       assert.match(content, /Resource Utilization/);
       assert.match(content, /Tencent machine history and workload labels/);
-      assert.doesNotMatch(content, /account weekly summaries/i);
       assert.match(content, /Tencent CICD/);
       assert.doesNotMatch(content, /Mean 0\.0%|Workload business labels/);
       assert.equal(renderer.root.findAllByType("input").length, 0, "no unrelated CI filters");
@@ -113,16 +112,17 @@ test("V3 machine observations and workload ratios stay separate while filters an
   };
   try {
     await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
-    assert.equal(requests.length, 3);
+    assert.deepEqual(requests.map((url) => url.split("?")[0]), [
+      "/api/v1/utilization/status", "/api/v1/utilization/daily", "/api/v1/utilization/daily",
+    ]);
     assert.ok(requests.some((url) => url.includes("kind=machine") && url.includes("start_date=2026-11-16")));
     assert.ok(requests.some((url) => url.includes("kind=workload")));
-    assert.ok(!requests.some((url) => url.includes("/weekly")));
     const content = JSON.stringify(renderer.toJSON());
     for (const text of ["np-actual-machine", "cls-example", "ap-beijing", "tke_native", "Collection paused:", "Maintenance: ", "Health: ", "Task backlog:", "Active Pod contexts:", "machines and Pods", "largest observed one-minute mean"]) {
       assert.ok(content.includes(text), text);
     }
     assert.match(content, /Latest saved machine observation \(Beijing date\): .*2026-11-23.*This is not a measure of data completeness/);
-    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|account weekly|core·s|byte·s/i);
+    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|core·s|byte·s/i);
     assert.match(content, /do not measure machine utilization or allocate costs/);
     assert.match(content, /Partial data:.*Coverage shown is for settled windows only/);
     const machineCells = renderer.root.findByProps({ "aria-label": "Machine utilization" }).findAllByType("td");
@@ -133,7 +133,6 @@ test("V3 machine observations and workload ratios stay separate while filters an
     assert.equal(workloadCells.length, 3);
     assert.equal(text(workloadCells[1]), "Mean 55.5% · Coverage 53.0%");
     assert.equal(text(workloadCells[2]), "Mean N/A · Coverage 0.0%");
-    assert.equal(renderer.root.findAllByType("svg").length, 0, "no weekly chart");
     assert.equal(utilizationPercent(null), "N/A");
     assert.equal(utilizationPercent(0), "0.0%");
     assert.equal(utilizationPercent(1.43, true), "143.0%");

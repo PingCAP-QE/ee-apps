@@ -563,12 +563,11 @@ def _run_pod_worker(
             if _export_utilization(exporter, records, heartbeat=True) is False:
                 watch_continuous = False
 
-    def export_objects(objects, rows, *, deleted=False):
+    def export_objects(by_uid, rows, *, deleted=False):
         nonlocal pending_count, pending_since, watch_continuous
         if exporter is None or node_cache.disabled:
             return
         seen_at = time.monotonic()
-        by_uid = {obj.get("metadata", {}).get("uid"): obj for obj in objects}
         ended = []
         for row in rows:
             obj = by_uid.get(row.get("pod_uid"))
@@ -592,6 +591,15 @@ def _run_pod_worker(
             flush_utilization()  # Never coalesce a terminal/deletion past live evidence.
             if _export_utilization(exporter, ended, deleted=True, heartbeat=True) is False:
                 watch_continuous = False
+
+    def export_after_commit(objects, *, deleted=False):
+        # The index belongs to this LIST (or single WATCH object), not each committed batch.
+        by_uid = {
+            uid: obj for obj in objects
+            if isinstance((metadata := obj.get("metadata")), dict)
+            and isinstance((uid := metadata.get("uid")), str)
+        }
+        return lambda rows: export_objects(by_uid, rows, deleted=deleted)
 
     while not stop_event.is_set():
         if exporter is not None and node_cache.disabled:
@@ -620,7 +628,7 @@ def _run_pod_worker(
                     snapshots,
                     jenkins_prefix_cache=jenkins_prefix_cache,
                     on_batch_persisted=lambda: health_state.heartbeat(stream_key),
-                    **({"on_lifecycle_rows": lambda rows: export_objects(items, rows)} if exporter is not None else {}),
+                    **({"on_lifecycle_rows": export_after_commit(items)} if exporter is not None else {}),
                 )
                 flush_utilization()  # LIST is a complete batch, not a continuity promise.
                 recorder.add(
@@ -681,9 +689,8 @@ def _run_pod_worker(
                     [snapshot],
                     jenkins_prefix_cache=jenkins_prefix_cache,
                     on_batch_persisted=lambda: health_state.heartbeat(stream_key),
-                    **({"on_lifecycle_rows": lambda rows: export_objects(
-                        [pod_object], rows, deleted=event_type == "DELETED"
-                    )} if exporter is not None else {}),
+                    **({"on_lifecycle_rows": export_after_commit([pod_object], deleted=event_type == "DELETED")}
+                       if exporter is not None else {}),
                 )
                 recorder.add(
                     pod_snapshots_seen=1,

@@ -57,12 +57,6 @@ def daily(
     )
 
 
-@router.get("/weekly")
-def weekly(request: Request) -> dict:
-    # No engine dependency: the retired endpoint must never access old summary tables.
-    return _call(request, queries.get_weekly, None)
-
-
 @router.get("/status")
 def status(request: Request, engine: Engine | None = Depends(utilization_engine)) -> dict:
     return _call(request, queries.get_status, engine)

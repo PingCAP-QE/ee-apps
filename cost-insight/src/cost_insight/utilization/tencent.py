@@ -517,8 +517,10 @@ class TencentReader:
 
     @staticmethod
     def _merge_snapshots(snapshots):
+        # Canonical billing identities already fix the class: CVM has an empty
+        # cluster and ins-* ID; native has a cluster and np-* ID.
         # Union overlapping or adjacent charge intervals, never bridge gaps.
-        identity_fields = ("region", "cluster_id", "machine_id")
+        identity_fields = ("region", "cluster_id", "machine_id", "resource_class")
         groups = {}
         for row in snapshots:
             key = tuple(row[k] for k in identity_fields)
@@ -528,16 +530,11 @@ class TencentReader:
             previous = None
             for row in sorted(rows, key=lambda r: r["observed_from"]):
                 left, right = row["observed_from"], row["observed_until"]
-                kind = row["resource_class"]
                 if previous is not None and left <= previous["observed_until"]:
-                    if kind == previous["resource_class"]:
-                        previous["observed_until"] = max(right, previous["observed_until"])
-                        continue
-                    if left < previous["observed_until"]:
-                        raise ValueError("Conflicting overlapping historical machine identity")
+                    previous["observed_until"] = max(right, previous["observed_until"])
+                    continue
                 previous = {
                     **{k: row[k] for k in identity_fields},
-                    "resource_class": kind,
                     "observed_from": left,
                     "observed_until": right,
                 }

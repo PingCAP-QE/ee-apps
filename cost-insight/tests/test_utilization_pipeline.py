@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, select, text
 from cost_insight.jobs import cli
 from cost_insight.utilization import policy, runner, store, tencent, transport
 from cost_insight.utilization.schema import contexts, machines, metadata, tasks, workloads
-from test_utilization_collection import api_call
+from test_utilization_collection import api_call, bill
 
 NOW = datetime(2026, 11, 25, 4, 30)
 
@@ -150,18 +150,6 @@ def test_machine_bill_revision_deduplicates_unchanged_windows_and_isolates_confl
             revised["observed_until"] -= timedelta(minutes=1)
         return [revised, {**original, "machine_id": "ins-unaffected"}]
 
-    if revision == "interval_extension":
-        # Previously planned tasks may still carry the enclosing bill interval.
-        with engine.begin() as connection:
-            for task in connection.execute(select(tasks)).mappings().all():
-                payload = {
-                    **task["payload_json"],
-                    "observed_from": str(task["window_start"]),
-                    "observed_until": str(task["window_end"]),
-                }
-                connection.execute(
-                    tasks.update().where(tasks.c.id == task["id"]).values(payload_json=payload)
-                )
     reader.billing_candidates.side_effect = revised_candidates
     result = runner.plan_machines(engine, profile, now=NOW, reader=reader)
     assert len(result["days"]) == 2
@@ -180,6 +168,34 @@ def test_machine_bill_revision_deduplicates_unchanged_windows_and_isolates_confl
         assert len(tails) == (2 if revision == "interval_extension" else 0)
         assert all(row["payload_json"]["machine_id"] == "ins-one" for row in tails)
         assert all(row["window_end"] - row["window_start"] == timedelta(minutes=30) for row in rows)
+
+
+def test_cross_bill_day_replay_only_enqueues_uncovered_tail(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=4)
+    next_day = day + timedelta(days=1)
+    start = policy.day_start(day)
+    charges = {
+        str(day): bill(BillDay=str(day), FeeBeginTime=f"{day} 00:00:00", FeeEndTime=f"{day} 00:10:00"),
+        str(next_day): bill(BillDay=str(next_day), FeeBeginTime=f"{day} 00:05:00", FeeEndTime=f"{day} 00:25:00"),
+    }
+
+    def call(service, action, region, params):
+        if service != "billing":
+            return api_call(service, action, region, params)
+        rows = [charges[params["BeginTime"][:10]]] if params["BusinessCode"] == "p_cvm" else []
+        return {"DetailSet": rows, "Total": len(rows)}
+
+    reader = tencent.TencentReader(profile, call=call, sleep=Mock())
+    for bill_days, expected in (([day], 1), ([day, next_day], 1), ([day, next_day], 0)):
+        result = runner.plan_machines(engine, profile, bill_days=bill_days, now=NOW, reader=reader)
+        report, = result["days"]
+        assert report["planned"] == expected and not report["errors"]
+    with engine.connect() as connection:
+        assert connection.execute(
+            select(tasks.c.window_start, tasks.c.window_end).order_by(tasks.c.window_start)
+        ).all() == [(start, start + timedelta(minutes=10)),
+                    (start + timedelta(minutes=10), start + timedelta(minutes=25))]
 
 
 def test_ready_compatible_machine_tasks_share_one_monitor_read(configured):
@@ -511,10 +527,13 @@ def test_cli_dryrun_does_not_construct_kafka(configured, monkeypatch):
     assert args.limit == 2
 
 
-@pytest.mark.parametrize("option", ["--bill-day", "--date"])
 @pytest.mark.parametrize("command", ["sync-tencent-utilization", "utilization-probe"])
-def test_cli_selects_billing_partition(command, option):
-    args = cli.build_parser().parse_args([command, "--profile", "test.json", option, "2026-11-01"])
+def test_cli_selects_billing_partition(command):
+    parser = cli.build_parser()
+    args = parser.parse_args([command, "--profile", "test.json", "--bill-day", "2026-11-01"])
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args([command, "--profile", "test.json", "--date", "2026-11-01"])
+    assert error.value.code == 2
     day = date(2026, 11, 1)
     if command == "utilization-probe":
         assert args.bill_day == day
@@ -567,7 +586,7 @@ def test_cli_replays_all_deferred_bill_days_together(configured, monkeypatch, ca
 
     assert cli.main([
         "sync-tencent-utilization", "--profile", str(path),
-        "--bill-day", "2026-11-21", "--date", "2026-11-22",
+        "--bill-day", "2026-11-21", "--bill-day", "2026-11-22",
     ]) == 2
     plan.assert_called_once_with(
         engine, profile, dry_run=False, bill_days=[date(2026, 11, 21), date(2026, 11, 22)]
