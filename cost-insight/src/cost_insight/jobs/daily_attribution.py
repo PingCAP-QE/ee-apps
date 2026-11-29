@@ -1,0 +1,105 @@
+"""Pending usage days for the scheduled attribution follow-up (not a MAX watermark)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable, Iterable
+from datetime import date
+from uuid import uuid4
+
+from sqlalchemy import text
+
+LOG = logging.getLogger(__name__)
+
+
+def _prefix(vendor: str, account: str) -> str:
+    return f"daily_attribution:{vendor}:{account}:"
+
+
+def enqueue_days(connection, vendor: str, account: str, days: Iterable[date]) -> None:
+    # A new import supersedes even an in-flight refresh of the same date. Its
+    # predecessor may not acknowledge the new work after it finishes publishing.
+    prefix = _prefix(vendor, account)
+    stamp = json.dumps({"generation": uuid4().hex})
+    rows = [{"name": prefix + day.isoformat(), "stamp": stamp} for day in sorted(set(days))]
+    if not rows:
+        return
+    conflict = (
+        "ON CONFLICT(job_name) DO UPDATE SET watermark_json=excluded.watermark_json"
+        if connection.dialect.name == "sqlite"
+        else "ON DUPLICATE KEY UPDATE watermark_json=VALUES(watermark_json)"
+    )
+    connection.execute(
+        text(f"""INSERT INTO cost_job_state
+        (job_name, watermark_json, last_status, last_started_at)
+        VALUES (:name, :stamp, 'pending', CURRENT_TIMESTAMP) {conflict}"""),
+        rows,
+    )
+
+
+def drain_days(
+    engine,
+    vendor: str,
+    account: str,
+    refresh: Callable[[date], None],
+    *,
+    yield_on_failure: bool = False,
+) -> list[date]:
+    """Only acknowledge complete publications; optionally yield to sibling projects."""
+    prefix = _prefix(vendor, account)
+    with engine.connect() as connection:
+        pending = list(
+            connection.execute(
+                text("""SELECT job_name, watermark_json
+            FROM cost_job_state WHERE job_name BETWEEN :first AND :last AND last_status='pending'
+            ORDER BY last_started_at, job_name DESC"""),
+                {
+                    "first": prefix + date.min.isoformat(),
+                    "last": prefix + date.max.isoformat(),
+                },
+            )
+        )
+    if not pending:
+        return []
+    # First give the freshest day a shot; then service older outstanding work
+    # before newly admitted overlap corrections so a deadline can't starve it.
+    newest = max(range(len(pending)), key=lambda i: pending[i][0])
+    pending.insert(0, pending.pop(newest))
+    failed = []
+    for name, raw in pending:
+        day = date.fromisoformat(name.removeprefix(prefix))
+        stamp = (json.loads(raw) if isinstance(raw, str) else raw)["generation"]
+        try:
+            refresh(day)
+            with engine.begin() as connection:
+                generation = (
+                    "json_extract(watermark_json, '$.generation')"
+                    if connection.dialect.name == "sqlite"
+                    else "JSON_UNQUOTE(JSON_EXTRACT(watermark_json, '$.generation'))"
+                )
+                deleted = connection.execute(
+                    text(f"""DELETE FROM cost_job_state
+                    WHERE job_name=:name AND last_status='pending' AND {generation}=:stamp
+                      AND EXISTS (SELECT 1 FROM cost_resource_serving_publication
+                        WHERE basis_key='native' AND vendor=:vendor AND account_id=:account
+                          AND usage_date=:day AND active_materialization_version <> '')"""),
+                    {"name": name, "stamp": stamp, "vendor": vendor, "account": account, "day": day},
+                )
+                if deleted.rowcount != 1:
+                    LOG.warning("Refusing acknowledgement for %s/%s/%s: new generation or no native pointer",
+                                vendor, account, day)
+                    raise RuntimeError("Attribution generation changed or native publication is missing")
+        except Exception as exc:  # noqa: BLE001 - keep the failed day, allow independent work
+            # Do not repeat SQL text / bound billing rows in the scheduler log.
+            LOG.error(
+                "Daily attribution remains pending: %s/%s/%s (%s)",
+                vendor,
+                account,
+                day,
+                type(exc).__name__,
+            )
+            failed.append(day)
+            if yield_on_failure:
+                break
+    return failed

@@ -4,7 +4,7 @@ import logging
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from itertools import chain
 from typing import Any
 
@@ -20,10 +20,12 @@ from cost_insight.jobs.sync_gcp_billing_summary import (
     _iter_spooled_rows,
     _normalize_summary_row,
     _select_billing_account_id,
-    _watermark as gcp_watermark,
     replace_summary_partitions,
     replace_summary_usage_dates,
     write_summary_rows,
+)
+from cost_insight.jobs.sync_gcp_billing_summary import (
+    _watermark as gcp_watermark,
 )
 from cost_insight.sources.aws_billing_export import fetch_aws_billing_summary_rows
 from cost_insight.sources.aws_flat_cur_export import fetch_aws_flat_cur_summary_rows
@@ -69,11 +71,15 @@ def run_sync_aws_billing_summary(
     validate_guardrail: bool = True,
     source: AwsBillingSource | None = None,
     fetch_rows: RowFetcher | None = None,
+    queue_attribution: bool = False,
 ) -> SyncAwsBillingSummaryResult:
     resolved_source = source or AwsBillingSource(
         account_id=account_id,
         billing_table=settings.billing_table,
     )
+    if queue_attribution and (resolved_source.schema_version != AWS_SPLIT_COST_SCHEMA_VERSION
+                              or limit is not None or replace_existing_partitions):
+        raise ValueError("Attribution scheduling requires a complete AWS split usage-date replacement")
     if resolved_source.account_id != account_id:
         raise ValueError("AWS source account_id must match the requested account_id")
     if (usage_start_date is None) != (usage_end_date is None):
@@ -138,7 +144,7 @@ def run_sync_aws_billing_summary(
         resolved_earliest_usage_date = max(resolved_earliest_usage_date, resolved_source.available_from)
     if usage_start_date is not None:
         resolved_earliest_usage_date = max(resolved_earliest_usage_date, usage_start_date)
-    resolved_end = export_partition_end or _month_floor(datetime.now(timezone.utc).date())
+    resolved_end = export_partition_end or _month_floor(datetime.now(UTC).date())
     job_name = source_job_name(JOB_NAME, vendor="aws", account_id=account_id)
     with engine.begin() as connection:
         ensure_cost_source_enabled(
@@ -190,6 +196,9 @@ def run_sync_aws_billing_summary(
                 ):
                     rows_seen += 1
                     normalized = _normalize_aws_summary_row(source_row, source=resolved_source)
+                    if queue_attribution and (normalized["account_id"] != account_id or normalized["vendor"] != "aws"
+                            or normalized["usage_date"] < resolved_earliest_usage_date):
+                        raise ValueError("AWS split summary row is outside the scheduled source scope")
                     if normalized["billing_account_id"]:
                         source_billing_account_ids.add(str(normalized["billing_account_id"]))
                     usage_dates.add(normalized["usage_date"])
@@ -215,6 +224,7 @@ def run_sync_aws_billing_summary(
                             usage_end_date=replaced_usage_end,
                             dry_run=dry_run,
                             batch_size=settings.page_size,
+                            queue_attribution=queue_attribution,
                         )
                 else:
                     rows_written += replace_summary_partitions(

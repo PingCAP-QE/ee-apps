@@ -17,6 +17,7 @@ from cost_insight.common.config import (
 )
 from cost_insight.common.db import build_engine
 from cost_insight.common.logging import configure_logging
+from cost_insight.jobs.allocate_tencent_ci_cost import run_allocate_tencent_ci_cost
 from cost_insight.jobs.aws_split_cost_shadow import (
     AWS_7266_ACCOUNT_ID,
     SHADOW_WINDOW_ID,
@@ -26,15 +27,16 @@ from cost_insight.jobs.aws_split_cost_shadow import (
 from cost_insight.jobs.bootstrap_gcs_cache_last_seen import run_bootstrap_gcs_cache_last_seen
 from cost_insight.jobs.cleanup_gcs_cache import run_cleanup_gcs_cache
 from cost_insight.jobs.cost_sources import list_active_cost_sources
+from cost_insight.jobs.daily_attribution import drain_days
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
 from cost_insight.jobs.refresh_attribution_daily import (
     _TENCENT_CI_SOURCE,
     CostAttributionSource,
     run_refresh_cost_attribution_from_summary,
 )
-from cost_insight.jobs.sync_gcs_cache_last_seen import (
-    run_sync_gcs_cache_last_seen,
-    run_tracked_sync_gcs_cache_last_seen,
+from cost_insight.jobs.sync_alibaba_billing_summary import (
+    ALIBABA_ACCOUNT_DISPLAY_NAMES,
+    run_sync_alibaba_billing_summary,
 )
 from cost_insight.jobs.sync_aws_billing_summary import (
     AWS_CUR_LEGACY_SCHEMA_VERSION,
@@ -43,31 +45,31 @@ from cost_insight.jobs.sync_aws_billing_summary import (
     AwsBillingSource,
     run_sync_aws_billing_summary,
 )
-from cost_insight.jobs.sync_aws_parent_residual_allocations import (
-    run_sync_aws_parent_residual_allocations,
-)
 from cost_insight.jobs.sync_aws_kubernetes_workload_allocations import (
     run_sync_aws_kubernetes_workload_allocations,
 )
+from cost_insight.jobs.sync_aws_parent_residual_allocations import (
+    run_sync_aws_parent_residual_allocations,
+)
 from cost_insight.jobs.sync_aws_unmatched_resources import run_sync_aws_unmatched_resources
-from cost_insight.jobs.sync_gcp_billing_summary import run_sync_gcp_billing_summary
 from cost_insight.jobs.sync_azure_billing_summary import (
     AZURE_SUBSCRIPTIONS,
     run_sync_azure_billing_summary,
 )
-from cost_insight.jobs.sync_alibaba_billing_summary import (
-    ALIBABA_ACCOUNT_DISPLAY_NAMES,
-    run_sync_alibaba_billing_summary,
-)
-from cost_insight.jobs.allocate_tencent_ci_cost import run_allocate_tencent_ci_cost
-from cost_insight.jobs.sync_tencent_billing_summary import run_sync_tencent_billing_summary
+from cost_insight.jobs.sync_gcp_billing_summary import run_sync_gcp_billing_summary
 from cost_insight.jobs.sync_gcp_kubernetes_workload_allocations import (
     run_sync_gcp_kubernetes_workload_allocations,
 )
 from cost_insight.jobs.sync_gcp_unmatched_resources import run_sync_gcp_unmatched_resources
 from cost_insight.jobs.sync_gcs_cache_ac_references import run_sync_gcs_cache_ac_references
+from cost_insight.jobs.sync_gcs_cache_last_seen import (
+    run_sync_gcs_cache_last_seen,
+    run_tracked_sync_gcs_cache_last_seen,
+)
+from cost_insight.jobs.sync_tencent_billing_summary import run_sync_tencent_billing_summary
 from cost_insight.jobs.sync_warehouse_billing_summary import (
     WarehouseAccountFailures,
+    run_scheduled_azure,
     run_sync_warehouse_billing_summary,
 )
 from cost_insight.jobs.validate_aws_reconciliation import (
@@ -116,6 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
     warehouse.add_argument("--end-date", type=_parse_date, default=None,
                            help="F04 repair only: inclusive end; requires --start-date")
     warehouse.add_argument("--dry-run", action="store_true")
+
+    subparsers.add_parser(
+        "sync-gcp-daily", help="Import and publish each active GCP account independently",
+    )
 
     sync_summary = subparsers.add_parser(
         "sync-gcp-billing-summary",
@@ -191,6 +197,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync_aws_summary.add_argument("--export-partition-end", type=_parse_date, default=None)
     sync_aws_summary.add_argument("--earliest-usage-date", type=_parse_date, default=None)
     sync_aws_summary.add_argument("--account-id", default=None)
+    sync_aws_summary.add_argument(
+        "--daily-attribution", action="store_true",
+        help="Publish pending split-cost attribution after the full scheduled import",
+    )
     sync_aws_summary.add_argument("--dry-run", action="store_true")
     sync_aws_summary.add_argument("--limit", type=int, default=None)
     sync_aws_summary.add_argument(
@@ -442,19 +452,51 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("Warehouse sync requires explicit billing BigQuery project and location")
         engine = build_engine(settings)
         try:
-            summary = run_sync_warehouse_billing_summary(
-                engine, client=build_billing_bigquery_client(settings.billing_bigquery),
-                vendor=args.vendor, account_ids=args.account_id,
-                project=settings.billing_bigquery.project,
-                tcms_allocation_table=settings.tcms_allocation.allocation_table,
-                dry_run=args.dry_run,
-                start_date=args.start_date, end_date=args.end_date,
-            )
+            kwargs = {"client": build_billing_bigquery_client(settings.billing_bigquery),
+                          "account_ids": args.account_id, "project": settings.billing_bigquery.project,
+                          "tcms_allocation_table": settings.tcms_allocation.allocation_table}
+            if args.vendor == "azure" and not args.dry_run and args.start_date is None:
+                summary = run_scheduled_azure(engine, **kwargs)
+            else:
+                summary = run_sync_warehouse_billing_summary(
+                    engine, **kwargs, vendor=args.vendor, dry_run=args.dry_run,
+                    start_date=args.start_date, end_date=args.end_date,
+                )
             print(json.dumps(summary, default=str, indent=2, sort_keys=True))
-            return 0
+            return int(summary.get("freshness", "").startswith("pending_"))
         except WarehouseAccountFailures as exc:
             print(json.dumps(exc.summary, default=str, indent=2, sort_keys=True))
             return 1
+        finally:
+            engine.dispose()
+
+    if args.command == "sync-gcp-daily":
+        engine = build_engine(settings)
+        try:
+            failed = []
+            projects = _resolve_gcp_sources(engine, settings=settings.gcp_billing)
+            for project in sorted(projects, key=lambda p: p.account_id == DEFAULT_GCP_ACCOUNT_ID):
+                try:
+                    run_sync_gcp_billing_summary(engine, settings=project, queue_attribution=True)
+                    source = CostAttributionSource("gcp", project.account_id)
+
+                    def refresh(day, project=project, source=source):
+                        run_sync_gcp_kubernetes_workload_allocations(
+                            engine, settings=project, usage_start_date=day, usage_end_date=day,
+                            verify_empty=True,
+                        )
+                        run_refresh_cost_attribution_from_summary(
+                            engine, source=source, start_date=day, end_date=day,
+                            tcms_allocation_table=settings.tcms_allocation.allocation_table,
+                        )
+
+                    if drain_days(engine, "gcp", project.account_id, refresh, yield_on_failure=True):
+                        failed.append(project.account_id)
+                except Exception:
+                    logging.getLogger(__name__).exception("GCP daily failed for %s", project.account_id)
+                    failed.append(project.account_id)
+            print(json.dumps({"failed_accounts": failed}))
+            return int(bool(failed))
         finally:
             engine.dispose()
 
@@ -622,6 +664,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine.dispose()
 
     if args.command == "sync-aws-billing-summary":
+        if args.daily_attribution and (not args.account_id or args.dry_run or args.limit is not None
+                or args.replace_existing_partitions or args.replace_existing_dates or args.earliest_usage_date
+                or args.export_partition_start or args.export_partition_end or args.usage_start_date or args.usage_end_date):
+            raise ValueError("--daily-attribution requires one full scheduled --account-id import")
         if (args.usage_start_date is None) != (args.usage_end_date is None):
             raise ValueError("--usage-start-date and --usage-end-date must be set together")
         if args.usage_start_date and args.usage_end_date:
@@ -649,6 +695,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 settings=settings.aws_billing,
                 account_id=args.account_id,
             )
+            if args.daily_attribution and (len(sources) != 1 or sources[0].schema_version != AWS_SPLIT_COST_SCHEMA_VERSION):
+                raise ValueError("--daily-attribution requires an active AWS split-cost account")
+            daily_failed = False
             if args.replace_existing_dates and any(
                 source.schema_version != AWS_SPLIT_COST_SCHEMA_VERSION for source in sources
             ):
@@ -671,6 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     usage_start_date=args.usage_start_date,
                     usage_end_date=args.usage_end_date,
                     source=source,
+                    queue_attribution=args.daily_attribution,
                 )
                 summaries.append(summary)
                 split_usage_dates = tuple(
@@ -723,6 +773,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 )
                             )
                         except Exception:
+                            daily_failed = True
                             # The summary is committed. Keep the shell's subsequent
                             # attribution refresh from being gated on resource details.
                             logging.getLogger(__name__).exception(
@@ -732,8 +783,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 min(split_usage_dates),
                                 max(split_usage_dates),
                             )
+                if args.daily_attribution:
+                    attr_source = CostAttributionSource("aws", source.account_id, source.schema_version)
+
+                    def refresh(day, attr_source=attr_source, available_from=source.available_from):
+                        if available_from is not None and day < available_from:
+                            raise ValueError("Pending day predates the active AWS split source")
+                        run_refresh_cost_attribution_from_summary(
+                            engine, source=attr_source, start_date=day, end_date=day,
+                            tcms_allocation_table=settings.tcms_allocation.allocation_table,
+                        )
+
+                    failed_days = drain_days(engine, "aws", source.account_id, refresh)
+                    daily_failed |= bool(failed_days)
             print(json.dumps(_summaries_to_json(summaries), indent=2, sort_keys=True))
-            return 0
+            return int(args.daily_attribution and daily_failed)
         finally:
             engine.dispose()
 

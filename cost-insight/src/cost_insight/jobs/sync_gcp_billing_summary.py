@@ -27,6 +27,7 @@ from cost_insight.common.row_utils import (
 )
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
+from cost_insight.jobs.daily_attribution import enqueue_days
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.sources.gcp_billing_export import (
     DEFAULT_COST_OWNER_AUTHOR,
@@ -75,7 +76,10 @@ def run_sync_billing_summary(
     replacement_usage_start_date: date | None = None,
     replacement_usage_end_date: date | None = None,
     fetch_rows: RowFetcher = fetch_gcp_billing_summary_rows,
+    queue_attribution: bool = False,
 ) -> SyncGcpBillingSummaryResult:
+    if queue_attribution and (replace_existing_partitions or limit is not None or dry_run):
+        raise ValueError("Queued attribution requires a complete scheduled non-replacement import")
     if (replacement_usage_start_date is None) != (replacement_usage_end_date is None):
         raise ValueError(
             "replacement_usage_start_date and replacement_usage_end_date must be set together"
@@ -108,6 +112,11 @@ def run_sync_billing_summary(
             overlap_days=settings.export_overlap_days,
             initial_lookback_days=settings.sync_initial_lookback_days,
         )
+        if (queue_attribution and not export_partition_start and state
+                and state.last_status in ('running', 'failed') and state.watermark.get('scheduled_overlap')):
+            # Some streaming batches may have committed before admission. Re-read
+            # this schedule's unfinished window rather than advancing past its start.
+            resolved_start = min(resolved_start, date.fromisoformat(state.watermark['export_partition_start']))
         if replacement_usage_start_date and resolved_start != resolved_end:
             raise ValueError("scoped usage-date replacement requires one export partition")
         watermark = _watermark(
@@ -115,6 +124,8 @@ def run_sync_billing_summary(
             export_partition_start=resolved_start,
             export_partition_end=resolved_end,
         )
+        if queue_attribution:
+            watermark['scheduled_overlap'] = True
         if not dry_run:
             state_store.mark_job_started(connection, state_job_name, watermark)
 
@@ -190,6 +201,9 @@ def run_sync_billing_summary(
                     raise ValueError(
                         f"Billing summary row vendor {normalized['vendor']!r} does not match {vendor!r}"
                     )
+                if queue_attribution and (normalized['account_id'] != settings.account_id
+                        or not resolved_start <= normalized['export_partition_date'] <= resolved_end):
+                    raise ValueError("GCP summary row is outside the scheduled source scope")
                 if normalized["billing_account_id"]:
                     source_billing_account_ids.add(normalized["billing_account_id"])
                 batch.append(normalized)
@@ -226,6 +240,8 @@ def run_sync_billing_summary(
                         export_partition_end=resolved_end,
                     )
                 )
+                if queue_attribution:
+                    enqueue_days(connection, vendor, settings.account_id, touched_usage_dates)
                 state_store.mark_job_succeeded(connection, state_job_name, watermark)
 
         return SyncGcpBillingSummaryResult(
@@ -263,6 +279,7 @@ def run_sync_gcp_billing_summary(
     replacement_usage_start_date: date | None = None,
     replacement_usage_end_date: date | None = None,
     fetch_rows: RowFetcher = fetch_gcp_billing_summary_rows,
+    queue_attribution: bool = False,
 ) -> SyncGcpBillingSummaryResult:
     return run_sync_billing_summary(
         engine,
@@ -279,6 +296,7 @@ def run_sync_gcp_billing_summary(
         replacement_usage_start_date=replacement_usage_start_date,
         replacement_usage_end_date=replacement_usage_end_date,
         fetch_rows=fetch_rows,
+        queue_attribution=queue_attribution,
     )
 
 
@@ -533,6 +551,7 @@ def replace_summary_usage_dates(
     dry_run: bool,
     batch_size: int,
     target_table: str = SUMMARY_TABLE,
+    queue_attribution: bool = False,
 ) -> int:
     """Replace a bounded usage-date range without touching sibling export dates."""
     if usage_start_date > usage_end_date:
@@ -563,6 +582,12 @@ def replace_summary_usage_dates(
             },
         )
         return 0
+    def queue_days(connection: Connection) -> None:
+        # Include interior empty days: the scoped DELETE touched these too.
+        days = (usage_start_date + timedelta(days=i)
+                for i in range((usage_end_date - usage_start_date).days + 1))
+        enqueue_days(connection, vendor, account_id, days)
+
     return _replay_summary_replacement(
         engine, rows,
         delete_statement=_delete_summary_usage_dates_statement(target_table),
@@ -571,6 +596,7 @@ def replace_summary_usage_dates(
             "usage_start_date": usage_start_date, "usage_end_date": usage_end_date,
         },
         batch_size=batch_size, target_table=target_table,
+        on_replace=queue_days if queue_attribution else None,
     )
 
 
@@ -582,6 +608,7 @@ def _replay_summary_replacement(
     delete_params: dict[str, Any],
     batch_size: int,
     target_table: str,
+    on_replace: Callable[[Connection], None] | None = None,
 ) -> int:
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -594,7 +621,9 @@ def _replay_summary_replacement(
             spool = stack.enter_context(tempfile.TemporaryFile("w+b"))
             for row in rows:
                 _dump_spooled_row(spool, row)
-            row_factory = lambda: _iter_spooled_rows(spool)
+
+            def row_factory():
+                return _iter_spooled_rows(spool)
 
         def replace(connection: Connection) -> int:
             rows_written = 0
@@ -613,6 +642,8 @@ def _replay_summary_replacement(
                     connection, batch, cleanup_superseded=False, target_table=target_table,
                 )
                 rows_written += len(batch)
+            if on_replace is not None:
+                on_replace(connection)
             return rows_written
 
         return replay_safe_transaction(engine, replace)

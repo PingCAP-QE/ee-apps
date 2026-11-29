@@ -6,7 +6,6 @@ from sqlalchemy import create_engine, text
 
 import cost_insight.jobs.sync_aws_unmatched_resources as aws_unmatched_resources
 import cost_insight.jobs.sync_gcp_unmatched_resources as gcp_unmatched_resources
-from cost_insight.sources.aws_flat_cur_export import fetch_aws_flat_cur_summary_rows
 from cost_insight.common.config import AwsBillingSettings
 from cost_insight.jobs import state_store
 from cost_insight.jobs.job_keys import source_job_name
@@ -14,19 +13,28 @@ from cost_insight.jobs.sync_aws_billing_summary import (
     AWS_SPLIT_COST_SCHEMA_VERSION,
     AWS_TIDB_CLOUD_F04_SCHEMA_VERSION,
     AwsBillingSource,
-    JOB_NAME as SUMMARY_JOB_NAME,
     _add_months,
     _default_fetch_rows,
     _month_floor,
     _start_partition_from_state,
-    _watermark as summary_watermark,
     run_sync_aws_billing_summary,
+)
+from cost_insight.jobs.sync_aws_billing_summary import (
+    JOB_NAME as SUMMARY_JOB_NAME,
+)
+from cost_insight.jobs.sync_aws_billing_summary import (
+    _watermark as summary_watermark,
 )
 from cost_insight.jobs.sync_aws_unmatched_resources import (
     JOB_NAME as UNMATCHED_JOB_NAME,
+)
+from cost_insight.jobs.sync_aws_unmatched_resources import (
     _watermark as unmatched_watermark,
+)
+from cost_insight.jobs.sync_aws_unmatched_resources import (
     run_sync_aws_unmatched_resources,
 )
+from cost_insight.sources.aws_flat_cur_export import fetch_aws_flat_cur_summary_rows
 
 
 def _sqlite_engine():
@@ -934,7 +942,7 @@ def test_daily_split_details_spool_before_writing_and_commit_by_day(monkeypatch,
                 raise RuntimeError("fetch interrupted")
             fetched = True
 
-        replace = aws_unmatched_resources.replace_unmatched_resource_usage_dates
+        replace = aws_unmatched_resources._replace_split_detail_window
         windows = []
 
         def record_replace(engine, rows, **kwargs):
@@ -949,7 +957,7 @@ def test_daily_split_details_spool_before_writing_and_commit_by_day(monkeypatch,
             if rows[0]["resource_name"] == "new-third":
                 raise RuntimeError("write interrupted")
 
-        monkeypatch.setattr(aws_unmatched_resources, "replace_unmatched_resource_usage_dates", record_replace)
+        monkeypatch.setattr(aws_unmatched_resources, "_replace_split_detail_window", record_replace)
         if failure == "write":
             monkeypatch.setattr(gcp_unmatched_resources, "_write_unmatched_resource_rows", fail_second_day)
         options = {
@@ -968,9 +976,9 @@ def test_daily_split_details_spool_before_writing_and_commit_by_day(monkeypatch,
             assert resources() == old_rows
             assert not windows
         else:
-            assert windows == [(1, 1), (2, 4)]
+            assert windows == ([(1, 1), (2, 2), (3, 3)] if failure else [(1, 1), (2, 2), (3, 3), (4, 4)])
             assert resources() == (
-                ["new-first", "new-second", "old-2", "old-3", "old-4", "old-5"]
+                ["new-first", "new-second", "old-3", "old-4", "old-5"]
                 if failure else ["new-first", "new-second", "new-third", "old-5"]
             )
     finally:
@@ -1018,7 +1026,7 @@ def test_aws_label_enrichment_updates_existing_raw_resource_row() -> None:
                 account_id="946646677266",
                 usage_start_date=date(2026, 5, 1),
                 usage_end_date=date(2026, 5, 1),
-                fetch_rows=lambda **_kwargs: [row],
+                fetch_rows=lambda row=row, **_kwargs: [row],
             )
         with engine.begin() as connection:
             count, vendor_tags_json = connection.execute(

@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import get_cost_source
 from cost_insight.jobs.job_keys import source_job_name
@@ -224,6 +225,14 @@ def _verify_scopes(connection, plan, vendor, day, *, before=False):
     _assert_money(plan["protected"][day], protected, "unqueried billing partitions")
 
 
+def _verify_read(engine, vendor, verify):
+    if vendor == "azure":
+        replay_safe_transaction(engine, verify)  # SELECTs only; never repeat the preceding write.
+    else:
+        with engine.connect() as connection:
+            verify(connection)
+
+
 def _verify_publication(connection, vendor, account, day):
     summary = _table_totals(connection, SUMMARY, vendor, account, day)
     attr = _table_totals(connection, "cost_attribution_daily", vendor, account, day)
@@ -295,9 +304,12 @@ def _resume_progress(previous, progress):
                     recovered_from_run_id=old["run_id"])
 
 
-def _acquire(engine, name, progress):
+def _acquire(engine, name, progress, *, predecessor=None):
     with engine.connect() as connection:
         previous = state_store.get_job_state(connection, name)
+    if predecessor is not None and (not previous or previous.last_status != "succeeded"
+                                    or previous.watermark.get("run_id") != predecessor):
+        raise ValueError("Warehouse owner changed after recovery; refusing follow-up")
     if previous and previous.last_status not in ("ready", "succeeded"):
         if previous.last_status not in ("failed", "running"):
             raise ValueError(f"Previous warehouse worker is {previous.last_status}; inspect before recovery")
@@ -400,10 +412,43 @@ def _migrate_ordinary_aws_state(engine, project):
                                 "updated_at=CURRENT_TIMESTAMP WHERE job_name=:name"), {"name": name})
 
 
+def run_scheduled_azure(engine, *, client, account_ids, project, tcms_allocation_table, today=None):
+    """Finish an owned recovery first, then consider at most one fresh five-day window."""
+    today = today or datetime.now(UTC).date()
+    started = time.monotonic()
+    kwargs = {"client": client, "vendor": "azure", "account_ids": account_ids, "project": project,
+              "tcms_allocation_table": tcms_allocation_table, "today": today}
+    recovered = run_sync_warehouse_billing_summary(engine, **kwargs)
+    if not recovered.get("recovered_from_run_id"):
+        return recovered
+    if not recovered["windows"]:
+        raise ValueError("Azure recovery completed without a verified window")
+    if all(_date(w["end"]) == today - timedelta(days=1) for w in recovered["windows"]):
+        return {**recovered, "freshness": "at_eligible_date_ceiling"}
+    # The Azure CronJob has a 90-minute deadline. Do not start another window
+    # after a long recovery or implicitly expand a multi-account repair.
+    if time.monotonic() - started >= 45 * 60 or len(account_ids) != 1:
+        return {**recovered, "freshness": "pending_fresh_discovery"}
+    account = account_ids[0]
+    window = fetch_warehouse_window(client, vendor="azure", account_id=account, project=project,
+                                    today=today, heartbeat=lambda: None)
+    old_end = _date(recovered["windows"][0]["end"])
+    if window.end < old_end:
+        raise ValueError("Azure source latest regressed after checkpoint recovery")
+    if window.end == old_end:
+        return {**recovered, "freshness": "no_newer_eligible_day"}
+    if window.start > old_end + timedelta(days=1) or time.monotonic() - started >= 45 * 60:
+        return {**recovered, "freshness": "pending_fresh_window", "eligible_end": str(window.end)}
+    # Reacquire under a fresh run ID. The regular runner verifies the prefetched
+    # snapshot/baseline before any write and uses all normal checkpoints.
+    return run_sync_warehouse_billing_summary(engine, **kwargs, _azure_followup=(recovered["run_id"], window))
+
+
 def run_sync_warehouse_billing_summary(
     engine: Engine, *, client, vendor: str, account_ids: Sequence[str], project: str,
     tcms_allocation_table: str, dry_run: bool = False, today: date | None = None,
     start_date: date | None = None, end_date: date | None = None,
+    _azure_followup: tuple[str, WarehouseWindow] | None = None,
 ) -> dict:
     """Validate eligible accounts together, then publish scoped days sequentially."""
     source_table(vendor, project)  # Validate the source route before acquiring state.
@@ -476,7 +521,11 @@ def run_sync_warehouse_billing_summary(
         for scope in scopes.values():
             try:
                 if not dry_run:
-                    _acquire(engine, scope["name"], scope["progress"])
+                    if _azure_followup is None:
+                        _acquire(engine, scope["name"], scope["progress"])
+                    else:
+                        _acquire(engine, scope["name"], scope["progress"], predecessor=_azure_followup[0])
+                        progress["follows_recovered_run"] = _azure_followup[0]
                     scope["owned"] = True
             except Exception as exc:
                 if not isolated:
@@ -498,9 +547,10 @@ def run_sync_warehouse_billing_summary(
                     raise ValueError("Explicit warehouse dates differ from the recovery checkpoint")
                 bounds = ({"recovery_window": expected} if expected else
                           {"start_date": start_date, "end_date": end_date} if start_date is not None else {})
-                window = fetch_warehouse_window(client, vendor=vendor, account_id=account, project=project,
-                                                 today=resolved_today, heartbeat=partial(heartbeat, scope),
-                                                 **({"f04": True} if f04 else {}), **bounds)
+                window = _azure_followup[1] if _azure_followup else fetch_warehouse_window(
+                    client, vendor=vendor, account_id=account, project=project,
+                    today=resolved_today, heartbeat=partial(heartbeat, scope),
+                    **({"f04": True} if f04 else {}), **bounds)
                 requested_window = expected if expected is not None else (
                     (start_date, end_date) if start_date is not None else None)
                 if requested_window is not None and (window.start, window.end) != requested_window:
@@ -569,13 +619,11 @@ def run_sync_warehouse_billing_summary(
                             _log("summary_scope_replaced", vendor=vendor, account_id=account,
                                  usage_date=str(day), billing_partition=str(month),
                                  rows_deleted=plan["before"][month, day]["n"], rows_inserted=written)
-                        with engine.connect() as connection:
-                            _verify_scopes(connection, plan, vendor, day)
+                        _verify_read(engine, vendor, partial(_verify_scopes, plan=plan, vendor=vendor, day=day))
                         run_refresh_cost_attribution_from_summary(
                             engine, source=CostAttributionSource(vendor, account), start_date=day, end_date=day,
                             tcms_allocation_table=tcms_allocation_table)
-                        with engine.connect() as connection:
-                            _verify_publication(connection, vendor, account, day)
+                        _verify_read(engine, vendor, partial(_verify_publication, vendor=vendor, account=account, day=day))
                         progress["completed_account_days"].append(progress["current_account_day"])
                         progress["percent"] = 100 * len(progress["completed_account_days"]) // total_account_days
                         _checkpoint(engine, name, progress)
