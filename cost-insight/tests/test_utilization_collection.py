@@ -218,6 +218,19 @@ def test_profile_rejects_personal_or_per_execution_labels(tmp_path, raw_profile,
     assert tencent.load_profile(str(path))["labels"] == ["test_project", "test_plan"]
 
 
+@pytest.mark.parametrize("seconds", [15 * 60, 20 * 60, 20 * 60 + 1])
+@pytest.mark.parametrize("metric", ["cpu", "memory"])
+def test_pod_horizon_leaves_time_after_maximum_window_and_reporting_lag(profile, metric, seconds):
+    entry = profile["contracts"]["pod"][metric]
+    entry["verified_horizon_seconds"] = entry["safety_margin_seconds"] + seconds
+    repin(profile)
+    if seconds <= 20 * 60:
+        with pytest.raises(ValueError, match="reporting lag"):
+            tencent.validate_profile(profile)
+    else:
+        tencent.validate_profile(profile)
+
+
 def test_pod_replay_window_uses_its_own_measurement(tmp_path, raw_profile, profile):
     path = tmp_path / "pod-replay.json"
     raw_profile["measurement"]["pod_replay_window"] = {

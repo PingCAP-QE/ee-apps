@@ -324,7 +324,7 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
         raise ValueError("machine usage day has expired; never reopen purged checkpoints")
     # The Pod cursor advances atomically with each plan; different context
     # versions are already disjoint by the watcher's interval admission rules.
-    due = clock if is_machine else max(clock, end + timedelta(minutes=10))
+    due = clock if is_machine else max(clock, end + policy.POD_REPORTING_LAG)
     connection.execute(
         tasks.insert().values(
             id=key,
@@ -391,8 +391,9 @@ def _context_ready_to_plan(connection, clock):
     """Require a whole due minute for a tail, or a due 10-minute boundary if open."""
     observed = contexts.c.observed_until
     closed = contexts.c.closed_at.is_not(None)
-    cutoff = minute(clock - timedelta(minutes=10))
-    last_due_boundary = cutoff.replace(minute=cutoff.minute // 10 * 10)
+    cutoff = minute(clock - policy.POD_REPORTING_LAG)
+    width = policy.POD_WINDOW_MINUTES
+    last_due_boundary = cutoff.replace(minute=cutoff.minute // width * width)
     # A closed context can stop before its next boundary, but only if its
     # confirmed end is itself due. Do not create a synthetic cutoff window.
     due = or_(
@@ -402,13 +403,13 @@ def _context_ready_to_plan(connection, clock):
     # Truncate before arithmetic: SQLite can round fractional seconds forward.
     if connection.dialect.name == "sqlite":
         observed_minute = cast(func.substr(observed, 15, 2), Integer)
-        back = case((closed, 1), else_=observed_minute % 10 + 1)
+        back = case((closed, 1), else_=observed_minute % width + 1)
         confirmed = (
             func.datetime(func.substr(observed, 1, 16) + ":00", func.printf("-%d minutes", back))
             + ".000000"
         )
     else:
-        back = case((closed, 1), else_=func.minute(observed) % 10 + 1)
+        back = case((closed, 1), else_=func.minute(observed) % width + 1)
         confirmed = func.timestampadd(
             literal_column("MINUTE"), -back, func.date_format(observed, "%Y-%m-%d %H:%i:00")
         )
@@ -466,13 +467,12 @@ def plan_contexts(engine, *, now=None, limit=1000):
                 target[key] for key in ("cpu_request_cores", "memory_request_bytes")
             )
             while cursor < end and processed < limit:
-                boundary = cursor.replace(
-                    minute=cursor.minute // 10 * 10, second=0, microsecond=0
-                ) + timedelta(minutes=10)
+                width = policy.POD_WINDOW_MINUTES
+                boundary = cursor.replace(minute=cursor.minute // width * width) + policy.POD_WINDOW
                 stop = min(boundary, end)
                 if not row["closed_at"] and boundary > end:
                     break
-                if stop + timedelta(minutes=10) > clock:
+                if stop + policy.POD_REPORTING_LAG > clock:
                     break
                 if needs_query:
                     added += _enqueue(
@@ -772,9 +772,8 @@ def maintain(engine, *, now=None, dry_run=False, batch_size=1000, max_rows=50000
                     cursor = minute(planned_until, ceil=True)
                     target = _pod_target(row, state)
                     while cursor < end and finalized < batch_size:
-                        boundary = cursor.replace(minute=cursor.minute // 10 * 10) + timedelta(
-                            minutes=10
-                        )
+                        width = policy.POD_WINDOW_MINUTES
+                        boundary = cursor.replace(minute=cursor.minute // width * width) + policy.POD_WINDOW
                         stop = min(boundary, end)
                         state["retained_rows"] += _settle_missing_pod(
                             connection, state, target, cursor, stop, clock

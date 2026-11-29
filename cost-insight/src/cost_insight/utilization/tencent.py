@@ -14,7 +14,13 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from cost_insight.utilization.contracts import contract_semantics
-from cost_insight.utilization.policy import ACCOUNT_ID, label_keys
+from cost_insight.utilization.policy import (
+    ACCOUNT_ID,
+    POD_REPORTING_LAG,
+    POD_WINDOW,
+    POD_WINDOW_MINUTES,
+    label_keys,
+)
 
 VERSIONS = {
     "billing": "2018-07-09",
@@ -202,6 +208,11 @@ def validate_profile(profile: dict, *, require_conversion=True) -> None:
                 margin = _number(entry.get("safety_margin_seconds"))
                 if margin >= horizon or entry.get("timestamp_alignment_verified") is not True:
                     raise ValueError("Unverified source horizon/alignment")
+                if (
+                    kind == "pod" and pod_enabled
+                    and horizon - margin <= (POD_WINDOW + POD_REPORTING_LAG).total_seconds()
+                ):
+                    raise ValueError("Pod replay horizon must exceed the maximum window plus reporting lag")
                 evidence = entry.get("evidence_reference")
                 if (
                     not isinstance(evidence, str)
@@ -218,6 +229,10 @@ def validate_profile(profile: dict, *, require_conversion=True) -> None:
         raise ValueError("Machine contract version does not match contracts and collection scope")
     if profile.get("pod_contract_version") != contract_version(profile, kind="pod"):
         raise ValueError("Pod contract version does not match contract and collection scope")
+
+
+class PodBatchResponseError(ValueError):
+    """A combined Pod response failed validation; exact singleton reads may work."""
 
 
 class TencentReader:
@@ -625,7 +640,7 @@ class TencentReader:
         self._verify_contracts({kind for _, kind, _ in checked})
         points = {}
         groups = {}
-        bucket_end = start.replace(minute=start.minute // 10 * 10) + timedelta(minutes=10)
+        bucket_end = start.replace(minute=start.minute // POD_WINDOW_MINUTES * POD_WINDOW_MINUTES) + POD_WINDOW
         for target, kind, entity in checked:
             # Only versioned task targets sharing one UTC bucket coalesce.
             # Versionless probes keep their independently verified exact queries.
@@ -675,7 +690,12 @@ class TencentReader:
                 response = self.call("monitor", "DescribeStatisticData", region, Module="monitor", Namespace="QCE/TKE2",
                     MetricNames=list(ALLOWED_METRICS[kind].values()), Period=60,
                     StartTime=start.isoformat(), EndTime=end.isoformat(), Conditions=conditions)
-                self._parse_tke(response, kind, dimensions, selectors, start, end, points)
+                try:
+                    self._parse_tke(response, kind, dimensions, selectors, start, end, points)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+                    if kind == "pod" and len(batch) > 1:
+                        raise PodBatchResponseError("Pod batch response rejected") from exc
+                    raise
         self.stats["points"] += len(points)
         return list(points.values())
 

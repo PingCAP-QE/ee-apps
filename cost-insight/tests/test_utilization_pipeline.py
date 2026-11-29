@@ -258,8 +258,8 @@ def test_only_pods_with_a_selector_and_a_positive_request_enqueue(configured):
     assert result["cpu_matched_pod_minutes"] == 1 and result["memory_matched_pod_minutes"] == 0
 
 
-@pytest.mark.parametrize("truncated", [False, True])
-def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, truncated):
+@pytest.mark.parametrize("failure", [None, "truncated", "invalid", "network", "truncated_always"])
+def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, failure):
     engine, profile, _ = configured
     now = datetime.now(UTC).replace(tzinfo=None, second=0, microsecond=0)
     bucket = now.replace(minute=now.minute // 10 * 10) - timedelta(minutes=40)
@@ -281,23 +281,37 @@ def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, trunca
         if action != "DescribeStatisticData":
             return api_call(service, action, region, params)
         queries.append(params)
+        nodes = next(item["Value"] for item in params["Conditions"] if item["Key"] == "un_instance_id")
+        is_batch = len(nodes) > 1
+        if is_batch and failure == "network":
+            raise TimeoutError("offline network timeout")
+        if is_batch and failure == "invalid":
+            return {"Period": 300, "Data": []}
         samples = []
         for name, node, offset, value in (("same", 0, 1, 0), ("same", 1, 2, .5), ("same", 0, 3, 10),
                                           ("third", 0, 1, 25), ("third", 2, 3, 50)):
+            stamp = (bucket + timedelta(minutes=offset)).replace(tzinfo=UTC)
+            if not is_batch and (
+                f"ins-node{node}" not in nodes or name == "third"
+                or not datetime.fromisoformat(params["StartTime"]) <= stamp <= datetime.fromisoformat(params["EndTime"])
+            ):
+                continue
             dims = {"namespace": namespace, "pod_name": name, "un_instance_id": f"ins-node{node}",
                     "tke_cluster_instance_id": profile["cluster_id"]}
             samples.append({"Dimensions": [{"Name": k, "Value": v} for k, v in dims.items()],
-                            "Values": [{"Timestamp": (bucket + timedelta(minutes=offset)).replace(tzinfo=UTC).timestamp(),
-                                        "Value": value}]})
-        return {"Period": 60, "HasMore": truncated, "Data": [
+                            "Values": [{"Timestamp": stamp.timestamp(), "Value": value}]})
+        has_more = failure == "truncated_always" or (is_batch and failure == "truncated")
+        return {"Period": 60, "HasMore": has_more, "Data": [
             {"MetricName": tencent.ALLOWED_METRICS["pod"]["cpu"], "Points": samples}]}
 
     reader = tencent.TencentReader(profile, call=monitor, sleep=Mock())
     with engine.connect() as connection:
         ids = connection.execute(select(tasks.c.id).order_by(tasks.c.window_start)).scalars().all()
-    expected = ["retry"] * 3 if truncated else ["done", "done", "retry"]
+    no_results = failure in {"network", "truncated_always"}
+    expected = ["retry"] * 3 if no_results else ["done", "done", "retry"]
     assert runner.work_batch(engine, profile, ids, now=now, reader=reader) == expected
-    query, = queries
+    assert len(queries) == (4 if failure in {"truncated", "invalid", "truncated_always"} else 1)
+    query = queries[0]
     conditions = {item["Key"]: item["Value"] for item in query["Conditions"]}
     assert conditions == {"tke_cluster_instance_id": [profile["cluster_id"]], "namespace": [namespace],
                           "pod_name": ["same", "third"], "un_instance_id": ["ins-node0", "ins-node1", "ins-node2"]}
@@ -305,7 +319,7 @@ def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, trunca
         assert connection.execute(select(tasks.c.status).order_by(tasks.c.window_start)).scalars().all() == expected
         facts = {row.labels_json["service"]: (row.cpu_used, row.cpu_matched_pod_minutes, row.expected_pod_minutes)
                  for row in connection.execute(select(workloads))}
-    assert facts == ({} if truncated else {"0": (0, 1, 3), "1": (30, 1, 4)})
+    assert facts == ({} if no_results else {"0": (0, 1, 3), "1": (30, 1, 4)})
 
 
 def test_context_split_or_reused_monitor_selector_uses_separate_queries(configured):

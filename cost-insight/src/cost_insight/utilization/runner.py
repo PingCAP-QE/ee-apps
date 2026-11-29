@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from cost_insight.utilization import policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
-from cost_insight.utilization.tencent import TencentReader
+from cost_insight.utilization.tencent import PodBatchResponseError, TencentReader
 
 LOG = logging.getLogger(__name__)
 MAX_BILL_DAYS = 8
@@ -208,8 +208,9 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
         scope = (task["kind"], target["region"], target.get("cluster_id", ""))
         if is_pod:
             stamp = minute(start)
-            bucket = stamp.replace(minute=stamp.minute // 10 * 10)
-            window = (bucket,) if policy.utc_naive(end) <= bucket + timedelta(minutes=10) else (
+            width = policy.POD_WINDOW_MINUTES
+            bucket = stamp.replace(minute=stamp.minute // width * width)
+            window = (bucket,) if policy.utc_naive(end) <= bucket + policy.POD_WINDOW else (
                 start, end, target["pod_uid"]
             )
             key = (*scope, target["contract_version"], *window)
@@ -226,22 +227,31 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
         else:
             key = (*scope, target["resource_class"], start, end)
         groups.setdefault(key, []).append(task)
-    for batch in groups.values():
+    def settle(batch):
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
         try:
             points = reader.window(start, end, [task["payload_json"] for task in batch])
         except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
+            if isinstance(exc, PodBatchResponseError) and len(batch) > 1:
+                LOG.warning("utilization Pod batch response rejected; trying exact windows")
+                # At most one extra window per claimed task, using the same reader budget.
+                for task in batch:
+                    settle([task])
+                return
             LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
             for task in batch:
                 store.fail_task(engine, task["id"], task["lease_token"], now=now)
                 results.append("retry")
-            continue
+            return
         for task in batch:
             target = task["payload_json"]
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
             results.append(_record_result(engine, task, own, now=now))
+
+    for batch in groups.values():
+        settle(batch)
     return results
 
 
