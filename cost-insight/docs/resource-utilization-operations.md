@@ -177,8 +177,12 @@ reject partitions it no longer serves.
 Complete bounded scans of both billing products for all selected partitions
 precede any task writes. Full pages continue past a cached `Total`; out-of-scope
 same-month partition rows count toward the page budget, not candidate discovery.
-Only overlapping or adjacent fee intervals of the same canonical machine are
-merged. The actual interval determines usage dates, including across months.
+`BillDay` may be a date or the same Beijing date serialized at midnight.
+A CVM full-hour bill of the form `hh:00:00` through `hh:59:59` is treated as
+ending at the next hour (exclusive), including at Beijing midnight. Partial
+CVM intervals and TKE intervals are not extended. Only overlapping or adjacent fee intervals of the
+same canonical machine are merged. The actual interval determines usage dates,
+including across months.
 Machine planner `--dry-run` checks source reachability/contracts and counts
 candidate windows; it does **not** exercise enqueue scope, admission, expiry or
 existing-window snapshot/overlap checks. Configure/maintenance dry runs only

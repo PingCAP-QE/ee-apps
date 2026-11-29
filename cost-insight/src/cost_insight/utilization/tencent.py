@@ -43,7 +43,7 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 # Exact observed resource/service components, not a speculative family-name matcher.
 NATIVE_COMPONENTS = {
     f"sv_011691_{family}_{metric}{suffix}"
-    for family, fee in (("hn_sa2", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""))
+    for family, fee in (("hn_sa2", "_fee"), ("hn_s5", "_fee"), ("nn_bf1", ""), ("nn_sa9", ""))
     for metric in ("cpu", "mem")
     for suffix in (fee, "_servicefee")
 }
@@ -422,10 +422,13 @@ class TencentReader:
                     if row.get("BusinessCode") != product:
                         raise ValueError("Unexpected billing product")
                     value = row.get("BillDay")
-                    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                    # The organization API also serializes the Beijing date as midnight.
+                    if not isinstance(value, str) or not (
+                        match := re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?: 00:00:00)?", value)
+                    ):
                         raise ValueError("Missing or invalid billing BillDay")
                     try:
-                        partition = date.fromisoformat(value)
+                        partition = date.fromisoformat(match[1])
                     except ValueError as exc:
                         raise ValueError("Invalid billing BillDay") from exc
                     # Some product-filtered requests return the bill month. All
@@ -440,6 +443,14 @@ class TencentReader:
                     )
                     if right <= left:
                         raise ValueError("Invalid charge interval")
+                    # Observed CVM hourly bills end at hh:59:59, one second
+                    # before the next charge. Do not extend partial or TKE bills.
+                    if (
+                        product == "p_cvm"
+                        and left == left.replace(minute=0, second=0, microsecond=0)
+                        and right - left == timedelta(hours=1, seconds=-1)
+                    ):
+                        right += timedelta(seconds=1)
                     snapshot = self._bill_snapshot(row, product)
                     if snapshot is not None:
                         snapshots.append(
