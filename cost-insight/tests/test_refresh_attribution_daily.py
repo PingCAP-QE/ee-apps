@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
 
+from cost_insight.common import db_retry
 from cost_insight.jobs import refresh_attribution_daily, state_store
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.refresh_attribution_daily import (
@@ -2244,11 +2245,7 @@ def account_default_connection():
         engine.dispose()
 
 
-@pytest.mark.parametrize("duplicate_hash,fail_second_batch", [(False, False), (True, False), (False, True)])
-def test_split_attribution_batches_preserve_full_rows_and_atomicity(
-    account_default_connection, monkeypatch, duplicate_hash, fail_second_batch,
-):
-    connection = account_default_connection
+def _seed_split_day(connection, duplicate_hash=False):
     day = date(2026, 9, 1)
     params = {"vendor": "aws", "account_id": "account-1", "start_date": day, "end_date": day}
     connection.execute(text("""
@@ -2289,42 +2286,297 @@ def test_split_attribution_batches_preserve_full_rows_and_atomicity(
     initial_rows = connection.execute(select_rows).all()
     assert len(initial_rows) == (2 if duplicate_hash else 3)
     connection.commit()
+    return initial_rows
 
-    engine = connection.engine
+
+def _refresh_split(engine):
+    return run_refresh_cost_attribution_from_summary(
+        engine, source=CostAttributionSource("aws", "account-1", "aws_split_cost_v1"),
+        start_date=date(2026, 9, 1), end_date=date(2026, 9, 1),
+        tcms_allocation_table="resource_allocation",
+    )
+
+
+@pytest.mark.parametrize("duplicate_hash,fail_second_batch", [(False, False), (True, False), (False, True)])
+def test_split_attribution_batches_preserve_full_rows_and_atomicity(
+    account_default_connection, monkeypatch, duplicate_hash, fail_second_batch,
+):
+    initial_rows = _seed_split_day(account_default_connection, duplicate_hash)
+    engine = account_default_connection.engine
     monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_ATTRIBUTION_BATCH_SIZE", 2)
     publication_calls = []
     monkeypatch.setattr(
         refresh_attribution_daily, "run_materialize_resource_serving",
         lambda *args, **kwargs: publication_calls.append(kwargs),
     )
-    writes = []
+    events = []
 
     @event.listens_for(engine, "before_cursor_execute")
     def record_batches(_conn, _cursor, sql, parameters, _context, _executemany):
-        if sql.lstrip().startswith("INSERT INTO cost_attribution_daily"):
-            writes.append(sql.count("summary.id IN"))
-            if fail_second_batch and len(writes) == 2:
+        if "summary.id IN" in sql:
+            assert sql.lstrip().startswith("SELECT") and sql.count("summary.id IN") == 3
+            events.append("read")
+            if fail_second_batch and len(events) == 2:
                 raise RuntimeError("second batch failed")
-
-    def refresh():
-        return run_refresh_cost_attribution_from_summary(
-            engine, source=source, start_date=day, end_date=day,
-            tcms_allocation_table="resource_allocation",
-        )
+        elif "DELETE FROM cost_attribution_daily" in sql:
+            events.append("delete")
+        elif sql.lstrip().startswith("INSERT INTO cost_attribution_daily"):
+            assert "VALUES" in sql and "SELECT" not in sql
+            events.append("insert")
 
     if fail_second_batch:
         with pytest.raises(RuntimeError, match="second batch failed"):
-            refresh()
+            _refresh_split(engine)
     else:
-        assert refresh().rows_inserted == len(initial_rows)
-    assert writes == ([0] if duplicate_hash else [3, 3])
+        assert _refresh_split(engine).rows_inserted == len(initial_rows)
+    assert events == ["read", "read"] + ([] if fail_second_batch else ["delete", "insert"])
     assert len(publication_calls) == (0 if fail_second_batch else 1)
     with engine.connect() as readback:
-        assert readback.execute(select_rows).all() == initial_rows
+        assert readback.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial_rows
         publication_rows = readback.execute(text(
             "SELECT COUNT(*) FROM cost_resource_serving_publication"
         )).scalar_one()
     assert publication_rows == int(fail_second_batch)
+
+
+def _split_state(engine):
+    with engine.connect() as conn:
+        return state_store.get_job_state(conn, source_job_name(SUMMARY_JOB_NAME, vendor="aws", account_id="account-1"))
+
+
+@pytest.mark.parametrize("persisted,competing", [(False, False), (True, False), (False, True), (True, True)])
+def test_split_publish_lost_ack_fences_replay(account_default_connection, monkeypatch, persisted, competing):
+    from test_db_resilience import CommitFaultEngine
+
+    initial = _seed_split_day(account_default_connection)
+    engine = account_default_connection.engine
+    materialized = []
+    monkeypatch.setattr(refresh_attribution_daily, "run_materialize_resource_serving",
+                        lambda *args, **kwargs: materialized.append(1))
+    # validate, start, capture, calculate, then publish (fault before/after real COMMIT).
+    faulty = CommitFaultEngine(engine, ack_at=5 if persisted else None,
+                              fail_commit=() if persisted else (5,))
+    winner = []
+
+    def retry(_delay):
+        if competing:
+            with engine.begin() as conn:
+                conn.execute(text("UPDATE resource_allocation SET icost_project='new winner'"))
+            _refresh_split(engine)
+            winner.append(_split_state(engine))
+
+    monkeypatch.setattr(db_retry.time, "sleep", retry)
+    if competing:
+        with pytest.raises(RuntimeError, match="superseded"):
+            _refresh_split(faulty)
+        assert _split_state(engine) == winner[0]
+    else:
+        result = _refresh_split(faulty)
+        assert result.rows_deleted == result.rows_inserted == len(initial)
+    assert len(materialized) == 1 and _split_state(engine).last_status == "succeeded"
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all()
+        assert conn.execute(text("SELECT COUNT(*) FROM cost_resource_serving_publication")).scalar_one() == 0
+    if competing:
+        assert len(rows) == len(initial) and {row.project for row in rows} == {"new winner"}
+    else:
+        assert rows == initial
+
+
+def test_split_publish_disconnect_between_spool_chunks_rewinds(account_default_connection, monkeypatch):
+    from test_db_resilience import disconnect
+
+    initial = _seed_split_day(account_default_connection)
+    engine = account_default_connection.engine
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_INSERT_BYTES", 512)
+    monkeypatch.setattr(refresh_attribution_daily, "run_materialize_resource_serving", lambda *a, **kw: None)
+    monkeypatch.setattr(db_retry.time, "sleep", lambda *_: None)
+    inserts = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def disconnect_second_chunk(_conn, _cursor, sql, params, *_):
+        if sql.lstrip().startswith("INSERT INTO cost_attribution_daily"):
+            inserts.append(params)
+            if len(inserts) == 2:
+                raise disconnect()
+
+    assert _refresh_split(engine).rows_inserted == len(initial)
+    assert len(inserts) == 2 + len(initial) and inserts[:2] == inserts[2:4]
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial
+
+
+def test_split_disconnected_read_replays_only_its_verified_segment(account_default_connection, monkeypatch):
+    from test_db_resilience import disconnect
+
+    initial = _seed_split_day(account_default_connection)
+    engine = account_default_connection.engine
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_ATTRIBUTION_BATCH_SIZE", 1)
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_BATCHES_PER_SNAPSHOT", 1)
+    monkeypatch.setattr(refresh_attribution_daily, "run_materialize_resource_serving", lambda *a, **kw: None)
+    monkeypatch.setattr(db_retry.time, "sleep", lambda *_: None)
+    reads = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def record_reads(_conn, _cursor, sql, parameters, *_):
+        if "summary.id IN" in sql:
+            reads.append(parameters)
+
+    dump = refresh_attribution_daily._dump_spooled_row
+
+    def disconnect_after_partial_stage(spool, row):
+        dump(spool, row)
+        if "source_rows" in row and len(reads) == 2:
+            raise disconnect()
+
+    monkeypatch.setattr(refresh_attribution_daily, "_dump_spooled_row", disconnect_after_partial_stage)
+    result = _refresh_split(engine)
+    assert len(reads) == 4 and reads[0] != reads[1] == reads[2] != reads[3]
+    assert result.rows_inserted == len(initial)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial
+
+
+@pytest.mark.parametrize("failure", ["gc", "disconnect_changed_rule", "disconnect_changed_summary", "late_write", "materialize"])
+def test_split_failed_stage_or_publish_preserves_complete_day(
+    account_default_connection, monkeypatch, failure,
+):
+    from test_db_resilience import disconnect
+
+    initial = _seed_split_day(account_default_connection)
+    engine = account_default_connection.engine
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE cost_bq_export_summary_daily SET net_cost=42 WHERE id=5"))
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_ATTRIBUTION_BATCH_SIZE", 1)
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_BATCHES_PER_SNAPSHOT", 1)
+    reads = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def fail_read(_conn, _cursor, sql, *_):
+        if "summary.id IN" in sql:
+            reads.append(1)
+            if len(reads) == 2 and failure in {"gc", "disconnect_changed_rule", "disconnect_changed_summary"}:
+                raise (disconnect(9006, "GC life time is shorter than transaction duration")
+                       if failure == "gc" else disconnect())
+
+    def change_rule(_delay):
+        with engine.begin() as conn:
+            if failure == "disconnect_changed_summary":
+                # Same ID/hash and amounts, but the preceding snapshot's attribution is stale.
+                conn.execute(text("UPDATE cost_bq_export_summary_daily SET owner='changed@example.org' WHERE id=5"))
+            else:
+                assert failure == "disconnect_changed_rule"
+                conn.execute(text("UPDATE resource_allocation SET icost_owner_email='changed@example.org'"))
+
+    monkeypatch.setattr(db_retry.time, "sleep", change_rule)
+
+    def abort(*args, **kwargs):
+        raise RuntimeError(failure)
+
+    if failure == "late_write":
+        monkeypatch.setattr(state_store, "mark_job_succeeded", abort)
+    monkeypatch.setattr(refresh_attribution_daily, "run_materialize_resource_serving", abort)
+    error = OperationalError if failure == "gc" else RuntimeError
+    expected_error = "inputs changed" if failure.startswith("disconnect_changed_") else ("9006" if failure == "gc" else failure)
+    with pytest.raises(error, match=expected_error):
+        _refresh_split(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all()
+        publications = conn.execute(text("SELECT count(*) FROM cost_resource_serving_publication")).scalar_one()
+    if failure == "materialize":
+        assert publications == 0 and len(rows) == len(initial) and rows != initial
+    else:
+        assert publications == 1 and rows == initial
+    assert _split_state(engine).last_status == "failed"
+
+
+def test_split_capacity_is_per_hash_group_not_per_day(account_default_connection, monkeypatch):
+    conn = account_default_connection
+    initial = _seed_split_day(conn, duplicate_hash=True)
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_MAX_HASH_GROUP_IDS", 2)
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_ATTRIBUTION_BATCH_SIZE", 2)
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_BATCHES_PER_SNAPSHOT", 1)
+    monkeypatch.setattr(refresh_attribution_daily, "run_materialize_resource_serving", lambda *a, **kw: None)
+    # The day exceeds both bounded working sets: two IDs per group, 512 bytes
+    # per INSERT batch (a single wider row is written on its own).
+    monkeypatch.setattr(refresh_attribution_daily, "_SPLIT_INSERT_BYTES", 512)
+    inserts = []
+
+    @event.listens_for(conn.engine, "before_cursor_execute")
+    def record_inserts(_conn, _cursor, sql, *_):
+        if sql.lstrip().startswith("INSERT INTO cost_attribution_daily"):
+            inserts.append(1)
+
+    assert _refresh_split(conn.engine).rows_inserted == len(initial)
+    assert len(inserts) == len(initial)
+    with conn.engine.begin() as writer:
+        writer.execute(text("INSERT INTO cost_resource_serving_publication VALUES ('native','aws','account-1','2026-09-01')"))
+        writer.execute(text("""INSERT INTO cost_bq_export_summary_daily
+            (id,usage_date,vendor,account_id,source_row_hash) VALUES (11,'2026-09-01','aws','account-1','h1')"""))
+    with pytest.raises(RuntimeError, match="hash group"):
+        _refresh_split(conn.engine)
+    assert len(inserts) == len(initial)  # Oversized group never reached publish.
+    with conn.engine.connect() as reader:
+        assert reader.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial
+        assert reader.execute(text("SELECT count(*) FROM cost_resource_serving_publication")).scalar_one() == 1
+
+
+@pytest.mark.parametrize("corrupt", ["currency", "lineage", "source_rows", "offset_costs", "null_to_zero"])
+def test_split_reconciliation_fails_closed(account_default_connection, monkeypatch, corrupt):
+    initial = _seed_split_day(account_default_connection, duplicate_hash=True)
+    engine = account_default_connection.engine
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE cost_bq_export_summary_daily SET effective_cost=NULL"))
+    output = refresh_attribution_daily._split_output_rows
+
+    def tamper(*args):
+        rows = list(output(*args))
+        if corrupt == "offset_costs":  # Same grand total, wrong money per source.
+            rows[0]["credit_amount"] += 1
+            rows[1]["credit_amount"] -= 1
+        elif corrupt == "source_rows":
+            rows[0]["source_rows"] += 1
+        elif corrupt == "lineage":
+            rows[0]["source_summary_row_hash"] = "missing"
+        elif corrupt == "currency":
+            rows[0]["currency"] = "CNY"
+        elif corrupt == "null_to_zero":
+            assert rows[0]["effective_cost"] is None
+            rows[0]["effective_cost"] = 0
+        return rows
+
+    monkeypatch.setattr(refresh_attribution_daily, "_split_output_rows", tamper)
+    with pytest.raises(RuntimeError, match="do not reconcile"):
+        _refresh_split(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial
+        assert conn.execute(text("SELECT count(*) FROM cost_resource_serving_publication")).scalar_one() == 1
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE cost_bq_export_summary_daily SET owner='moved' WHERE id=1",
+    "UPDATE roster_employees SET group_id=99 WHERE id=1",
+    "INSERT INTO roster_groups (id,manager_id,is_active) VALUES (99,100,1)",
+    ("INSERT INTO cost_bq_export_summary_daily (id,usage_date,vendor,account_id,source_row_hash) "
+     "VALUES (99,'2026-09-01','aws','account-1','added')"),
+])
+def test_split_rejects_inputs_changed_after_staging(account_default_connection, monkeypatch, mutation):
+    initial = _seed_split_day(account_default_connection)
+    engine = account_default_connection.engine
+    stage = refresh_attribution_daily._stage_split_day
+
+    def change_inputs(*args):
+        plan = stage(*args)
+        with engine.begin() as conn:
+            conn.execute(text(mutation))
+        return plan
+
+    monkeypatch.setattr(refresh_attribution_daily, "_stage_split_day", change_inputs)
+    with pytest.raises(RuntimeError, match="inputs changed before publication"):
+        _refresh_split(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM cost_attribution_daily ORDER BY dimension_hash")).all() == initial
+        assert conn.execute(text("SELECT count(*) FROM cost_resource_serving_publication")).scalar_one() == 1
 
 
 def _preview_account_default(

@@ -356,6 +356,24 @@ def write_unmatched_resource_rows(
     return len(rows)
 
 
+def _replace_resource_scope(connection, rows, params, batch_size, target_table=UNMATCHED_RESOURCE_TABLE):
+    connection.execute(_delete_unmatched_resource_usage_dates_statement(target_table), params)
+    if target_table == UNMATCHED_RESOURCE_TABLE:
+        _invalidate_resource_serving_publication_range(connection, params)
+    rows_written = 0
+    batch = []
+    for row in rows:
+        batch.append(row)
+        if len(batch) >= min(batch_size, RESOURCE_WRITE_BATCH_SIZE):
+            _write_unmatched_resource_rows(connection, batch, target_table=target_table)
+            rows_written += len(batch)
+            batch.clear()
+    if batch:
+        _write_unmatched_resource_rows(connection, batch, target_table=target_table)
+        rows_written += len(batch)
+    return rows_written
+
+
 def replace_unmatched_resource_usage_dates(
     engine: Engine,
     rows: Iterable[dict[str, Any]],
@@ -409,25 +427,8 @@ def replace_unmatched_resource_usage_dates(
         "usage_end_date": usage_end_date,
     }
     if transaction_row_limit is None:
-        rows_written = 0
-        batch: list[dict[str, Any]] = []
         with engine.begin() as connection:
-            connection.execute(
-                _delete_unmatched_resource_usage_dates_statement(target_table),
-                replacement_params,
-            )
-            if target_table == UNMATCHED_RESOURCE_TABLE:
-                _invalidate_resource_serving_publication_range(connection, replacement_params)
-            for row in rows:
-                batch.append(row)
-                if len(batch) >= batch_size:
-                    _write_unmatched_resource_rows(connection, batch, target_table=target_table)
-                    rows_written += len(batch)
-                    batch.clear()
-            if batch:
-                _write_unmatched_resource_rows(connection, batch, target_table=target_table)
-                rows_written += len(batch)
-        return rows_written
+            return _replace_resource_scope(connection, rows, replacement_params, batch_size, target_table)
 
     # The historical baseline opts in to bounded transactions. Invalidate
     # first, so a failed reimport cannot publish partial raw rows; a retry

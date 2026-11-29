@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import logging
+import tempfile
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal, localcontext
+from functools import partial
+from itertools import groupby, islice, zip_longest
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import StatementError
 
 from cost_insight.common.config import TENCENT_CI_SOURCE
 from cost_insight.common.db_retry import replay_safe_transaction
@@ -14,6 +22,7 @@ from cost_insight.jobs import state_store
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
 from cost_insight.jobs.sync_aws_billing_summary import AWS_SPLIT_COST_SCHEMA_VERSION
+from cost_insight.jobs.sync_gcp_billing_summary import _dump_spooled_row, _iter_spooled_rows
 
 LOG = logging.getLogger(__name__)
 
@@ -21,6 +30,11 @@ SUMMARY_JOB_NAME = "refresh_cost_attribution_from_summary"
 _TENCENT_CI_SOURCE = TENCENT_CI_SOURCE
 _TCMS_ALLOCATION_VENDORS = frozenset({"aws", "azure"})
 _SPLIT_ATTRIBUTION_BATCH_SIZE = 100
+# Amortize reading the matching metadata, without pinning a snapshot for a whole day.
+_SPLIT_BATCHES_PER_SNAPSHOT = 10
+# Guard an indivisible cross-partition SQL group, not a day's worth of inputs or output.
+_SPLIT_MAX_HASH_GROUP_IDS = 1000
+_SPLIT_INSERT_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -85,32 +99,36 @@ def run_refresh_cost_attribution_from_summary(
             summary_rows=int(summary_rows),
         )
 
+    split_day = (source.vendor == "aws" and source.schema_version == AWS_SPLIT_COST_SCHEMA_VERSION
+                 and start_date == end_date)
+    if split_day:
+        watermark["run_id"] = uuid4().hex
     attribution_committed = False
     try:
         with engine.begin() as connection:
             state_store.mark_job_started(connection, job_name, watermark)
 
-        def refresh(connection):
-            delete_result = connection.execute(_DELETE_ATTRIBUTION_DAILY, params)
-            if (
-                source.vendor == "aws"
-                and source.schema_version == AWS_SPLIT_COST_SCHEMA_VERSION
-                and start_date == end_date
-                and tcms_allocation_table
-            ):
-                rows_inserted = _insert_split_attribution_day(connection, params, tcms_allocation_table)
-            else:
+        if split_day:
+            quoted_table = _quote_table_identifier(tcms_allocation_table)
+            with tempfile.TemporaryFile("w+b") as spool:
+                inputs, count = _stage_split_day(engine, params, quoted_table, spool)
+                rows_deleted, rows_inserted = _publish_split_day(
+                    engine, params, quoted_table, inputs, spool, count, job_name, watermark,
+                )
+        else:
+            def refresh(connection):
+                delete_result = connection.execute(_DELETE_ATTRIBUTION_DAILY, params)
                 rows_inserted = sum(
                     _positive_rowcount(connection.execute(statement, params).rowcount)
                     for statement in _summary_insert_statements(
                         source=source, tcms_allocation_table=tcms_allocation_table,
                     )
                 )
-            _invalidate_resource_serving_publications(connection, params)
-            state_store.mark_job_succeeded(connection, job_name, watermark)
-            return _positive_rowcount(delete_result.rowcount), rows_inserted
+                _invalidate_resource_serving_publications(connection, params)
+                state_store.mark_job_succeeded(connection, job_name, watermark)
+                return _positive_rowcount(delete_result.rowcount), rows_inserted
 
-        rows_deleted, rows_inserted = replay_safe_transaction(engine, refresh)
+            rows_deleted, rows_inserted = replay_safe_transaction(engine, refresh)
         # The helper returns only after COMMIT is acknowledged, not when refresh()
         # returns. Keep this outside the callback: commit itself can fail/lose its ACK.
         # It distinguishes a later materialization failure from an unknown commit.
@@ -132,13 +150,20 @@ def run_refresh_cost_attribution_from_summary(
             dry_run=False,
         )
     except Exception as exc:
+        if split_day and isinstance(exc, StatementError):
+            # Staged INSERT parameters can include employee identities and billing details.
+            exc.hide_parameters = True
         LOG.exception("refresh_cost_attribution_from_summary failed")
         try:
             with engine.begin() as connection:
-                state = state_store.get_job_state(connection, job_name)
-                # For an unknown commit, preserve a durable succeeded state. If commit
-                # was acknowledged, a subsequent materialization failure still fails the job.
-                if attribution_committed or (state and state.last_status == "running"):
+                if split_day:
+                    state = _owned_split_state(connection, job_name, watermark["run_id"])
+                    mark_failure = state and (state.last_status == "running" or
+                                              (state.last_status == "succeeded" and attribution_committed))
+                else:
+                    state = state_store.get_job_state(connection, job_name)
+                    mark_failure = attribution_committed or (state and state.last_status == "running")
+                if mark_failure:
                     state_store.mark_job_failed(connection, job_name, watermark, repr(exc))
         except Exception:  # noqa: BLE001 - bookkeeping must not mask the original failure
             LOG.warning("Could not persist attribution failure state; preserving original error")
@@ -203,33 +228,203 @@ def _summary_insert_statements(
     return (_build_insert_attribution_daily_from_summary_with_tcms(quoted_tcms_table),)
 
 
-def _insert_split_attribution_day(connection, params: dict[str, Any], tcms_table: str) -> int:
-    source_rows = connection.execute(_SPLIT_ATTRIBUTION_SOURCE_IDS, params).all()
-    if not source_rows:
-        return 0
-    quoted_table = _quote_table_identifier(tcms_table)
-    # The INSERT groups by source hash, not ID. A duplicate hash must stay in
-    # one statement even if it spans IDs (e.g. historical rows in two partitions).
-    if any(hash_count > 1 for _, hash_count in source_rows):
-        LOG.warning("Duplicate AWS split summary hashes; using unbatched attribution for this day")
-        statement = _build_insert_attribution_daily_from_summary_with_tcms(quoted_table)
-        return _positive_rowcount(connection.execute(statement, params).rowcount)
-    statement = _build_insert_attribution_daily_from_summary_with_tcms(quoted_table, batch_by_id=True)
-    rows_inserted = 0
-    for offset in range(0, len(source_rows), _SPLIT_ATTRIBUTION_BATCH_SIZE):
-        ids = [row_id for row_id, _ in source_rows[offset : offset + _SPLIT_ATTRIBUTION_BATCH_SIZE]]
-        result = connection.execute(statement, {**params, "summary_ids": ids})
-        rows_inserted += _positive_rowcount(result.rowcount)
-    return rows_inserted
+def _owned_split_state(connection, job_name, run_id):
+    # A locking read and the success/failure update belong to the same transaction.
+    if connection.dialect.name == "sqlite":
+        connection.execute(text("UPDATE cost_job_state SET job_name=job_name WHERE job_name=:name"),
+                           {"name": job_name})
+    state = state_store.get_job_state(connection, job_name, for_update=True)
+    return state if state and state.watermark.get("run_id") == run_id else None
 
 
-_SPLIT_ATTRIBUTION_SOURCE_IDS = text("""
-SELECT id, COUNT(*) OVER (PARTITION BY source_row_hash) AS hash_count
-FROM cost_bq_export_summary_daily
-WHERE usage_date BETWEEN :start_date AND :end_date
-  AND vendor = :vendor AND account_id = :account_id
-ORDER BY id
-""")
+def _consistent_reads(connection):
+    # SQLite's legacy transaction control otherwise starts only at the first DML.
+    sql = "BEGIN" if connection.dialect.name == "sqlite" else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+    connection.execute(text(sql))
+
+
+def _row_digest(row):
+    # Raw SQL scalars (including Decimal/date/None). Tuple repr quotes and escapes
+    # text, preserving field boundaries/types; never truncate or round amounts.
+    return hashlib.sha256(repr(tuple(row)).encode("utf-8")).digest()
+
+
+def _split_summaries(connection, params, ids=None):
+    sql = """SELECT summary.*, MIN(id) OVER (PARTITION BY source_row_hash) AS hash_group
+        FROM cost_bq_export_summary_daily summary
+        WHERE vendor=:vendor AND account_id=:account_id AND usage_date=:start_date"""
+    statement = text(sql + (" AND id IN :ids" if ids is not None else "") + " ORDER BY hash_group, id")
+    if ids is not None:
+        statement = statement.bindparams(bindparam("ids", expanding=True))
+    return connection.execute(statement.execution_options(yield_per=16), {**params, "ids": ids})
+
+
+def _summary_digest(connection, params, manifest=None):
+    digest = hashlib.sha256()
+    with _split_summaries(connection, params) as result:
+        for _, group in groupby(result, key=lambda row: row.hash_group):
+            entries = []
+            for row in group:
+                signature = _row_digest(row)
+                digest.update(signature)
+                if manifest is not None:
+                    if len(entries) >= _SPLIT_MAX_HASH_GROUP_IDS:
+                        raise RuntimeError("AWS split attribution hash group exceeds ID limit")
+                    entries.append((row.id, signature))
+            if manifest is not None:
+                _dump_spooled_row(manifest, {"entries": entries})
+    return digest.digest()
+
+
+def _reference_digest(connection, params, quoted_table):
+    # Exact SQL inputs, including the global normalized-identity fallback. An
+    # apparently unrelated roster edit can introduce/remove an ambiguous match.
+    signatures = []
+    for sql in (
+        f"""SELECT {_ALLOCATION_SOURCE_COLUMNS} FROM {quoted_table} allocation_raw
+            WHERE vendor=:vendor AND (account_id IS NULL OR account_id=:account_id)
+              AND :start_date BETWEEN COALESCE(valid_from, '1900-01-01') AND COALESCE(valid_to, '9999-12-31')
+            ORDER BY id""",
+        "SELECT id, email, github_id, en_name, group_id, manager_id FROM roster_employees ORDER BY id",
+        "SELECT id, manager_id FROM roster_groups WHERE is_active=1 ORDER BY id",
+    ):
+        digest = hashlib.sha256()
+        with connection.execute(text(sql).execution_options(yield_per=32), params) as result:
+            for row in result:
+                digest.update(_row_digest(row))
+        signatures.append(digest.digest())
+    return tuple(signatures)
+
+
+def _split_id_batches(manifest):
+    # Groups use the DB's collation, even when their IDs are far apart.
+    batch = []
+    for record in _iter_spooled_rows(manifest):
+        entries = record["entries"]
+        if batch and len(batch) + len(entries) > _SPLIT_ATTRIBUTION_BATCH_SIZE:
+            yield batch
+            batch = []
+        batch.extend(entries)
+    if batch:
+        yield batch
+
+
+def _split_totals(rows, *, output_spool=None):
+    # Compare within lineage *and* currency/scope, not just a grand total (which
+    # would miss two offsetting errors). Preserve SQL SUM's all-NULL result.
+    staged = output_spool is not None
+    count = 0
+    totals = defaultdict(lambda: [0, None, None, None, None])
+    with localcontext() as ctx:
+        ctx.prec = 80  # MySQL DECIMAL supports up to 65 digits.
+        for row in rows:
+            if staged:
+                _dump_spooled_row(output_spool, row)
+            count += 1
+            key = (row["vendor"], row["account_id"], row["usage_date"], row["currency"],
+                   row["source_summary_row_hash" if staged else "source_row_hash"])
+            total = totals[key]
+            total[0] += row["source_rows"] if staged else 1
+            for i, field in enumerate(("list_cost", "effective_cost", "credit_amount", "net_cost"), 1):
+                if row[field] is not None:
+                    total[i] = (total[i] or Decimal(0)) + Decimal(str(row[field]))
+    return count, totals
+
+
+def _verified_summary_rows(result, batch):
+    for row, entry in zip_longest(result, batch):
+        if row is None or entry != (row.id, _row_digest(row)):
+            raise RuntimeError("AWS split attribution inputs changed during calculation")
+        yield row._mapping
+
+
+def _split_output_rows(connection, select, params):
+    with connection.execute(select.execution_options(yield_per=16), params) as result:
+        for row in result.mappings():
+            yield dict(row)
+
+
+def _stage_split_day(engine, params, quoted_table, spool):
+    select = _build_tcms_select(quoted_table, batch_by_id=True)
+    with tempfile.TemporaryFile("w+b") as manifest:
+        def capture(connection):
+            _consistent_reads(connection)
+            manifest.seek(0)
+            manifest.truncate()
+            return _summary_digest(connection, params, manifest), _reference_digest(connection, params, quoted_table)
+
+        inputs = replay_safe_transaction(engine, capture)
+
+        def calculate(connection, segment, offset):
+            _consistent_reads(connection)
+            spool.seek(offset)
+            spool.truncate()  # A lost read/COMMIT ACK must not append the segment twice.
+            if _reference_digest(connection, params, quoted_table) != inputs[1]:
+                raise RuntimeError("AWS split attribution inputs changed during calculation")
+            # Close the unbuffered summary cursor before starting TCMS queries on
+            # this same snapshot. Retain only fixed-size per-lineage controls.
+            segment_ids = [row_id for batch in segment for row_id, _ in batch]
+            with _split_summaries(connection, params, segment_ids) as result:
+                controls = [
+                    _split_totals(_verified_summary_rows(islice(result, len(batch)), batch))[1]
+                    for batch in segment
+                ]
+            count = 0
+            for batch, expected in zip(segment, controls, strict=True):
+                ids = [row_id for row_id, _ in batch]
+                output = _split_output_rows(connection, select, {**params, "summary_ids": ids})
+                staged, actual = _split_totals(output, output_spool=spool)
+                count += staged
+                if actual != expected:
+                    raise RuntimeError("AWS split attribution lineage, counts or costs do not reconcile")
+            return count
+
+        count = seen = 0
+        processed = hashlib.sha256()
+        batches = _split_id_batches(manifest)
+        while segment := list(islice(batches, _SPLIT_BATCHES_PER_SNAPSHOT)):
+            count += replay_safe_transaction(engine, partial(calculate, segment=segment, offset=spool.tell()))
+            for batch in segment:
+                seen += len(batch)
+                for _, signature in batch:
+                    processed.update(signature)
+        if processed.digest() != inputs[0]:
+            raise RuntimeError("AWS split attribution staged manifest does not cover captured inputs")
+        LOG.info("AWS split attribution staged: summary_rows=%s staged_rows=%s spool_bytes=%s", seen, count, spool.tell())
+    return inputs, count
+
+
+def _publish_split_day(engine, params, quoted_table, inputs, spool, count, job_name, watermark):
+    def publish(connection):
+        _consistent_reads(connection)
+        state = _owned_split_state(connection, job_name, watermark["run_id"])
+        if state and state.last_status == "succeeded":  # The preceding COMMIT's ACK was lost.
+            return state.watermark["rows_deleted"], count
+        if not state or state.last_status != "running":
+            raise RuntimeError("AWS split attribution run superseded")
+        if (_summary_digest(connection, params), _reference_digest(connection, params, quoted_table)) != inputs:
+            raise RuntimeError("AWS split attribution inputs changed before publication")
+        deleted = connection.execute(_DELETE_ATTRIBUTION_DAILY, params)
+        written = offset = 0
+        batch = []
+        for row in _iter_spooled_rows(spool):  # rewind inside each transaction attempt
+            batch.append(row)
+            if len(batch) >= 500 or spool.tell() - offset >= _SPLIT_INSERT_BYTES:
+                connection.execute(_INSERT_SPLIT_VALUES, batch)
+                written += len(batch)
+                batch = []
+                offset = spool.tell()
+        if batch:
+            connection.execute(_INSERT_SPLIT_VALUES, batch)
+            written += len(batch)
+        if written != count:
+            raise RuntimeError("AWS split attribution staged row count changed")
+        _invalidate_resource_serving_publications(connection, params)
+        rows_deleted = _positive_rowcount(deleted.rowcount)
+        state_store.mark_job_succeeded(connection, job_name, {**watermark, "rows_deleted": rows_deleted})
+        return rows_deleted, written
+
+    return replay_safe_transaction(engine, publish)
 
 
 def _quote_table_identifier(table_name: str) -> str:
@@ -785,50 +980,26 @@ _INSERT_ATTRIBUTION_DAILY_FROM_SUMMARY = text(
 )
 
 
-def _build_insert_attribution_daily_from_summary_with_tcms(tcms_table: str, *, batch_by_id=False):
+_TCMS_COLUMNS = (
+    "usage_date", "vendor", "account_id", "service_name", "sku_name", "usage_type", "cost_driver_key",
+    "region", "org", "repo", "target_branch", "resource_name", "vendor_tags_json", "source_allocation_scope",
+    "namespace", "workload_name", "workload_type", "author", "owner", "service", "project", "service_exec_id",
+    "attribution_key", "attribution_source", "attribution_status", "allocate_method", "employee_id",
+    "group_id", "manager_id", "usage_seconds", "list_cost", "effective_cost", "credit_amount", "net_cost",
+    "currency", "source_rows", "dimension_hash", "source_summary_row_hash",
+)
+_INSERT_TCMS = f"INSERT INTO cost_attribution_daily ({', '.join(_TCMS_COLUMNS)})"
+_INSERT_SPLIT_VALUES = text(f"{_INSERT_TCMS} VALUES ({', '.join(':' + col for col in _TCMS_COLUMNS)})")
+
+
+def _build_insert_attribution_daily_from_summary_with_tcms(tcms_table: str):
+    return text(f"{_INSERT_TCMS}{_build_tcms_select(tcms_table).text}")
+
+
+def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
     id_filter = "AND summary.id IN :summary_ids" if batch_by_id else ""
     statement = text(
         f"""
-        INSERT INTO cost_attribution_daily (
-          usage_date,
-          vendor,
-          account_id,
-          service_name,
-          sku_name,
-          usage_type,
-          cost_driver_key,
-          region,
-          org,
-          repo,
-          target_branch,
-          resource_name,
-          vendor_tags_json,
-          source_allocation_scope,
-          namespace,
-          workload_name,
-          workload_type,
-          author,
-          owner,
-          service,
-          project,
-          service_exec_id,
-          attribution_key,
-          attribution_source,
-          attribution_status,
-          allocate_method,
-          employee_id,
-          group_id,
-          manager_id,
-          usage_seconds,
-          list_cost,
-          effective_cost,
-          credit_amount,
-          net_cost,
-          currency,
-          source_rows,
-          dimension_hash,
-          source_summary_row_hash
-        )
         SELECT
           attributed.usage_date,
           attributed.vendor,

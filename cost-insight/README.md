@@ -21,6 +21,7 @@ Current design:
 - [BigQuery cost optimization design](docs/bigquery-cost-optimization-design.md)
 - [AWS split-cost source adaptation design](docs/aws-split-cost-schema-migration.md)
 - [F04 warehouse cutover and historical recovery](docs/f04-warehouse-recovery.md)
+- [Scheduled GCP, AWS split and Azure recovery: rollout and verification](docs/scheduled-import-recovery.md)
 - [Alibaba billing import design](docs/alibaba-billing-import-design.md)
 - [Tencent billing import design](docs/tencent-billing-import-design.md)
 - [Tencent CI shared-cost allocation](docs/tencent-ci-native-shared-cost-allocation-design.md)

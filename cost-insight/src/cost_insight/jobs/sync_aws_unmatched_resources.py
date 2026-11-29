@@ -6,31 +6,35 @@ import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
-from itertools import pairwise
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
 from cost_insight.common.config import AwsBillingSettings
+from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
-from cost_insight.jobs.sync_gcp_unmatched_resources import (
-    SyncGcpUnmatchedResourcesSummary,
-    _normalize_resource_row,
-    _watermark as gcp_watermark,
-    replace_unmatched_resource_usage_dates,
-    write_unmatched_resource_rows,
-)
-from cost_insight.jobs.sync_gcp_billing_summary import _dump_spooled_row, _iter_spooled_rows
-from cost_insight.sources.aws_billing_export import fetch_aws_unmatched_resource_rows
-from cost_insight.sources.aws_split_cost_export import fetch_aws_split_cost_unmatched_resource_rows
 from cost_insight.jobs.sync_aws_billing_summary import (
     AWS_CUR_LEGACY_SCHEMA_VERSION,
     AWS_SPLIT_COST_SCHEMA_VERSION,
     AwsBillingSource,
 )
+from cost_insight.jobs.sync_gcp_billing_summary import _dump_spooled_row, _iter_spooled_rows
+from cost_insight.jobs.sync_gcp_unmatched_resources import (
+    SyncGcpUnmatchedResourcesSummary,
+    _normalize_resource_row,
+    _replace_resource_scope,
+    replace_unmatched_resource_usage_dates,
+    write_unmatched_resource_rows,
+)
+from cost_insight.jobs.sync_gcp_unmatched_resources import (
+    _watermark as gcp_watermark,
+)
+from cost_insight.sources.aws_billing_export import fetch_aws_unmatched_resource_rows
+from cost_insight.sources.aws_split_cost_export import fetch_aws_split_cost_unmatched_resource_rows
 
 LOG = logging.getLogger(__name__)
 
@@ -93,6 +97,10 @@ def run_sync_aws_unmatched_resources(
         export_partition_start=resolved_export_start,
         export_partition_end=resolved_export_end,
     )
+    if split_replacement_by_day and (not replace_existing_usage_dates or limit is not None):
+        raise ValueError("Daily detail replacement requires a complete, unlimited split source")
+    if split_replacement_by_day:
+        watermark["run_id"] = uuid4().hex
     with engine.begin() as connection:
         ensure_cost_source_enabled(
             connection,
@@ -104,6 +112,7 @@ def run_sync_aws_unmatched_resources(
         if not dry_run:
             state_store.mark_job_started(connection, job_name, watermark)
 
+    detail_committed = False
     try:
         rows_seen = 0
         rows_written = 0
@@ -127,6 +136,8 @@ def run_sync_aws_unmatched_resources(
                     if split_replacement_by_day:
                         day = normalized["usage_date"]
                         # Split-cost BigQuery results are ordered by usage_date.
+                        if (normalized["vendor"], normalized["account_id"]) != ("aws", account_id):
+                            raise ValueError("AWS detail row belongs to another source")
                         if not usage_start_date <= day <= usage_end_date or (
                             day_starts and day < day_starts[-1][0]
                         ):
@@ -152,19 +163,20 @@ def run_sync_aws_unmatched_resources(
                     rows_written = replace(
                         _iter_spooled_rows(row_spool), rows_seen, usage_start_date, usage_end_date,
                     )
-                else:
-                    start = usage_start_date
-                    for (day, offset, before), (_, _, after) in pairwise(
-                        [*day_starts, (usage_end_date, 0, rows_seen)]
-                    ):
-                        # Cover empty days too, as the original range replacement did.
-                        end = usage_end_date if after == rows_seen else day
-                        count = after - before
-                        row_spool.seek(offset)
-                        rows_written += replace(
-                            (pickle.load(row_spool) for _ in range(count)), count, start, end,
+                elif not dry_run:
+                    slices = {day: (offset, after - before)
+                              for (day, offset, before), after in zip(
+                                  day_starts, [n for _, _, n in day_starts[1:]] + [rows_seen], strict=True)}
+                    day = usage_start_date
+                    while day <= usage_end_date:
+                        # A fully fetched nonempty range authoritatively replaces its empty days too.
+                        offset, count = slices.get(day, (0, 0))
+                        rows_written += _replace_split_detail_window(
+                            engine, row_spool, offset=offset, count=count, job_name=job_name,
+                            watermark=watermark, usage_start_date=day, usage_end_date=day,
+                            batch_size=settings.page_size,
                         )
-                        start = end + timedelta(days=1)
+                        day += timedelta(days=1)
         else:
             batch: list[dict[str, Any]] = []
             for source_row in _fetch_source_rows(
@@ -191,7 +203,11 @@ def run_sync_aws_unmatched_resources(
             rows_written += write_unmatched_resource_rows(engine, batch, dry_run=dry_run)
 
         if not dry_run:
-            with engine.begin() as connection:
+            def finish(connection):
+                if split_replacement_by_day:
+                    state = _detail_owner(connection, job_name, watermark, allow_succeeded=True)
+                    if state.last_status == 'succeeded':
+                        return  # Lost success ACK for this run; proceed to native publication.
                 if source_billing_account_id:
                     upsert_cost_source(
                         connection,
@@ -202,6 +218,12 @@ def run_sync_aws_unmatched_resources(
                     )
                 state_store.mark_job_succeeded(connection, job_name, watermark)
 
+            if split_replacement_by_day:
+                replay_safe_transaction(engine, finish)
+            else:
+                with engine.begin() as connection:
+                    finish(connection)
+            detail_committed = True
             run_materialize_resource_serving(
                 engine,
                 start_date=usage_start_date,
@@ -223,9 +245,45 @@ def run_sync_aws_unmatched_resources(
     except Exception as exc:
         LOG.exception("sync_aws_unmatched_resources failed")
         if not dry_run:
-            with engine.begin() as connection:
-                state_store.mark_job_failed(connection, job_name, watermark, repr(exc))
+            try:
+                with engine.begin() as connection:
+                    if split_replacement_by_day:
+                        _detail_owner(connection, job_name, watermark, allow_succeeded=detail_committed)
+                    state_store.mark_job_failed(connection, job_name, watermark, repr(exc))
+            except Exception:  # noqa: BLE001 - preserve the original failure and newer owner
+                LOG.warning("Could not record resource detail failure for %s", account_id)
         raise
+
+
+def _detail_owner(connection, name, watermark, *, allow_succeeded=False):
+    state = state_store.get_job_state(connection, name, for_update=True)
+    if (not state or state.watermark.get("run_id") != watermark["run_id"] or
+            state.last_status not in (("running", "succeeded") if allow_succeeded else ("running",))):
+        raise RuntimeError("AWS detail replacement was superseded")
+    return state
+
+
+def _replace_split_detail_window(engine, spool, *, offset, count, job_name, watermark,
+                                 usage_start_date, usage_end_date, batch_size):
+    params = {"vendor": "aws", "account_id": watermark["account_id"],
+              "usage_start_date": usage_start_date, "usage_end_date": usage_end_date}
+    end = usage_end_date.isoformat()
+
+    def replace(connection):
+        state = _detail_owner(connection, job_name, watermark)
+        if state.watermark.get("detail_completed_through") == end:
+            return count  # The previous COMMIT was accepted; do not invalidate newer publications.
+        spool.seek(offset)
+        rows = (pickle.load(spool) for _ in range(count))
+        written = _replace_resource_scope(connection, rows, params, batch_size)
+        if written != count:
+            raise ValueError("Incomplete AWS detail replacement")
+        state_store.checkpoint_job_watermark(connection, job_name, {**watermark, "detail_completed_through": end})
+        return written
+
+    result = replay_safe_transaction(engine, replace)
+    watermark["detail_completed_through"] = end
+    return result
 
 
 def _default_fetch_rows(schema_version: str) -> RowFetcher:

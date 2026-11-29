@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -42,8 +42,11 @@ _SELECT_JOB_STATE = text(
 )
 
 
-def get_job_state(connection: Connection, job_name: str) -> JobState | None:
-    row = connection.execute(_SELECT_JOB_STATE, {"job_name": job_name}).mappings().first()
+def get_job_state(connection: Connection, job_name: str, *, for_update: bool = False) -> JobState | None:
+    statement = _SELECT_JOB_STATE
+    if for_update and connection.dialect.name != "sqlite":
+        statement = text(_SELECT_JOB_STATE.text + " FOR UPDATE")
+    row = connection.execute(statement, {"job_name": job_name}).mappings().first()
     if row is None:
         return None
     return JobState(
@@ -149,10 +152,10 @@ def _coerce_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+        return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
     if isinstance(value, str):
         parsed = datetime.fromisoformat(value)
-        return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+        return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
     raise ValueError(f"Unsupported datetime value: {value!r}")
 
 

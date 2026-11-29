@@ -9,11 +9,13 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import GcpBillingSettings
+from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.common.row_utils import bind_decimal_rows, coerce_date, hash_value, nullable_text
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled
@@ -53,6 +55,7 @@ def run_sync_gcp_kubernetes_workload_allocations(
     export_partition_start: date | None = None,
     export_partition_end: date | None = None,
     dry_run: bool = False,
+    verify_empty: bool = False,
 ) -> SyncGcpKubernetesWorkloadAllocationsSummary:
     """Allocate native GKE residuals using native direct list-cost shares."""
     if usage_start_date > usage_end_date:
@@ -63,7 +66,9 @@ def run_sync_gcp_kubernetes_workload_allocations(
         usage_end_date + timedelta(days=settings.unmatched_resource_lag_days)
     )
     job_name = source_job_name(JOB_NAME, vendor="gcp", account_id=settings.account_id)
+    run_id = uuid4().hex
     watermark = {
+        "run_id": run_id,
         "account_id": settings.account_id,
         "usage_start_date": usage_start_date.isoformat(),
         "usage_end_date": usage_end_date.isoformat(),
@@ -85,17 +90,15 @@ def run_sync_gcp_kubernetes_workload_allocations(
 
     try:
         with engine.begin() as connection:
-            summary_rows = tuple(
-                dict(row)
-                for row in connection.execute(
-                    _SELECT_GKE_SUMMARY_ROWS,
-                    {
-                        "account_id": settings.account_id,
-                        "usage_start_date": usage_start_date,
-                        "usage_end_date": usage_end_date,
-                    },
-                ).mappings()
-            )
+            scope = {"account_id": settings.account_id, "usage_start_date": usage_start_date,
+                     "usage_end_date": usage_end_date}
+            summary_rows = tuple(dict(row) for row in connection.execute(_SELECT_GKE_SUMMARY_ROWS, scope).mappings())
+            if verify_empty and not summary_rows:
+                for table in (ALLOCATION_TABLE, ALLOCATION_SOURCE_TABLE):
+                    if connection.execute(text(f"""SELECT 1 FROM {table}
+                        WHERE vendor='gcp' AND account_id=:account_id
+                          AND usage_date BETWEEN :usage_start_date AND :usage_end_date LIMIT 1"""), scope).first():
+                        raise ValueError("No GKE billing inputs but previous allocations remain; refusing publication")
         rows, source_rows = build_gke_workload_allocation_rows(
             account_id=settings.account_id,
             summary_rows=summary_rows,
@@ -110,9 +113,11 @@ def run_sync_gcp_kubernetes_workload_allocations(
             usage_end_date=usage_end_date,
             dry_run=dry_run,
             batch_size=settings.page_size,
+            run_id=run_id,
         )
         if not dry_run:
             with engine.begin() as connection:
+                _require_owner(connection, job_name, run_id)
                 state_store.mark_job_succeeded(connection, job_name, watermark)
         return SyncGcpKubernetesWorkloadAllocationsSummary(
             account_id=settings.account_id,
@@ -130,9 +135,19 @@ def run_sync_gcp_kubernetes_workload_allocations(
     except Exception as exc:
         LOG.exception("sync_gcp_kubernetes_workload_allocations failed")
         if not dry_run:
-            with engine.begin() as connection:
-                state_store.mark_job_failed(connection, job_name, watermark, repr(exc))
+            try:
+                with engine.begin() as connection:
+                    _require_owner(connection, job_name, run_id)
+                    state_store.mark_job_failed(connection, job_name, watermark, type(exc).__name__)
+            except Exception:  # noqa: BLE001 - never mask the write error with bookkeeping
+                LOG.warning("Could not record GKE allocation failure; preserving original error")
         raise
+
+
+def _require_owner(connection: Connection, job_name: str, run_id: str) -> None:
+    state = state_store.get_job_state(connection, job_name, for_update=True)
+    if not state or state.last_status != "running" or state.watermark.get("run_id") != run_id:
+        raise RuntimeError("GKE allocation run was superseded")
 
 
 def build_gke_workload_allocation_rows(
@@ -235,6 +250,7 @@ def replace_gke_workload_allocations(
     usage_end_date: date,
     dry_run: bool,
     batch_size: int,
+    run_id: str | None = None,
 ) -> int:
     if billing_row_count <= 0:
         LOG.warning(
@@ -270,17 +286,24 @@ def replace_gke_workload_allocations(
             "usage_start_date": usage_date,
             "usage_end_date": usage_date,
         }
-        # A date is the replacement unit: a failure rolls back its deletion and
-        # writes, while previous fully committed dates are safely rerunnable.
-        with engine.begin() as connection:
-            connection.execute(_DELETE_ALLOCATIONS_FOR_USAGE_DATES, params)
-            connection.execute(_DELETE_ALLOCATION_SOURCES_FOR_USAGE_DATES, params)
-            for start in range(0, len(rows_by_date[usage_date]), batch_size):
-                _write_rows(connection, rows_by_date[usage_date][start : start + batch_size])
-            for start in range(0, len(sources_by_date[usage_date]), batch_size):
-                _write_source_rows(
-                    connection, sources_by_date[usage_date][start : start + batch_size]
-                )
+        # Freeze the day inputs before retry. Both the allocations and source
+        # lineage must be replaced together, including after a lost COMMIT ACK.
+        def replace(connection, day=usage_date, scope=params):
+            if run_id is not None:
+                _require_owner(connection, source_job_name(JOB_NAME, vendor="gcp", account_id=account_id), run_id)
+            connection.execute(_DELETE_ALLOCATIONS_FOR_USAGE_DATES, scope)
+            connection.execute(_DELETE_ALLOCATION_SOURCES_FOR_USAGE_DATES, scope)
+            for start in range(0, len(rows_by_date[day]), batch_size):
+                _write_rows(connection, rows_by_date[day][start : start + batch_size])
+            for start in range(0, len(sources_by_date[day]), batch_size):
+                _write_source_rows(connection, sources_by_date[day][start : start + batch_size])
+
+        if run_id is None:
+            # Direct maintenance callers have no ownership fence for an unknown ACK.
+            with engine.begin() as connection:
+                replace(connection)
+        else:
+            replay_safe_transaction(engine, replace)
         LOG.info(
             "GKE allocation replacement progress: account=%s dates=%d/%d percent=%.1f",
             account_id,
