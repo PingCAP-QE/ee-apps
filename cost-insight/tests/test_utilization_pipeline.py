@@ -322,6 +322,80 @@ def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, failur
     assert facts == ({} if no_results else {"0": (0, 1, 3), "1": (30, 1, 4)})
 
 
+def test_pod_batch_salvages_eligible_tail_when_oldest_start_expires(configured, monkeypatch):
+    engine, old, path = configured
+    read_at = datetime.now(UTC).replace(tzinfo=None, second=0, microsecond=0)
+    bucket = read_at.replace(minute=read_at.minute // 10 * 10) - timedelta(minutes=30)
+    claim_at = read_at - timedelta(minutes=2)
+    start_date = NOW.date() - timedelta(days=10)
+    raw = json.loads(path.read_text())
+    margin = 60
+    raw["measurement"]["pod_replay_window"] = {
+        "verified_horizon_seconds": int((read_at - bucket).total_seconds()),
+        "safety_margin_seconds": margin,
+    }
+    path.write_text(json.dumps(raw))
+    profile = tencent.load_profile(str(path))
+    store.configure(engine, {**old, "pod_collection_enabled": False}, start_date=start_date,
+                    enabled=True, now=claim_at)
+    store.configure(engine, profile, start_date=start_date, enabled=True, now=claim_at)
+    store.maintain(engine, now=claim_at)
+    namespace = profile["namespaces"][0]
+    with engine.begin() as connection:
+        for index, offset in enumerate((0, 5)):
+            first = bucket + timedelta(minutes=offset)
+            last = bucket + timedelta(minutes=10)
+            connection.execute(contexts.insert().values(
+                context_key=str(index), account_id=profile["account_id"], cluster_id=profile["cluster_id"],
+                namespace=namespace, pod_uid=f"uid-{index}", pod_name=f"test-{index}",
+                node_instance_id=f"ins-node{index}", cpu_request_cores=1, labels_json={"service": str(index)},
+                observed_from=first, observed_until=last, planned_until=first, closed_at=last,
+                expires_at=read_at + timedelta(days=1),
+            ))
+    assert store.plan_contexts(engine, now=claim_at)["planned"] == 2
+    with engine.connect() as connection:
+        pending = connection.execute(select(tasks).order_by(tasks.c.window_start)).mappings().all()
+    assert pending[0]["deadline_at"] == read_at - timedelta(minutes=1)
+    assert pending[1]["deadline_at"] == read_at + timedelta(minutes=4)
+
+    clock = claim_at
+    monkeypatch.setattr(store, "database_now", lambda _connection, now=None: now or clock)
+    real_claim = store.claim_task
+
+    def claim(engine, task_id, **kwargs):
+        nonlocal clock
+        task = real_claim(engine, task_id, **kwargs)
+        assert task is not None
+        if task_id == pending[1]["id"]:
+            clock = read_at  # The oldest lease and replay horizon expire after the claims.
+        return task
+
+    monkeypatch.setattr(store, "claim_task", claim)
+    queries = []
+
+    def monitor(service, action, region, params):
+        if action != "DescribeStatisticData":
+            return api_call(service, action, region, params)
+        queries.append(params)
+        return {"Period": 60, "Data": [{"MetricName": tencent.ALLOWED_METRICS["pod"]["cpu"], "Points": [{
+            "Dimensions": [{"Name": item["Key"], "Value": item["Value"][0]} for item in params["Conditions"]],
+            "Values": [{"Timestamp": datetime.fromisoformat(params["StartTime"]).timestamp(), "Value": 0.5}],
+        }]}]}
+
+    reader = tencent.TencentReader(profile, call=monitor, sleep=Mock())
+    assert runner.work_batch(engine, profile, [row["id"] for row in pending], reader=reader) == ["retry", "done"]
+    query, = queries
+    assert datetime.fromisoformat(query["StartTime"]).replace(tzinfo=None) == pending[1]["window_start"]
+    assert {item["Key"]: item["Value"] for item in query["Conditions"]}["pod_name"] == ["test-1"]
+    with engine.connect() as connection:
+        fact = connection.execute(select(workloads)).mappings().one()
+        assert fact["labels_json"] == {"service": "1"}
+        assert (fact["expected_pod_minutes"], fact["cpu_used"]) == (5, 30)
+        assert connection.execute(select(tasks.c.deadline_at).order_by(tasks.c.window_start)).scalars().all() == [
+            row["deadline_at"] for row in pending
+        ]
+
+
 def test_context_split_or_reused_monitor_selector_uses_separate_queries(configured):
     engine, profile, _ = configured
     bucket = NOW - timedelta(minutes=30)

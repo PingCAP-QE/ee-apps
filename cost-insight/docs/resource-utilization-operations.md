@@ -202,9 +202,12 @@ The worker can combine up to ten already-claimed Pod tasks in the same ten-minut
 bucket and source contract; it does not wait for a batch to fill. Monitor results
 are matched to the exact cluster, Node instance ID, namespace and Pod name, then
 clipped to each task's window before independent settlement. A truncated or
-invalid combined response is discarded; the worker tries each task's exact query
-once within the existing reader budget. Network errors, empty targets, and failed
-singleton reads keep the fixed retry interval and the original deadline. Maintenance
+invalid combined response is discarded. If the response is rejected, or the
+oldest start in a mixed-start batch is already outside the verified horizon, the
+worker tries each task's exact window once within the existing reader budget.
+Expired windows are still rejected before a Monitor request. Network errors,
+empty targets, and failed singleton reads keep the fixed retry interval and the
+original deadline. Maintenance
 never creates empty machine facts; before purging unfinished Pod work, it records
 confirmed missing Pod-minutes for dates still retained.
 Crash replays may repeat messages or an unfinished source window but not its committed

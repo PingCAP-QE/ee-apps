@@ -231,6 +231,10 @@ def validate_profile(profile: dict, *, require_conversion=True) -> None:
         raise ValueError("Pod contract version does not match contract and collection scope")
 
 
+class SourceReplayExpired(ValueError):
+    """The requested start is older than the verified source replay window."""
+
+
 class PodBatchResponseError(ValueError):
     """A combined Pod response failed validation; exact singleton reads may work."""
 
@@ -626,13 +630,10 @@ class TencentReader:
                 continue
             identities[key] = target
             for entry in self.profile["contracts"][kind].values():
-                if (
-                    entry.get("timestamp_alignment_verified") is not True
-                    or (now - start).total_seconds()
-                    > entry["verified_horizon_seconds"] - entry["safety_margin_seconds"]
-                    or end > now
-                ):
-                    raise ValueError("Unverified or exhausted source replay horizon")
+                if entry.get("timestamp_alignment_verified") is not True or end > now:
+                    raise ValueError("Unverified timestamp alignment or future source window")
+                if (now - start).total_seconds() > entry["verified_horizon_seconds"] - entry["safety_margin_seconds"]:
+                    raise SourceReplayExpired("Requested start is outside the verified source replay horizon")
             checked.append((target, kind, entity))
         if not checked:
             return []

@@ -7,7 +7,11 @@ from datetime import date, timedelta
 from cost_insight.utilization import policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
-from cost_insight.utilization.tencent import PodBatchResponseError, TencentReader
+from cost_insight.utilization.tencent import (
+    PodBatchResponseError,
+    SourceReplayExpired,
+    TencentReader,
+)
 
 LOG = logging.getLogger(__name__)
 MAX_BILL_DAYS = 8
@@ -233,8 +237,13 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
         try:
             points = reader.window(start, end, [task["payload_json"] for task in batch])
         except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
-            if isinstance(exc, PodBatchResponseError) and len(batch) > 1:
-                LOG.warning("utilization Pod batch response rejected; trying exact windows")
+            replay_subset = isinstance(exc, SourceReplayExpired) and any(
+                task["window_start"] > start for task in batch
+            )
+            if len(batch) > 1 and batch[0]["kind"] == "pod" and (
+                isinstance(exc, PodBatchResponseError) or replay_subset
+            ):
+                LOG.warning("utilization Pod batch %s; trying exact windows", type(exc).__name__)
                 # At most one extra window per claimed task, using the same reader budget.
                 for task in batch:
                     settle([task])
