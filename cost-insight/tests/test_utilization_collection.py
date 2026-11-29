@@ -383,14 +383,18 @@ def test_contract_version_tampering_and_v1_rejected(profile):
         tencent.validate_profile(profile)
 
 
-def test_billing_discovery_needs_only_identity_and_fee_interval(profile):
+@pytest.mark.parametrize("code", [
+    "sv_011691_nn_sa9_cpu_servicefee", "sv_011691_hn_s5_cpu_fee", "sv_011691_hn_s5_cpu_servicefee",
+    "sv_011691_hn_s5_mem_fee", "sv_011691_hn_s5_mem_servicefee",
+])
+def test_billing_discovery_needs_only_identity_and_fee_interval(profile, code):
     cvm = bill()
     del cvm["ComponentSet"]
-    native = bill("p_011691", ComponentSet=[{"ItemCode": "sv_011691_nn_sa9_cpu_servicefee"}])
+    native = bill("p_011691", ComponentSet=[{"ItemCode": code}])
     storage = bill(
         "p_011691",
         ResourceId="cls-9zpon9y1_np-storage",
-        ComponentSet=[component("sv_011691_nn_sa9_disk")],
+        ComponentSet=[component("sv_011691_hn_s5_disk")],
     )
 
     def reply(service, action, region, params):
@@ -468,10 +472,10 @@ def test_billing_complete_context_pagination_and_partition_filter(profile):
         if params["BusinessCode"] == "p_011691":
             return {"DetailSet": [], "Total": 0}
         if params["Offset"] == 0:
-            outside = bill(BillDay="2026-11-19", ResourceId="ins-outside-partition")
+            outside = bill(BillDay="2026-11-19 00:00:00", ResourceId="ins-outside-partition")
             return {"DetailSet": [outside] * 99 + [bill()], "Total": 101, "Context": "opaque-context"}
         assert params["Offset"] == 100 and params["Context"] == "opaque-context"
-        return {"DetailSet": [{**bill(), "ResourceId": "ins-two"}]}
+        return {"DetailSet": [bill(BillDay=f"{DAY} 00:00:00", ResourceId="ins-two")]}
 
     mock = Mock(side_effect=call)
     snapshots = reader(profile, mock).billing_candidates(DAY)
@@ -487,7 +491,9 @@ def test_billing_complete_context_pagination_and_partition_filter(profile):
         (lambda r: r.update(BusinessCode="p_tke"), "product"),
         (lambda r: r.update(RegionId="999", ComponentSet=[component()]), "region"),
         (lambda r: r.update(BillDay=None), "BillDay"),
-        (lambda r: r.update(BillDay="2026-12-01"), "BillDay"),
+        (lambda r: r.update(BillDay="2026-11-20 00:00:01"), "BillDay"),
+        (lambda r: r.update(BillDay="2026-11-31 00:00:00"), "BillDay"),
+        (lambda r: r.update(BillDay="2026-12-01 00:00:00"), "BillDay"),
         (lambda r: r.update(FeeEndTime=r["FeeBeginTime"]), "interval"),
         (lambda r: r.update(ResourceId="bad"), "identity"),
         (lambda r: r.update(ResourceId="cls-other_np-one"), "cluster"),
@@ -673,6 +679,36 @@ def test_machine_planner_scans_default_partitions_and_skips_closed_usage_day_by_
         ("tke_native", previous_start + timedelta(hours=22)),
         ("tke_native", cutoff),
         ("tke_native", previous_start + timedelta(hours=23)),
+    ]
+
+
+@pytest.mark.parametrize("product", ["p_cvm", "p_011691"])
+def test_planner_keeps_last_minute_of_inclusive_cvm_hourly_bills_only(profile, planning, product):
+    fees = [
+        (f"{DAY} 00:00:00", f"{DAY} 00:59:59"),
+        (f"{DAY} 01:00:00", f"{DAY} 02:00:00"),  # Already half-open.
+        (f"{DAY} 02:15:00", f"{DAY} 02:29:59"),  # Not the observed full-hour convention.
+        (f"{DAY} 23:00:00", f"{DAY} 23:59:59"),
+    ]
+
+    def call(service, action, region, params):
+        if service != "billing":
+            return api_call(service, action, region, params)
+        rows = [bill(product, BillDay=f"{DAY} 00:00:00", FeeBeginTime=start, FeeEndTime=end)
+                for start, end in fees] if params["BusinessCode"] == product else []
+        return {"DetailSet": rows, "Total": len(rows)}
+
+    clock = policy.day_start(DAY + timedelta(days=4))
+    result = runner.plan_machines(None, profile, bill_day=DAY, now=clock, reader=reader(profile, call))
+    start = policy.day_start(DAY)
+    cvm = product == "p_cvm"
+    assert result["days"] == [
+        {"usage_date": str(DAY), "candidates": 3 if cvm else 4, "planned": 7, "errors": [], "horizon_gaps": 0},
+    ]
+    assert [(left, right) for call in planning.call_args_list for _, left, right in call.args[1]] == [
+        (start + timedelta(minutes=left), start + timedelta(minutes=right))
+        for left, right in [(0, 30), (30, 60 if cvm else 59), (60, 90), (90, 120), (135, 149),
+                            (1380, 1410), (1410, 1440 if cvm else 1439)]
     ]
 
 
