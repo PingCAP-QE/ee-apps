@@ -676,6 +676,53 @@ def test_sync_flaky_issues_skips_stale_cleanup_when_label_source_is_empty(
     assert linked_pr_count["count"] == 1
 
 
+def test_sync_cse_uses_imported_metadata_only(sqlite_engine, monkeypatch) -> None:
+    repo = "tidbcloud/cloud-storage-engine"
+    _insert_issue_ticket(
+        sqlite_engine, ticket_id=42, repo=repo, number=42, title="Flaky test: TestExample",
+        state="open", created_at="2026-04-10T08:00:00Z", updated_at="2026-04-15T09:00:00Z",
+        timeline=[{
+            "event": "cross-referenced", "created_at": "2026-04-14T10:11:26Z",
+            "source": {"type": "issue", "issue": {
+                "number": 43, "title": "Fix a flaky test", "repository": {"full_name": repo},
+                "pull_request": {"merged_at": "2026-04-14T11:00:00Z"},
+            }},
+        }],
+    )
+
+    def unexpected_github_request(**kwargs):
+        pytest.fail(f"CSE should not need GitHub API access: {kwargs}")
+
+    monkeypatch.setattr(
+        "ci_dashboard.jobs.sync_flaky_issues.fetch_pull_details_via_github_api",
+        unexpected_github_request,
+    )
+    summary = run_sync_flaky_issues(sqlite_engine, _settings())
+    assert summary.rows_written == 1
+    assert summary.issue_pr_links_written == 1
+    assert summary.linked_pr_fetch_attempted == 0
+    assert summary.linked_pr_rows_written == 0
+
+
+def test_sync_does_not_clean_cse_when_only_other_repos_have_source_rows(sqlite_engine) -> None:
+    repo = "tidbcloud/cloud-storage-engine"
+    with sqlite_engine.begin() as connection:
+        _insert_derived_flaky_issue(connection, repo=repo, number=42)
+    _insert_issue_ticket(
+        sqlite_engine, ticket_id=1, repo="pingcap/tidb", number=1,
+        title="Flaky test: TestKept", state="open", created_at="2026-04-10T08:00:00Z",
+        updated_at="2026-04-15T09:00:00Z", timeline=[],
+    )
+
+    summary = run_sync_flaky_issues(sqlite_engine, _settings(force_flaky_stale_cleanup=True))
+
+    assert summary.stale_cleanup_skip_reason == "empty_source"
+    assert not summary.stale_cleanup_forced
+    with sqlite_engine.connect() as connection:
+        assert connection.scalar(text("SELECT issue_number FROM ci_l1_flaky_issues WHERE repo=:repo"),
+                                 {"repo": repo}) == 42
+
+
 def test_sync_flaky_issues_skips_stale_cleanup_when_source_ratio_is_low(
     sqlite_engine,
     monkeypatch,

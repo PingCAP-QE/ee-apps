@@ -37,7 +37,8 @@ from ci_dashboard.jobs.state_store import (
 LOG = logging.getLogger(__name__)
 
 JOB_NAME = "ci-sync-flaky-issues"
-DEFAULT_FLAKY_ISSUE_REPOS = ("pingcap/tidb", "tikv/pd")
+CSE_REPO = "tidbcloud/cloud-storage-engine"
+DEFAULT_FLAKY_ISSUE_REPOS = ("pingcap/tidb", "tikv/pd", CSE_REPO)
 BODY_PR_FALLBACK_REPOS = {"tikv/pd"}
 FLAKY_ISSUE_LABEL = "flaky-test"
 MIN_STALE_CLEANUP_SOURCE_TO_EXISTING_RATIO = 0.5
@@ -128,11 +129,6 @@ def run_sync_flaky_issues(engine: Engine, settings: Settings) -> SyncFlakyIssues
 
         summary.source_rows_scanned = len(source_rows)
         source_issue_keys = sorted({(str(row["repo"]), int(row["number"])) for row in source_rows})
-        existing_issue_count = _count_existing_issue_rows_for_repos(
-            existing_rows,
-            DEFAULT_FLAKY_ISSUE_REPOS,
-        )
-
         prepared_batches: list[tuple[FlakyIssueRow, list[FlakyIssuePrLinkRow]]] = []
         fetched_linked_prs: set[tuple[str, int]] = set()
         latest_updated_at: datetime | None = None
@@ -187,57 +183,39 @@ def run_sync_flaky_issues(engine: Engine, settings: Settings) -> SyncFlakyIssues
 
         last_ticket_updated_at = _format_watermark_datetime(latest_updated_at)
         new_watermark = {"last_ticket_updated_at": last_ticket_updated_at}
-        stale_cleanup_skip_reason = _stale_cleanup_skip_reason(
-            source_issue_count=len(source_issue_keys),
-            existing_issue_count=existing_issue_count,
-        )
-        stale_cleanup_forced = (
-            stale_cleanup_skip_reason == "source_count_below_safety_ratio"
-            and settings.jobs.force_flaky_stale_cleanup
-        )
-        if stale_cleanup_forced:
-            stale_cleanup_skip_reason = None
+        if not source_issue_keys:
+            summary.stale_cleanup_skip_reason = "empty_source"
         with engine.begin() as connection:
-            if stale_cleanup_skip_reason is None:
-                if stale_cleanup_forced:
-                    LOG.warning(
-                        "forcing stale flaky issue cleanup despite safety ratio",
-                        extra={
-                            "source_issue_count": len(source_issue_keys),
-                            "existing_issue_count": existing_issue_count,
-                            "minimum_source_to_existing_ratio": (
-                                MIN_STALE_CLEANUP_SOURCE_TO_EXISTING_RATIO
-                            ),
-                        },
-                    )
-                stale_links_deleted, stale_issues_deleted = _delete_stale_flaky_issue_rows(
-                    connection,
-                    repos=DEFAULT_FLAKY_ISSUE_REPOS,
-                    source_issue_keys=source_issue_keys,
+            # Repository snapshots are imported independently. One healthy repo
+            # must not make a missing or truncated snapshot safe to reconcile.
+            for repo in DEFAULT_FLAKY_ISSUE_REPOS:
+                existing_count = sum(1 for issue_repo, _ in existing_rows if issue_repo == repo)
+                if not existing_count:
+                    continue
+                repo_keys = [key for key in source_issue_keys if key[0] == repo]
+                reason = _stale_cleanup_skip_reason(
+                    source_issue_count=len(repo_keys), existing_issue_count=existing_count,
                 )
-            else:
-                stale_links_deleted = 0
-                stale_issues_deleted = 0
-                LOG.warning(
-                    "skipping stale flaky issue cleanup because source set looks unsafe",
-                    extra={
-                        "reason": stale_cleanup_skip_reason,
-                        "source_issue_count": len(source_issue_keys),
-                        "existing_issue_count": existing_issue_count,
-                        "force_stale_cleanup": settings.jobs.force_flaky_stale_cleanup,
-                        "minimum_source_to_existing_ratio": (
-                            MIN_STALE_CLEANUP_SOURCE_TO_EXISTING_RATIO
-                        ),
-                    },
+                context = {
+                    "repo": repo, "reason": reason,
+                    "source_issue_count": len(repo_keys), "existing_issue_count": existing_count,
+                }
+                if reason:
+                    if reason != "source_count_below_safety_ratio" or not settings.jobs.force_flaky_stale_cleanup:
+                        LOG.warning("skipping unsafe stale flaky issue cleanup", extra=context)
+                        summary.stale_cleanup_skip_reason = summary.stale_cleanup_skip_reason or reason
+                        continue
+                    LOG.warning("forcing stale flaky issue cleanup despite safety ratio", extra=context)
+                    summary.stale_cleanup_forced = True
+                links_deleted, issues_deleted = _delete_stale_flaky_issue_rows(
+                    connection, repos=(repo,), source_issue_keys=repo_keys,
                 )
+                summary.stale_issue_rows_deleted += issues_deleted
+                summary.stale_issue_pr_links_deleted += links_deleted
             _delete_orphaned_flaky_linked_prs(connection)
             mark_job_succeeded(connection, JOB_NAME, new_watermark)
 
-        summary.stale_cleanup_skipped = stale_cleanup_skip_reason is not None
-        summary.stale_cleanup_forced = stale_cleanup_forced
-        summary.stale_cleanup_skip_reason = stale_cleanup_skip_reason
-        summary.stale_issue_rows_deleted = stale_issues_deleted
-        summary.stale_issue_pr_links_deleted = stale_links_deleted
+        summary.stale_cleanup_skipped = summary.stale_cleanup_skip_reason is not None
         summary.last_ticket_updated_at = last_ticket_updated_at
         return summary
     except Exception as exc:
@@ -428,7 +406,9 @@ def _resolve_issue_branch(
     row: dict[str, Any],
     existing: dict[str, Any] | None,
 ) -> tuple[str | None, str, bool, bool]:
-    del row, existing
+    del existing
+    if row["repo"] == CSE_REPO:
+        return "cloud-engine", "default_cloud_engine", False, False
     return DEFAULT_ISSUE_BRANCH, DEFAULT_BRANCH_SOURCE, False, False
 
 
@@ -891,6 +871,10 @@ def _fetch_linked_pr_metadata_rows(
                     pr_number,
                 )
 
+        # CSE sync is backed by the imported snapshot, not by private GitHub
+        # credentials. Missing PR metadata must not block Issue association.
+        if pr_repo == CSE_REPO:
+            continue
         try:
             attempted += 1
             payload = fetch_pull_details_via_github_api(repo=pr_repo, pr_number=pr_number)
@@ -1160,14 +1144,6 @@ def _delete_stale_flaky_issue_rows(
     return _statement_rowcount(stale_links_result.rowcount), _statement_rowcount(
         stale_issues_result.rowcount
     )
-
-
-def _count_existing_issue_rows_for_repos(
-    existing_rows: dict[tuple[str, int], dict[str, Any]],
-    repos: tuple[str, ...],
-) -> int:
-    repo_set = set(repos)
-    return sum(1 for repo, _issue_number in existing_rows if repo in repo_set)
 
 
 def _stale_cleanup_skip_reason(
