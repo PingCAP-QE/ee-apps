@@ -76,8 +76,18 @@ Complete `config/tencent-utilization.example.json` with reviewed horizon/scales,
 ISO verification time, evidence reference and timestamp-alignment confirmation.
 Rerun `utilization-configure` with the same settings to refresh verification
 metadata. The evidence timestamp and reference do not change task identity;
-monitor semantics, scope, and replay-window limits remain pinned. For a separately
-measured Pod source, `measurement.pod_replay_window` can override the horizon,
+monitor semantics, scope, and replay-window limits remain pinned. When machine
+sources have different verified limits, set `measurement.machine_replay_windows`
+with keys `cvm` and/or `tke_native`. Each supplied entry must contain its own
+`verified_horizon_seconds`, `safety_margin_seconds`, `horizon_verified_at`,
+`evidence_reference`, and `timestamp_alignment_verified`; there is no field-level
+fallback to another source's evidence. Omitted entries use the top-level
+measurement, as before. The planner and worker use the limits for the machine's
+own class; a TKE horizon gap does not prevent valid CVM work on the same usage day.
+The CLI still reports such a gap as incomplete (exit 2). Choose the measured
+limits before initializing a new machine registry; do not repin an existing one.
+
+For a separately measured Pod source, `measurement.pod_replay_window` can override the horizon,
 margin, alignment confirmation and verification metadata for Pods only. It does
 not permit expanding a registered horizon in place. Before enabling Pods, both
 metrics must have a verified horizon minus its safety margin strictly greater
