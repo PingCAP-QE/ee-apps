@@ -30,6 +30,12 @@ Current design:
 - [Cost schema retirement design](docs/cost-schema-retirement-design.md)
 - [Unified cost allocation design](docs/cost-allocation-unification-design.md)
 - [Resource serving materialization design (proposed)](docs/resource-serving-materialization-design.md)
+- [Resource utilization V3 design: Tencent machine and workload CPU/memory](docs/resource-utilization-design-v3.md)
+- [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
+
+Tencent resource utilization is off by default and does not change billing,
+allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
+in Git history.
 
 ## Local Setup
 

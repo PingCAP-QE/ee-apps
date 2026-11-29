@@ -427,6 +427,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cleanup_gcs_cache.add_argument("--sample-limit", type=_parse_positive_int, default=None)
 
+    utilization_probe = subparsers.add_parser("utilization-probe", help="Read-only Tencent capability sample; no database")
+    utilization_probe.add_argument("--profile", required=True)
+    utilization_probe.add_argument("--bill-day", type=_parse_date, default=None,
+                                   help="Beijing BillDay to scan, not the usage date")
+    utilization_probe.set_defaults(require_database=False)
+
+    utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
+    utilization_configure.add_argument("--profile", required=True)
+    utilization_configure.add_argument("--start-date", type=_parse_date, required=True)
+    utilization_configure.add_argument("--enable", action="store_true")
+    utilization_configure.add_argument("--confirm-source-horizons", action="store_true")
+    utilization_configure.add_argument("--dry-run", action="store_true")
+    utilization_maintain = subparsers.add_parser("utilization-maintain", help="Bounded active-work cleanup and admission checks")
+    utilization_maintain.add_argument("--dry-run", action="store_true")
+    for command in ("sync-tencent-utilization", "utilization-dispatch", "utilization-worker"):
+        utilization = subparsers.add_parser(command)
+        utilization.add_argument("--profile", required=True)
+        utilization.add_argument("--dry-run", action="store_true")
+        if command == "sync-tencent-utilization":
+            utilization.add_argument("--bill-day", dest="bill_days", type=_parse_date, action="append",
+                                     help="Beijing BillDay to scan (repeatable; at most eight distinct days)")
+        else:
+            utilization.add_argument("--limit", type=_parse_positive_int, default=100)
+
     return parser
 
 
@@ -442,6 +466,54 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_database = True
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
+
+    if args.command == "utilization-probe":
+        from cost_insight.utilization.tencent import load_profile, probe
+
+        print(json.dumps(probe(load_profile(args.profile, probe=True), bill_day=args.bill_day), indent=2, sort_keys=True))
+        return 0
+
+    if args.command in {"utilization-configure", "utilization-maintain", "sync-tencent-utilization", "utilization-dispatch", "utilization-worker"}:
+        from cost_insight.utilization import runner, store
+        from cost_insight.utilization.tencent import load_profile
+
+        engine = build_engine(settings)
+        try:
+            if args.command == "utilization-maintain":
+                result = store.maintain(engine, dry_run=args.dry_run)
+            else:
+                profile = load_profile(args.profile)
+                if args.command == "utilization-configure":
+                    if args.enable and not args.confirm_source_horizons:
+                        raise ValueError("--enable requires --confirm-source-horizons and recorded canary evidence")
+                    result = store.configure(engine, profile, start_date=args.start_date,
+                                             enabled=args.enable, dry_run=args.dry_run)
+                elif args.command == "sync-tencent-utilization":
+                    result = runner.plan_machines(engine, profile, dry_run=args.dry_run, bill_days=args.bill_days)
+                elif args.dry_run:
+                    result = {"dry_run": True, "state": store.load_state(engine)}
+                else:
+                    from cost_insight.utilization import transport
+                    if args.command == "utilization-dispatch":
+                        client = transport.Producer()
+                        try:
+                            result = runner.dispatch(engine, profile, client, limit=args.limit)
+                        finally:
+                            client.close()
+                    else:
+                        client = transport.consumer()
+                        try:
+                            result = runner.consume(engine, profile, client, max_messages=args.limit)
+                        finally:
+                            client.close()
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            incomplete_days = any(
+                day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
+            )
+            return 2 if (result.get("retry") or result.get("fenced")
+                         or result.get("deferred") or incomplete_days) else 0
+        finally:
+            engine.dispose()
 
     if args.command == "sync-warehouse-billing-summary":
         if (args.start_date is None) != (args.end_date is None):

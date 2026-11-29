@@ -1105,6 +1105,56 @@ def test_persist_paths_cache_jenkins_prefixes_and_refresh_heartbeat(sqlite_engin
     assert heartbeats == 4
 
 
+def test_pod_list_indexes_once_per_relist_and_exports_committed_batches(sqlite_engine, monkeypatch) -> None:
+    stop = threading.Event()
+    lists = []
+    exported = []
+
+    class ListedPods(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    class Client:
+        def list_collection(self, **kwargs):
+            ids = [f"uid-{len(lists)}-{i}" for i in range(2)]
+            # Terminal Pods trigger export immediately after each lifecycle batch.
+            items = ListedPods({"metadata": {"namespace": "ci", "uid": uid, "name": uid},
+                                "status": {"phase": "Succeeded"}} for uid in ids)
+            lists.append(items)
+            return items, str(len(lists))
+
+        def stream_collection(self, *, resource_version, **kwargs):
+            if resource_version == "1":
+                yield {"type": watcher.UTILIZATION_GAP}
+            else:
+                assert resource_version == "2"
+                stop.set()
+
+    def export(exporter, records, *, deleted, heartbeat):
+        record, = records
+        exported.append(record["pod_uid"])
+        with sqlite_engine.connect() as connection:
+            committed = connection.execute(text("SELECT pod_uid FROM ci_l1_pod_lifecycle")).scalars().all()
+        assert set(committed) == set(exported)
+        assert deleted and heartbeat
+        return True
+
+    monkeypatch.setenv("CI_DASHBOARD_POD_WATCH_DB_BATCH_SIZE", "1")
+    monkeypatch.setattr(watcher, "_export_utilization", export)
+    monkeypatch.setattr(watcher, "_sleep_until_retry", lambda _: pytest.fail("unexpected watcher error"))
+    _run_pod_worker(
+        engine=sqlite_engine, settings=_settings(), client=Client(), context=_runtime_context(),
+        namespace_name="ci", stream_key="ci/pods", health_state=WatchHealthState(stale_after_seconds=60),
+        recorder=_FakeRecorder(), jenkins_prefix_cache=None, stop_event=stop,
+        node_cache=watcher.utilization_metadata.NodeSelectorCache(),
+    )
+    assert exported == ["uid-0-0", "uid-0-1", "uid-1-0", "uid-1-1"]
+    assert [items.scans for items in lists] == [2, 2]  # Snapshot normalization and UID indexing once each.
+
+
 def test_persist_pod_events_retries_retryable_db_error(sqlite_engine, monkeypatch) -> None:
     original_upsert = watcher._upsert_pod_events
     calls = 0
@@ -1173,3 +1223,40 @@ def test_get_jenkins_prefixes_if_needed_respects_namespace(sqlite_engine, monkey
         }
 
     assert load_calls == 1
+
+
+def test_opt_in_read_burst_flushes_before_next_blocking_read(monkeypatch):
+    class Response:
+        chunks = iter([
+            b'{"type":"ADDED"}\n{"type":"MODIFIED"}\n{"ty',
+            b'pe":"BOOKMARK"}\n\n',
+            b'{"type":"DELETED"}',
+            b'',
+        ])
+        reads = 0
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def read1(self, size):
+            assert size == 64 * 1024
+            self.reads += 1
+            return next(self.chunks)
+    response = Response()
+    monkeypatch.setattr(watcher.urllib_request, "urlopen", lambda *args, **kwargs: response)
+    events = iter(watcher._stream_watch_json(
+        "https://k8s/watch", token="offline", ca_file=None, timeout_seconds=60,
+        utilization_batches=True,
+    ))
+    assert next(events)["type"] == "ADDED"
+    assert next(events)["type"] == "MODIFIED"
+    assert next(events)["type"] == watcher.UTILIZATION_BATCH_END
+    assert response.reads == 1  # Complete records cannot remain pending on idle read.
+    assert next(events)["type"] == "BOOKMARK"
+    assert next(events)["type"] == watcher.UTILIZATION_BATCH_END
+    assert response.reads == 2
+    assert next(events)["type"] == watcher.UTILIZATION_BATCH_END
+    assert response.reads == 3
+    assert next(events)["type"] == "DELETED"  # Preserve a final line without newline.
+    assert next(events)["type"] == watcher.UTILIZATION_BATCH_END
+    assert list(events) == []
