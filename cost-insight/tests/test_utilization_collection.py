@@ -218,6 +218,23 @@ def test_profile_rejects_personal_or_per_execution_labels(tmp_path, raw_profile,
     assert tencent.load_profile(str(path))["labels"] == ["test_project", "test_plan"]
 
 
+def test_pod_replay_window_uses_its_own_measurement(tmp_path, raw_profile, profile):
+    path = tmp_path / "pod-replay.json"
+    raw_profile["measurement"]["pod_replay_window"] = {
+        "verified_horizon_seconds": 2 * 86400,
+        "safety_margin_seconds": 1800,
+        "evidence_reference": "pod-only offline measurement",
+    }
+    path.write_text(json.dumps(raw_profile))
+    separate = tencent.load_profile(str(path))
+    assert separate["contract_version"] == profile["contract_version"]
+    assert separate["pod_contract_version"] != profile["pod_contract_version"]
+    for entry in separate["contracts"]["pod"].values():
+        assert entry["verified_horizon_seconds"] == 2 * 86400
+        assert entry["safety_margin_seconds"] == 1800
+        assert entry["evidence_reference"] == "pod-only offline measurement"
+
+
 def test_pod_opt_in_versions_and_default_off_drain(tmp_path, raw_profile, profile):
     path = tmp_path / "variants.json"
 
@@ -339,11 +356,11 @@ def test_unverified_evidence_rejected(profile, field, value):
 
 
 def test_contract_version_tampering_and_v1_rejected(profile):
-    profile["contracts"]["cvm"]["cpu"]["evidence_reference"] = "changed"
+    profile["contracts"]["cvm"]["cpu"]["safety_margin_seconds"] += 1
     with pytest.raises(ValueError, match="version"):
         tencent.validate_profile(profile)
     repin(profile)
-    profile["contracts"]["pod"]["cpu"]["evidence_reference"] = "changed"
+    profile["contracts"]["pod"]["memory"]["contract"]["source_scale"] *= 2
     with pytest.raises(ValueError, match="Pod contract version"):
         tencent.validate_profile(profile)
     repin(profile)

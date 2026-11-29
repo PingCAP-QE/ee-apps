@@ -74,6 +74,13 @@ optional `TENCENTCLOUD_TOKEN`. Do not put values in arguments, manifests or logs
 
 Complete `config/tencent-utilization.example.json` with reviewed horizon/scales,
 ISO verification time, evidence reference and timestamp-alignment confirmation.
+Rerun `utilization-configure` with the same settings to refresh verification
+metadata. The evidence timestamp and reference do not change task identity;
+monitor semantics, scope, and replay-window limits remain pinned. For a separately
+measured Pod source, `measurement.pod_replay_window` can override the horizon,
+margin, alignment confirmation and verification metadata for Pods only. It does
+not permit expanding a registered horizon in place. Databases used for earlier,
+unpublished versions of this feature are not upgraded in place.
 `labels` is an explicit bounded list of approved non-personal business keys;
 standard repo/job/test-project keys are defaults, not fixed schema columns.
 Configure watcher `CI_DASHBOARD_UTILIZATION_LABEL_KEYS` to the same comma-separated
@@ -180,13 +187,20 @@ Machine windows are at most 30 min; Pod windows are 10 min with a 10 min
 reporting allowance. Short Pods can have a tail of confirmed whole minutes.
 When Pod export is enabled, one shared bounded Node LIST refreshes selector
 evidence every minute. A new binding requires later Node evidence and a Node
-that predates the assignment. Missing trusted historical `node_instance_id`
-settles without a monitor query, never with an IP fallback.
+that predates the assignment. A mature window with no trusted historical
+`node_instance_id` or no positive request for either metric contributes only
+expected minutes. The planner writes those minutes and advances the context
+cursor in one transaction without creating a task. One positive request is
+sufficient to enqueue; there is never an IP fallback.
 
 Tasks, daily contributions and completion use the shared V3 guard and DB clock.
 Lease/deadline fencing rejects stale workers. Broker-confirmed publish precedes
-marking dispatched; DB result/done commit precedes offset acknowledgement. Failed
-fetches retry after a fixed interval until the fixed task deadline. Maintenance
+marking dispatched; DB result/done commit precedes offset acknowledgement.
+The worker can combine up to ten already-claimed Pod tasks in the same ten-minute
+bucket and source contract; it does not wait for a batch to fill. Monitor results
+are matched to the exact cluster, Node instance ID, namespace and Pod name, then
+clipped to each task's window before independent settlement. Empty results and
+failed or truncated requests retry after a fixed interval until the task deadline. Maintenance
 never creates empty machine facts; before purging unfinished Pod work, it records
 confirmed missing Pod-minutes for dates still retained.
 Crash replays may repeat messages or an unfinished source window but not its committed

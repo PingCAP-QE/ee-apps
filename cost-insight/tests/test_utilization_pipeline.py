@@ -220,23 +220,28 @@ def test_ready_compatible_machine_tasks_share_one_monitor_read(configured):
         assert len(connection.execute(select(machines)).all()) == 2
 
 
-def test_unresolved_pod_selector_is_settled_without_a_monitor_query(configured):
+def test_only_pods_with_a_selector_and_a_positive_request_enqueue(configured):
     engine, profile, _ = configured
     start, end = NOW - timedelta(minutes=30), NOW - timedelta(minutes=20)
     with engine.begin() as connection:
-        for uid, node in (("uid-unresolved", None), ("uid-healthy", "ins-pod")):
+        for uid, node, cpu in (("uid-unresolved", None, 1),
+                               ("uid-no-requests", "ins-no-requests", 0),
+                               ("uid-healthy", "ins-pod", 1)):
             connection.execute(contexts.insert().values(
                 context_key=uid, account_id=profile["account_id"], cluster_id=profile["cluster_id"],
                 namespace=profile["namespaces"][0], pod_uid=uid, pod_name=uid, node_instance_id=node,
-                cpu_request_cores=1, memory_request_bytes=1024, labels_json={},
+                cpu_request_cores=cpu, memory_request_bytes=None, labels_json={},
                 observed_from=start, observed_until=end, planned_until=start, closed_at=end,
                 expires_at=end + timedelta(days=1),
             ))
-    assert store.plan_contexts(engine, now=NOW)["planned"] == 2
+    assert store.plan_contexts(engine, now=NOW)["planned"] == 1
+    assert store.plan_contexts(engine, now=NOW)["planned"] == 0
     with engine.connect() as connection:
-        rows = connection.execute(select(tasks).order_by(tasks.c.context_id)).mappings().all()
-        assert all(set(row["payload_json"]) == {"contract_version"} for row in rows)
-        ids = [row["id"] for row in rows]
+        row = connection.execute(select(tasks)).mappings().one()
+        assert set(row["payload_json"]) == {"contract_version"}
+        assert connection.execute(select(workloads.c.expected_pod_minutes)).scalar_one() == 20
+        assert set(connection.execute(select(contexts.c.planned_until)).scalars()) == {end}
+        task_id = row["id"]
 
     def query_window(start, end, targets):
         assert [target["node_instance_id"] for target in targets] == ["ins-pod"]
@@ -245,12 +250,95 @@ def test_unresolved_pod_selector_is_settled_without_a_monitor_query(configured):
 
     reader = Mock()
     reader.window.side_effect = query_window
-    assert runner.work_batch(engine, profile, ids, now=NOW, reader=reader) == ["done", "done"]
+    assert runner.work_one(engine, profile, task_id, now=NOW, reader=reader) == "done"
     reader.window.assert_called_once()
     with engine.connect() as connection:
         result = connection.execute(select(workloads)).mappings().one()
-    assert result["expected_pod_minutes"] == 20
+    assert result["expected_pod_minutes"] == 30
     assert result["cpu_matched_pod_minutes"] == 1 and result["memory_matched_pod_minutes"] == 0
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_pod_batch_routes_exact_selectors_and_crops_each_task(configured, truncated):
+    engine, profile, _ = configured
+    now = datetime.now(UTC).replace(tzinfo=None, second=0, microsecond=0)
+    bucket = now.replace(minute=now.minute // 10 * 10) - timedelta(minutes=40)
+    store.maintain(engine, now=now)
+    namespace = profile["namespaces"][0]
+    with engine.begin() as connection:
+        for i, (name, start, end) in enumerate((("same", 0, 3), ("same", 2, 6), ("third", 4, 8))):
+            first, last = (bucket + timedelta(minutes=offset) for offset in (start, end))
+            connection.execute(contexts.insert().values(
+                context_key=str(i), account_id=profile["account_id"], cluster_id=profile["cluster_id"],
+                namespace=namespace, pod_uid=f"uid-{i}", pod_name=name, node_instance_id=f"ins-node{i}",
+                cpu_request_cores=1, labels_json={"service": str(i)}, observed_from=first,
+                observed_until=last, planned_until=first, closed_at=last, expires_at=now + timedelta(days=1),
+            ))
+    assert store.plan_contexts(engine, now=now)["planned"] == 3
+    queries = []
+
+    def monitor(service, action, region, params):
+        if action != "DescribeStatisticData":
+            return api_call(service, action, region, params)
+        queries.append(params)
+        samples = []
+        for name, node, offset, value in (("same", 0, 1, 0), ("same", 1, 2, .5), ("same", 0, 3, 10),
+                                          ("third", 0, 1, 25), ("third", 2, 3, 50)):
+            dims = {"namespace": namespace, "pod_name": name, "un_instance_id": f"ins-node{node}",
+                    "tke_cluster_instance_id": profile["cluster_id"]}
+            samples.append({"Dimensions": [{"Name": k, "Value": v} for k, v in dims.items()],
+                            "Values": [{"Timestamp": (bucket + timedelta(minutes=offset)).replace(tzinfo=UTC).timestamp(),
+                                        "Value": value}]})
+        return {"Period": 60, "HasMore": truncated, "Data": [
+            {"MetricName": tencent.ALLOWED_METRICS["pod"]["cpu"], "Points": samples}]}
+
+    reader = tencent.TencentReader(profile, call=monitor, sleep=Mock())
+    with engine.connect() as connection:
+        ids = connection.execute(select(tasks.c.id).order_by(tasks.c.window_start)).scalars().all()
+    expected = ["retry"] * 3 if truncated else ["done", "done", "retry"]
+    assert runner.work_batch(engine, profile, ids, now=now, reader=reader) == expected
+    query, = queries
+    conditions = {item["Key"]: item["Value"] for item in query["Conditions"]}
+    assert conditions == {"tke_cluster_instance_id": [profile["cluster_id"]], "namespace": [namespace],
+                          "pod_name": ["same", "third"], "un_instance_id": ["ins-node0", "ins-node1", "ins-node2"]}
+    with engine.connect() as connection:
+        assert connection.execute(select(tasks.c.status).order_by(tasks.c.window_start)).scalars().all() == expected
+        facts = {row.labels_json["service"]: (row.cpu_used, row.cpu_matched_pod_minutes, row.expected_pod_minutes)
+                 for row in connection.execute(select(workloads))}
+    assert facts == ({} if truncated else {"0": (0, 1, 3), "1": (30, 1, 4)})
+
+
+def test_context_split_or_reused_monitor_selector_uses_separate_queries(configured):
+    engine, profile, _ = configured
+    bucket = NOW - timedelta(minutes=30)
+    with engine.begin() as connection:
+        for i, (uid, node) in enumerate((("uid-a", "ins-node"), ("uid-a", "ins-other"),
+                                        ("uid-b", "ins-node"))):
+            start = bucket + timedelta(minutes=2 * i)
+            end = start + timedelta(minutes=2)
+            connection.execute(contexts.insert().values(
+                context_key=f"context-{i}", account_id=profile["account_id"], cluster_id=profile["cluster_id"],
+                namespace=profile["namespaces"][0], pod_uid=uid, pod_name="same-name", node_instance_id=node,
+                cpu_request_cores=i + 1, memory_request_bytes=None, labels_json={},
+                observed_from=start, observed_until=end, planned_until=start, closed_at=end,
+                expires_at=end + timedelta(days=1),
+            ))
+    assert store.plan_contexts(engine, now=NOW)["planned"] == 3
+    with engine.connect() as connection:
+        ids = connection.execute(select(tasks.c.id).order_by(tasks.c.window_start)).scalars().all()
+
+    def points(start, end, targets):
+        observed, = targets  # No duplicate UID or selector can cross a query boundary.
+        return [{"entity": observed["pod_uid"], "metric": "cpu", "timestamp": start,
+                 "value": 1, "unit": "absolute"}]
+
+    reader = Mock()
+    reader.window.side_effect = points
+    assert runner.work_batch(engine, profile, ids, now=NOW, reader=reader) == ["done"] * 3
+    assert reader.window.call_count == 3
+    with engine.connect() as connection:
+        row = connection.execute(select(workloads)).mappings().one()
+    assert (row["cpu_used"], row["cpu_requested"], row["expected_pod_minutes"]) == (180, 360, 6)
 
 
 def test_pod_off_keeps_old_work_replayable_and_settles_only_confirmed_tail(configured):

@@ -13,6 +13,7 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.policy import ACCOUNT_ID, label_keys
 
 VERSIONS = {
@@ -83,7 +84,7 @@ def contract_version(profile, *, kind="machine"):
         contracts = {"pod": contracts["pod"]}
     else:
         raise ValueError("Unsupported collection contract kind")
-    return _hash({"contracts": contracts, "scope": collection_scope(profile, kind=kind)})
+    return _hash({"contracts": contract_semantics(contracts), "scope": collection_scope(profile, kind=kind)})
 
 
 def _metric_contract(kind, metric):
@@ -107,6 +108,7 @@ def build_contracts(measurement: dict) -> dict:
     for kind, metrics in ALLOWED_METRICS.items():
         if kind == "pod" and kind not in scales:
             continue
+        evidence = {**measurement, **measurement.get("pod_replay_window", {})} if kind == "pod" else measurement
         result[kind] = {}
         for metric in metrics:
             result[kind][metric] = {
@@ -115,13 +117,11 @@ def build_contracts(measurement: dict) -> dict:
                     "source_scale": scales.get(kind, {}).get(metric, 0),
                     "values_avg_verified": False,
                 },
-                "verified_horizon_seconds": measurement.get("verified_horizon_seconds", 0),
-                "safety_margin_seconds": measurement.get("safety_margin_seconds", 3600),
-                "horizon_verified_at": measurement.get("horizon_verified_at"),
-                "evidence_reference": measurement.get("evidence_reference"),
-                "timestamp_alignment_verified": measurement.get(
-                    "timestamp_alignment_verified", False
-                ),
+                "verified_horizon_seconds": evidence.get("verified_horizon_seconds", 0),
+                "safety_margin_seconds": evidence.get("safety_margin_seconds", 3600),
+                "horizon_verified_at": evidence.get("horizon_verified_at"),
+                "evidence_reference": evidence.get("evidence_reference"),
+                "timestamp_alignment_verified": evidence.get("timestamp_alignment_verified", False),
             }
     return result
 
@@ -625,13 +625,18 @@ class TencentReader:
         self._verify_contracts({kind for _, kind, _ in checked})
         points = {}
         groups = {}
+        bucket_end = start.replace(minute=start.minute // 10 * 10) + timedelta(minutes=10)
         for target, kind, entity in checked:
-            # Exact Pod selectors are independently verified; machine targets can
-            # use the provider's existing multi-instance query without waiting.
-            key = (kind, target["region"], target.get("cluster_id", ""), entity if kind == "pod" else "")
+            # Only versioned task targets sharing one UTC bucket coalesce.
+            # Versionless probes keep their independently verified exact queries.
+            group_key = ""
+            if kind == "pod":
+                group_key = target.get("contract_version") if end <= bucket_end else None
+                group_key = (group_key, "" if group_key else entity)
+            key = (kind, target["region"], target.get("cluster_id", ""), group_key)
             groups.setdefault(key, []).append((target, entity))
         for (kind, region, cluster, _), group in groups.items():
-            size = 1 if kind == "pod" else 50 if kind == "cvm" else 10
+            size = 50 if kind == "cvm" else 10
             for offset in range(0, len(group), size):
                 batch = {entity: target for target, entity in group[offset:offset+size]}
                 if kind == "cvm":
@@ -648,39 +653,29 @@ class TencentReader:
                                 raise ValueError("Unexpected CVM metric identity")
                             self._parse_cvm({**response, "DataPoints": [series]}, batch[entity], metric, start, end, points)
                     continue
+                keys = ("tke_cluster_instance_id", "un_instance_id")
                 if kind == "pod":
-                    entity, target = next(iter(batch.items()))
-                    dims = {
-                        "tke_cluster_instance_id": cluster,
-                        "namespace": target["namespace"],
-                        "pod_name": target["pod_name"],
-                        "un_instance_id": target["node_instance_id"],
+                    keys += ("namespace", "pod_name")
+                    selectors = {
+                        (cluster, target["node_instance_id"], target["namespace"], target["pod_name"]): entity
+                        for entity, target in batch.items()
                     }
-                    conditions = [{"Key": key, "Operator": "=", "Value": [value]} for key, value in dims.items()]
+                    if len(selectors) != len(batch):
+                        raise ValueError("Ambiguous duplicate Pod selectors")
                 else:
-                    conditions = [{"Key": "tke_cluster_instance_id", "Operator": "=", "Value": [cluster]},
-                                  {"Key": "un_instance_id", "Operator": "=" if len(batch) == 1 else "in", "Value": list(batch)}]
+                    selectors = {(cluster, entity): entity for entity in batch}
+                dimensions = {
+                    key: list(dict.fromkeys(values))
+                    for key, values in zip(keys, zip(*selectors), strict=True)
+                }
+                conditions = [
+                    {"Key": key, "Operator": "=" if len(values) == 1 else "in", "Value": values}
+                    for key, values in dimensions.items()
+                ]
                 response = self.call("monitor", "DescribeStatisticData", region, Module="monitor", Namespace="QCE/TKE2",
                     MetricNames=list(ALLOWED_METRICS[kind].values()), Period=60,
                     StartTime=start.isoformat(), EndTime=end.isoformat(), Conditions=conditions)
-                if kind == "pod":
-                    self._parse_tke(response, kind, entity, dims, start, end, points)
-                    continue
-                if (response.get("Period") != 60 or not isinstance(response.get("Data"), list)
-                        or response.get("Truncated") or response.get("HasMore") or response.get("TotalCount", 0) >= 2000):
-                    raise ValueError("TKE source period/response or truncation boundary")
-                for metric in response["Data"]:
-                    if metric.get("MetricName") not in ALLOWED_METRICS[kind].values():
-                        raise ValueError("Unexpected TKE metric response")
-                    series_set = metric.get("Points")
-                    if not isinstance(series_set, list) or len(series_set) >= 2000:
-                        raise ValueError("TKE provider series truncation boundary")
-                    for series in series_set:
-                        entity = self._dimensions(series).get("un_instance_id")
-                        if entity not in batch:
-                            raise ValueError("Unexpected TKE metric identity")
-                        dims = {"tke_cluster_instance_id": cluster, "un_instance_id": entity}
-                        self._parse_tke({**response, "Data": [{**metric, "Points": [series]}]}, kind, entity, dims, start, end, points)
+                self._parse_tke(response, kind, dimensions, selectors, start, end, points)
         self.stats["points"] += len(points)
         return list(points.values())
 
@@ -747,7 +742,7 @@ class TencentReader:
             for stamp, value in zip(timestamps, values, strict=True):
                 self._point(points, "cvm", target["machine_id"], metric, stamp, value, start, end)
 
-    def _parse_tke(self, response, kind, entity, expected_dims, start, end, points):
+    def _parse_tke(self, response, kind, dimensions, selectors, start, end, points):
         if response.get("Period") != 60 or not isinstance(response.get("Data"), list):
             raise ValueError("TKE source period/response mismatch")
         if (
@@ -765,7 +760,15 @@ class TencentReader:
                 raise ValueError("TKE provider series truncation boundary")
             for series in series_set:
                 dims = self._dimensions(series)
-                if any(dims.get(k) != v for k, v in expected_dims.items()):
+                selector = tuple(dims.get(key) for key in dimensions)
+                entity = selectors.get(selector)
+                if entity is None:
+                    # Independent IN filters can return unrequested combinations.
+                    if kind == "pod" and len(selectors) > 1 and all(
+                        value in allowed
+                        for value, allowed in zip(selector, dimensions.values(), strict=True)
+                    ):
+                        continue
                     raise ValueError("Unexpected TKE metric identity")
                 if kind == "tke_native" and any(k in dims for k in ("pod_name", "namespace")):
                     raise ValueError("Pod series cannot be machine telemetry")

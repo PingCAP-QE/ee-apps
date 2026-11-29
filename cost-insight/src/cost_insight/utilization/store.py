@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from cost_insight.jobs.state_store import checkpoint_job_watermark
 from cost_insight.utilization import policy
 from cost_insight.utilization.aggregate import identity, minute, summarize_window, validate_stats
+from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.schema import (
     MACHINE_STATS,
     TABLES,
@@ -121,10 +122,12 @@ def configure(engine, profile, *, start_date, enabled=False, dry_run=False, now=
         if start_date > policy.usage_date(clock):
             raise ValueError("collection start is in the future")
         if state:
+            registered = contract_semantics(state.get("contracts", {}))
+            supplied = contract_semantics(contracts)
             if (
                 state.get("version") != policy.GUARD_VERSION
                 or state["contract_version"] != profile["contract_version"]
-                or any(state["contracts"].get(k) != contracts[k] for k in ("cvm", "tke_native"))
+                or any(registered.get(k) != supplied[k] for k in ("cvm", "tke_native"))
                 or any(state["scope"].get(k) != value for k, value in machine_scope.items())
                 or state["start_date"] != start_date.isoformat()
             ):
@@ -134,7 +137,7 @@ def configure(engine, profile, *, start_date, enabled=False, dry_run=False, now=
                 if was_enabled:
                     if (
                         state.get("pod_contract_version") != profile["pod_contract_version"]
-                        or state["contracts"].get("pod") != contracts["pod"]
+                        or registered.get("pod") != supplied["pod"]
                         or state["scope"] != scope
                     ):
                         raise ValueError("stop and drain Pod collection before changing its contract")
@@ -151,6 +154,9 @@ def configure(engine, profile, *, start_date, enabled=False, dry_run=False, now=
                 # The guard stops writes and planning now; maintenance closes the
                 # confirmed intervals in bounded batches using this same boundary.
                 state["pod_stop_at"] = clock.replace(tzinfo=UTC).isoformat()
+            # Refresh evidence without changing either task identity. An off
+            # profile cannot overwrite the old Pod contract while it drains.
+            state["contracts"].update(contracts)
             state.update(enabled=bool(enabled), pod_collection_enabled=pod_enabled)
             _save(connection, state)
         else:
@@ -409,6 +415,18 @@ def _context_ready_to_plan(connection, clock):
     return and_(due, contexts.c.planned_until <= confirmed)
 
 
+def _settle_missing_pod(connection, state, target, start, end, clock):
+    day = policy.usage_date(start)
+    if day < max(date.fromisoformat(state["start_date"]), policy.workload_start_date(clock)):
+        return 0
+    return _apply(
+        connection,
+        {"kind": "pod", "payload_json": target, "window_start": start, "window_end": end},
+        summarize_window([], target, start, end),
+        clock,
+    )
+
+
 def plan_contexts(engine, *, now=None, limit=1000):
     if not 1 <= limit <= MAX_BATCH:
         raise ValueError("invalid context planning limit")
@@ -436,13 +454,18 @@ def plan_contexts(engine, *, now=None, limit=1000):
             .mappings()
             .all()
         )
-        added = 0
+        added = settled_rows = processed = 0
         for row in rows:
+            if processed == limit:
+                break
             cursor, end = minute(row["planned_until"], ceil=True), minute(row["observed_until"])
             if cursor >= end:
                 continue
             target = _pod_target(row, state)
-            while cursor < end and added < limit:
+            needs_query = target["node_instance_id"] and any(
+                target[key] for key in ("cpu_request_cores", "memory_request_bytes")
+            )
+            while cursor < end and processed < limit:
                 boundary = cursor.replace(
                     minute=cursor.minute // 10 * 10, second=0, microsecond=0
                 ) + timedelta(minutes=10)
@@ -451,14 +474,18 @@ def plan_contexts(engine, *, now=None, limit=1000):
                     break
                 if stop + timedelta(minutes=10) > clock:
                     break
-                added += _enqueue(
-                    connection, state, target, cursor, stop, clock, context_id=row["id"]
-                )
+                if needs_query:
+                    added += _enqueue(
+                        connection, state, target, cursor, stop, clock, context_id=row["id"]
+                    )
+                else:
+                    settled_rows += _settle_missing_pod(connection, state, target, cursor, stop, clock)
                 cursor = stop
+                processed += 1
             connection.execute(
                 contexts.update().where(contexts.c.id == row["id"]).values(planned_until=cursor)
             )
-        _finish(connection, state, now, delta=added)
+        _finish(connection, state, now, delta=added + settled_rows)
         return {"planned": added}
 
 
@@ -749,23 +776,9 @@ def maintain(engine, *, now=None, dry_run=False, batch_size=1000, max_rows=50000
                             minutes=10
                         )
                         stop = min(boundary, end)
-                        day = policy.usage_date(cursor)
-                        if (
-                            day >= date.fromisoformat(state["start_date"])
-                            and day >= retained_from
-                        ):
-                            missing = summarize_window([], target, cursor, stop)
-                            state["retained_rows"] += _apply(
-                                connection,
-                                {
-                                    "kind": "pod",
-                                    "payload_json": target,
-                                    "window_start": cursor,
-                                    "window_end": stop,
-                                },
-                                missing,
-                                clock,
-                            )
+                        state["retained_rows"] += _settle_missing_pod(
+                            connection, state, target, cursor, stop, clock
+                        )
                         cursor = stop
                         finalized += 1
                     planned_until = cursor

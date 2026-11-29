@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 from cost_insight.utilization import policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
+from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.tencent import TencentReader
 
 LOG = logging.getLogger(__name__)
@@ -14,14 +15,18 @@ MAX_BILL_DAYS = 8
 
 def _ready(engine, profile, now=None):
     state = store.load_state(engine)
-    registered = state.get("contracts", {})
-    supplied = profile["contracts"]
-    if state.get("version") != policy.GUARD_VERSION or any(
-        registered.get(kind) != supplied.get(kind) for kind in ("cvm", "tke_native")
+    registered = contract_semantics(state.get("contracts", {}))
+    supplied = contract_semantics(profile["contracts"])
+    if (
+        state.get("version") != policy.GUARD_VERSION
+        or state.get("contract_version") != profile.get("contract_version")
+        or any(registered.get(kind) != supplied.get(kind) for kind in ("cvm", "tke_native"))
     ):
         raise ValueError("configure the exact V3 machine profile before collection")
     if state.get("pod_collection_enabled") and (
-        not supplied.get("pod") or registered.get("pod") != supplied["pod"]
+        state.get("pod_contract_version") != profile.get("pod_contract_version")
+        or not supplied.get("pod")
+        or registered.get("pod") != supplied["pod"]
     ):
         raise ValueError("configure the exact V3 Pod profile before collection")
     with engine.connect() as connection:
@@ -159,15 +164,21 @@ def _worker_reader(profile, state):
     })
 
 
-def _record_result(engine, task, points, *, now):
+def _record_result(engine, task, points, *, now, allow_empty=False):
+    start, end = task["window_start"], task["window_end"]
     try:
-        values = summarize_window(points, task["payload_json"], task["window_start"], task["window_end"])
-        done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now)
+        if task["kind"] == "pod":
+            # A union query may return observations outside this Pod's task.
+            left, right = policy.utc_naive(start), policy.utc_naive(end)
+            points = [point for point in points if left <= policy.utc_naive(point["timestamp"]) < right]
+        if allow_empty or any(point.get("value") is not None for point in points):
+            values = summarize_window(points, task["payload_json"], start, end)
+            done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now)
+            return "done" if done else "fenced"
     except ValueError:
         LOG.warning("utilization task result rejected")
-        store.fail_task(engine, task["id"], task["lease_token"], now=now)
-        return "retry"
-    return "done" if done else "fenced"
+    store.fail_task(engine, task["id"], task["lease_token"], now=now)
+    return "retry"
 
 
 def work_batch(engine, profile, task_ids, *, now=None, reader=None):
@@ -191,21 +202,33 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
             continue
         if is_pod and not target.get("node_instance_id"):
             # This immutable context cannot acquire a selector retroactively.
-            results.append(_record_result(engine, task, [], now=now))
+            results.append(_record_result(engine, task, [], now=now, allow_empty=True))
             continue
-        key = (
-            task["window_start"],
-            task["window_end"],
-            task["kind"],
-            target["region"],
-            target.get("cluster_id", ""),
-            target.get("resource_class", "pod"),
-            # Pod queries have exact selectors, not a provider-side batch. An
-            # unresolved Pending Pod must not poison a healthy Pod's attempt.
-            target.get("pod_uid", ""),
-        )
+        start, end = task["window_start"], task["window_end"]
+        scope = (task["kind"], target["region"], target.get("cluster_id", ""))
+        if is_pod:
+            stamp = minute(start)
+            bucket = stamp.replace(minute=stamp.minute // 10 * 10)
+            window = (bucket,) if policy.utc_naive(end) <= bucket + timedelta(minutes=10) else (
+                start, end, target["pod_uid"]
+            )
+            key = (*scope, target["contract_version"], *window)
+            # Context splits and name reuse can make a UID or monitor selector
+            # ambiguous within a bucket. Query those windows independently.
+            selector_fields = ("node_instance_id", "namespace", "pod_name")
+            for existing in groups.get(key, ()):
+                other = existing["payload_json"]
+                if target["pod_uid"] == other["pod_uid"] or all(
+                    target[field] == other[field] for field in selector_fields
+                ):
+                    key = (*key, task["id"])
+                    break
+        else:
+            key = (*scope, target["resource_class"], start, end)
         groups.setdefault(key, []).append(task)
-    for (start, end, *_), batch in groups.items():
+    for batch in groups.values():
+        start = min(task["window_start"] for task in batch)
+        end = max(task["window_end"] for task in batch)
         try:
             points = reader.window(start, end, [task["payload_json"] for task in batch])
         except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
@@ -218,10 +241,6 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
             target = task["payload_json"]
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
-            if not any(point.get("value") is not None for point in own):
-                store.fail_task(engine, task["id"], task["lease_token"], now=now)
-                results.append("retry")
-                continue
             results.append(_record_result(engine, task, own, now=now))
     return results
 

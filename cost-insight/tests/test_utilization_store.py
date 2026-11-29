@@ -144,6 +144,38 @@ def enqueued(engine, t=None):
         return connection.execute(select(tasks)).mappings().one()
 
 
+def test_missing_only_plan_is_bounded_atomic_and_does_not_recreate_expired_days(engine, monkeypatch):
+    insert_context(engine, target("pod", node_instance_id=None), end=END + timedelta(minutes=10))
+    before_due = END + timedelta(minutes=9)
+    store.maintain(engine, now=before_due)
+    assert store.plan_contexts(engine, now=before_due, limit=1) == {"planned": 0}
+    with engine.connect() as connection:
+        assert connection.execute(select(workloads)).first() is None
+        assert connection.execute(select(contexts.c.planned_until)).scalar_one() == START
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_finish", Mock(side_effect=RuntimeError("before commit")))
+        with pytest.raises(RuntimeError, match="before commit"):
+            store.plan_contexts(engine, now=NOW, limit=1)
+    with engine.connect() as connection:
+        assert connection.execute(select(workloads)).first() is None
+        assert connection.execute(select(contexts.c.planned_until)).scalar_one() == START
+    assert store.plan_contexts(engine, now=NOW, limit=1) == {"planned": 0}
+    with engine.connect() as connection:
+        assert connection.execute(select(workloads.c.expected_pod_minutes)).scalar_one() == 10
+        assert connection.execute(select(contexts.c.planned_until)).scalar_one() == END
+        assert connection.execute(select(tasks)).first() is None
+
+    later = NOW + timedelta(days=15)
+    with engine.begin() as connection:
+        connection.execute(contexts.update().values(expires_at=later + timedelta(days=1)))
+    store.maintain(engine, now=later)
+    assert store.plan_contexts(engine, now=later, limit=1) == {"planned": 0}
+    with engine.connect() as connection:
+        assert connection.execute(select(workloads)).first() is None
+        assert connection.execute(select(tasks)).first() is None
+        assert connection.execute(select(contexts.c.planned_until)).scalar_one() == END + timedelta(minutes=10)
+
+
 def test_schema_contains_only_machine_days_generic_workload_active_context_and_tasks():
     assert set(metadata.tables) == {
         "machine_utilization_daily",
