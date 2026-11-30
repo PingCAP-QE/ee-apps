@@ -92,7 +92,7 @@ func (s *hotfixsrvc) BumpTagForTidbx(ctx context.Context, p *hotfix.BumpTagForTi
 	l.Info().Msg("Verified commit exists")
 
 	// Step 2: Compute the tag name (and fail if commit already has a tidbx-style tag)
-	tagName, err := s.computeNewTagNameForTidbx(ctx, owner, repo, commitSHA, p.Branch)
+	tagName, firstRelease, err := s.computeNewTagNameForTidbx(ctx, owner, repo, commitSHA, p.Branch)
 	if err != nil {
 		l.Err(err).Msg("Failed to compute tag name")
 		return nil, err
@@ -100,6 +100,18 @@ func (s *hotfixsrvc) BumpTagForTidbx(ctx context.Context, p *hotfix.BumpTagForTi
 
 	l = l.With().Str("tag", tagName).Logger()
 	l.Info().Msg("Computed tag name")
+
+	// The first GA tag of a version series opens the release line, so it is
+	// owned by the unified release flow. Later patch tags stay self-service.
+	if firstRelease && !unifiedReleaseRequested(p.Meta) {
+		l.Warn().Msg("First release of a version series requires meta.unified_release=true")
+		return nil, &hotfix.HTTPErrorForbidden{
+			Code: http.StatusForbidden,
+			Message: fmt.Sprintf(
+				"creating %s, the first GA tag of a version series, requires meta.unified_release=true; patch releases do not",
+				tagName),
+		}
+	}
 
 	// Step 3: Create the tag with author information
 	// Step 3.1: prepare the git message with metadata struct.
@@ -131,6 +143,13 @@ func (s *hotfixsrvc) BumpTagForTidbx(ctx context.Context, p *hotfix.BumpTagForTi
 		Author: &p.Author,
 		Meta:   p.Meta,
 	}, nil
+}
+
+// unifiedReleaseRequested reports whether the caller marked the request as part
+// of the unified release flow that owns the first GA tag of a version series.
+// The marker is stored in the tag annotation with the rest of the meta.
+func unifiedReleaseRequested(meta *hotfix.TiDBxBumpTagMeta) bool {
+	return meta != nil && meta.UnifiedRelease != nil && *meta.UnifiedRelease
 }
 
 // QueryTagOfTidbx get the TiDB-X tag information.
@@ -184,8 +203,10 @@ func (s *hotfixsrvc) QueryTagOfTidbx(ctx context.Context, p *hotfix.QueryTagOfTi
 }
 
 // computeNewTagNameForTidbx computes the next tag name based on existing tags
-// and fails if the provided commit already has a tidbx-style tag.
-func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo, commitSHA string, branch *string) (string, error) {
+// and fails if the provided commit already has a tidbx-style tag. The second
+// return value reports whether the tag is the first GA tag of a version series,
+// which is the tag the unified release flow owns.
+func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo, commitSHA string, branch *string) (string, bool, error) {
 	// Get all tags from the repository
 	var allTags []*github.RepositoryTag
 	opts := &github.ListOptions{PerPage: 100}
@@ -193,7 +214,7 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 	for {
 		tags, resp, err := s.ghClient.Repositories.ListTags(ctx, owner, repo, opts)
 		if err != nil {
-			return "", &hotfix.HTTPErrorInternalServerError{
+			return "", false, &hotfix.HTTPErrorInternalServerError{
 				Code:    http.StatusInternalServerError,
 				Message: fmt.Sprintf("failed to list tags: %v", err),
 			}
@@ -221,7 +242,7 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 		// For alpha tags, we allow promotion on the same commit (vX.Y.Z-alpha -> vX.Y.Z).
 		if (legacyTidbxTagPattern.MatchString(name) || isNewTidbxGitTag(name)) &&
 			tag.Commit != nil && tag.Commit.SHA != nil && *tag.Commit.SHA == commitSHA {
-			return "", &hotfix.HTTPError{
+			return "", false, &hotfix.HTTPError{
 				Code:    http.StatusBadRequest,
 				Message: fmt.Sprintf("commit %s already has existing tidbx-style tag: %s", commitSHA, name),
 			}
@@ -258,7 +279,7 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 	} else {
 		b, err := s.getLatestNextgenReleaseBranchForCommit(ctx, owner, repo, commitSHA)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		headBranch = b
 	}
@@ -275,7 +296,8 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 					return semver.Compare(seriesTags[i], seriesTags[j]) > 0
 				})
 
-				return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesTags[0], newStyleTidbxTagGenerator)
+				tag, err := s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesTags[0], newStyleTidbxTagGenerator)
+				return tag, false, err
 			}
 
 			// If there is no GA tag in this series, but there is alpha tag, promote
@@ -286,7 +308,8 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 					return semver.Compare(seriesAlphaTags[i], seriesAlphaTags[j]) > 0
 				})
 
-				return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesAlphaTags[0]+"-alpha", newStyleTidbxTagGeneratorFromAlphaTag)
+				tag, err := s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesAlphaTags[0]+"-alpha", newStyleTidbxTagGeneratorFromAlphaTag)
+				return tag, true, err
 			}
 		}
 	}
@@ -300,18 +323,20 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 			return legacyTags[i].sequence > legacyTags[j].sequence
 		})
 
-		return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, legacyTags[0].name, legacyTidbxTagGenerator)
+		tag, err := s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, legacyTags[0].name, legacyTidbxTagGenerator)
+		return tag, false, err
 	}
 
 	// If there are no tags, and caller provides a release-nextgen branch in new style,
-	// bootstrap the first patch version: vYY.M.0.
+	// bootstrap the first patch version: vYY.M.0. That is the first GA of the
+	// series, so the caller has to mark it as part of the unified release.
 	if headBranch != "" {
 		if bootstrapTag, ok := buildBootstrapTagFromReleaseBranch(headBranch); ok {
-			return bootstrapTag, nil
+			return bootstrapTag, true, nil
 		}
 	}
 
-	return "", &hotfix.HTTPError{
+	return "", false, &hotfix.HTTPError{
 		Code:    http.StatusBadRequest,
 		Message: "no existing tags found matching new-style/legacy patterns, and branch does not match bootstrap rule release-nextgen-YYYYMM[/DD]",
 	}

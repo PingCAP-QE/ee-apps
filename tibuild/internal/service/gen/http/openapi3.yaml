@@ -5412,6 +5412,10 @@ components:
                         execution_id: 5b022051-d3ab-4644-ba9f-b0001bbce33c
                         release_id: r1
                         step_key: e38e599a-de0c-4f48-be90-80f9327cb40e
+                unified_release:
+                    type: boolean
+                    description: Set by the unified release flow when this request creates the first GA tag of a version series (vYY.M.0). Required for that first tag; patch releases leave it unset.
+                    example: false
             example:
                 ops_req:
                     applicant: tidb

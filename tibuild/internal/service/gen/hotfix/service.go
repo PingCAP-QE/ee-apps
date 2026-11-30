@@ -91,6 +91,10 @@ type QueryTagOfTidbxPayload struct {
 }
 
 type TiDBxBumpTagMeta struct {
+	// Set by the unified release flow when this request creates the first GA tag
+	// of a version series (vYY.M.0). Required for that first tag; patch releases
+	// leave it unset.
+	UnifiedRelease *bool `json:"unified_release,omitempty"`
 	// Ops request ids of the caller. release_id, change_id, step_key and
 	// execution_id are all optional and independent.
 	OpsReq *struct {

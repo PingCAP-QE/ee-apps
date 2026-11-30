@@ -104,6 +104,10 @@ type QueryTagOfTidbxInternalServerErrorResponseBody struct {
 
 // TiDBxBumpTagMetaResponseBody is used to define fields on response body types.
 type TiDBxBumpTagMetaResponseBody struct {
+	// Set by the unified release flow when this request creates the first GA tag
+	// of a version series (vYY.M.0). Required for that first tag; patch releases
+	// leave it unset.
+	UnifiedRelease *bool `json:"unified_release,omitempty"`
 	// Ops request ids of the caller. release_id, change_id, step_key and
 	// execution_id are all optional and independent.
 	OpsReq *struct {
@@ -119,6 +123,10 @@ type TiDBxBumpTagMetaResponseBody struct {
 
 // TiDBxBumpTagMetaRequestBody is used to define fields on request body types.
 type TiDBxBumpTagMetaRequestBody struct {
+	// Set by the unified release flow when this request creates the first GA tag
+	// of a version series (vYY.M.0). Required for that first tag; patch releases
+	// leave it unset.
+	UnifiedRelease *bool `json:"unified_release,omitempty"`
 	// Ops request ids of the caller. release_id, change_id, step_key and
 	// execution_id are all optional and independent.
 	OpsReq *struct {

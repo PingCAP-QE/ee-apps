@@ -262,7 +262,9 @@ func marshalHotfixTiDBxBumpTagMetaToTiDBxBumpTagMetaRequestBody(v *hotfix.TiDBxB
 	if v == nil {
 		return nil
 	}
-	res := &TiDBxBumpTagMetaRequestBody{}
+	res := &TiDBxBumpTagMetaRequestBody{
+		UnifiedRelease: v.UnifiedRelease,
+	}
 	if v.OpsReq != nil {
 		res.OpsReq = &struct {
 			Applicant *string `form:"applicant" json:"applicant" xml:"applicant"`
@@ -291,7 +293,9 @@ func marshalTiDBxBumpTagMetaRequestBodyToHotfixTiDBxBumpTagMeta(v *TiDBxBumpTagM
 	if v == nil {
 		return nil
 	}
-	res := &hotfix.TiDBxBumpTagMeta{}
+	res := &hotfix.TiDBxBumpTagMeta{
+		UnifiedRelease: v.UnifiedRelease,
+	}
 	if v.OpsReq != nil {
 		res.OpsReq = &struct {
 			Applicant *string `json:"applicant,omitempty"`
@@ -320,7 +324,9 @@ func unmarshalTiDBxBumpTagMetaResponseBodyToHotfixTiDBxBumpTagMeta(v *TiDBxBumpT
 	if v == nil {
 		return nil
 	}
-	res := &hotfix.TiDBxBumpTagMeta{}
+	res := &hotfix.TiDBxBumpTagMeta{
+		UnifiedRelease: v.UnifiedRelease,
+	}
 	if v.OpsReq != nil {
 		res.OpsReq = &struct {
 			Applicant *string `json:"applicant,omitempty"`
