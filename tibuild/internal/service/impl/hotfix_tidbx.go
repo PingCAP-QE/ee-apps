@@ -264,22 +264,30 @@ func (s *hotfixsrvc) computeNewTagNameForTidbx(ctx context.Context, owner, repo,
 	}
 
 	if releaseNextgenMonthlyBranch.MatchString(headBranch) {
-		if len(newTags) > 0 {
-			sort.Slice(newTags, func(i, j int) bool {
-				return semver.Compare(newTags[i], newTags[j]) > 0
-			})
+		// A monthly branch releases one version series: release-nextgen-202609
+		// releases v26.9.x. Scope the tag search to that series, otherwise the
+		// first release of a new month compares against the newest tag of an
+		// older month: it either bumps the wrong patch or fails as diverged.
+		if series, ok := tidbxSeriesFromReleaseBranch(headBranch); ok {
+			seriesTags := filterTidbxTagsBySeries(newTags, series)
+			if len(seriesTags) > 0 {
+				sort.Slice(seriesTags, func(i, j int) bool {
+					return semver.Compare(seriesTags[i], seriesTags[j]) > 0
+				})
 
-			return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, newTags[0], newStyleTidbxTagGenerator)
-		}
+				return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesTags[0], newStyleTidbxTagGenerator)
+			}
 
-		// If there is no GA new-style tag, but there is alpha tag, promote the latest
-		// alpha tag to its first GA tag (vX.Y.Z-alpha -> vX.Y.Z).
-		if len(alphaTags) > 0 {
-			sort.Slice(alphaTags, func(i, j int) bool {
-				return semver.Compare(alphaTags[i], alphaTags[j]) > 0
-			})
+			// If there is no GA tag in this series, but there is alpha tag, promote
+			// the latest alpha tag to its first GA tag (vX.Y.Z-alpha -> vX.Y.Z).
+			seriesAlphaTags := filterTidbxTagsBySeries(alphaTags, series)
+			if len(seriesAlphaTags) > 0 {
+				sort.Slice(seriesAlphaTags, func(i, j int) bool {
+					return semver.Compare(seriesAlphaTags[i], seriesAlphaTags[j]) > 0
+				})
 
-			return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, alphaTags[0]+"-alpha", newStyleTidbxTagGeneratorFromAlphaTag)
+				return s.computeNextTagByCompareCommits(ctx, owner, repo, commitSHA, seriesAlphaTags[0]+"-alpha", newStyleTidbxTagGeneratorFromAlphaTag)
+			}
 		}
 	}
 
@@ -409,6 +417,18 @@ func parseTidbxAlphaTag(tag string) (string, bool) {
 }
 
 func buildBootstrapTagFromReleaseBranch(branch string) (string, bool) {
+	series, ok := tidbxSeriesFromReleaseBranch(branch)
+	if !ok {
+		return "", false
+	}
+
+	return series + ".0", true
+}
+
+// tidbxSeriesFromReleaseBranch returns the version series a release-nextgen
+// branch releases: release-nextgen-202609 -> v26.9. The series carries no patch
+// component, so a tag belongs to it when its vMAJOR.MINOR prefix matches.
+func tidbxSeriesFromReleaseBranch(branch string) (string, bool) {
 	matches := releaseNextgenBranchPattern.FindStringSubmatch(branch)
 	if len(matches) != 3 {
 		return "", false
@@ -428,7 +448,29 @@ func buildBootstrapTagFromReleaseBranch(branch string) (string, bool) {
 		return "", false
 	}
 
-	return fmt.Sprintf("v%d.%d.0", shortYear, month), true
+	return fmt.Sprintf("v%d.%d", shortYear, month), true
+}
+
+// filterTidbxTagsBySeries keeps the tags whose vMAJOR.MINOR prefix is series.
+func filterTidbxTagsBySeries(tags []string, series string) []string {
+	kept := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if tidbxTagSeries(tag) == series {
+			kept = append(kept, tag)
+		}
+	}
+
+	return kept
+}
+
+// tidbxTagSeries returns the vMAJOR.MINOR prefix of a plain semver tag.
+func tidbxTagSeries(tag string) string {
+	parts := strings.Split(strings.TrimPrefix(tag, "v"), ".")
+	if len(parts) != 3 {
+		return ""
+	}
+
+	return "v" + parts[0] + "." + parts[1]
 }
 
 func newStyleTidbxTagGenerator(latest string) (string, error) {
