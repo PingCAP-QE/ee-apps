@@ -51,6 +51,7 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 	bootstrapBranch := "release-nextgen-202604"
 	bootstrapBranchWithDate := "release-nextgen-20260415"
 	invalidBootstrapBranch := "release-nextgen-202512"
+	nextgenBranch202609 := "release-nextgen-202609"
 	cases := []testCase{
 		{
 			name: "LastMonthIncrement",
@@ -192,6 +193,54 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			branch:    &invalidBootstrapBranch,
 			expectErr: true,
 			errCode:   http.StatusBadRequest,
+		},
+		{
+			name: "BootstrapNewSeriesWithOtherSeriesGATags",
+			pages: [][]string{
+				{
+					"v26.3.0",
+					"v26.3.27",
+				},
+			},
+			branch:   &nextgenBranch202609,
+			expected: "v26.9.0",
+		},
+		{
+			name: "NewSeriesBumpIgnoresOtherSeriesGATags",
+			pages: [][]string{
+				{
+					"v26.3.27",
+					"v26.9.0",
+					"v26.9.1",
+				},
+			},
+			branch:        &nextgenBranch202609,
+			compareStatus: "ahead",
+			expected:      "v26.9.2",
+		},
+		{
+			name: "NewSeriesPromotesOwnAlphaIgnoringOtherSeries",
+			pages: [][]string{
+				{
+					"v26.3.0-alpha",
+					"v26.9.0-alpha",
+				},
+			},
+			branch:        &nextgenBranch202609,
+			compareStatus: "ahead",
+			expected:      "v26.9.0",
+		},
+		{
+			name: "OtherSeriesTagOnSameCommitStillRejected",
+			pages: [][]string{
+				{
+					"v26.3.27",
+				},
+			},
+			taggedCommitTag: "v26.3.27",
+			branch:          &nextgenBranch202609,
+			expectErr:       true,
+			errCode:         http.StatusBadRequest,
 		},
 	}
 
@@ -456,6 +505,75 @@ func TestBumpTagForTidbx_BootstrapFromReleaseBranch(t *testing.T) {
 		mock.WithRequestMatchPages(
 			mock.GetReposTagsByOwnerByRepo,
 			[]*github.RepositoryTag{},
+		),
+		mock.WithRequestMatch(
+			mock.GetReposBranchesByOwnerByRepoByBranch,
+			&github.Branch{
+				Name: new(branch),
+				Commit: &github.RepositoryCommit{
+					SHA: new(commit),
+				},
+			},
+		),
+		mock.WithRequestMatch(
+			mock.PostReposGitTagsByOwnerByRepo,
+			&github.Tag{
+				Tag: new(expectedTag),
+				Object: &github.GitObject{
+					Type: new("commit"),
+					SHA:  new(commit),
+				},
+				SHA: new(commit),
+			},
+		),
+		mock.WithRequestMatch(
+			mock.PostReposGitRefsByOwnerByRepo,
+			&github.Reference{
+				Ref: new("refs/tags/" + expectedTag),
+				Object: &github.GitObject{
+					SHA: new(commit),
+				},
+			},
+		),
+	)
+	svc := newServiceWithClient(newTestGithubClient(httpClient))
+
+	res, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
+		Repo:   fullRepo,
+		Author: "tester",
+		Branch: &branch,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if res.Repo != fullRepo {
+		t.Fatalf("expected repo %s, got %s", fullRepo, res.Repo)
+	}
+	if res.Commit != commit {
+		t.Fatalf("expected commit %s, got %s", commit, res.Commit)
+	}
+	if res.Tag != expectedTag {
+		t.Fatalf("expected tag %s, got %s", expectedTag, res.Tag)
+	}
+}
+
+func TestBumpTagForTidbx_BootstrapNewSeriesWithExistingTags(t *testing.T) {
+	fullRepo := "owner/repo"
+	branch := "release-nextgen-202609"
+	commit := "abc123"
+	expectedTag := "v26.9.0"
+
+	// The repository already released another month's series (v26.3.x). The
+	// first release of the September series must ignore them and bootstrap
+	// v26.9.0 instead of bumping v26.3.27.
+	httpClient := mock.NewMockedHTTPClient(
+		mock.WithRequestMatchPages(
+			mock.GetReposTagsByOwnerByRepo,
+			[]*github.RepositoryTag{
+				{Name: new("v26.3.0")},
+				{Name: new("v26.3.27")},
+			},
 		),
 		mock.WithRequestMatch(
 			mock.GetReposBranchesByOwnerByRepoByBranch,
