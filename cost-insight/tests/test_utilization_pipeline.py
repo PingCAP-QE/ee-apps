@@ -80,6 +80,8 @@ def test_split_machine_replay_plans_cvm_while_older_native_day_is_closed(configu
     recent_day = NOW.date() - timedelta(days=2)
 
     def call(service, action, region, params):
+        if action == "DescribeStatisticData":
+            return {"Period": params["Period"], "Data": []}
         if service != "billing":
             return api_call(service, action, region, params)
         day = params["BeginTime"][:10]
@@ -107,6 +109,105 @@ def test_split_machine_replay_plans_cvm_while_older_native_day_is_closed(configu
         (recent_day, "cvm", timedelta(days=32, hours=-1)),
         (recent_day, "tke_native", timedelta(days=4, hours=-1)),
     ]
+
+
+@pytest.mark.parametrize("configured", [{"cvm": 32, "tke_native": 4}], indirect=True)
+def test_billed_machine_days_present_even_when_minute_replay_is_closed(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=6)
+    start = policy.day_start(day)
+    cvm = candidate(day)
+    node = {**cvm, "machine_id": "np-brief", "cluster_id": profile["cluster_id"],
+            "resource_class": "tke_native", "observed_until": start + timedelta(minutes=10)}
+    source = Mock(stats={})
+    source.billing_candidates.return_value = [cvm, node, node]
+    history = {"cpu": {"avg": 21.5, "period_seconds": 3600, "bucket_overlap_seconds": 600}}
+    source.historical_node_averages.return_value = {"np-brief": history}
+    for count in (1, 0):
+        result = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+        report, = result["days"]
+        assert report["planned"] == count and result["billed_machine_days"] == {str(day): 2}
+        assert result["historical_rows_updated"] == {str(day): count}
+        with engine.connect() as conn:
+            assert conn.execute(select(machines.c.machine_id, machines.c.cpu_sample_minutes,
+                                       machines.c.cpu_peak_percent, machines.c.historical_avg_json)
+                                .order_by(machines.c.machine_id)).all() == [
+                ("ins-one", 0, None, None), ("np-brief", 0, None, history),
+            ]
+        source.historical_node_averages.assert_called_with(day, {"np-brief": [(start, start + timedelta(minutes=10))]})
+
+
+@pytest.mark.parametrize("configured", [{"cvm": 32, "tke_native": 4}], indirect=True)
+def test_replays_the_incident_population_instead_of_only_four_long_lived_machines(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=6)
+    start = policy.day_start(day)
+    cvms = [{**candidate(day), "machine_id": f"ins-{i}"} for i in range(4)]
+    nodes = [{**candidate(day), "machine_id": f"np-{i}", "cluster_id": profile["cluster_id"],
+              "resource_class": "tke_native", "observed_until": start + timedelta(minutes=10)} for i in range(441)]
+    source = Mock(stats={})
+    source.billing_candidates.return_value = [*cvms, *nodes, *nodes]
+    observed = {"cpu": {"avg": 20, "period_seconds": 3600, "bucket_overlap_seconds": 600}}
+    source.historical_node_averages.return_value = {row["machine_id"]: observed for row in nodes}
+    result = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+    assert result["billed_machine_days"] == {str(day): 445}
+    assert result["historical_rows_updated"] == {str(day): 441}
+    assert len(source.historical_node_averages.call_args.args[1]) == 441
+    with engine.connect() as conn:
+        rows = {row.machine_id: row for row in conn.execute(select(machines))}
+    assert set(rows) == {row["machine_id"] for row in [*nodes, *cvms]}
+    assert all(rows[node["machine_id"]].historical_avg_json == observed for node in nodes)
+    assert all(rows[cvm["machine_id"]].historical_avg_json is None for cvm in cvms)
+    assert all(row.cpu_sample_minutes == 0 and row.cpu_peak_percent is None for row in rows.values())
+
+
+def test_short_billed_machine_keeps_all_ten_minutes_and_true_zero(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=1)
+    start = policy.day_start(day) + timedelta(minutes=2)
+    end = start + timedelta(minutes=10)
+    node = {**candidate(day), "machine_id": "np-short", "cluster_id": profile["cluster_id"],
+            "resource_class": "tke_native", "observed_from": start, "observed_until": end}
+    other = {**node, "machine_id": "np-missing"}
+    source = Mock(stats={})
+    source.billing_candidates.return_value = [node, other, node]
+    source.window.return_value = [
+        {"entity": "np-short", "metric": metric, "timestamp": start + timedelta(minutes=i),
+         "value": 0 if metric == "cpu" else i, "unit": "percent"}
+        for i in range(10) for metric in ("cpu", "memory")
+    ]
+    plan = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+    assert plan["billed_machine_days"] == {str(day): 2}
+    result = runner.collect_machine_backfill(engine, profile, [day], now=NOW, reader=source)
+    assert (result["done"], result["retry"]) == (1, 1)
+    with engine.connect() as conn:
+        rows = {row.machine_id: row for row in conn.execute(select(machines))}
+    assert set(rows) == {"np-short", "np-missing"}
+    short = rows["np-short"]
+    assert (short.cpu_sample_minutes, short.cpu_percent_sum, short.cpu_peak_percent) == (10, 0, 0)
+    assert (short.memory_sample_minutes, short.memory_percent_sum, short.memory_peak_percent) == (10, 45, 9)
+    assert rows["np-missing"].cpu_sample_minutes == 0 and rows["np-missing"].cpu_peak_percent is None
+
+
+def test_completed_short_node_day_falls_back_when_minute_result_is_empty(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=1)
+    start = policy.day_start(day)
+    end = start + timedelta(minutes=10)
+    source = Mock(stats={})
+    source.billing_candidates.return_value = [
+        {**candidate(day), "resource_class": "tke_native", "cluster_id": profile["cluster_id"],
+         "machine_id": "np-short", "observed_until": end},
+    ]
+    source.window.return_value = []
+    estimate = {"cpu": {"avg": 27.5, "period_seconds": 300, "bucket_overlap_seconds": 600}}
+    source.historical_node_averages.return_value = {"np-short": estimate}
+    runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+    report = runner.collect_machine_backfill(engine, profile, [day], now=NOW, reader=source)
+    assert report["done"] == 1 and report["outstanding_tasks"] == 0
+    with engine.connect() as conn:
+        assert conn.execute(select(machines.c.cpu_sample_minutes, machines.c.cpu_peak_percent,
+                                   machines.c.historical_avg_json)).one() == (0, None, estimate)
 
 
 def test_historical_plan_dispatch_consume_is_idempotent(configured):
@@ -382,7 +483,7 @@ def test_machine_day_with_points_only_in_a_billing_gap_retries(configured, caplo
     assert runner.work_one(engine, profile, job["id"], now=NOW, reader=reader) == "retry"
     assert f"utilization machine task {job['id']} has no eligible observations" in caplog.text
     with engine.connect() as conn:
-        assert conn.execute(select(machines)).first() is None
+        assert conn.execute(select(machines.c.cpu_sample_minutes, machines.c.cpu_peak_percent)).one() == (0, None)
         assert conn.execute(select(tasks.c.status)).scalar_one() == "retry"
 
 
@@ -836,7 +937,8 @@ def test_per_task_rejection_persists_retry_and_does_not_block_other_tasks(config
     def check_durable_before_ack():
         with engine.connect() as connection:
             assert sorted(connection.execute(select(tasks.c.status)).scalars()) == ["done", "retry"]
-            assert connection.execute(select(machines.c.machine_id)).scalar_one() == "ins-two"
+            assert connection.execute(select(machines.c.machine_id, machines.c.cpu_sample_minutes)
+                                      .order_by(machines.c.machine_id)).all() == [("ins-one", 0), ("ins-two", 1)]
 
     consumer.commit.side_effect = check_durable_before_ack
     result = runner.consume(engine, profile, consumer, now=NOW, reader=reader)
@@ -874,6 +976,7 @@ def test_planner_reports_exhausted_usage_day_after_bill_scan(configured, kind, m
     partition = NOW.date() - timedelta(days=1)
     usage_day = NOW.date() - timedelta(days=3)
     reader.billing_candidates.return_value = [{**candidate(usage_day), "resource_class": kind}]
+    reader.historical_node_averages.return_value = {}
     result = runner.plan_machines(engine, profile, bill_day=partition, now=NOW, reader=reader)
     reader.billing_candidates.assert_called_once_with(partition, merge=False)
     assert result["days"] == [{"usage_date": str(usage_day), "candidates": 1,
@@ -1042,7 +1145,8 @@ def test_machine_backfill_uses_billing_checkpoints_without_a_class_barrier(confi
         assert connection.execute(select(machines.c.usage_date, machines.c.machine_id,
                                          machines.c.cpu_sample_minutes).order_by(
             machines.c.usage_date, machines.c.machine_id)).all() == [
-            (first, "ins-one", 1), (first, "np-two", 1), (second, "ins-one", 1),
+            (first, "ins-one", 1), (first, "np-one", 0), (first, "np-two", 1),
+            (excluded, "ins-one", 0), (second, "ins-one", 1),
         ]
         assert connection.execute(select(tasks.c.status).where(
             tasks.c.window_start == policy.day_start(excluded))).scalar_one() == "pending"

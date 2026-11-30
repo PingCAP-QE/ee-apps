@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy.dialects import mysql
-from sqlalchemy.schema import CreateIndex, CreateTable
+from sqlalchemy.schema import CreateColumn, CreateIndex, CreateTable
 
 from cost_insight.utilization.aggregate import summarize_window, validate_stats
 from cost_insight.utilization.schema import (
@@ -13,6 +13,7 @@ from cost_insight.utilization.schema import (
     TABLES,
     WORKLOAD_STATS,
     contexts,
+    machines,
     workloads,
 )
 
@@ -163,7 +164,7 @@ def test_invalid_sufficient_statistics_are_rejected(target, overrides):
 
 def test_offline_mysql_ddl_matches_metadata():
     assert {table.name: len(table.c) for table in TABLES} == {
-        "machine_utilization_daily": 13,
+        "machine_utilization_daily": 14,
         "workload_utilization_daily": 11,
         "pod_utilization_context": 16,
         "utilization_task": 13,
@@ -181,6 +182,13 @@ def test_offline_mysql_ddl_matches_metadata():
             *(CreateIndex(i) for i in table.indexes),
         ]
     ]
+    historical = machines.c.historical_avg_json
+    historical_ddl = str(CreateColumn(historical).compile(dialect=dialect))
+    migration = (Path(__file__).resolve().parents[1] / "sql/032_add_historical_machine_utilization.sql").read_text()
+    assert historical.nullable
+    assert f"ALTER TABLE machine_utilization_daily ADD COLUMN {historical_ddl} NULL;" in migration
+    # 031 is already deployed; the nullable column was added in 032.
+    compiled = [stmt.replace(f"\n\t{historical_ddl},", "") for stmt in compiled]
     assert sorted(" ".join(stmt.split()) for stmt in compiled) == sorted(
         " ".join(stmt.split()) for stmt in sql.split(";") if stmt.strip()
     )

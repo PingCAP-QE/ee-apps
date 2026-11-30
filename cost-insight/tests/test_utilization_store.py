@@ -184,7 +184,7 @@ def test_schema_contains_only_machine_days_generic_workload_active_context_and_t
         "utilization_task",
     }
     assert not {"repo", "job_name", "scope", "week_start", "vendor"} & set(machines.c.keys())
-    assert len(machines.c) == 13
+    assert len(machines.c) == 14
     assert len(workloads.c) == 11
     assert list(workloads.primary_key.columns.keys()) == ["account_id", "usage_date", "group_key"]
     assert len(tasks.c) == 13

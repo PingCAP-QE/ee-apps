@@ -56,6 +56,7 @@ machines = Table(
     Column("usage_date", Date, nullable=False),
     Column("resource_class", String(32), nullable=False),
     *_machine_stats,
+    Column("historical_avg_json", JSON),
     UniqueConstraint(
         "account_id",
         "region",
