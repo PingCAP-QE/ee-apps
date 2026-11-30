@@ -40,6 +40,50 @@ def _ready(engine, profile, now=None):
     return state, clock
 
 
+def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_run=False, now=None, reader=None):
+    """Import one completed Beijing usage day directly; no minute reads, tasks or Kafka."""
+    state, clock = _ready(engine, profile, now)
+    if not dry_run:
+        store._admit(state, clock)
+    today = policy.usage_date(clock)
+    if usage_day is None and bill_days:
+        raise ValueError("--bill-day requires an explicit --usage-day")
+    day = today - timedelta(days=3) if usage_day is None else usage_day
+    store.validate_tencent_machine_day(day, state, clock)
+    one_day = timedelta(days=1)
+    partitions = {day - one_day, day, day + one_day, *(bill_days or ())}
+    if len(partitions) > MAX_BILL_DAYS or any(
+        type(p) is not date or not date(1970, 1, 1) <= p <= today for p in partitions
+    ):
+        raise ValueError(f"expected at most {MAX_BILL_DAYS} valid Beijing BillDays through today")
+
+    reader = reader or TencentReader(profile)
+    reader.verify_account()
+    left, right = policy.day_start(day), policy.day_start(day + one_day)
+    billed = {}
+    for partition in sorted(partitions):
+        for row in reader.billing_candidates(partition, merge=False):
+            # Even a sub-minute bill proves membership, not a fraction/weight of the day point.
+            if row["observed_from"] < right and row["observed_until"] > left:
+                key = (row["region"], row["cluster_id"], row["machine_id"])
+                billed[key] = {**row, "kind": "machine", "account_id": policy.ACCOUNT_ID}
+    if not 1 <= len(billed) <= store.MAX_TENCENT_DAILY_MACHINES:
+        raise ValueError("empty or over-limit machine inventory; verify BillDay coverage before retrying")
+    targets = list(billed.values())
+    averages = reader.machine_daily(day, targets)
+    if averages.keys() != billed.keys():
+        raise ValueError("daily source result does not account for every billed identity")
+    observed = {metric: sum(row[metric] is not None for row in averages.values()) for metric in policy.METRICS}
+    if not any(observed.values()):
+        raise ValueError(f"Tencent Monitor returned no CPU or memory readings for {len(billed)} billed machines on {day}")
+    if not dry_run:
+        store.replace_tencent_machine_day(engine, day, targets, averages, now=now)
+    return {"usage_date": str(day), "timezone": "Asia/Shanghai", "account_id": policy.ACCOUNT_ID,
+            "bill_days": [str(p) for p in sorted(partitions)], "billed_machines": len(billed),
+            "observed": observed, "missing": {m: len(billed) - n for m, n in observed.items()},
+            "verified_rows": 0 if dry_run else len(billed), "dry_run": dry_run}
+
+
 def _first_open_machine_day(state, kind, clock, oldest):
     horizons = []
     retained_seconds = (clock - policy.day_start(oldest)).total_seconds()
@@ -59,6 +103,7 @@ def plan_machines(
     engine, profile, *, bill_day=None, bill_days=None, usage_day=None,
     dry_run=False, now=None, reader=None,
 ):
+    """Legacy minute-task planner for pre-cutover coordinators; not the daily sync CLI."""
     state, clock = _ready(engine, profile, now)
     if not dry_run:
         store._admit(state, clock)

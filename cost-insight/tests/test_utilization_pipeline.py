@@ -73,6 +73,98 @@ def candidate(day):
     }
 
 
+@pytest.mark.parametrize("configured", [{"cvm": 4, "tke_native": 2}], indirect=True)
+def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=8)
+    start = policy.day_start(day)
+    cvm = candidate(day)
+    native = {**cvm, "machine_id": "np-one", "cluster_id": profile["cluster_id"], "resource_class": "tke_native",
+              "observed_from": start - timedelta(hours=2), "observed_until": start + timedelta(seconds=1)}
+    extra = day + timedelta(days=3)
+    source = Mock(spec=tencent.TencentReader)
+    source.billing_candidates.side_effect = lambda part, *, merge: {
+        day: [cvm, cvm, {**candidate(day + timedelta(days=1)), "machine_id": "ins-next"},
+              {**candidate(day - timedelta(days=1)), "machine_id": "ins-before", "observed_until": start}],
+        extra: [native],
+    }.get(part, [])
+    source.machine_daily.return_value = {
+        ("ap-beijing", "", "ins-one"): {"cpu": None, "memory": None},
+        ("ap-beijing", profile["cluster_id"], "np-one"): {"cpu": 0.0, "memory": 27.5},
+    }
+    for dry_run in (True, False, False):
+        result = runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[extra],
+                                           reader=source, dry_run=dry_run, now=NOW)
+        assert result["bill_days"] == [str(d) for d in (day - timedelta(days=1), day, day + timedelta(days=1), extra)]
+        assert result["billed_machines"] == 2 and result["observed"] == result["missing"] == {"cpu": 1, "memory": 1}
+        assert result["verified_rows"] == (0 if dry_run else 2)
+        with engine.connect() as c:
+            facts = c.execute(select(machines.c.machine_id, machines.c.cpu_daily_avg_percent,
+                                     machines.c.memory_daily_avg_percent).order_by(machines.c.machine_id)).all()
+            assert facts == ([] if dry_run else [("ins-one", None, None), ("np-one", 0, 27.5)])
+            assert c.execute(select(tasks.c.id)).first() is None
+    assert len(source.machine_daily.call_args.args[1]) == 2
+    source.window.assert_not_called()
+    # Failed source data cannot replace good daily facts, even after reading all billing partitions.
+    source.machine_daily.side_effect = ValueError("truncated source")
+    with pytest.raises(ValueError, match="truncated"):
+        runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[extra], reader=source, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines.c.memory_daily_avg_percent).where(machines.c.machine_id == "np-one")).scalar_one() == 27.5
+
+
+def test_native_daily_refuses_empty_bills_or_unaccounted_id_and_defaults_to_beijing_d_minus_three(configured):
+    engine, profile, _ = configured
+    source = Mock(spec=tencent.TencentReader)
+    # UTC Nov 24 16:00 is already Nov 25 in Beijing.
+    now = datetime(2026, 11, 24, 16)
+    day = date(2026, 11, 22)
+    source.billing_candidates.return_value = []
+    with pytest.raises(ValueError, match="inventory"):
+        runner.sync_machine_daily(engine, profile, dry_run=True, now=now, reader=source)
+    assert [call.args[0] for call in source.billing_candidates.call_args_list] == [
+        date(2026, 11, i) for i in (21, 22, 23)
+    ]
+    source.machine_daily.assert_not_called()
+    source.billing_candidates.return_value = [candidate(day)]
+    source.machine_daily.return_value = {}
+    with pytest.raises(ValueError, match="identity"):
+        runner.sync_machine_daily(engine, profile, dry_run=True, now=now, reader=source)
+    with pytest.raises(ValueError, match="requires an explicit"):
+        runner.sync_machine_daily(engine, profile, bill_days=[day], dry_run=True, now=now, reader=source)
+    for invalid in (date(2026, 11, 25), date(2026, 11, 14)):
+        with pytest.raises(ValueError, match="completed Beijing usage day"):
+            runner.sync_machine_daily(engine, profile, usage_day=invalid, dry_run=True, now=now, reader=source)
+    with pytest.raises(ValueError, match="BillDays"):
+        runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[date(2026, 11, 26)],
+                                  dry_run=True, now=now, reader=source)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_native_daily_rejects_an_all_missing_day_without_replacing_legacy_facts(configured, dry_run):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=3)
+    cvm = candidate(day)
+    identity = (cvm["region"], cvm["cluster_id"], cvm["machine_id"])
+    store.seed_billed_machines(engine, day, [cvm], now=NOW)
+    source = Mock(spec=tencent.TencentReader)
+    source.billing_candidates.return_value = [cvm]
+    source.machine_daily.return_value = {identity: {"cpu": None, "memory": None}}
+
+    with engine.connect() as c:
+        before = c.execute(select(machines)).one()
+    with pytest.raises(ValueError, match="no CPU or memory readings"):
+        runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, dry_run=dry_run, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines)).one() == before
+
+    source.machine_daily.return_value[identity]["cpu"] = 0.0
+    report = runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, dry_run=dry_run, now=NOW)
+    assert report["observed"] == {"cpu": 1, "memory": 0}
+    assert report["missing"] == {"cpu": 0, "memory": 1}
+    assert report["verified_rows"] == (0 if dry_run else 1)
+
+
 @pytest.mark.parametrize("configured", [{"cvm": 32, "tke_native": 4}], indirect=True)
 def test_split_machine_replay_plans_cvm_while_older_native_day_is_closed(configured):
     engine, profile, _ = configured
@@ -1115,60 +1207,20 @@ def test_cli_selects_billing_partition(command):
         assert args.bill_days == [day]
 
 
-@pytest.mark.parametrize(
-    "day_result,expected",
-    [
-        ({"candidates": 1, "planned": 1, "errors": []}, 0),
-        ({"horizon_gaps": 1}, 2),
-        ({"errors": [{"machine_id": "ins-one", "error": "conflicting snapshot"}]}, 2),
-        ({"errors": [{"machine_id": "ins-one", "error": "utilization disabled/unhealthy"}]}, 2),
-    ],
-)
-def test_cli_machine_planning_signals_incomplete_days(configured, monkeypatch, day_result, expected):
+@pytest.mark.parametrize("extra,day,parts", [
+    ([], None, None),
+    (["--usage-day", "2026-11-22", "--bill-day", "2026-11-25"], date(2026, 11, 22), [date(2026, 11, 25)]),
+])
+def test_cli_imports_daily_monitor_values_without_minute_planning(configured, monkeypatch, capsys, extra, day, parts):
     engine, profile, path = configured
     monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
     monkeypatch.setattr(cli, "build_engine", lambda settings: engine)
     monkeypatch.setattr(tencent, "load_profile", lambda path: profile)
-    monkeypatch.setattr(
-        runner,
-        "plan_machines",
-        Mock(return_value={
-            "days": [
-                {"usage_date": "2026-11-21", **day_result},
-                {"usage_date": "2026-11-22", "candidates": 0, "planned": 0, "errors": []},
-            ],
-            "source": {},
-            "dry_run": False,
-        }),
-    )
-    assert cli.main(["sync-tencent-utilization", "--profile", str(path)]) == expected
-    runner.plan_machines.assert_called_once_with(
-        engine, profile, dry_run=False, bill_days=None, usage_day=None,
-    )
-
-
-def test_cli_replays_all_deferred_bill_days_together(configured, monkeypatch, capsys):
-    engine, profile, path = configured
-    monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
-    monkeypatch.setattr(cli, "build_engine", lambda settings: engine)
-    monkeypatch.setattr(tencent, "load_profile", lambda path: profile)
-    result = {"days": [], "deferred": [{
-        "start": "2026-11-24T22:20:00+00:00",
-        "end": "2026-11-26T23:00:00+00:00",
-        "bill_days": ["2026-11-21", "2026-11-22"],
-    }]}
-    plan = Mock(return_value=result)
-    monkeypatch.setattr(runner, "plan_machines", plan)
-
-    assert cli.main([
-        "sync-tencent-utilization", "--profile", str(path),
-        "--bill-day", "2026-11-21", "--bill-day", "2026-11-22",
-        "--usage-day", "2026-11-22",
-    ]) == 2
-    plan.assert_called_once_with(
-        engine, profile, dry_run=False, bill_days=[date(2026, 11, 21), date(2026, 11, 22)],
-        usage_day=date(2026, 11, 22),
-    )
+    result = {"observed": {"cpu": 2, "memory": 1}, "verified_rows": 2}
+    sync = Mock(return_value=result)
+    monkeypatch.setattr(runner, "sync_machine_daily", sync)
+    assert cli.main(["sync-tencent-utilization", "--profile", str(path), *extra]) == 0
+    sync.assert_called_once_with(engine, profile, dry_run=False, bill_days=parts, usage_day=day)
     assert json.loads(capsys.readouterr().out) == result
 
 

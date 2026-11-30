@@ -163,15 +163,27 @@ def test_invalid_sufficient_statistics_are_rejected(target, overrides):
 
 def test_offline_mysql_ddl_matches_metadata():
     assert {table.name: len(table.c) for table in TABLES} == {
-        "machine_utilization_daily": 13,
+        "machine_utilization_daily": 16,
         "workload_utilization_daily": 11,
         "pod_utilization_context": 16,
         "utilization_task": 13,
     }
     assert contexts.c.node_instance_id.nullable
     assert list(workloads.primary_key.columns.keys()) == ["account_id", "usage_date", "group_key"]
-    sql = (Path(__file__).resolve().parents[1] / "sql/031_create_utilization.sql").read_text()
-    sql = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+    def migration(name):
+        raw = (Path(__file__).resolve().parents[1] / "sql" / name).read_text()
+        return "\n".join(line for line in raw.splitlines() if not line.startswith("--")).strip()
+
+    sql = migration("031_create_utilization.sql")
+    alter = " ".join(migration("032_add_tencent_machine_daily_averages.sql").split())
+    prefix = "ALTER TABLE machine_utilization_daily "
+    assert alter.startswith(prefix) and alter.endswith(";")
+    additions = alter[len(prefix):-1].split(", ")
+    assert all(clause.startswith("ADD COLUMN ") for clause in additions)
+    columns = ", ".join(clause.removeprefix("ADD COLUMN ") for clause in additions)
+    # Compare effective column definitions (BOOLEAN = BOOL, nullable DOUBLE is implicit).
+    columns = columns.replace("DOUBLE NULL", "DOUBLE").replace("BOOLEAN ", "BOOL ").replace("DEFAULT FALSE", "DEFAULT false")
+    sql = sql.replace("PRIMARY KEY (id),", columns + ", PRIMARY KEY (id),", 1)
     dialect = mysql.dialect()
     compiled = [
         str(ddl.compile(dialect=dialect)).replace(")CHARSET=", ") CHARACTER SET ")

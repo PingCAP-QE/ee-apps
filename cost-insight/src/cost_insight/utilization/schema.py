@@ -3,6 +3,7 @@
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     Column,
     Date,
     Double,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     String,
     Table,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy import (
     DateTime as SQLDateTime,
@@ -56,6 +58,9 @@ machines = Table(
     Column("usage_date", Date, nullable=False),
     Column("resource_class", String(32), nullable=False),
     *_machine_stats,
+    Column("cpu_daily_avg_percent", Double),
+    Column("memory_daily_avg_percent", Double),
+    Column("tencent_daily_imported", Boolean, nullable=False, server_default=false()),
     UniqueConstraint(
         "account_id",
         "region",

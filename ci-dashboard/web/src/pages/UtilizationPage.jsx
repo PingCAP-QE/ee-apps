@@ -5,7 +5,7 @@ import { useApiData } from "../lib/api";
 
 const REASONS = {
   disabled: "Utilization is disabled. An operator must opt in with CI_DASHBOARD_UTILIZATION_ENABLED=true after collection readiness checks.",
-  missing_schema: "V3 utilization tables are not installed. Existing dashboard pages are unaffected.",
+  missing_schema: "V3 utilization tables are not installed or are missing required columns. Existing dashboard pages are unaffected.",
   database_unavailable: "The utilization database is unavailable. No measurements are assumed to be zero.",
   unconfigured: "V3 utilization collection is not configured. No measurements are available yet.",
   pod_collection_disabled: "Pod collection is not enabled and no retained workload statistics are available.",
@@ -81,7 +81,7 @@ function TencentUtilization() {
         </>}
       </Panel>
       {ready && (
-        <Panel title="Machine daily detail" subtitle="Select dates within the last 365 Beijing days. Enter an exact machine ID for an interval summary. A machine peak is its largest observed one-minute mean, not an instantaneous or group peak. Missing observations do not tell you whether a machine was idle or absent.">
+        <Panel title="Machine daily detail" subtitle="Select dates within the last 365 Beijing days (UTC+8). Imported days show Tencent Cloud’s daily CPU and memory averages. Before import, the mean uses observed minutes and the peak is the largest observed one-minute mean. N/A means no measurement, not zero. Enter an exact machine ID for an interval summary.">
           <div className="filter-grid">
             <Dates prefix="Machine" dates={machineWindow} bounds={status.data.machine_window} onChange={(key, value) => { setMachineDates({ ...machineWindow, [key]: value }); setMachinePage(1); }} />
             <Field label="Machine ID"><input value={machineFilters.machine_id} maxLength={512} placeholder="All machines" onChange={(event) => { setMachineFilters({ ...machineFilters, machine_id: event.target.value }); setMachinePage(1); }} /></Field>
@@ -91,11 +91,17 @@ function TencentUtilization() {
             <MachineIntervalSummary data={machine.data} />
             <Measurements data={machine.data} empty={machinePage > 1 ? "No machine facts on this page." : "No machine facts for these dates and filters."}>
               <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization">
-                <thead><tr>{["Beijing date", "Machine identity", "CPU", "Memory"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
-                <tbody>{(machine.data?.items || []).map((item, index) => <tr key={`${machinePage}:${index}:${item.usage_date}:${item.region}:${item.machine_id}`}>
-                  <td>{item.usage_date}</td><td>{item.machine_id}<br />{item.region}</td>
-                  <td><MachineMetric value={item.metrics?.cpu} /></td><td><MachineMetric value={item.metrics?.memory} /></td>
-                </tr>)}</tbody>
+                <thead><tr>{["Beijing date", "Machine identity", "Source", "CPU", "Memory"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                <tbody>{(machine.data?.items || []).map((item, index) => {
+                  const native = item.source === "tencent_native_daily";
+                  return <tr key={`${machinePage}:${index}:${item.usage_date}:${item.region}:${item.machine_id}`}>
+                    <td>{item.usage_date}</td><td>{item.machine_id}<br />{item.region}</td>
+                    <td>{native ? "Tencent Cloud daily average" : "Legacy minute samples"}</td>
+                    {["cpu", "memory"].map((key) => <td key={key}>{native
+                      ? utilizationPercent(item.metrics?.[key]?.avg, false, 2)
+                      : <LegacyMachineMetric value={item.metrics?.[key]} />}</td>)}
+                  </tr>;
+                })}</tbody>
               </table></div>
             </Measurements>
             <Pagination page={machinePage} hasMore={machine.data?.has_more} onChange={setMachinePage} />
@@ -193,12 +199,14 @@ function MachineIntervalSummary({ data }) {
     return <p>More than one machine matches. Narrow by region or dates; an interval summary requires one machine.</p>;
   }
   if (summary.reason) return <p>Interval summary unavailable: stored measurements are invalid.</p>;
+  // Don't relabel a minute-weighted summary from an older API during rollout.
+  if (summary.metrics?.cpu?.valid_days == null) return null;
   return <section aria-label="Machine interval summary">
     <h4>Machine interval summary</h4>
     <p>{summary.machine_id} · {summary.region}</p>
-    <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. Means weight each observed minute equally, not each day.</p>
+    <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. For each metric, days with a value have equal weight, whether native daily averages or legacy minute means.</p>
     {[["CPU", "cpu"], ["Memory", "memory"]].map(([label, key]) => <p key={key}>
-      {label}: <MachineMetric value={summary.metrics?.[key]} digits={2} />
+      {label}: Mean {utilizationPercent(summary.metrics?.[key]?.avg, false, 2)} · Valid days: {numeric(summary.metrics?.[key]?.valid_days)}
     </p>)}
   </section>;
 }
@@ -213,8 +221,8 @@ function Pagination({ page, hasMore, onChange }) {
   return <div className="panel__actions"><button disabled={page <= 1} onClick={() => onChange(page - 1)}>Previous</button><span>Page {page}</span><button disabled={!hasMore || page >= 1000} onClick={() => onChange(page + 1)}>Next</button></div>;
 }
 
-function MachineMetric({ value, digits = 1 }) {
-  return <>Mean {utilizationPercent(value?.avg, false, digits)} · Peak {utilizationPercent(value?.peak, false, digits)} · Sample minutes: {numeric(value?.sample_minutes)}</>;
+function LegacyMachineMetric({ value }) {
+  return <>Mean {utilizationPercent(value?.avg)} · Peak {utilizationPercent(value?.peak)} · Sample minutes: {numeric(value?.sample_minutes)}</>;
 }
 
 function WorkloadMetric({ value }) {

@@ -41,11 +41,11 @@ const readyStatus = {
 const missingMachineMetric = { avg: null, peak: null, sample_minutes: 0 };
 const machineData = {
   available: true, has_more: true, kind: "machine", items: [{
-    usage_date: "2026-11-23", machine_id: "np-actual-machine", region: "ap-beijing",
+    usage_date: "2026-11-23", machine_id: "np-actual-machine", region: "ap-beijing", source: "legacy_minutes",
     metrics: { cpu: { avg: 0, peak: 0, sample_minutes: 17 }, memory: missingMachineMetric },
   }, {
-    usage_date: "2026-11-23", machine_id: "ins-actual", region: "ap-hongkong",
-    metrics: { cpu: missingMachineMetric, memory: missingMachineMetric },
+    usage_date: "2026-11-23", machine_id: "ins-actual", region: "ap-hongkong", source: "tencent_native_daily",
+    metrics: { cpu: { avg: null }, memory: { avg: 0 } },
   }],
 };
 const workloadData = {
@@ -202,8 +202,10 @@ test("V3 machine observations and workload ratios stay separate while filters an
     assert.match(content, /Partial data:.*Coverage shown is for settled windows only/);
     const machineCells = renderer.root.findByProps({ "aria-label": "Machine utilization" }).findAllByType("td");
     assert.equal(text(machineCells[0]), "2026-11-23");
-    assert.equal(text(machineCells[2]), "Mean 0.0% · Peak 0.0% · Sample minutes: 17");
-    assert.equal(text(machineCells[3]), "Mean N/A · Peak N/A · Sample minutes: 0");
+    assert.deepEqual(machineCells.slice(2, 5).map(text), [
+      "Legacy minute samples", "Mean 0.0% · Peak 0.0% · Sample minutes: 17", "Mean N/A · Peak N/A · Sample minutes: 0",
+    ]);
+    assert.deepEqual(machineCells.slice(7).map(text), ["Tencent Cloud daily average", "N/A", "0.00%"]);
     const workloadCells = renderer.root.findByProps({ "aria-label": "Workload utilization" }).findAllByType("td");
     assert.equal(workloadCells.length, 3);
     assert.equal(text(workloadCells[1]), "Mean 55.5% · Coverage 53.0%");
@@ -255,7 +257,7 @@ test("machine interval summary is scoped by region and stays separate from paged
       ...(secondPage ? { has_more: false, items: [] } : {}),
       interval_summary: scoped ? {
         account_id: "100050658403", machine_id: "np-actual-machine", region: "ap-beijing",
-        days_with_facts: 2, metrics: { cpu: { avg: 31.25, peak: 81.12, sample_minutes: 29 }, memory: missingMachineMetric },
+        days_with_facts: 2, metrics: { cpu: { avg: 31.25, valid_days: 2 }, memory: { avg: null, valid_days: 0 } },
       } : { reason: "ambiguous_machine" },
     });
   };
@@ -272,9 +274,10 @@ test("machine interval summary is scoped by region and stays separate from paged
     const summaryText = () => overview()[0].findAllByType("p").map(text).join(" | ");
     const summary = summaryText();
     assert.match(summary, /np-actual-machine.*ap-beijing/);
-    assert.match(summary, /2026-11-16.*2026-11-24.*Days with facts: 2.*weight each observed minute equally/);
-    assert.match(summary, /CPU: Mean 31\.25% · Peak 81\.12% · Sample minutes: 29/);
-    assert.match(summary, /Memory: Mean N\/A · Peak N\/A · Sample minutes: 0/);
+    assert.match(summary, /2026-11-16.*2026-11-24.*Beijing.*Days with facts: 2.*equal weight/);
+    assert.match(summary, /CPU: Mean 31\.25% · Valid days: 2/);
+    assert.match(summary, /Memory: Mean N\/A · Valid days: 0/);
+    assert.doesNotMatch(summary, /Peak|Sample minutes|observed minute equally/);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
 
     const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");

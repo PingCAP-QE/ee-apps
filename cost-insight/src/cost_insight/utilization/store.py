@@ -5,12 +5,15 @@ at-least-once transport only. There are no weekly or fixed repo/Job rollup rows.
 """
 
 import json
+import re
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, date, timedelta
 
 from sqlalchemy import Integer, and_, case, cast, func, literal_column, or_, select, text, tuple_
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
 
 from cost_insight.jobs.state_store import checkpoint_job_watermark
@@ -28,6 +31,7 @@ from cost_insight.utilization.schema import (
 )
 
 MAX_BATCH = 1000
+MAX_TENCENT_DAILY_MACHINES = 5000
 MACHINE_FIELDS = ("region", "cluster_id", "machine_id", "resource_class")
 TERMINAL = ("done", "expired")
 EC2_CONTRACT = "cloudwatch-ec2-cpu-daily-average-maximum-v1"
@@ -473,6 +477,84 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
 
 
+def validate_tencent_machine_day(day, state, clock):
+    today = policy.usage_date(clock)
+    oldest = max(date.fromisoformat(state["start_date"]), today - timedelta(days=364))
+    if type(day) is not date or not oldest <= day < today:
+        raise ValueError("expected a completed Beijing usage day within the configured history")
+
+
+def replace_tencent_machine_day(engine, day, targets, averages, *, now=None):
+    """Replace only native averages, then reconcile the entire billed day before commit."""
+    if not 1 <= len(targets) <= MAX_TENCENT_DAILY_MACHINES or len(targets) != len(averages):
+        raise ValueError("expected 1..5000 billed machines and matching daily averages")
+    keys = MACHINE_FIELDS[:3]
+    native = ("cpu_daily_avg_percent", "memory_daily_avg_percent", "tencent_daily_imported")
+    with transaction(engine) as connection:
+        state, clock = _state(connection, lock=True), database_now(connection, now)
+        _admit(state, clock)
+        validate_tencent_machine_day(day, state, clock)
+        scope = state["scope"]
+        expected = {}
+        for target in targets:
+            key = tuple(target[k] for k in keys)
+            region, cluster, entity = key
+            cls = target["resource_class"]
+            if (
+                target.get("kind", "machine") != "machine"
+                or target.get("account_id", policy.ACCOUNT_ID) != policy.ACCOUNT_ID
+                or region not in scope["regions"]
+                or not isinstance(entity, str) or not 1 <= len(entity) <= 255
+                or not ((cls == "cvm" and cluster == "" and re.fullmatch(r"ins-[a-z0-9-]+", entity))
+                        or (cls == "tke_native" and cluster == scope["cluster_id"]
+                            and region == scope["cluster_region"] and re.fullmatch(r"np-[a-z0-9-]+", entity)))
+            ):
+                raise ValueError("invalid billed machine identity or source scope")
+            if key in expected or key not in averages or averages[key].keys() != set(policy.METRICS):
+                raise ValueError("conflicting billed machine or mismatched daily source keys")
+            cpu, memory = (policy.finite(averages[key][m], nullable=True) for m in policy.METRICS)
+            if any(value is not None and value > 100 for value in (cpu, memory)):
+                raise ValueError("machine utilization percent outside 0..100")
+            expected[key] = (cls, cpu, memory, True)
+
+        day_rows = select(
+            *(machines.c[k] for k in (*MACHINE_FIELDS, *native[:2])),
+            cast(machines.c.tencent_daily_imported, Integer),  # require exactly 1, not any truthy TINYINT
+        ).where(
+            machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day,
+        ).limit(MAX_TENCENT_DAILY_MACHINES + 1)
+
+        def read_day():
+            return {row[:3]: row[3:] for row in connection.execute(day_rows)}
+
+        existing = read_day()
+        if existing.keys() - expected.keys() or any(
+            values[0] != expected[k][0] for k, values in existing.items()
+        ):
+            raise ValueError("billing would remove or reclassify a known Tencent machine; check BillDays")
+        delta = len(expected) - len(existing)
+        _admit(state, clock, delta=delta)
+        # Use multi-value INSERT, not an executemany UPDATE (one round trip per machine in PyMySQL).
+        empty_stats = {k: None if k.endswith("_peak_percent") else 0 for k in MACHINE_STATS}
+        rows = [
+            {**dict(zip(keys, key, strict=True)), "account_id": policy.ACCOUNT_ID, "usage_date": day,
+             "resource_class": values[0], **dict(zip(native, values[1:], strict=True)), **empty_stats}
+            for key, values in expected.items() if existing.get(key) != values
+        ]
+        for i in range(0, len(rows), MAX_BATCH):
+            batch = rows[i:i + MAX_BATCH]
+            if connection.dialect.name == "sqlite":
+                stmt = sqlite_insert(machines).values(batch)
+                stmt = stmt.on_conflict_do_update(set_={k: stmt.excluded[k] for k in native})
+            else:
+                stmt = mysql_insert(machines).values(batch)
+                stmt = stmt.on_duplicate_key_update(**{k: stmt.inserted[k] for k in native})
+            connection.execute(stmt)
+        if read_day() != expected:
+            raise ValueError("Tencent machine day read-back differs from billed keys or native averages")
+        _finish(connection, state, now, delta=delta)
+
+
 def seed_billed_machines(engine, day, targets, *, now=None):
     """Publish the billed inventory even when no measured minutes are available."""
     with transaction(engine) as connection:
@@ -848,7 +930,10 @@ def _apply(connection, task, values, clock):
         keys["group_key"] = identity(labels)
         extra = {"labels_json": labels}
     predicate = and_(*(table.c[k] == v for k, v in keys.items()))
-    previous = connection.execute(select(table).where(predicate)).mappings().first()
+    # Legacy minute collection needs no native daily columns, including before migration 032.
+    previous = connection.execute(
+        select(*(table.c[k] for k in (*extra, *fields))).where(predicate)
+    ).mappings().first()
     stats = {field: values[field] for field in fields}
     if previous:
         if any(previous[k] != value for k, value in extra.items()):

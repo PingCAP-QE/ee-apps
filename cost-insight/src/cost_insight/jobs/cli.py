@@ -452,9 +452,10 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "sync-tencent-utilization":
             utilization.add_argument("--profile", required=True)
             utilization.add_argument("--bill-day", dest="bill_days", type=_parse_date, action="append",
-                                     help="Beijing BillDay to scan (repeatable; at most eight distinct days)")
+                                     help="Additional BillDay for late fees; requires --usage-day. The usage day and "
+                                          "its adjacent BillDays are always scanned (eight partitions total max).")
             utilization.add_argument("--usage-day", type=_parse_date,
-                                     help="Plan only this Beijing usage day (requires explicit --bill-day)")
+                                     help="Import one completed Beijing usage day (default: three days ago)")
         else:
             scope = utilization.add_mutually_exclusive_group(required=True)
             scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
@@ -530,7 +531,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     result = store.configure(engine, profile, start_date=args.start_date,
                                              enabled=args.enable, dry_run=args.dry_run)
                 elif args.command == "sync-tencent-utilization":
-                    result = runner.plan_machines(
+                    result = runner.sync_machine_daily(
                         engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
                         usage_day=args.usage_day,
                     )
@@ -554,11 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         finally:
                             client.close()
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
-            incomplete_days = any(
-                day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
-            )
-            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")
-                         or result.get("deferred") or incomplete_days) else 0
+            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")) else 0
         finally:
             engine.dispose()
 

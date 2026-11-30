@@ -639,6 +639,107 @@ class TencentReader:
             raise ValueError("Target outside configured cluster scope")
         return kind, entity
 
+    def machine_daily(self, day: date, targets: list[dict]) -> dict:
+        """One provider daily average per billed identity/metric; no minute replay contract."""
+        if type(day) is not date or day >= datetime.now(BEIJING).date():
+            raise ValueError("expected a completed Beijing date")
+        start = datetime.combine(day, datetime.min.time(), BEIJING)
+        end = start + timedelta(days=1)
+        scope = {"Period": 86400, "StartTime": start.isoformat(), "EndTime": end.isoformat()}
+        groups, result = {}, {}
+        self.verify_account()
+        for target in targets:
+            if target.get("kind") != "machine" or target.get("account_id") != ACCOUNT_ID:
+                raise ValueError("expected billed machines for the configured Tencent account")
+            kind, entity = self._target(target)
+            region, cluster = target["region"], target["cluster_id"]
+            key = (region, cluster, entity)
+            if key in result:
+                raise ValueError("duplicate billed machine")
+            result[key] = {"cpu": None, "memory": None}
+            groups.setdefault((kind, region, cluster), []).append(entity)
+
+        def daily_value(timestamps, values):
+            if not isinstance(timestamps, list) or not isinstance(values, list) or len(timestamps) != len(values):
+                raise ValueError("invalid daily timestamps or values")
+            daily, seen = None, set()
+            for stamp, value in zip(timestamps, values, strict=True):
+                stamp = _number(stamp)
+                if stamp not in (start.timestamp(), end.timestamp()) or stamp in seen:
+                    raise ValueError("duplicate or misaligned Beijing daily timestamp")
+                seen.add(stamp)
+                if stamp == start.timestamp() and value is not None:
+                    daily = _number(value)
+                    if daily > 100:
+                        raise ValueError("daily percentage outside 0..100")
+            return daily
+
+        for (kind, region, cluster), members in groups.items():
+            cvm = kind == "cvm"
+            namespace = "QCE/CVM" if cvm else "QCE/TKE2"
+            names = ALLOWED_METRICS[kind]
+            for name in names.values():
+                response = self.call("monitor", "DescribeBaseMetrics", region, Namespace=namespace, MetricName=name)
+                metric, = (m for m in response["MetricSet"] if m["MetricName"] == name)
+                # CVM advertises MAX by default. Only its explicit AvgValues is accepted below.
+                if metric["Unit"] != "%" or not any(str(p["Period"]) == "86400" and
+                        ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"]):
+                    raise ValueError("unexpected daily source metadata")
+            size = 50 if cvm else 10
+            for offset in range(0, len(members), size):
+                ids = members[offset:offset + size]
+                if cvm:
+                    for field, name in names.items():
+                        data = self.call("monitor", "GetMonitorData", region, **scope, Namespace=namespace,
+                                         MetricName=name, SpecifyStatistics=1, Instances=[{"Dimensions": [
+                                             {"Name": "InstanceId", "Value": i}]} for i in ids])
+                        self._check_daily_response(data)
+                        if data.get("MetricName", name) != name or not isinstance(data.get("DataPoints"), list):
+                            raise ValueError("unexpected CVM daily metric or series")
+                        seen = set()
+                        for series in data["DataPoints"]:
+                            dims = self._dimensions(series)
+                            entity = dims.get("InstanceId")
+                            if set(dims) != {"InstanceId"} or entity not in ids or entity in seen:
+                                raise ValueError("unexpected or duplicate CVM daily identity")
+                            seen.add(entity)
+                            result[(region, cluster, entity)][field] = daily_value(series["Timestamps"], series["AvgValues"])
+                    continue
+                data = self.call("monitor", "DescribeStatisticData", region, **scope, Module="monitor",
+                                 Namespace=namespace, MetricNames=list(names.values()), Conditions=[
+                                     {"Key": "tke_cluster_instance_id", "Operator": "=", "Value": [cluster]},
+                                     {"Key": "un_instance_id", "Operator": "in" if len(ids) > 1 else "=", "Value": ids},
+                                 ])
+                self._check_daily_response(data)
+                if not isinstance(data.get("Data"), list) or data.get("TotalCount", 0) >= 2000:
+                    raise ValueError("invalid or truncated TKE daily series")
+                by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
+                if len(by_name) != len(data["Data"]) or set(by_name) != set(names.values()):
+                    raise ValueError("missing, unexpected or duplicate TKE daily metric group")
+                for field, name in names.items():
+                    points = by_name[name]
+                    if not isinstance(points, list) or len(points) > len(ids):
+                        raise ValueError("invalid TKE node series")
+                    seen = set()
+                    for series in points:
+                        dims = self._dimensions(series)
+                        entity = dims.get("un_instance_id")
+                        if (dims.get("tke_cluster_instance_id", cluster) != cluster or entity not in ids
+                                or {"pod_name", "namespace"} & dims.keys() or entity in seen):
+                            raise ValueError("unexpected or duplicate TKE daily identity")
+                        seen.add(entity)
+                        values = series["Values"]
+                        if not isinstance(values, list):
+                            raise TypeError("invalid TKE daily values")
+                        result[(region, cluster, entity)][field] = daily_value(
+                            [v["Timestamp"] for v in values], [v["Value"] for v in values])
+        return result
+
+    @staticmethod
+    def _check_daily_response(data):
+        if data.get("Period") != 86400 or any(data.get(k) for k in ("Truncated", "HasMore", "NextToken")):
+            raise ValueError("incorrect period or truncated daily monitor response")
+
     def window(self, start: datetime, end: datetime, targets: list[dict]) -> list[dict]:
         start, end = _utc(start), _utc(end)
         if not timedelta(0) < end - start <= timedelta(days=1) or any(
