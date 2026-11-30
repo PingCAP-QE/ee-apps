@@ -396,6 +396,36 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None, m
     return 1
 
 
+def seed_billed_machines(engine, day, targets, *, now=None):
+    """Publish the billed inventory even when no measured minutes are available."""
+    with transaction(engine) as connection:
+        state, clock = _state(connection, lock=True), database_now(connection, now)
+        _admit(state, clock)
+        keys = ("region", "cluster_id", "machine_id")
+        existing = {tuple(row[k] for k in keys): row["resource_class"] for row in connection.execute(
+            select(*(machines.c[k] for k in keys), machines.c.resource_class).where(
+                machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day,
+            )
+        ).mappings()}
+        pending = []
+        for target in targets:
+            identity = tuple(target[k] for k in keys)
+            cls = target["resource_class"]
+            if identity in existing:
+                if existing[identity] != cls:
+                    raise ValueError("conflicting billed machine identity")
+                continue
+            existing[identity] = cls
+            pending.append({"account_id": policy.ACCOUNT_ID, "usage_date": day,
+                            "resource_class": cls, **dict(zip(keys, identity, strict=True)),
+                            **{field: None if field.endswith("_peak_percent") else 0 for field in MACHINE_STATS}})
+        _admit(state, clock, delta=len(pending))
+        for i in range(0, len(pending), MAX_BATCH):
+            connection.execute(machines.insert(), pending[i:i+MAX_BATCH])
+        _finish(connection, state, now, delta=len(pending))
+        return len(pending)
+
+
 def enqueue_machine_day(engine, target, intervals, *, now=None, dry_run=False):
     if target["kind"] != "machine" or not 1 <= len(intervals) <= 720:
         raise ValueError("bounded machine-day intervals required")

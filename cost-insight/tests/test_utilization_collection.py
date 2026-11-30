@@ -630,6 +630,7 @@ def planning(monkeypatch, profile):
     monkeypatch.setattr(runner, "_ready", lambda engine, profile, now: (state, now))
     monkeypatch.setattr(store, "_admit", Mock())
     monkeypatch.setattr(store, "enqueue_machine_day", enqueue)
+    monkeypatch.setattr(store, "seed_billed_machines", Mock())
     return enqueue
 
 

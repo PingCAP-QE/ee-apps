@@ -96,8 +96,10 @@ def plan_machines(
             rows, source_days = by_machine.setdefault(key, ([], set()))
             rows.append(row)
             source_days.add(partition)
-    summaries, machine_days, deferred = {}, {}, []
+    summaries, machine_days, billed, deferred = {}, {}, {}, []
+    billed_minutes = Counter()
     cutoff = minute(clock - timedelta(minutes=10))
+    first_billed_day = policy.day_start(max(oldest, date.fromisoformat(state.get("start_date", str(oldest)))))
 
     def summary(day):
         return summaries.setdefault(
@@ -109,10 +111,23 @@ def plan_machines(
     merged = ((row, source_days) for rows, source_days in by_machine.values()
               for row in TencentReader._merge_snapshots(rows))
     for candidate, source_days in merged:
-        start = minute(candidate["observed_from"], ceil=True)
-        fee_end = minute(candidate["observed_until"])
+        raw_start, raw_end = candidate["observed_from"], candidate["observed_until"]
         if usage_day is not None:
-            start, fee_end = max(start, usage_start), min(fee_end, usage_end)
+            raw_start, raw_end = max(raw_start, usage_start), min(raw_end, usage_end)
+        target = {**candidate, "kind": "machine", "account_id": policy.ACCOUNT_ID}
+        cursor, billed_end = max(raw_start, first_billed_day), min(raw_end, clock)
+        key = (target["region"], target["cluster_id"], target["machine_id"])
+        while cursor < billed_end:
+            day = policy.usage_date(cursor)
+            midnight = policy.day_start(day + timedelta(days=1))
+            billed.setdefault(day, {})[key] = target
+            # Exact denominator for complete one-minute observations, excluding
+            # partial boundary minutes but keeping every positive billed interval.
+            complete = minute(min(billed_end, midnight)) - minute(cursor, ceil=True)
+            billed_minutes[str(day)] += max(0, complete // timedelta(minutes=1))
+            summary(day)
+            cursor = midnight
+        start, fee_end = minute(raw_start, ceil=True), minute(raw_end)
         tail_start = max(start, cutoff)
         if tail_start < fee_end:
             deferred.append({
@@ -131,7 +146,6 @@ def plan_machines(
             expired["candidates"] += 1
             expired["horizon_gaps"] += 1
             start = floor
-        target = {**candidate, "kind": "machine", "account_id": policy.ACCOUNT_ID}
         while start < end:
             day = policy.usage_date(start)
             day_end = min(end, policy.day_start(day + timedelta(days=1)))
@@ -139,6 +153,9 @@ def plan_machines(
             _, intervals = machine_days.setdefault(key, (target, []))
             intervals.append((start, day_end))
             start = day_end
+    if not dry_run:
+        for day, targets in sorted(billed.items()):
+            store.seed_billed_machines(engine, day, targets.values(), now=now)
     for (day, *_), (target, intervals) in machine_days.items():
         result = summary(day)
         result["candidates"] += 1
@@ -154,6 +171,8 @@ def plan_machines(
         "bill_days": [day.isoformat() for day in partitions],
         **({"usage_day": usage_day.isoformat()} if usage_day is not None else {}),
         "days": [summaries[day] for day in sorted(summaries)],
+        "billed_machine_days": {str(day): len(targets) for day, targets in sorted(billed.items())},
+        "billed_complete_minutes": dict(sorted(billed_minutes.items())),
         "deferred": deferred,
         "source": reader.stats,
         "dry_run": dry_run,
