@@ -126,3 +126,81 @@ func TestCheckerUsesConfiguredAPITokenAndDoesNotRetryClientErrors(t *testing.T) 
 		t.Fatalf("client error attempts = %d, want 1", attempts.Load())
 	}
 }
+
+// TestCheckerRetriesTransientStoreErrors pins the behaviour that enforcement
+// depends on: when OpenFGA answers Check with "sql error: invalid connection"
+// because a pooled datastore connection went stale, the client retries instead of
+// surfacing the failure. The retry lives in the SDK; these tests keep its
+// semantics from changing under us.
+func TestCheckerRetriesTransientStoreErrors(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":"internal_error","message":"sql error: invalid connection"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"allowed":true}`))
+	}))
+	defer server.Close()
+
+	checker, err := NewChecker(Config{APIURL: server.URL, StoreID: testULID, ModelID: testULID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := checker.Check(context.Background(), "user:google/sub/1", "capability:x", "read", false)
+	if err != nil || !allowed {
+		t.Fatalf("Check() = (%t, %v), want the retry to succeed", allowed, err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("attempts = %d, want 2", got)
+	}
+}
+
+func TestCheckerDoesNotRetryDefinitiveFailures(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"validation_error","message":"the 'user' field is malformed"}`))
+	}))
+	defer server.Close()
+
+	checker, err := NewChecker(Config{APIURL: server.URL, StoreID: testULID, ModelID: testULID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checker.Check(context.Background(), "user:x", "capability:x", "read", false); err == nil {
+		t.Fatal("Check() accepted a validation error")
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("attempts = %d, want 1: a definitive failure must not be retried", got)
+	}
+}
+
+func TestCheckerGivesUpAfterBoundedRetries(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"code":"internal_error","message":"sql error: invalid connection"}`))
+	}))
+	defer server.Close()
+
+	checker, err := NewChecker(Config{APIURL: server.URL, StoreID: testULID, ModelID: testULID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checker.Check(context.Background(), "user:x", "capability:x", "read", false); err == nil {
+		t.Fatal("Check() succeeded against a permanently failing store")
+	}
+	// One attempt plus the configured retries; the bound is what keeps a degraded
+	// store from turning every decision into an unbounded wait.
+	if got := atomic.LoadInt32(&calls); got > 4 {
+		t.Fatalf("attempts = %d, want at most 4 (bounded)", got)
+	}
+}

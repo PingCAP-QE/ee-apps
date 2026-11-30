@@ -45,7 +45,11 @@ func NewChecker(cfg Config) (*Checker, error) {
 	}
 	fgaClient, err := client.NewSdkClient(&client.ClientConfiguration{
 		ApiUrl: cfg.APIURL, StoreId: cfg.StoreID, AuthorizationModelId: cfg.ModelID,
-		Credentials: creds, RetryParams: &fga.RetryParams{MaxRetry: 2, MinWaitInMs: 50},
+		// The client retries transient store failures itself. Fifty milliseconds was
+		// too short for a stale pooled connection to be discarded: enforcement once
+		// failed on three attempts that all reused it, and fail-closed turned that
+		// into a 503. A roughly one-second budget lets the pool recover.
+		Credentials: creds, RetryParams: &fga.RetryParams{MaxRetry: 3, MinWaitInMs: 200},
 		Telemetry: &telemetry.Configuration{},
 	})
 	if err != nil {
