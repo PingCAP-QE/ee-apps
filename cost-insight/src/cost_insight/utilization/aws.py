@@ -198,7 +198,7 @@ _SCOPE = "account_id=:account_id AND usage_date=:usage_date AND resource_class='
 
 
 def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
-    """Replace only a complete EC2 day; the existing state row serializes even first writes."""
+    """Replace a complete EC2 day and its checkpoint in one transaction."""
     validate_day(day)
     snapshot = normalize_inventory(day, snapshot)
     rows = report["rows"]
@@ -212,9 +212,12 @@ def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
         raise ValueError("Refusing to publish an incomplete EC2 day")
     params = {"account_id": ACCOUNT_ID, "usage_date": day.isoformat()}
     with transaction(engine) as conn:
+        # Create the checkpoint on first publish, never reset it on a replay.
+        conflict = ("ON CONFLICT(job_name) DO NOTHING" if conn.dialect.name == "sqlite"
+                    else "ON DUPLICATE KEY UPDATE job_name=job_name")
+        conn.execute(text("INSERT INTO cost_job_state (job_name,watermark_json) VALUES (:key,'{}') "
+                          + conflict), {"key": _GUARD})
         guard = get_job_state(conn, _GUARD, for_update=True)
-        if guard is None:
-            raise ValueError("AWS EC2 publication guard not initialized; apply migration 033")
         latest = snapshot["latest_usage_end"]
         if guard.watermark.get(day.isoformat(), "") > latest:
             raise ValueError("AWS EC2 billing progress would regress")

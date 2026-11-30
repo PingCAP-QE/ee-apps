@@ -22,10 +22,6 @@ def db(tmp_path):
     with engine.begin() as conn:
         conn.exec_driver_sql("""CREATE TABLE cost_job_state(job_name TEXT PRIMARY KEY, watermark_json JSON,
             last_started_at DATETIME, last_succeeded_at DATETIME, last_status TEXT, last_error TEXT, updated_at DATETIME)""")
-        conn.execute(
-            text("INSERT INTO cost_job_state(job_name,watermark_json) VALUES (:key,'{}')"),
-            {"key": aws._GUARD},
-        )
     yield engine
     engine.dispose()
 
@@ -84,7 +80,7 @@ def test_publish_and_replay_respect_identity_progress_and_source(db):
     with pytest.raises(ValueError, match="match"):
         aws.publish_report(db, DAY, expanded, {**report, "account_id": "another"})
     with db.begin() as conn:
-        conn.exec_driver_sql("""CREATE TRIGGER fail_guard BEFORE INSERT ON cost_job_state
+        conn.exec_driver_sql("""CREATE TRIGGER fail_guard BEFORE UPDATE OF watermark_json ON cost_job_state
             BEGIN SELECT RAISE(ABORT,'state unavailable'); END""")
     with pytest.raises(IntegrityError, match="state unavailable"):
         aws.publish_report(db, DAY, *capture(A, B, C, through=END + timedelta(hours=5)))
