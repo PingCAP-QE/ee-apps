@@ -157,21 +157,23 @@ def test_workload_coverage_is_partial_until_confirmed_windows_settle(client, eng
 def test_machine_identity_observed_peak_and_derived_metrics(client, engine):
     insert(engine)
     insert(engine, account_id="other-account")
-    insert(engine, machine_id="np-other", resource_class="tke_native")
+    insert(engine, machine_id="np-other", cluster_id="cls-a", resource_class="tke_native")
+    all_facts = client.get("/api/v1/utilization/daily").json()["items"]
+    assert [item["machine_id"] for item in all_facts] == ["ins-example", "np-other"]
+    assert all(set(item) == {"account_id", "usage_date", "region", "machine_id", "metrics"}
+               for item in all_facts)
     payload = client.get("/api/v1/utilization/daily", params={
         "kind": "machine", "machine_id": "ins-example", "region": "ap-beijing",
-        "resource_class": "cvm",
     }).json()
     assert payload["available"] is True and payload["kind"] == "machine"
     assert len(payload["items"]) == 1
     row = payload["items"][0]
     assert row["machine_id"] == "ins-example" and row["region"] == "ap-beijing"
-    assert row["cluster_id"] == "" and row["usage_date"] == "2026-11-24"
+    assert row["usage_date"] == "2026-11-24"
     assert row["metrics"] == {
         "cpu": {"avg": 25, "peak": 93.12, "sample_minutes": 10},
         "memory": {"avg": None, "peak": None, "sample_minutes": 0},
     }
-    assert set(row) == {"account_id", "usage_date", "region", "cluster_id", "machine_id", "resource_class", "metrics"}
     assert client.get("/api/v1/utilization/daily", params={"machine_id": "' OR 1=1 --"}).json()["items"] == []
 
 
@@ -214,7 +216,7 @@ def test_machine_interval_summary_is_weighted_and_independent_of_page(client, en
     params = {"machine_id": "ins-example", "start_date": "2026-11-22", "end_date": "2026-11-24",
               "page_size": 1}
     expected = {
-        "account_id": queries.ACCOUNT_ID, "region": "ap-beijing", "cluster_id": "",
+        "account_id": queries.ACCOUNT_ID, "region": "ap-beijing",
         "machine_id": "ins-example", "days_with_facts": 2,
         "metrics": {"cpu": {"avg": 25, "peak": 75, "sample_minutes": 8},
                     "memory": {"avg": 0, "peak": 0, "sample_minutes": 1}},
@@ -227,24 +229,21 @@ def test_machine_interval_summary_is_weighted_and_independent_of_page(client, en
     assert client.get("/api/v1/utilization/daily").json().get("interval_summary") is None
 
 
-def test_duplicate_machine_ids_require_matching_region_and_cluster_for_summary(client, engine):
-    insert(engine, cluster_id="cls-a", resource_class="tke_native")
-    insert(engine, usage_date="2026-11-23", cluster_id="cls-b", resource_class="tke_native", cpu_peak_percent=100)
-    insert(engine, usage_date="2026-11-22", region="ap-shanghai", cluster_id="cls-a", cpu_peak_percent=100)
-    params = {"machine_id": "ins-example", "page_size": 1}
-    for scope in ({}, {"region": "ap-beijing"}, {"cluster_id": "cls-a"}):
-        payload = client.get("/api/v1/utilization/daily", params={**params, **scope}).json()
+def test_duplicate_machine_ids_require_one_internal_identity_for_summary(client, engine):
+    insert(engine, cluster_id="cls-a", machine_id="np-example", resource_class="tke_native")
+    insert(engine, cluster_id="cls-b", machine_id="np-example", resource_class="tke_native", cpu_peak_percent=100)
+    insert(engine, usage_date="2026-11-22", region="ap-shanghai", machine_id="np-example", cluster_id="cls-a")
+    params = {"machine_id": "np-example", "page_size": 1, "region": "ap-beijing"}
+    for page, peak in ((1, 93.12), (2, 100)):
+        payload = client.get("/api/v1/utilization/daily", params={**params, "page": page}).json()
         assert payload["interval_summary"] == {"reason": "ambiguous_machine"}
-        assert payload["has_more"] is True and len(payload["items"]) == 1
-    payload = client.get("/api/v1/utilization/daily", params={
-        **params, "region": "ap-beijing", "cluster_id": "cls-a",
-    }).json()
-    assert payload["has_more"] is False
-    summary = payload["interval_summary"]
-    assert summary["cluster_id"] == payload["items"][0]["cluster_id"] == "cls-a"
-    assert summary["metrics"] == payload["items"][0]["metrics"]
-    payload = client.get("/api/v1/utilization/daily", params={**params, "resource_class": "cvm"}).json()
+        row, = payload["items"]
+        assert row["metrics"]["cpu"]["peak"] == peak
+        assert "cluster_id" not in row
+        assert payload["has_more"] is (page == 1)
+    payload = client.get("/api/v1/utilization/daily", params={**params, "region": "ap-shanghai"}).json()
     assert payload["interval_summary"]["region"] == payload["items"][0]["region"] == "ap-shanghai"
+    assert "cluster_id" not in payload["interval_summary"]
 
 
 def test_duplicate_machine_ids_on_one_day_keep_database_pagination(client, engine):
@@ -568,14 +567,14 @@ def test_status_missing_or_stale_maintenance_is_unhealthy(client, engine, mainte
     ("daily", {"start_date": "2020-01-01", "end_date": "2020-01-01"}),
     ("daily", {"kind": "workload", "start_date": "2026-11-15", "end_date": "2026-11-24"}),
     ("daily", {"kind": "workload", "machine_id": "node"}),
-    ("daily", {"kind": "workload", "cluster_id": "cls-a"}),
-    ("daily", {"cluster_id": "x" * 513}),
+    ("daily", {"cluster_id": "cls-a"}), ("daily", {"cluster_id": ""}),
     ("daily", {"kind": "machine", "group_by": "service"}),
     ("daily", {"kind": "workload", "group_by": "author"}),
     ("daily", {"kind": "workload", "label_key": 'repo\") OR 1=1 --', "label_value": "x"}),
     ("daily", {"kind": "workload", "label_key": "service"}),
     ("daily", {"kind": "workload", "label_value": "build"}),
-    ("daily", {"resource_class": "pod"}), ("daily", {"machine_id": "x" * 513}),
+    ("daily", {"resource_class": "cvm"}), ("daily", {"resource_class": ""}),
+    ("daily", {"machine_id": "x" * 513}),
     ("daily", {"start_date": "not-a-date"}),
     ("status", {"owner": "someone"}),
 ])
@@ -694,7 +693,7 @@ def test_database_read_failure_is_not_reported_as_missing_schema(client, engine)
 
 @pytest.mark.parametrize("params", [
     {"kind": "bogus"}, {"page": 1001}, {"machine_id": "x" * 513},
-    {"resource_class": "pod"}, {"kind": "workload", "label_key": "author", "label_value": "x"},
+    {"kind": "workload", "label_key": "author", "label_value": "x"},
 ])
 def test_direct_query_validation(engine, monkeypatch, params):
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")

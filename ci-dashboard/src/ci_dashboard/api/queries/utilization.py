@@ -172,10 +172,9 @@ def _workload_metrics(stats):
 def _machine_interval_summary(rows, max_days: int) -> dict | None:
     if not rows:
         return None
-    keys = ("region", "cluster_id", "machine_id")
-    identity = {key: rows[0][key] for key in keys}
+    key = (rows[0]["region"], rows[0]["cluster_id"], rows[0]["machine_id"])
     if len(rows) > max_days or any(
-        row[key] != identity[key] for row in rows for key in keys
+        (row["region"], row["cluster_id"], row["machine_id"]) != key for row in rows
     ):
         return {"reason": "ambiguous_machine"}
     try:
@@ -187,7 +186,8 @@ def _machine_interval_summary(rows, max_days: int) -> dict | None:
             )
     except (ValueError, TypeError, OverflowError):
         return {"reason": "invalid_data"}
-    return {**identity, "account_id": ACCOUNT_ID, "days_with_facts": len(rows), "metrics": metrics}
+    return {"region": key[0], "machine_id": key[2], "account_id": ACCOUNT_ID,
+            "days_with_facts": len(rows), "metrics": metrics}
 
 
 def _workload_partial(connection, start: date, end: date, now: datetime, stop: datetime | None) -> bool:
@@ -231,8 +231,7 @@ def _workload_partial(connection, start: date, end: date, now: datetime, stop: d
 def get_daily(
     engine: Engine | None, *, start_date: date | None = None, end_date: date | None = None,
     kind: str = "machine", machine_id: str | None = None, region: str | None = None,
-    cluster_id: str | None = None, resource_class: str | None = None, label_key: str | None = None,
-    label_value: str | None = None, group_by: str | None = None,
+    label_key: str | None = None, label_value: str | None = None, group_by: str | None = None,
     page: int = 1, page_size: int = 50, now: datetime | None = None,
 ) -> dict:
     if kind not in {"machine", "workload"} or not 1 <= page <= 1000 or not 1 <= page_size <= 100:
@@ -247,13 +246,10 @@ def get_daily(
         raise ValueError("label_key and label_value must be supplied together")
     if kind == "machine" and any(value is not None for value in (label_key, label_value, group_by)):
         raise ValueError("business labels apply only to workloads")
-    machine_filters = {"machine_id": machine_id, "region": region, "cluster_id": cluster_id,
-                       "resource_class": resource_class}
+    machine_filters = {"machine_id": machine_id, "region": region}
     if kind == "workload" and any(value is not None for value in machine_filters.values()):
         raise ValueError("machine filters apply only to machines")
-    if resource_class is not None and resource_class not in {"cvm", "tke_native"}:
-        raise ValueError("unsupported machine resource class")
-    if any(value is not None and len(value) > 512 for value in (machine_id, region, cluster_id, label_value)):
+    if any(value is not None and len(value) > 512 for value in (machine_id, region, label_value)):
         raise ValueError("filter exceeds 512 characters")
     if not is_enabled():
         return unavailable("disabled")
@@ -279,7 +275,7 @@ def get_daily(
         columns = "labels_json," + ",".join(WORKLOAD_STATS)
         table, order = "workload_utilization_daily", "usage_date,group_key"
     else:
-        columns = "usage_date,region,cluster_id,machine_id,resource_class," + ",".join(
+        columns = "usage_date,region,cluster_id,machine_id," + ",".join(
             f"{metric}_{field}" for metric in METRICS for field in MACHINE_FIELDS
         )
         table, order = "machine_utilization_daily", "usage_date DESC,region,cluster_id,machine_id"
@@ -338,9 +334,7 @@ def get_daily(
         if kind == "machine":
             items = []
             for row in rows[:page_size]:
-                item = {key: row[key] for key in (
-                    "region", "cluster_id", "machine_id", "resource_class",
-                )}
+                item = {key: row[key] for key in ("region", "machine_id")}
                 item.update(account_id=ACCOUNT_ID, usage_date=str(row["usage_date"])[:10], metrics={
                     metric: _machine_metric(*_machine_stats(row, metric)) for metric in METRICS
                 })

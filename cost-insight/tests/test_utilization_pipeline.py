@@ -247,8 +247,7 @@ def test_cross_bill_day_replay_only_enqueues_uncovered_tail(configured):
     ]
 
 
-@pytest.mark.parametrize("resource_class,product", [("cvm", "p_cvm"), ("tke_native", "p_011691")])
-def test_machine_replay_only_scans_selected_class_and_writes_selected_usage_day(configured, resource_class, product):
+def test_machine_replay_scans_both_billing_products_and_writes_only_the_selected_day(configured):
     engine, profile, _ = configured
     day = NOW.date() - timedelta(days=4)
     next_day = day + timedelta(days=1)
@@ -258,30 +257,35 @@ def test_machine_replay_only_scans_selected_class_and_writes_selected_usage_day(
     def sdk(service, action, region, params):
         if service != "billing":
             return api_call(service, action, region, params)
-        calls.append(params["BusinessCode"])
-        assert params["BusinessCode"] == product
+        product = params["BusinessCode"]
+        calls.append(product)
         assert params["BeginTime"] == f"{next_day} 00:00:00"
         row = bill(product, BillDay=f"{next_day} 00:00:00", FeeBeginTime=f"{previous_day} 23:30:00",
                    FeeEndTime=f"{next_day} 00:30:00")
         return {"DetailSet": [row], "Total": 1}
 
     source = tencent.TencentReader(profile, call=sdk, sleep=Mock())
-    scope = {"bill_days": [next_day], "usage_day": day, "resource_class": resource_class}
-    assert runner.plan_machines(engine, profile, now=NOW, reader=source, dry_run=True, **scope)["days"][0]["planned"] == 1
+    scope = {"bill_days": [next_day], "usage_day": day}
+    assert runner.plan_machines(engine, profile, now=NOW, reader=source, dry_run=True, **scope)["days"][0]["planned"] == 2
     with engine.connect() as connection:
         assert connection.execute(select(tasks)).first() is None
-    for planned in (1, 0):
+    for planned in (2, 0):
         result = runner.plan_machines(engine, profile, now=NOW, reader=source, **scope)
-        assert result["days"] == [{"usage_date": str(day), "candidates": 1, "planned": planned,
+        assert result["days"] == [{"usage_date": str(day), "candidates": 2, "planned": planned,
                                    "horizon_gaps": 0, "errors": []}]
         assert not result["deferred"]
     start = policy.day_start(day)
     with engine.connect() as connection:
-        rows = connection.execute(select(tasks).order_by(tasks.c.window_start)).mappings().all()
-    row, = rows
-    assert (row["window_start"], row["window_end"]) == (start, policy.day_start(next_day))
-    assert row["payload_json"]["resource_class"] == resource_class
-    assert calls == [product] * 3
+        rows = connection.execute(select(tasks)).mappings().all()
+    assert {(row["window_start"], row["window_end"]) for row in rows} == {(start, policy.day_start(next_day))}
+    assert {row["payload_json"]["resource_class"] for row in rows} == {"cvm", "tke_native"}
+    assert calls == ["p_cvm", "p_011691"] * 3
+
+
+def test_cli_rejects_retired_machine_class_selector():
+    parser = cli.build_parser()
+    with pytest.raises(SystemExit, match="2"):
+        parser.parse_args(["sync-tencent-utilization", "--profile", "test.json", "--resource-class", "cvm"])
 
 
 def test_machine_day_cutover_retains_facts_and_supersedes_unfinished_legacy_windows(configured):
@@ -967,7 +971,7 @@ def test_cli_machine_planning_signals_incomplete_days(configured, monkeypatch, d
     )
     assert cli.main(["sync-tencent-utilization", "--profile", str(path)]) == expected
     runner.plan_machines.assert_called_once_with(
-        engine, profile, dry_run=False, bill_days=None, resource_class=None, usage_day=None,
+        engine, profile, dry_run=False, bill_days=None, usage_day=None,
     )
 
 
@@ -987,11 +991,11 @@ def test_cli_replays_all_deferred_bill_days_together(configured, monkeypatch, ca
     assert cli.main([
         "sync-tencent-utilization", "--profile", str(path),
         "--bill-day", "2026-11-21", "--bill-day", "2026-11-22",
-        "--resource-class", "cvm", "--usage-day", "2026-11-22",
+        "--usage-day", "2026-11-22",
     ]) == 2
     plan.assert_called_once_with(
         engine, profile, dry_run=False, bill_days=[date(2026, 11, 21), date(2026, 11, 22)],
-        resource_class="cvm", usage_day=date(2026, 11, 22),
+        usage_day=date(2026, 11, 22),
     )
     assert json.loads(capsys.readouterr().out) == result
 
