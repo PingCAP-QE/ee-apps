@@ -40,6 +40,8 @@ ALLOWED_METRICS = {
 REGION_IDS = {"5": "ap-hongkong", "8": "ap-beijing"}
 MACHINE_BILLING_PRODUCTS = {"cvm": "p_cvm", "tke_native": "p_011691"}
 BILLING_ROW_LIMIT = 30_000  # Per product scan, including non-target rows in a month-wide reply.
+CVM_POINT_LIMIT = 7200  # GetMonitorData response budget, including the right endpoint.
+SHORT_WINDOW = timedelta(minutes=30)
 BEIJING = ZoneInfo("Asia/Shanghai")
 # Exact observed resource/service components, not a speculative family-name matcher.
 NATIVE_COMPONENTS = {
@@ -642,10 +644,10 @@ class TencentReader:
 
     def window(self, start: datetime, end: datetime, targets: list[dict]) -> list[dict]:
         start, end = _utc(start), _utc(end)
-        if not timedelta(0) < end - start <= timedelta(minutes=30) or any(
+        if not timedelta(0) < end - start <= timedelta(days=1) or any(
             t.second or t.microsecond for t in (start, end)
         ):
-            raise ValueError("Read windows must be minute-aligned and <=30 minutes")
+            raise ValueError("Read windows must be minute-aligned and <=24 hours")
         if not isinstance(targets, list) or len(targets) > 10_000:
             raise ValueError("Collection target budget exceeded")
         # Validate all targets and all horizons before any monitor request.
@@ -653,6 +655,11 @@ class TencentReader:
         now = datetime.now(UTC)
         for target in targets:
             kind, entity = self._target(target)
+            if kind == "pod":
+                if end - start > SHORT_WINDOW:
+                    raise ValueError("Pod read windows must be <=30 minutes")
+            elif start.astimezone(BEIJING).date() != (end - timedelta(minutes=1)).astimezone(BEIJING).date():
+                raise ValueError("Machine read windows cannot cross Beijing midnight")
             key = (kind, entity)
             if key in identities:
                 if target != identities[key]:
@@ -682,7 +689,8 @@ class TencentReader:
             key = (kind, target["region"], target.get("cluster_id", ""), group_key)
             groups.setdefault(key, []).append((target, entity))
         for (kind, region, cluster, _), group in groups.items():
-            size = 50 if kind == "cvm" else 10
+            points_per_series = (end - start) // timedelta(minutes=1) + 1
+            size = min(50, CVM_POINT_LIMIT // points_per_series) if kind == "cvm" else 10
             for offset in range(0, len(group), size):
                 batch = {entity: target for target, entity in group[offset:offset+size]}
                 if kind == "cvm":
@@ -693,6 +701,8 @@ class TencentReader:
                             Instances=[{"Dimensions": [{"Name": "InstanceId", "Value": entity}]} for entity in batch])
                         if response.get("Period") != 60 or not isinstance(response.get("DataPoints"), list):
                             raise ValueError("CVM source period/response mismatch")
+                        if response.get("Truncated") or response.get("HasMore") or response.get("NextToken"):
+                            raise ValueError("CVM provider response is truncated")
                         for series in response["DataPoints"]:
                             entity = self._dimensions(series).get("InstanceId")
                             if entity not in batch:
@@ -718,15 +728,19 @@ class TencentReader:
                     {"Key": key, "Operator": "=" if len(values) == 1 else "in", "Value": values}
                     for key, values in dimensions.items()
                 ]
-                response = self.call("monitor", "DescribeStatisticData", region, Module="monitor", Namespace="QCE/TKE2",
-                    MetricNames=list(ALLOWED_METRICS[kind].values()), Period=60,
-                    StartTime=start.isoformat(), EndTime=end.isoformat(), Conditions=conditions)
-                try:
-                    self._parse_tke(response, kind, dimensions, selectors, start, end, points)
-                except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-                    if kind == "pod" and len(batch) > 1:
-                        raise PodBatchResponseError("Pod batch response rejected") from exc
-                    raise
+                left = start
+                while left < end:
+                    right = min(end, left + SHORT_WINDOW)
+                    response = self.call("monitor", "DescribeStatisticData", region, Module="monitor", Namespace="QCE/TKE2",
+                        MetricNames=list(ALLOWED_METRICS[kind].values()), Period=60,
+                        StartTime=left.isoformat(), EndTime=right.isoformat(), Conditions=conditions)
+                    try:
+                        self._parse_tke(response, kind, dimensions, selectors, left, right, points)
+                    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+                        if kind == "pod" and len(batch) > 1:
+                            raise PodBatchResponseError("Pod batch response rejected") from exc
+                        raise
+                    left = right
         self.stats["points"] += len(points)
         return list(points.values())
 

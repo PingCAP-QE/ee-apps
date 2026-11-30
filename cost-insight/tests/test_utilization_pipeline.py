@@ -238,10 +238,13 @@ def test_cross_bill_day_replay_only_enqueues_uncovered_tail(configured):
         report, = result["days"]
         assert report["planned"] == expected and not report["errors"]
     with engine.connect() as connection:
-        assert connection.execute(
-            select(tasks.c.window_start, tasks.c.window_end).order_by(tasks.c.window_start)
-        ).all() == [(start, start + timedelta(minutes=10)),
-                    (start + timedelta(minutes=10), start + timedelta(minutes=25))]
+        rows = connection.execute(select(tasks).order_by(tasks.c.window_start)).mappings().all()
+    tail, end = start + timedelta(minutes=10), start + timedelta(minutes=25)
+    assert [(row["window_start"], row["window_end"]) for row in rows] == [(start, tail), (tail, end)]
+    assert [row["status"] for row in rows] == ["pending", "pending"]
+    assert [row["payload_json"]["intervals"] for row in rows] == [
+        [[start.isoformat(), tail.isoformat()]], [[tail.isoformat(), end.isoformat()]],
+    ]
 
 
 @pytest.mark.parametrize("resource_class,product", [("cvm", "p_cvm"), ("tke_native", "p_011691")])
@@ -264,10 +267,10 @@ def test_machine_replay_only_scans_selected_class_and_writes_selected_usage_day(
 
     source = tencent.TencentReader(profile, call=sdk, sleep=Mock())
     scope = {"bill_days": [next_day], "usage_day": day, "resource_class": resource_class}
-    assert runner.plan_machines(engine, profile, now=NOW, reader=source, dry_run=True, **scope)["days"][0]["planned"] == 48
+    assert runner.plan_machines(engine, profile, now=NOW, reader=source, dry_run=True, **scope)["days"][0]["planned"] == 1
     with engine.connect() as connection:
         assert connection.execute(select(tasks)).first() is None
-    for planned in (48, 0):
+    for planned in (1, 0):
         result = runner.plan_machines(engine, profile, now=NOW, reader=source, **scope)
         assert result["days"] == [{"usage_date": str(day), "candidates": 1, "planned": planned,
                                    "horizon_gaps": 0, "errors": []}]
@@ -275,10 +278,108 @@ def test_machine_replay_only_scans_selected_class_and_writes_selected_usage_day(
     start = policy.day_start(day)
     with engine.connect() as connection:
         rows = connection.execute(select(tasks).order_by(tasks.c.window_start)).mappings().all()
-    assert len(rows) == 48
-    assert rows[0]["window_start"] == start and rows[-1]["window_end"] == policy.day_start(next_day)
-    assert {row["payload_json"]["resource_class"] for row in rows} == {resource_class}
+    row, = rows
+    assert (row["window_start"], row["window_end"]) == (start, policy.day_start(next_day))
+    assert row["payload_json"]["resource_class"] == resource_class
     assert calls == [product] * 3
+
+
+def test_machine_day_cutover_retains_facts_and_supersedes_unfinished_legacy_windows(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=5)
+    target = {**candidate(day), "kind": "machine"}
+    start = target["observed_from"]
+    a, b, d, e = [start + timedelta(minutes=i) for i in (30, 60, 120, 150)]
+    store.enqueue_windows(engine, [(target, start, a), (target, a, b), (target, d, e)], now=NOW)
+    old = sorted(store.due_tasks(engine, now=NOW), key=lambda task: task["window_start"])
+    reader = Mock(stats={})
+
+    def read(left, right, _targets):
+        stamps = [left + timedelta(minutes=i) for i in range((right - left) // timedelta(minutes=1))]
+        return [{"entity": "ins-one", "metric": metric, "timestamp": stamp,
+                 "value": 25 if stamp < b else 90 if stamp < d else 0, "unit": "percent"}
+                for stamp in stamps for metric in ("cpu", "memory")]
+
+    reader.window.side_effect = read
+    assert runner.work_one(engine, profile, old[1]["id"], now=NOW, reader=reader) == "done"
+    old_lease = store.claim_task(engine, old[0]["id"], now=NOW)
+    reader.billing_candidates.return_value = [
+        {**target, "observed_until": b}, {**target, "observed_from": d, "observed_until": e},
+    ]
+    for expected in (1, 0):
+        report, = runner.plan_machines(engine, profile, reader=reader, now=NOW, bill_day=day)["days"]
+        assert (report["candidates"], report["planned"], report["errors"]) == (1, expected, [])
+    with engine.connect() as conn:
+        assert conn.execute(select(machines.c.cpu_sample_minutes)).scalar_one() == 30
+    assert not store.complete_task(engine, old_lease["id"], old_lease["lease_token"], {}, now=NOW)
+    assert runner.work_one(engine, profile, old[2]["id"], now=NOW, reader=reader) == "ignored"
+    day_task, = store.due_tasks(engine, now=NOW)
+    assert day_task["payload_json"]["intervals"] == [[start.isoformat(), a.isoformat()],
+                                                      [d.isoformat(), e.isoformat()]]
+    with engine.connect() as conn:
+        assert dict(conn.execute(select(tasks.c.id, tasks.c.status)).all()) == {
+            old[1]["id"]: "done", day_task["id"]: "pending",
+        }
+    before_failure = reader.window.call_count
+    reader.window.side_effect = RuntimeError("source failed after reading a chunk")
+    assert runner.work_one(engine, profile, day_task["id"], now=NOW, reader=reader) == "retry"
+    with engine.connect() as conn:
+        assert conn.execute(select(machines.c.cpu_sample_minutes)).scalar_one() == 30
+    reader.window.side_effect = read
+    retry_at = NOW + policy.RETRY_INTERVAL
+    assert runner.work_one(engine, profile, day_task["id"], now=retry_at, reader=reader) == "done"
+    assert runner.work_one(engine, profile, day_task["id"], now=retry_at, reader=reader) == "ignored"
+    assert reader.window.call_count == before_failure + 2
+    assert reader.window.call_args.args[:2] == (start, e)
+    assert store.load_state(engine)["retained_rows"] == 3
+    with engine.connect() as conn:
+        row = conn.execute(select(machines)).mappings().one()
+        for metric in ("cpu", "memory"):
+            assert (row[f"{metric}_sample_minutes"], row[f"{metric}_percent_sum"],
+                    row[f"{metric}_peak_percent"]) == (90, 1500, 25)
+
+
+@pytest.mark.parametrize("conflict", ["partial_legacy", "changed_day_contract"])
+def test_machine_day_rejects_conflicting_checkpoints(configured, conflict):
+    engine, _, _ = configured
+    target = {**candidate(NOW.date() - timedelta(days=5)), "kind": "machine"}
+    start, end = target["observed_from"], target["observed_until"]
+    if conflict == "partial_legacy":
+        store.enqueue_windows(engine, [(target, start, end)], now=NOW)
+        start += timedelta(minutes=1)
+    else:
+        store.enqueue_machine_day(engine, target, [(start, end)], now=NOW)
+        task, = store.due_tasks(engine, now=NOW)
+        # Model a retained checkpoint with a different contract; the registry is immutable.
+        with engine.begin() as connection:
+            connection.execute(tasks.update().values(payload_json={
+                **task["payload_json"], "contract_version": "stale-contract",
+            }))
+    before = store.due_tasks(engine, now=NOW)
+    with pytest.raises(ValueError, match="overlapping task windows"):
+        store.enqueue_machine_day(engine, target, [(start, end + timedelta(minutes=30))], now=NOW)
+    assert store.due_tasks(engine, now=NOW) == before
+    assert store.load_state(engine)["retained_rows"] == 1
+
+
+def test_machine_day_with_points_only_in_a_billing_gap_retries(configured, caplog):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=5)
+    start = policy.day_start(day)
+    first = candidate(day)
+    second = {**first, "observed_from": start + timedelta(hours=1),
+              "observed_until": start + timedelta(hours=2)}
+    reader = Mock(stats={})
+    reader.billing_candidates.return_value = [first, second]
+    runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=reader)
+    job, = store.due_tasks(engine, now=NOW)
+    reader.window.return_value = [{"entity": "ins-one", "metric": "cpu", "unit": "percent",
+                                   "timestamp": start + timedelta(minutes=31), "value": 80}]
+    assert runner.work_one(engine, profile, job["id"], now=NOW, reader=reader) == "retry"
+    assert f"utilization machine task {job['id']} has no eligible observations" in caplog.text
+    with engine.connect() as conn:
+        assert conn.execute(select(machines)).first() is None
+        assert conn.execute(select(tasks.c.status)).scalar_one() == "retry"
 
 
 def test_usage_day_requires_an_explicit_partition(configured):
@@ -309,6 +410,36 @@ def test_ready_compatible_machine_tasks_share_one_monitor_read(configured):
     assert len(reader.window.call_args.args[2]) == 2
     with engine.connect() as connection:
         assert len(connection.execute(select(machines)).all()) == 2
+
+
+@pytest.mark.parametrize("last_read_minutes,expected", [(3, "done"), (5, "fenced")])
+def test_machine_batch_claims_each_group_just_before_read(configured, monkeypatch, caplog, last_read_minutes, expected):
+    engine, profile, _ = configured
+    clock = NOW
+    monkeypatch.setattr(store, "database_now", lambda _connection, now=None: now or clock)
+    for days_ago in (5, 4):
+        day = NOW.date() - timedelta(days=days_ago)
+        start = policy.day_start(day)
+        target = {**candidate(day), "kind": "machine", "resource_class": "tke_native",
+                  "region": profile["cluster_region"], "cluster_id": profile["cluster_id"]}
+        store.enqueue_machine_day(engine, target, [(start, start + timedelta(days=1))])
+    first, second = sorted(store.due_tasks(engine), key=lambda row: row["window_start"])
+
+    def read(start, _end, targets):
+        nonlocal clock
+        clock += timedelta(minutes=3 if start == first["window_start"] else last_read_minutes)
+        return [{"entity": targets[0]["machine_id"], "metric": "cpu", "timestamp": start,
+                 "value": 25, "unit": "percent"}]
+
+    reader = Mock()
+    reader.window.side_effect = read
+    assert runner.work_batch(engine, profile, [first["id"], second["id"]], reader=reader) == ["done", expected]
+    assert reader.window.call_count == 2
+    with engine.connect() as connection:
+        assert connection.execute(select(machines.c.usage_date).order_by(machines.c.usage_date)).scalars().all() == [
+            policy.usage_date(row["window_start"]) for row in ((first, second) if expected == "done" else (first,))
+        ]
+    assert (f"utilization task {second['id']} result fenced" in caplog.text) == (expected == "fenced")
 
 
 def test_only_pods_with_a_selector_and_a_positive_request_enqueue(configured):
@@ -718,7 +849,7 @@ def test_database_failure_prevents_ack(configured, monkeypatch):
     with engine.connect() as connection:
         task_id = connection.execute(select(tasks.c.id)).scalar_one()
     reader.window.return_value = [{"entity": "ins-one", "metric": "cpu",
-                                  "timestamp": NOW, "value": 25, "unit": "percent"}]
+                                  "timestamp": policy.day_start(day), "value": 25, "unit": "percent"}]
     monkeypatch.setattr(store, "complete_task", Mock(side_effect=RuntimeError("database down")))
     consumer = Mock()
     consumer.poll.return_value = {0: [Mock(value={"task_id": task_id})]}

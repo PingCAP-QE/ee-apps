@@ -22,23 +22,32 @@ def minute(value, *, ceil=False):
 def summarize_window(points, target, start, end):
     """Aggregate machine percentages or matched Pod usage over a whole-minute window."""
     start, end = policy.utc_naive(start), policy.utc_naive(end)
-    if (
-        start != minute(start)
-        or end != minute(end)
-        or not start < end
-        or end - start > timedelta(minutes=30)
-    ):
-        raise ValueError("window must contain 1..30 completed source minutes")
     kind = target["kind"]
     if kind not in {"machine", "pod"}:
         raise ValueError("unexpected collection target kind")
     machine = kind == "machine"
+    if (
+        start != minute(start)
+        or end != minute(end)
+        or not start < end
+        or (not machine and end - start > timedelta(minutes=30))
+        or (machine and end > policy.day_start(policy.usage_date(start) + timedelta(days=1)))
+    ):
+        raise ValueError("window must contain completed source minutes within the allowed range")
+    # Day tasks may span billing gaps or minutes already covered by old tasks.
+    ranges = [tuple(map(policy.utc_naive, bounds)) for bounds in target.get("intervals", ())]
+    ranges = ranges or [(start, end)]
     entity = target["machine_id" if machine else "pod_uid"]
     unit = "percent" if machine else "absolute"
     indexed = {metric: {} for metric in policy.METRICS}
+    # At most 1,440 possible minutes; avoid scanning every interval for every point.
+    eligible = None
+    if len(ranges) > 1:
+        step = timedelta(minutes=1)
+        eligible = {left + i * step for left, right in ranges for i in range((right - left) // step)}
     for point in points:
         stamp = policy.utc_naive(point["timestamp"])
-        if not start <= stamp < end:
+        if not start <= stamp < end or (eligible is not None and minute(stamp) not in eligible):
             continue
         if (
             stamp != minute(stamp)

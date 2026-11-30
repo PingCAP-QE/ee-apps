@@ -134,10 +134,13 @@ def test_conflicting_duplicate_points_are_rejected():
         )
 
 
-@pytest.mark.parametrize("end", [START, START + timedelta(seconds=30), START + 31 * MINUTE])
-def test_invalid_window_is_rejected(end):
+@pytest.mark.parametrize(("target", "end"), [
+    (MACHINE, START), (MACHINE, START + timedelta(seconds=30)),
+    (MACHINE, START + timedelta(days=1)), (POD, START + 31 * MINUTE),
+])
+def test_invalid_window_is_rejected(target, end):
     with pytest.raises(ValueError, match="completed source minutes"):
-        summarize_window([], MACHINE, START, end)
+        summarize_window([], target, START, end)
 
 
 @pytest.mark.parametrize(
