@@ -49,7 +49,8 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
     if usage_day is None and bill_days:
         raise ValueError("--bill-day requires an explicit --usage-day")
     day = today - timedelta(days=3) if usage_day is None else usage_day
-    store.validate_tencent_machine_day(day, state, clock)
+    if not max(today - timedelta(days=364), date.fromisoformat(state["start_date"])) <= day < today:
+        raise ValueError("expected a completed Beijing usage day within the configured history")
     one_day = timedelta(days=1)
     partitions = {day - one_day, day, day + one_day, *(bill_days or ())}
     if len(partitions) > MAX_BILL_DAYS or any(
@@ -67,17 +68,16 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
             if row["observed_from"] < right and row["observed_until"] > left:
                 key = (row["region"], row["cluster_id"], row["machine_id"])
                 billed[key] = {**row, "kind": "machine", "account_id": policy.ACCOUNT_ID}
-    if not 1 <= len(billed) <= store.MAX_TENCENT_DAILY_MACHINES:
+    if not 1 <= len(billed) <= 5000:
         raise ValueError("empty or over-limit machine inventory; verify BillDay coverage before retrying")
-    targets = list(billed.values())
-    averages = reader.machine_daily(day, targets)
+    averages = reader.machine_daily(day, list(billed.values()))
     if averages.keys() != billed.keys():
         raise ValueError("daily source result does not account for every billed identity")
     observed = {metric: sum(row[metric] is not None for row in averages.values()) for metric in policy.METRICS}
     if not any(observed.values()):
         raise ValueError(f"Tencent Monitor returned no CPU or memory readings for {len(billed)} billed machines on {day}")
     if not dry_run:
-        store.replace_tencent_machine_day(engine, day, targets, averages, now=now)
+        store.replace_tencent_machine_day(engine, day, billed, averages, now=now)
     return {"usage_date": str(day), "timezone": "Asia/Shanghai", "account_id": policy.ACCOUNT_ID,
             "bill_days": [str(p) for p in sorted(partitions)], "billed_machines": len(billed),
             "observed": observed, "missing": {m: len(billed) - n for m, n in observed.items()},

@@ -31,10 +31,7 @@ def _label_key(key):
 
 
 METRICS = ("cpu", "memory")
-MACHINE_COLUMNS = {"usage_date", "region", "cluster_id", "machine_id"} | {
-    f"{metric}_{field}" for metric in METRICS for field in ("percent_sum", "sample_minutes", "peak_percent")
-}
-NATIVE_COLUMNS = {"tencent_daily_imported", "cpu_daily_avg_percent", "memory_daily_avg_percent"}
+MACHINE_FIELDS = ("percent_sum", "sample_minutes", "peak_percent")
 WORKLOAD_FIELDS = ("used", "requested", "matched_pod_minutes")
 WORKLOAD_STATS = ("expected_pod_minutes",) + tuple(
     f"{metric}_{field}" for metric in METRICS for field in WORKLOAD_FIELDS
@@ -146,23 +143,24 @@ def _valid_number(value):
     return value
 
 
-def _machine_metric(row, metric):
-    imported = row.get("tencent_daily_imported", False)
-    if imported not in (0, 1):
-        raise ValueError("invalid Tencent daily import marker")
-    if imported:
-        avg = row[f"{metric}_daily_avg_percent"]
-        if avg is not None and _valid_number(avg) > 100:
-            raise ValueError("invalid daily utilization percentage")
-        return {"avg": avg}
-
+def _machine_stats(row, metric):
     total = _valid_number(row[f"{metric}_percent_sum"])
-    count = _valid_number(row[f"{metric}_sample_minutes"])
+    count = row[f"{metric}_sample_minutes"]
     peak = row[f"{metric}_peak_percent"]
+    # Tencent day point: percent_sum holds one mean; no minute count or peak is known.
+    if count == -1 and peak is None and total <= 100:
+        return total, None, None
+    count = _valid_number(count)
     if peak is not None:
         _valid_number(peak)
     if (peak is None) != (count == 0) or (not count and total):
         raise ValueError("invalid machine observation")
+    return total, count, peak
+
+
+def _machine_metric(total, count, peak):
+    if count is None:
+        return {"avg": total, "peak": None, "sample_minutes": None}
     return {"avg": total / count if count else None, "peak": peak, "sample_minutes": count}
 
 
@@ -188,10 +186,18 @@ def _machine_interval_summary(rows, max_days: int) -> dict | None:
         return {"reason": "ambiguous_machine"}
     try:
         metrics = {}
+        native = any(row[f"{m}_sample_minutes"] == -1 for row in rows for m in METRICS)
         for metric in METRICS:
-            daily = [avg for row in rows if (avg := _machine_metric(row, metric)["avg"]) is not None]
-            metrics[metric] = {"avg": math.fsum(daily) / len(daily) if daily else None,
-                               "valid_days": len(daily)}
+            stats = [_machine_stats(row, metric) for row in rows]
+            if native:
+                daily = [value for s in stats if (value := _machine_metric(*s)["avg"]) is not None]
+                metrics[metric] = {"avg": math.fsum(daily) / len(daily) if daily else None,
+                                   "valid_days": len(daily), "peak": None, "sample_minutes": None}
+                continue
+            totals, counts, peaks = zip(*stats, strict=True)
+            metrics[metric] = _machine_metric(
+                math.fsum(totals), sum(counts), max((peak for peak in peaks if peak is not None), default=None),
+            )
     except (ValueError, TypeError, OverflowError):
         return {"reason": "invalid_data"}
     return {"region": key[0], "machine_id": key[2], "account_id": ACCOUNT_ID,
@@ -283,9 +289,9 @@ def get_daily(
         columns = "labels_json," + ",".join(WORKLOAD_STATS)
         table, order = "workload_utilization_daily", "usage_date,group_key"
     else:
-        # Read either side of migration 032 in one query; validate the result columns
-        # below, and return only the public fields (never the whole row).
-        columns = "*"
+        columns = "usage_date,region,cluster_id,machine_id," + ",".join(
+            f"{metric}_{field}" for metric in METRICS for field in MACHINE_FIELDS
+        )
         table, order = "machine_utilization_daily", "usage_date DESC,region,cluster_id,machine_id"
     select = text(
         f"SELECT {columns} FROM {table} WHERE " + " AND ".join(clauses)
@@ -323,23 +329,17 @@ def get_daily(
                     raise ValueError("business label is not enabled in the collection scope")
                 if pod_enabled:
                     partial = _workload_partial(connection, start, end, now, None)
-            summarize = kind == "machine" and bool(machine_id)
-            # A physical identity has at most one fact per day. Read one extra to detect overflow.
-            read_params = {**params, "limit": max_days + 1, "offset": 0} if summarize else params
-            result = connection.execute(select, read_params)
-            if kind == "machine":
-                fields = set(result.keys())
-                native = NATIVE_COLUMNS & fields
-                if not MACHINE_COLUMNS <= fields or (native and native != NATIVE_COLUMNS):
-                    return unavailable("missing_schema")
-            rows = result.mappings().all()
-            if summarize:
-                interval_rows = rows
-                if len(rows) <= max_days:
-                    offset = params["offset"]
-                    rows = rows[offset:offset + params["limit"]]
-                else:
-                    rows = connection.execute(select, params).mappings().all()
+            if kind == "machine" and machine_id:
+                # A physical identity has at most one fact per day. Read one extra to detect
+                # overflow; reuse the same snapshot for day detail whenever a summary is possible.
+                interval_rows = connection.execute(
+                    select, {**params, "limit": max_days + 1, "offset": 0},
+                ).mappings().all()
+            if interval_rows is not None and len(interval_rows) <= max_days:
+                offset = params["offset"]
+                rows = interval_rows[offset:offset + params["limit"]]
+            else:
+                rows = connection.execute(select, params).mappings().all()
     except SQLAlchemyError as error:
         return unavailable(_failure_reason(error))
     if kind == "workload" and len(rows) > WORKLOAD_ROW_LIMIT:
@@ -349,9 +349,9 @@ def get_daily(
             items = []
             for row in rows[:page_size]:
                 item = {key: row[key] for key in ("region", "machine_id")}
-                item.update(account_id=ACCOUNT_ID, usage_date=str(row["usage_date"])[:10],
-                            source="tencent_native_daily" if row.get("tencent_daily_imported") else "legacy_minutes",
-                            metrics={metric: _machine_metric(row, metric) for metric in METRICS})
+                item.update(account_id=ACCOUNT_ID, usage_date=str(row["usage_date"])[:10], metrics={
+                    metric: _machine_metric(*_machine_stats(row, metric)) for metric in METRICS
+                })
                 items.append(item)
             has_more = len(rows) > page_size
         else:

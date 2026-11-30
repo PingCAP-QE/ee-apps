@@ -58,6 +58,11 @@ def test_daily_values_preserve_identity_calendar_missing_and_zero(profile):  # n
     }
 
 
+def test_tke_can_omit_a_metric_without_observations(profile):  # noqa: F811
+    rows = replay(profile, lambda a, _, d: d["Data"].pop() if a == "DescribeStatisticData" else None)
+    assert rows[("ap-beijing", profile["cluster_id"], "np-one")] == {"cpu": None, "memory": None}
+
+
 @pytest.mark.parametrize("action,change", [
     ("GetCallerIdentity", lambda d: d.update(AccountId="other")),
     ("DescribeBaseMetrics", lambda d: d["MetricSet"][0].update(Unit="cores")),
@@ -68,7 +73,7 @@ def test_daily_values_preserve_identity_calendar_missing_and_zero(profile):  # n
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(Timestamps=[START + 28800, END])),
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(Timestamps=[START, START])),
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(AvgValues=[100.01, 0])),
-    ("DescribeStatisticData", lambda d: d["Data"].pop()),
+    ("DescribeStatisticData", lambda d: d["Data"].append(d["Data"][0])),
     ("DescribeStatisticData", lambda d: d.update(Truncated=True)),
     ("DescribeStatisticData", lambda d: d["Data"][1]["Points"].extend(d["Data"][1]["Points"])),
     ("DescribeStatisticData", lambda d: d["Data"][1]["Points"][0]["Dimensions"][0].update(Value="np-other")),

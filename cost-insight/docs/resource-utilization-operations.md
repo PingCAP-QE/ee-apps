@@ -10,9 +10,7 @@ intentionally unverified and cannot enable ingestion.
 ## Scope and data
 
 Only Tencent CICD account `100050658403`; explicit regions, one cluster and CI
-namespaces. Machine imports read billing and Monitor and write TiDB directly;
-they do not use Kafka, a dispatcher or a machine worker. For Pods, keep the
-dispatcher, Kafka and workers in Tencent, not on GCP brokers.
+namespaces. Run dispatcher, Kafka and workers in Tencent, not via GCP brokers.
 Cost Insight receives no Kubernetes token or RBAC. The existing CI Dashboard
 watcher reads Kubernetes and exports approved Pod context; Node LIST only resolves
 historical query selectors. No new usage sampler, person/disk reporting, or change
@@ -21,11 +19,8 @@ to billing and personal allocation.
 V3 retains four tables:
 
 - `machine_utilization_daily`: one billed machine/Beijing day, even without a
-  measurement. For rows with `tencent_daily_imported=true`, read the nullable
-  `cpu_daily_avg_percent` and `memory_daily_avg_percent` independently: `0` is
-  an observation, `NULL` is missing. Do not fall back to legacy minutes for
-  imported rows. Retain old minute columns and label any averages from
-  not-yet-imported rows as legacy minute observations.
+  measurement. Use the existing per-metric minute sum/count/peak. A zero
+  sample count and null peak indicate missing data, not 0% utilization.
 - `pod_utilization_context`: immutable query identity/requests/label snapshots for
   confirmed intervals, with a planning cursor and bounded tail. A missing cloud
   instance ID never falls back to an IP query.
@@ -38,11 +33,8 @@ V3 retains four tables:
   current and previous Beijing weeks are retained. Small label groups should not
   be called anonymous; use stable, approved non-personal values.
 
-[SQL 031](../sql/031_create_utilization.sql) creates the four V3 tables and their
-indexes. Apply [SQL 032](../sql/032_add_tencent_machine_daily_averages.sql)
-**after 031 and before deploying either the native daily writer or the reader**.
-It adds the two nullable averages and a non-null import flag (default `false`)
-to the existing machine table. It does not convert old facts or delete tasks.
+The unapplied [SQL 031](../sql/031_create_utilization.sql) creates only the four
+V3 tables and their indexes. No DROP/ALTER or automatic migration of existing data.
 If a prior version was independently applied, inspect schema and state and review
 an explicit migration; do not enable against a V1/V2 schema.
 
@@ -54,11 +46,9 @@ Validate in an isolated canary:
    headroom for both products. Record `Total` and actual rows/pages per partition;
    the cap is 30,000 rows per product/day (300 pages of 100), and a scan that
    cannot prove completion within it fails closed.
-2. Machine Monitor daily average units and Beijing midnight alignment, including
-   a true zero, a missing metric, and exclusion of the next midnight. Check
-   billing/reporting delay and daily replay availability independently of any
-   old minute replay limit. For Pods, continue verifying the 60-second units,
-   bucket alignment, memory conversion, replay horizon and safety margin.
+2. Each source's 60-second average units, bucket alignment, memory conversion,
+   billing/reporting delay, minimum replay horizon and safety margin. Verify
+   enough replay time remains after billing discovery.
 3. Target TiDB query plans and cleanup indexes, pessimistic locking, lease
    fencing, JSON SQL, concurrency, result-plus-checkpoint atomicity, and failure
    recovery. Measure RU, backlog and cleanup throughput under realistic volumes;
@@ -67,15 +57,15 @@ Validate in an isolated canary:
 4. Watcher's bounded shared Node LIST volume, identity confirmation delay and
    unresolved selector rate by Pod runtime, including short Pods. Verify expiry
    and stop/drain behavior with backlog, Kafka redelivery and stale readers.
-5. For Pod collection: Tencent Kafka Ready/connectivity/TLS/SCRAM/ACLs, broker
-   capacity and an isolated end-to-end topic test. Earlier GKE Kafka health is not Tencent runtime proof.
+5. Tencent Kafka Ready/connectivity/TLS/SCRAM/ACLs, broker capacity and an isolated
+   end-to-end topic test. Earlier GKE Kafka health is not Tencent runtime proof.
 6. Actual candidate/label cardinality, API calls/bytes/QPS, job runtime and
    data/index storage. ¥100/month is a calibration budget, not measured cost or a
    billing cap.
 
 Each real-source or infrastructure canary and rollout requires separate opt-in;
-historical observations are not rollout approval. Keep production off until
-approved canaries pass and maintenance and alerts are working.
+none has been run for V3. Keep production off until approved canaries pass and
+maintenance and alerts are working.
 
 ## Configuration and credentials
 
@@ -92,9 +82,8 @@ with keys `cvm` and/or `tke_native`. Each supplied entry must contain its own
 `verified_horizon_seconds`, `safety_margin_seconds`, `horizon_verified_at`,
 `evidence_reference`, and `timestamp_alignment_verified`; there is no field-level
 fallback to another source's evidence. Omitted entries use the top-level
-measurement, as before. These minute replay settings still describe legacy
-contracts; they do not establish the retention of native daily data.
-Do not repin the registry to backfill old daily values.
+measurement. These minute replay limits apply to legacy tasks, not native day
+points. Do not repin an existing registry.
 
 For a separately measured Pod source, `measurement.pod_replay_window` can override the horizon,
 margin, alignment confirmation and verification metadata for Pods only. It does
@@ -113,8 +102,7 @@ labels and unknown requests remain valid; missing is not zero. `pod_collection_e
 defaults to false, independently of machine collection. A machine-only profile
 can omit Pod metric settings.
 
-DB uses the existing Cost Insight database configuration. Machine daily imports
-do not need Kafka secrets. For Pod dispatch/collection, Kafka clients require:
+DB uses the existing Cost Insight database configuration. Kafka clients require:
 
 | Variable | Value / source |
 | --- | --- |
@@ -136,12 +124,9 @@ Do not reuse the Jenkins topic or broaden its existing consumer ACLs.
 
 After review and explicit production approval:
 
-1. Verify 031 on the target DB and apply 032 **before** rolling out the new
-   collector or CI Dashboard reader. Keep old minute coordinators stopped; do
-   not truncate old facts or purge checkpoints to prepare for this change.
-2. Prepare the reviewed profile. Only Pod collection needs the scoped Kafka
-   topic/user/CA/secret references and watcher Node read-only binding. No
-   Kubernetes access is granted to Cost Insight.
+1. Apply the reviewed V3 migration to the correct DB; keep producers off.
+2. Prepare profile, scoped Kafka topic/user/CA/secret references and watcher Node
+   read-only binding. No Kubernetes access is granted to Cost Insight.
 3. Initialize the disabled registry, then run independent maintenance:
 
    ```bash
@@ -160,117 +145,109 @@ After review and explicit production approval:
      --kafka-secret KAFKA_ENV_SECRET --kafka-ca-secret KAFKA_CA_SECRET
    ```
 
-   Schedules: maintenance every 15 min; machine daily import at 06:30; Pod
-   dispatcher and bounded worker batches every minute, all Asia/Shanghai.
+   Schedules: maintenance every 15 min; machine day import daily at
+   06:30; dispatcher and bounded worker batches every minute, all Asia/Shanghai.
    The watcher and API opt-in remains `CI_DASHBOARD_UTILIZATION_ENABLED=true`.
    Watcher Pod export also requires the configured V3 registry to opt in.
 
 5. After healthy cleanup/statistics and source canaries, explicitly configure the
    same registry with `--enable --confirm-source-horizons`. Unsuspend maintenance
-   first, then only the separately approved jobs. A machine-only rollout does
-   not require starting workers. This document does not authorize activation.
+   first, then reviewed producers/workers. This document does not authorize that
+   operation or a PR merge.
 
 ## Commands and recovery
 
-### Machine daily import
-
-`cost-insight sync-tencent-utilization --profile PROFILE [--usage-day YYYY-MM-DD] [--bill-day EXTRA]... [--dry-run]`
-
-One invocation handles one completed Beijing usage day D (default: Beijing
-**today minus three days**). It always scans the **D−1, D and D+1** BillDay
-partitions for both `p_cvm` and `p_011691`. `--bill-day` requires an explicit
-`--usage-day` and **adds** partitions containing late bills; it never replaces
-the default three. Up to eight distinct partitions total are allowed. A BillDay
-is not a usage day: membership requires a positive billed interval intersecting
-`[D 00:00, D+1 00:00)` in Beijing, even across a month boundary. Deduplicate by
-region, cluster and machine ID. Do not infer `ins-…` / `np-…` aliases from IPs.
-
-Run these examples only with explicit authorization. `--dry-run` requires the
-configured registry/DB and **reads both live billing and Monitor**; it does
-not write machine facts. It is not an offline preview or a write-path test.
+Run source commands only in an authorized canary; a machine import dry run reads billing and Monitor.
 
 ```bash
-# Routine schedule, preview only: import one usage day (Beijing today − 3).
-cost-insight sync-tencent-utilization --profile PROFILE --dry-run
+# A single BillDay capability sample; no database.
+cost-insight utilization-probe --profile PROFILE --bill-day 2026-11-21
 
-# First backfill day; scans 2026-10-30, 2026-10-31 and 2026-11-01.
-cost-insight sync-tencent-utilization --profile PROFILE --usage-day 2026-10-31 --dry-run
+# One completed Beijing usage day. Optional extra BillDay for late fees.
+cost-insight sync-tencent-utilization --profile PROFILE --usage-day 2026-11-21 --bill-day 2026-11-25 --dry-run
 
-# Example only: if a late 2026-11-02 partition contains fees for that usage day.
-cost-insight sync-tencent-utilization --profile PROFILE --usage-day 2026-10-31 \
-  --bill-day 2026-11-02 --dry-run
-```
-
-Complete every required billing scan before importing a day. Full pages
-continue past a cached `Total`; same-month records outside the requested
-partition count toward the scan budget, not the inventory. Completion of the
-default three scans does not prove that no late partition contains fees. A
-full-hour CVM fee ending at `hh:59:59` includes that second; do not extend
-partial CVM or TKE intervals. Bill duration determines membership, never the
-weight or query range of a Monitor value.
-
-Read only `Period=86400` data for D: explicit `AvgValues` for CVM and `avg` for
-TKE. Never substitute default values or a maximum for a daily mean. A valid
-response with no observation for an ID/metric is missing, not zero. If neither
-metric has a reading for any billed machine, the command fails (including a
-dry run) and leaves existing facts unchanged. A source error, truncated or
-conflicting response is **not** missing data: stop and investigate, do not
-commit a partial day. Before commit the writer checks the
-entire billed set and both metrics against the stored day, rejecting a set that
-would remove or reclassify known machines. A rerun with unchanged inputs must
-leave row counts and values unchanged. No minute reads, machine tasks, worker
-or Kafka replay are part of this procedure.
-
-### One-off machine backfill
-
-**Acceptance window: 2026-10-31 through 2026-11-29 inclusive** (30 completed
-Beijing usage days). This is an approval-gated sequence, not a bulk command.
-
-1. **Start with 2026-10-31 only.** Use the dated dry run above and independently
-   establish the billed ID set and the native Monitor CPU and memory averages
-   for that day. The reference set has 855 machines: 4 CVMs and 851 TKE nodes.
-   All 4 CVMs have both values. Of the 851 TKE nodes, 847 have CPU and 849 have
-   memory (847 both, 2 memory-only, 2 neither). These counts apply only to this
-   day; they are not percentages or a reason to drop unobserved machines.
-2. Once the isolated checks, schema migration and production write are approved,
-   repeat the same command without `--dry-run`. Keep the same late BillDays, if
-   any. For **every billed ID**, compare CPU and memory at three points:
-   Monitor, TiDB and the CI Dashboard daily report. Use the same account,
-   region and Beijing day. For the first day's TiDB comparison:
-
-   ```sql
-   SELECT region, cluster_id, machine_id, tencent_daily_imported,
-          cpu_daily_avg_percent, memory_daily_avg_percent
-   FROM machine_utilization_daily
-   WHERE account_id = '100050658403' AND usage_date = '2026-10-31'
-   ORDER BY region, cluster_id, machine_id;
-   ```
-
-   In `/api/v1/utilization/daily`, set `kind=machine` and `start_date` and
-   `end_date` to the same usage day. Compare **all pages** against the same
-   billed IDs; require `tencent_daily_imported=true` in TiDB and native daily
-   values in the report. Compare before display rounding. A real zero must
-   appear as `0%`, `NULL` as `N/A`, including when old minute observations
-   exist. A matching row count or job exit code alone is not acceptance.
-3. Rerun that usage day against unchanged inputs and verify identical counts,
-   IDs and values. Do not proceed on any unexplained missing/extra ID, value
-   difference or stale legacy fallback. If the inventory is incomplete, find
-   the late BillDay and replay **that day** with the extra partition; never
-   delete old facts or task checkpoints to bypass the check.
-4. Only after the first day passes, repeat the same import and per-ID comparison
-   **one day at a time** for 2026-11-01 through 2026-11-29. Use each day's own
-   billed inventory; stop at the first mismatch. For a range, CPU and memory
-   each average their non-null daily means equally and report their own valid
-   day counts. A native daily point supplies neither peak nor sample minutes.
-
-### Pod commands (unchanged)
-
-```bash
+# No per-Pod timers: dispatcher plans confirmed ten-minute windows and due tails.
 cost-insight utilization-dispatch --profile PROFILE --limit 100
 cost-insight utilization-worker --profile PROFILE --limit 100
 cost-insight utilization-maintain --dry-run
 ```
 
+The default usage day is D-3 (Beijing). The importer scans that day and its two
+adjacent BillDays for overlapping fees from both products. Include known late
+partitions explicitly (eight partitions total). Each billed machine has one row;
+compare `observed` and `missing` for CPU and memory separately, not just row counts.
+CVM uses explicit `AvgValues`, not the default maximum; TKE uses the native daily
+average. Neither is weighted by bill duration. In the existing daily table,
+`sample_minutes = -1` means `percent_sum` is a native daily average, including 0%,
+with no observed-minute count or peak. A missing metric is `(sum=0, minutes=0, peak=NULL)`.
+No migration is required. Stop old machine planners and settle outstanding minute
+tasks before import; do not resume them after replacing a day. A failed scheduled run
+is not retried the next day: inspect the failed Job, then rerun the same `--usage-day`
+with the same BillDays (include any newly discovered late partition). A rerun replaces
+rather than adds. No machine worker or checkpoint reset is needed.
+
+### Legacy minute checkpoints (not used for native daily backfill)
+
+Use billing as the single machine inventory. CVM and native-node billing IDs
+use different Monitor interfaces, but both write the same machine daily table.
+The collector does not enumerate Kubernetes nodes or pools. The source class and
+cluster identifiers remain in stored records and checkpoints for reader routing,
+replay bounds and compatibility; they are not collection or reporting groups.
+Do not infer aliases between `ins-…` and `np-…` from names or IPs. The daily
+machine API and page offer machine ID and region filters, not class or cluster.
+Remove `resource_class` and `cluster_id` from old requests; retired API filters
+return HTTP 422 rather than silently widening the result.
+
+With regular utilization dispatch and workers stopped, use the existing worker
+in direct mode for up to five completed Beijing usage days:
+
+```bash
+cost-insight utilization-worker --profile PROFILE \
+  --machine-usage-day 2026-11-26 --machine-usage-day 2026-11-27 --limit 1000
+```
+
+Direct mode processes only already-planned machine tasks for the selected days.
+It bypasses the broker and leaves Pod tasks and Kafka state untouched. `--limit`
+caps the number of ready checkpoints selected, without a resource-class barrier.
+If a combined source read fails, the worker tries each machine separately within
+its existing lease and the shared reader budget, unless the group's window is
+already outside the source replay horizon. If the shared per-run budget (2,000
+API call attempts and 1 GiB of response bytes) is exhausted, affected tasks are
+scheduled to retry in five minutes, subject to lease and deadline fencing. Each
+run starts with a fresh budget.
+
+`--dry-run` inspects checkpoint counts without claiming tasks or contacting
+Monitor. `outstanding_tasks` and exit 2 flag unfinished checkpoints still present,
+including expired ones. Maintenance deletes expired checkpoints, so zero
+outstanding tasks or exit 0 does not prove coverage: verify the billing plan,
+source horizon gaps and final daily facts separately. Keep the existing
+maintenance/admission requirements; direct mode is not an override.
+
+Complete bounded scans of both billing products and all requested partitions
+precede any task writes. Full pages continue past a cached `Total`; out-of-scope
+same-month partition rows count toward the page budget, not candidate discovery.
+`BillDay` may be a date or the same Beijing date serialized at midnight.
+A CVM full-hour bill of the form `hh:00:00` through `hh:59:59` is treated as
+ending at the next hour (exclusive), including at Beijing midnight. Partial
+CVM intervals and TKE intervals are not extended. Only overlapping or adjacent fee intervals of the
+same canonical machine are merged. The actual interval determines usage dates,
+including across months.
+Machine planner `--dry-run` checks source reachability/contracts and counts
+candidate machine-days; it does **not** exercise enqueue scope, admission, expiry or
+existing-window snapshot/overlap checks. Configure/maintenance dry runs only
+return registry state. Verify enqueue behavior against an enabled, isolated
+canary before production.
+
+The planner groups each machine's eligible billing intervals in one Beijing usage
+day. CVM pulls 60-second data once per metric per API batch, from the
+first eligible interval's start to the last eligible interval's end. TKE splits
+that same bounding span into Monitor requests of at most 30 minutes. Returned
+points in gaps or already-settled minutes are filtered out; no query chunk is a
+separate checkpoint. A failed request retries the task without a partial commit. A full-day TKE read takes 48 sequential Monitor calls per batch of tasks
+with identical bounds. For the Kafka worker, `--limit 100` counts messages, not
+API calls. Both modes use the same per-run reader budgets and retry rules. Pods
+settle before machine reads, and each machine group is claimed just before its
+read so time spent on earlier groups does not consume its lease.
 A `fenced` worker outcome logs `result fenced` with the task ID. Pod windows
 remain 10 min with a 10 min reporting allowance.
 Short Pods can have a tail of confirmed whole minutes.
@@ -294,10 +271,19 @@ oldest start in a mixed-start batch is already outside the verified horizon, the
 worker tries each task's exact window once within the existing reader budget.
 Expired windows are still rejected before a Monitor request. Network errors,
 empty targets, and failed singleton reads keep the fixed retry interval and the
-original deadline. Maintenance never creates empty machine facts; before purging
-unfinished Pod work, it records confirmed missing Pod-minutes for dates still
-retained. Crash replays may repeat messages or an unfinished source read but
-not its committed contribution.
+original deadline. If all returned machine points fall outside eligible intervals,
+the worker logs `has no eligible observations` with the task ID and rereads the
+bounding span on each five-minute retry until the original deadline. Check that
+log and the task's retry status: a complete billing scan retains the machine's
+daily row even when the condition persists. If no task contributed observations,
+both metrics have zero `sample_minutes` and NULL peaks.
+Maintenance never creates empty machine facts; before purging unfinished Pod
+work, it records confirmed missing Pod-minutes for dates still retained.
+Crash replays may repeat messages or an unfinished source read but not its
+committed contribution. A bill extension can add only disjoint, uncovered
+minutes; a cut through a retained interval or a conflicting snapshot is an error.
+New machine planning closes at the usage day's earliest possible task expiry, so
+shifted bounds cannot replace a purged checkpoint. Do not clear done checkpoints.
 
 ## Maintenance and stop
 

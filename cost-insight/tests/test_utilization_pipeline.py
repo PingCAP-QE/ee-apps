@@ -99,9 +99,10 @@ def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(conf
         assert result["billed_machines"] == 2 and result["observed"] == result["missing"] == {"cpu": 1, "memory": 1}
         assert result["verified_rows"] == (0 if dry_run else 2)
         with engine.connect() as c:
-            facts = c.execute(select(machines.c.machine_id, machines.c.cpu_daily_avg_percent,
-                                     machines.c.memory_daily_avg_percent).order_by(machines.c.machine_id)).all()
-            assert facts == ([] if dry_run else [("ins-one", None, None), ("np-one", 0, 27.5)])
+            facts = c.execute(select(machines.c.machine_id, machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
+                                     machines.c.memory_percent_sum, machines.c.memory_sample_minutes,
+                                     machines.c.cpu_peak_percent, machines.c.memory_peak_percent).order_by(machines.c.machine_id)).all()
+            assert facts == ([] if dry_run else [("ins-one", 0, 0, 0, 0, None, None), ("np-one", 0, -1, 27.5, -1, None, None)])
             assert c.execute(select(tasks.c.id)).first() is None
     assert len(source.machine_daily.call_args.args[1]) == 2
     source.window.assert_not_called()
@@ -110,7 +111,37 @@ def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(conf
     with pytest.raises(ValueError, match="truncated"):
         runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[extra], reader=source, now=NOW)
     with engine.connect() as c:
-        assert c.execute(select(machines.c.memory_daily_avg_percent).where(machines.c.machine_id == "np-one")).scalar_one() == 27.5
+        assert c.execute(select(machines.c.memory_percent_sum).where(machines.c.machine_id == "np-one")).scalar_one() == 27.5
+
+
+def test_native_day_and_old_minute_tasks_cannot_overwrite_each_other(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=2)
+    old = dict(candidate(day), kind="machine")
+    other = dict(old, machine_id="ins-two")
+    source = Mock(spec=tencent.TencentReader)
+    source.billing_candidates.return_value = [old, other]
+    source.machine_daily.return_value = {("ap-beijing", "", "ins-one"): {"cpu": 30, "memory": 0},
+                                         ("ap-beijing", "", "ins-two"): {"cpu": None, "memory": None}}
+    minutes = {f"{m}_{key}": value for m in policy.METRICS for key, value in
+               (("percent_sum", 20), ("sample_minutes", 1), ("peak_percent", 20))}
+
+    def claim(target):
+        store.enqueue_windows(engine, [(target, old["observed_from"], old["observed_until"])], now=NOW)
+        task, = store.due_tasks(engine, now=NOW)
+        return task["id"], store.claim_task(engine, task["id"], now=NOW)["lease_token"]
+
+    task = claim(old)
+    with pytest.raises(ValueError, match="unsettled minute"):
+        runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    assert store.complete_task(engine, *task, minutes, now=NOW)
+    runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    with engine.connect() as c:
+        before = c.execute(select(machines).order_by(machines.c.id)).all()
+    with pytest.raises(ValueError, match="cannot add minutes"):
+        store.complete_task(engine, *claim(other), minutes, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines).order_by(machines.c.id)).all() == before
 
 
 def test_native_daily_refuses_empty_bills_or_unaccounted_id_and_defaults_to_beijing_d_minus_three(configured):

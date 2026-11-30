@@ -641,8 +641,6 @@ class TencentReader:
 
     def machine_daily(self, day: date, targets: list[dict]) -> dict:
         """One provider daily average per billed identity/metric; no minute replay contract."""
-        if type(day) is not date or day >= datetime.now(BEIJING).date():
-            raise ValueError("expected a completed Beijing date")
         start = datetime.combine(day, datetime.min.time(), BEIJING)
         end = start + timedelta(days=1)
         scope = {"Period": 86400, "StartTime": start.isoformat(), "EndTime": end.isoformat()}
@@ -714,10 +712,10 @@ class TencentReader:
                 if not isinstance(data.get("Data"), list) or data.get("TotalCount", 0) >= 2000:
                     raise ValueError("invalid or truncated TKE daily series")
                 by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
-                if len(by_name) != len(data["Data"]) or set(by_name) != set(names.values()):
-                    raise ValueError("missing, unexpected or duplicate TKE daily metric group")
+                if len(by_name) != len(data["Data"]) or by_name.keys() - names.values():
+                    raise ValueError("unexpected or duplicate TKE daily metric group")
                 for field, name in names.items():
-                    points = by_name[name]
+                    points = by_name.get(name, [])
                     if not isinstance(points, list) or len(points) > len(ids):
                         raise ValueError("invalid TKE node series")
                     seen = set()

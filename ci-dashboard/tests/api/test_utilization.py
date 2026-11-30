@@ -28,8 +28,6 @@ def engine():
             machine_id TEXT, usage_date DATE, resource_class TEXT,
             cpu_percent_sum REAL, cpu_sample_minutes INTEGER, cpu_peak_percent REAL,
             memory_percent_sum REAL, memory_sample_minutes INTEGER, memory_peak_percent REAL,
-            tencent_daily_imported BOOLEAN NOT NULL DEFAULT FALSE,
-            cpu_daily_avg_percent REAL, memory_daily_avg_percent REAL,
             UNIQUE (account_id, region, cluster_id, machine_id, usage_date))"""))
         connection.execute(text("""CREATE TABLE workload_utilization_daily (
             account_id TEXT, usage_date DATE, group_key TEXT, labels_json JSON,
@@ -269,8 +267,8 @@ def test_machine_identity_observed_peak_and_derived_metrics(client, engine):
     insert(engine, machine_id="np-other", cluster_id="cls-a", resource_class="tke_native")
     all_facts = client.get("/api/v1/utilization/daily").json()["items"]
     assert [item["machine_id"] for item in all_facts] == ["ins-example", "np-other"]
-    assert all(set(item) == {"account_id", "usage_date", "region", "machine_id", "source", "metrics"}
-               and item["source"] == "legacy_minutes" for item in all_facts)
+    assert all(set(item) == {"account_id", "usage_date", "region", "machine_id", "metrics"}
+               for item in all_facts)
     payload = client.get("/api/v1/utilization/daily", params={
         "kind": "machine", "machine_id": "ins-example", "region": "ap-beijing",
     }).json()
@@ -317,22 +315,20 @@ def test_machine_single_day_reads_match_advertised_beijing_window(client, engine
             assert [item["usage_date"] for item in result.json()["items"]] == [day.isoformat()]
 
 
-def test_machine_interval_summary_weights_valid_days_equally_across_sources_and_pages(client, engine):
-    insert(engine, usage_date="2026-11-22", cpu=machine_metric(80, 2, 75), cpu_daily_avg_percent=99)
-    insert(engine, usage_date="2026-11-23", cpu=machine_metric(120, 6, 70), memory=machine_metric(40, 2, 30))
-    insert(engine, tencent_daily_imported=True, cpu_daily_avg_percent=0, memory_daily_avg_percent=None,
-           cpu=machine_metric(100, 1, 100), memory=machine_metric(100, 1, 100))
+def test_machine_interval_summary_is_weighted_and_independent_of_page(client, engine):
+    insert(engine, usage_date="2026-11-22", cpu=machine_metric(80, 2, 75))
+    insert(engine, cpu=machine_metric(120, 6, 70), memory=machine_metric(0, 1, 0))
     insert(engine, usage_date="2026-11-21", cpu_peak_percent=100)
     insert(engine, account_id="other-account", cpu_peak_percent=100)
     params = {"machine_id": "ins-example", "start_date": "2026-11-22", "end_date": "2026-11-24",
               "page_size": 1}
     expected = {
         "account_id": queries.ACCOUNT_ID, "region": "ap-beijing",
-        "machine_id": "ins-example", "days_with_facts": 3,
-        "metrics": {"cpu": {"avg": 20, "valid_days": 3}, "memory": {"avg": 20, "valid_days": 1}},
+        "machine_id": "ins-example", "days_with_facts": 2,
+        "metrics": {"cpu": {"avg": 25, "peak": 75, "sample_minutes": 8},
+                    "memory": {"avg": 0, "peak": 0, "sample_minutes": 1}},
     }
-    for page, dates, more in ((1, ["2026-11-24"], True), (2, ["2026-11-23"], True),
-                              (3, ["2026-11-22"], False), (4, [], False)):
+    for page, dates, more in ((1, ["2026-11-24"], True), (2, ["2026-11-22"], False), (3, [], False)):
         payload = client.get("/api/v1/utilization/daily", params={**params, "page": page}).json()
         assert payload["interval_summary"] == expected
         assert [row["usage_date"] for row in payload["items"]] == dates
@@ -340,38 +336,18 @@ def test_machine_interval_summary_weights_valid_days_equally_across_sources_and_
     assert client.get("/api/v1/utilization/daily").json().get("interval_summary") is None
 
 
-@pytest.mark.parametrize("cpu,memory", [(0, None), (None, 0), (None, None), (13.249, 100)])
-def test_imported_day_reads_only_native_averages(client, engine, cpu, memory):
-    # Even invalid minute stats are irrelevant after a native day has been imported.
-    insert(engine, tencent_daily_imported=True, cpu_daily_avg_percent=cpu, memory_daily_avg_percent=memory,
-           cpu_peak_percent=-1, memory=machine_metric(100, 1, 100))
-    result = client.get("/api/v1/utilization/daily", params={"machine_id": "ins-example"}).json()
-    row, = result["items"]
-    assert row["source"] == "tencent_native_daily"
-    assert row["metrics"] == {"cpu": {"avg": cpu}, "memory": {"avg": memory}}
-    assert result["interval_summary"]["metrics"] == {
-        metric: {"avg": avg, "valid_days": int(avg is not None)} for metric, avg in (("cpu", cpu), ("memory", memory))
+def test_native_zero_missing_and_legacy_days(client, engine):
+    insert(engine, cpu=machine_metric(0, -1, None))
+    insert(engine, usage_date="2026-11-23", cpu=machine_metric(120, 4, 60), memory=machine_metric(9, -1, None))
+    response = client.get("/api/v1/utilization/daily?machine_id=ins-example").json()
+    assert response["items"][0]["metrics"] == {
+        "cpu": {"avg": 0, "peak": None, "sample_minutes": None},
+        "memory": {"avg": None, "peak": None, "sample_minutes": 0},
     }
-
-
-@pytest.mark.parametrize("marker,average", [(1, -1), (1, 101), (1, float("inf")), (2, 0)])
-def test_invalid_native_machine_facts_do_not_fall_back_to_minutes(client, engine, marker, average):
-    insert(engine, tencent_daily_imported=marker, cpu_daily_avg_percent=average)
-    assert client.get("/api/v1/utilization/daily").json()["reason"] == "invalid_data"
-
-
-def test_native_migration_is_optional_for_old_facts_but_partial_schema_is_not(client, engine):
-    insert(engine)
-    with engine.begin() as connection:
-        connection.execute(text("ALTER TABLE machine_utilization_daily DROP COLUMN memory_daily_avg_percent"))
-    assert client.get("/api/v1/utilization/daily").json()["reason"] == "missing_schema"
-    assert client.get("/api/v1/utilization/daily?kind=workload").json()["available"] is True
-    assert client.get(AWS_DAILY).json()["available"] is True
-    with engine.begin() as connection:
-        connection.execute(text("ALTER TABLE machine_utilization_daily DROP COLUMN cpu_daily_avg_percent"))
-        connection.execute(text("ALTER TABLE machine_utilization_daily DROP COLUMN tencent_daily_imported"))
-    row, = client.get("/api/v1/utilization/daily").json()["items"]
-    assert row["source"] == "legacy_minutes" and row["metrics"]["cpu"]["avg"] == 25
+    assert response["interval_summary"]["metrics"] == {
+        "cpu": {"avg": 15, "valid_days": 2, "peak": None, "sample_minutes": None},
+        "memory": {"avg": 9, "valid_days": 1, "peak": None, "sample_minutes": None},
+    }
 
 
 def test_duplicate_machine_ids_require_one_internal_identity_for_summary(client, engine):

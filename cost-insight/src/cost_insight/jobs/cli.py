@@ -555,7 +555,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         finally:
                             client.close()
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
-            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")) else 0
+            incomplete_days = any(
+                day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
+            )
+            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")
+                         or result.get("deferred") or incomplete_days) else 0
         finally:
             engine.dispose()
 

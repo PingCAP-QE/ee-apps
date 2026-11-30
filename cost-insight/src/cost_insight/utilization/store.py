@@ -5,7 +5,6 @@ at-least-once transport only. There are no weekly or fixed repo/Job rollup rows.
 """
 
 import json
-import re
 import time
 import uuid
 from contextlib import contextmanager
@@ -31,7 +30,6 @@ from cost_insight.utilization.schema import (
 )
 
 MAX_BATCH = 1000
-MAX_TENCENT_DAILY_MACHINES = 5000
 MACHINE_FIELDS = ("region", "cluster_id", "machine_id", "resource_class")
 TERMINAL = ("done", "expired")
 EC2_CONTRACT = "cloudwatch-ec2-cpu-daily-average-maximum-v1"
@@ -477,82 +475,53 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
 
 
-def validate_tencent_machine_day(day, state, clock):
-    today = policy.usage_date(clock)
-    oldest = max(date.fromisoformat(state["start_date"]), today - timedelta(days=364))
-    if type(day) is not date or not oldest <= day < today:
-        raise ValueError("expected a completed Beijing usage day within the configured history")
-
-
-def replace_tencent_machine_day(engine, day, targets, averages, *, now=None):
-    """Replace only native averages, then reconcile the entire billed day before commit."""
-    if not 1 <= len(targets) <= MAX_TENCENT_DAILY_MACHINES or len(targets) != len(averages):
-        raise ValueError("expected 1..5000 billed machines and matching daily averages")
-    keys = MACHINE_FIELDS[:3]
-    native = ("cpu_daily_avg_percent", "memory_daily_avg_percent", "tencent_daily_imported")
-    with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
+def replace_tencent_machine_day(engine, day, billed, averages, *, now=None):
+    """Replace this account/day only. -1 = measured daily mean with unknown minute count."""
+    columns = (*MACHINE_FIELDS, *MACHINE_STATS)
+    expected = {}
+    for key, target in billed.items():
+        row = {k: target[k] for k in MACHINE_FIELDS}
+        for metric in policy.METRICS:
+            value = averages[key][metric]
+            row.update({f"{metric}_percent_sum": 0 if value is None else value,
+                        f"{metric}_sample_minutes": 0 if value is None else -1,
+                        f"{metric}_peak_percent": None})
+        expected[key] = row
+    scope = (machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day)
+    with transaction(engine) as conn:
+        state, clock = _state(conn, lock=True), database_now(conn, now)
         _admit(state, clock)
-        validate_tencent_machine_day(day, state, clock)
-        scope = state["scope"]
-        expected = {}
-        for target in targets:
-            key = tuple(target[k] for k in keys)
-            region, cluster, entity = key
-            cls = target["resource_class"]
-            if (
-                target.get("kind", "machine") != "machine"
-                or target.get("account_id", policy.ACCOUNT_ID) != policy.ACCOUNT_ID
-                or region not in scope["regions"]
-                or not isinstance(entity, str) or not 1 <= len(entity) <= 255
-                or not ((cls == "cvm" and cluster == "" and re.fullmatch(r"ins-[a-z0-9-]+", entity))
-                        or (cls == "tke_native" and cluster == scope["cluster_id"]
-                            and region == scope["cluster_region"] and re.fullmatch(r"np-[a-z0-9-]+", entity)))
-            ):
-                raise ValueError("invalid billed machine identity or source scope")
-            if key in expected or key not in averages or averages[key].keys() != set(policy.METRICS):
-                raise ValueError("conflicting billed machine or mismatched daily source keys")
-            cpu, memory = (policy.finite(averages[key][m], nullable=True) for m in policy.METRICS)
-            if any(value is not None and value > 100 for value in (cpu, memory)):
-                raise ValueError("machine utilization percent outside 0..100")
-            expected[key] = (cls, cpu, memory, True)
-
-        day_rows = select(
-            *(machines.c[k] for k in (*MACHINE_FIELDS, *native[:2])),
-            cast(machines.c.tencent_daily_imported, Integer),  # require exactly 1, not any truthy TINYINT
-        ).where(
-            machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day,
-        ).limit(MAX_TENCENT_DAILY_MACHINES + 1)
+        start = policy.day_start(day)
+        if day < policy.usage_date(clock) - timedelta(days=364):
+            raise ValueError("machine day expired during import")
+        if conn.execute(select(tasks.c.id).where(
+            tasks.c.account_id == policy.ACCOUNT_ID, tasks.c.kind == "machine", tasks.c.status.not_in(TERMINAL),
+            tasks.c.window_start >= start, tasks.c.window_start < start + timedelta(days=1),
+        ).limit(1)).first():
+            raise ValueError("unsettled minute tasks for this machine day; drain old workers first")
+        query = select(*(machines.c[k] for k in columns)).where(*scope)
 
         def read_day():
-            return {row[:3]: row[3:] for row in connection.execute(day_rows)}
+            return {tuple(r[k] for k in MACHINE_FIELDS[:3]): dict(r) for r in conn.execute(query).mappings()}
 
-        existing = read_day()
-        if existing.keys() - expected.keys() or any(
-            values[0] != expected[k][0] for k, values in existing.items()
-        ):
-            raise ValueError("billing would remove or reclassify a known Tencent machine; check BillDays")
-        delta = len(expected) - len(existing)
+        before = read_day()
+        if before.keys() - expected.keys() or any(before[k]["resource_class"] != expected[k]["resource_class"] for k in before):
+            raise ValueError("billing would remove or reclassify a known machine; check BillDays")
+        delta = len(expected) - len(before)
         _admit(state, clock, delta=delta)
-        # Use multi-value INSERT, not an executemany UPDATE (one round trip per machine in PyMySQL).
-        empty_stats = {k: None if k.endswith("_peak_percent") else 0 for k in MACHINE_STATS}
-        rows = [
-            {**dict(zip(keys, key, strict=True)), "account_id": policy.ACCOUNT_ID, "usage_date": day,
-             "resource_class": values[0], **dict(zip(native, values[1:], strict=True)), **empty_stats}
-            for key, values in expected.items() if existing.get(key) != values
-        ]
+        rows = [dict(row, account_id=policy.ACCOUNT_ID, usage_date=day) for k, row in expected.items() if row != before.get(k)]
         for i in range(0, len(rows), MAX_BATCH):
             batch = rows[i:i + MAX_BATCH]
-            if connection.dialect.name == "sqlite":
+            if conn.dialect.name == "sqlite":
                 stmt = sqlite_insert(machines).values(batch)
-                stmt = stmt.on_conflict_do_update(set_={k: stmt.excluded[k] for k in native})
+                stmt = stmt.on_conflict_do_update(set_={k: stmt.excluded[k] for k in MACHINE_STATS})
             else:
                 stmt = mysql_insert(machines).values(batch)
-                stmt = stmt.on_duplicate_key_update(**{k: stmt.inserted[k] for k in native})
-            connection.execute(stmt)
+                stmt = stmt.on_duplicate_key_update(**{k: stmt.inserted[k] for k in MACHINE_STATS})
+            conn.execute(stmt)
         if read_day() != expected:
-            raise ValueError("Tencent machine day read-back differs from billed keys or native averages")
-        _finish(connection, state, now, delta=delta)
+            raise ValueError("stored machine day differs from billing/monitor")
+        _finish(conn, state, now, delta=delta)
 
 
 def seed_billed_machines(engine, day, targets, *, now=None):
@@ -909,6 +878,12 @@ def _apply(connection, task, values, clock):
             raise ValueError("machine samples exceed task window")
         if not any(samples):
             return 0
+        # Even a missing machine on an imported day must not acquire legacy minutes.
+        if connection.execute(select(machines.c.id).where(
+            machines.c.account_id == target["account_id"], machines.c.usage_date == day,
+            or_(machines.c.cpu_sample_minutes == -1, machines.c.memory_sample_minutes == -1),
+        ).limit(1)).first():
+            raise ValueError("cannot add minutes to a native daily import")
         table, fields = machines, MACHINE_STATS
         keys.update({k: target[k] for k in ("region", "cluster_id", "machine_id")})
         extra = {"resource_class": target["resource_class"]}
@@ -930,10 +905,7 @@ def _apply(connection, task, values, clock):
         keys["group_key"] = identity(labels)
         extra = {"labels_json": labels}
     predicate = and_(*(table.c[k] == v for k, v in keys.items()))
-    # Legacy minute collection needs no native daily columns, including before migration 032.
-    previous = connection.execute(
-        select(*(table.c[k] for k in (*extra, *fields))).where(predicate)
-    ).mappings().first()
+    previous = connection.execute(select(table).where(predicate)).mappings().first()
     stats = {field: values[field] for field in fields}
     if previous:
         if any(previous[k] != value for k, value in extra.items()):

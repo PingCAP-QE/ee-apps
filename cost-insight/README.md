@@ -35,16 +35,8 @@ Current design:
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 
 Tencent resource utilization is off by default and does not change billing,
-allocation or the ordinary cost pages. Apply [SQL 032](sql/032_add_tencent_machine_daily_averages.sql)
-after 031 and **before** deploying the new reader or writer. `cost-insight
-sync-tencent-utilization --profile PROFILE` imports one completed Beijing usage
-day (default: three days ago) directly from Tencent Monitor. It needs no machine
-worker. To replay a day, use `--usage-day YYYY-MM-DD`; repeat `--bill-day` only
-to **add** late billing partitions to the three default partitions (eight total
-maximum). `--dry-run` reads billing and Monitor without writing facts. See the
-[runbook](docs/resource-utilization-operations.md#one-off-machine-backfill) for
-the per-ID source/database/dashboard checks required before a backfill. Pod and
-AWS EC2 collection are unchanged.
+allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
+in Git history.
 
 ## Local Setup
 
