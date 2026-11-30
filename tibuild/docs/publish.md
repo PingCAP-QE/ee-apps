@@ -416,6 +416,21 @@ than from a tag, carry none of them: the callback then sends only
 `source_applicant` (empty when unknown) plus the build's own `repo`,
 `commit_sha`, `git_tag` and `images`.
 
+### First release of a version series
+
+`POST /api/v2/hotfix/bump-tag-for-tidbx` treats the first GA tag of a version
+series (`vYY.M.0`, produced by bootstrapping a `release-nextgen-YYYYMM` branch or
+by promoting `vYY.M.0-alpha`) differently from later patches:
+
+- the request must set `meta.unified_release: true`; without it the service
+  rejects the request with `403` before creating the tag;
+- later `vYY.M.N` patch tags do not need the marker and stay self-service for
+  each component.
+
+The marker is stored in the tag annotation with the rest of `meta`, so
+`GET /api/v2/hotfix/tidbx/tag` reports whether a tag came from the unified
+release.
+
 ### Commit metadata forwarded to TCMS
 
 `POST /api/v2/tidbcloud/tidbx-component-image-builds` also reads two optional

@@ -601,6 +601,9 @@ var HotfixTagResult = Type("HotfixTagResult", func() {
 })
 
 var TiDBxBumpTagMeta = Type("TiDBxBumpTagMeta", func() {
+	Attribute("unified_release", Boolean, "Set by the unified release flow when this request creates the first GA tag of a version series (vYY.M.0). Required for that first tag; patch releases leave it unset.", func() {
+		Meta("struct:tag:json", "unified_release,omitempty")
+	})
 	Attribute("ops_req", func() {
 		Description("Ops request ids of the caller. release_id, change_id, step_key and execution_id are all optional and independent.")
 		Attribute("applicant", String, func() {

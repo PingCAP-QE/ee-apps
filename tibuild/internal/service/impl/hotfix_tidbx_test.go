@@ -38,6 +38,7 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 		pages           [][]string
 		branch          *string
 		expected        string
+		firstRelease    bool
 		taggedCommitTag string
 		compareStatus   string
 		expectErr       bool
@@ -162,6 +163,7 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			branch:        &bootstrapBranch,
 			compareStatus: "ahead",
 			expected:      "v26.4.0",
+			firstRelease:  true,
 		},
 		{
 			name: "AlphaPromoteToGACommitBehind",
@@ -176,16 +178,18 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			errCode:       http.StatusBadRequest,
 		},
 		{
-			name:     "BootstrapFromReleaseNextgenYYYYMM",
-			pages:    [][]string{{}},
-			branch:   &bootstrapBranch,
-			expected: "v26.4.0",
+			name:         "BootstrapFromReleaseNextgenYYYYMM",
+			pages:        [][]string{{}},
+			branch:       &bootstrapBranch,
+			expected:     "v26.4.0",
+			firstRelease: true,
 		},
 		{
-			name:     "BootstrapFromReleaseNextgenYYYYMMDD",
-			pages:    [][]string{{}},
-			branch:   &bootstrapBranchWithDate,
-			expected: "v26.4.0",
+			name:         "BootstrapFromReleaseNextgenYYYYMMDD",
+			pages:        [][]string{{}},
+			branch:       &bootstrapBranchWithDate,
+			expected:     "v26.4.0",
+			firstRelease: true,
 		},
 		{
 			name:      "BootstrapRejectOldYear",
@@ -202,8 +206,9 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 					"v26.3.27",
 				},
 			},
-			branch:   &nextgenBranch202609,
-			expected: "v26.9.0",
+			branch:       &nextgenBranch202609,
+			expected:     "v26.9.0",
+			firstRelease: true,
 		},
 		{
 			name: "NewSeriesBumpIgnoresOtherSeriesGATags",
@@ -229,6 +234,7 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			branch:        &nextgenBranch202609,
 			compareStatus: "ahead",
 			expected:      "v26.9.0",
+			firstRelease:  true,
 		},
 		{
 			name: "OtherSeriesTagOnSameCommitStillRejected",
@@ -276,7 +282,7 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			ghClient := newTestGithubClient(mock.NewMockedHTTPClient(resp, compareMock))
 			svc := newServiceWithClient(ghClient)
 
-			tag, err := svc.computeNewTagNameForTidbx(context.Background(), "owner", "repo", testCommitSHA, tc.branch)
+			tag, firstRelease, err := svc.computeNewTagNameForTidbx(context.Background(), "owner", "repo", testCommitSHA, tc.branch)
 			if tc.expectErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil")
@@ -296,6 +302,9 @@ func TestComputeNewTagNameForTidbx(t *testing.T) {
 			}
 			if tag != tc.expected {
 				t.Fatalf("expected %s, got %s", tc.expected, tag)
+			}
+			if firstRelease != tc.firstRelease {
+				t.Fatalf("expected firstRelease=%v, got %v", tc.firstRelease, firstRelease)
 			}
 		})
 	}
@@ -538,10 +547,12 @@ func TestBumpTagForTidbx_BootstrapFromReleaseBranch(t *testing.T) {
 	)
 	svc := newServiceWithClient(newTestGithubClient(httpClient))
 
+	unifiedRelease := true
 	res, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
 		Repo:   fullRepo,
 		Author: "tester",
 		Branch: &branch,
+		Meta:   &hotfix.TiDBxBumpTagMeta{UnifiedRelease: &unifiedRelease},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -607,10 +618,12 @@ func TestBumpTagForTidbx_BootstrapNewSeriesWithExistingTags(t *testing.T) {
 	)
 	svc := newServiceWithClient(newTestGithubClient(httpClient))
 
+	unifiedRelease := true
 	res, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
 		Repo:   fullRepo,
 		Author: "tester",
 		Branch: &branch,
+		Meta:   &hotfix.TiDBxBumpTagMeta{UnifiedRelease: &unifiedRelease},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -625,6 +638,99 @@ func TestBumpTagForTidbx_BootstrapNewSeriesWithExistingTags(t *testing.T) {
 	if res.Tag != expectedTag {
 		t.Fatalf("expected tag %s, got %s", expectedTag, res.Tag)
 	}
+}
+
+func TestBumpTagForTidbx_FirstReleaseRequiresUnifiedRelease(t *testing.T) {
+	const (
+		fullRepo = "owner/repo"
+		branch   = "release-nextgen-202609"
+		commit   = "abc123"
+	)
+
+	t.Run("first release without the marker is rejected", func(t *testing.T) {
+		httpClient := mock.NewMockedHTTPClient(
+			mock.WithRequestMatchPages(
+				mock.GetReposTagsByOwnerByRepo,
+				[]*github.RepositoryTag{},
+			),
+			mock.WithRequestMatch(
+				mock.GetReposBranchesByOwnerByRepoByBranch,
+				&github.Branch{
+					Name:   new(branch),
+					Commit: &github.RepositoryCommit{SHA: new(commit)},
+				},
+			),
+		)
+		svc := newServiceWithClient(newTestGithubClient(httpClient))
+
+		_, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
+			Repo:   fullRepo,
+			Author: "tester",
+			Branch: new(branch),
+		})
+
+		forbidden, ok := err.(*hotfix.HTTPErrorForbidden)
+		if !ok {
+			t.Fatalf("expected *hotfix.HTTPErrorForbidden, got %#v", err)
+		}
+		if forbidden.Code != http.StatusForbidden {
+			t.Fatalf("expected status %d, got %d", http.StatusForbidden, forbidden.Code)
+		}
+		if !strings.Contains(forbidden.Message, "meta.unified_release=true") {
+			t.Fatalf("expected the message to name the marker, got %q", forbidden.Message)
+		}
+	})
+
+	t.Run("patch release does not need the marker", func(t *testing.T) {
+		httpClient := mock.NewMockedHTTPClient(
+			mock.WithRequestMatchPages(
+				mock.GetReposTagsByOwnerByRepo,
+				[]*github.RepositoryTag{
+					{Name: new("v26.3.27")},
+					{Name: new("v26.9.0")},
+				},
+			),
+			mock.WithRequestMatch(
+				mock.GetReposBranchesByOwnerByRepoByBranch,
+				&github.Branch{
+					Name:   new(branch),
+					Commit: &github.RepositoryCommit{SHA: new(commit)},
+				},
+			),
+			mock.WithRequestMatch(
+				mock.GetReposCompareByOwnerByRepoByBasehead,
+				&github.CommitsComparison{Status: new("ahead")},
+			),
+			mock.WithRequestMatch(
+				mock.PostReposGitTagsByOwnerByRepo,
+				&github.Tag{
+					Tag:    new("v26.9.1"),
+					Object: &github.GitObject{Type: new("commit"), SHA: new(commit)},
+					SHA:    new(commit),
+				},
+			),
+			mock.WithRequestMatch(
+				mock.PostReposGitRefsByOwnerByRepo,
+				&github.Reference{
+					Ref:    new("refs/tags/v26.9.1"),
+					Object: &github.GitObject{SHA: new(commit)},
+				},
+			),
+		)
+		svc := newServiceWithClient(newTestGithubClient(httpClient))
+
+		res, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
+			Repo:   fullRepo,
+			Author: "tester",
+			Branch: new(branch),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Tag != "v26.9.1" {
+			t.Fatalf("expected tag v26.9.1, got %s", res.Tag)
+		}
+	})
 }
 
 func TestBumpTagForTidbx_FailWhenCommitAlreadyTagged(t *testing.T) {
@@ -1010,6 +1116,9 @@ func TestBumpTagForTidbx_WritesOpsIDsIntoTagAnnotation(t *testing.T) {
 				}
 				t.Fatalf("expected meta in annotation, got %v", annotation)
 			}
+			if got["unified_release"] != true {
+				t.Errorf("expected unified_release=true in annotation, got %v", got["unified_release"])
+			}
 			opsReq, ok := got["ops_req"].(map[string]any)
 			if !ok {
 				opsReq = map[string]any{}
@@ -1093,6 +1202,10 @@ func bumpTagAndCaptureAnnotation(t *testing.T, metaJSON string) map[string]any {
 	if err := json.Unmarshal([]byte(metaJSON), meta); err != nil {
 		t.Fatalf("failed to build meta: %v", err)
 	}
+	// This helper exercises the bootstrap path, which is the first GA of a
+	// series and therefore requires the unified-release marker.
+	unifiedRelease := true
+	meta.UnifiedRelease = &unifiedRelease
 	branchName := branch
 
 	res, err := svc.BumpTagForTidbx(context.Background(), &hotfix.BumpTagForTidbxPayload{
