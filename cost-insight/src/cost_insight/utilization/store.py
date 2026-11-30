@@ -10,19 +10,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, date, timedelta
 
-from sqlalchemy import (
-    Integer,
-    and_,
-    bindparam,
-    case,
-    cast,
-    func,
-    literal_column,
-    or_,
-    select,
-    text,
-    tuple_,
-)
+from sqlalchemy import Integer, and_, case, cast, func, literal_column, or_, select, text, tuple_
 from sqlalchemy.exc import DBAPIError
 
 from cost_insight.jobs.state_store import checkpoint_job_watermark
@@ -413,8 +401,6 @@ def seed_billed_machines(engine, day, targets, *, now=None):
     with transaction(engine) as connection:
         state, clock = _state(connection, lock=True), database_now(connection, now)
         _admit(state, clock)
-        if day < date.fromisoformat(state["start_date"]):
-            return 0
         keys = ("region", "cluster_id", "machine_id")
         existing = {tuple(row[k] for k in keys): row["resource_class"] for row in connection.execute(
             select(*(machines.c[k] for k in keys), machines.c.resource_class).where(
@@ -438,57 +424,6 @@ def seed_billed_machines(engine, day, targets, *, now=None):
             connection.execute(machines.insert(), pending[i:i+MAX_BATCH])
         _finish(connection, state, now, delta=len(pending))
         return len(pending)
-
-
-def _merge_historical_averages(previous, estimates, stats):
-    if set(estimates) - set(policy.METRICS):
-        raise ValueError("unknown historical estimate metric")
-    history = {metric: value for metric, value in (previous or {}).items()
-               if not stats[f"{metric}_sample_minutes"]}
-    for metric, value in estimates.items():
-        average = policy.finite(value["avg"])
-        period = value["period_seconds"]
-        overlap = policy.finite(value["bucket_overlap_seconds"])
-        if not 0 < overlap <= 86400 or period not in (300, 3600) or average > 100:
-            raise ValueError("invalid historical bucket estimate")
-        if stats[f"{metric}_sample_minutes"]:
-            continue
-        existing = history.get(metric)
-        if not existing or (period, -overlap) <= (existing["period_seconds"], -existing["bucket_overlap_seconds"]):
-            history[metric] = value
-    return history or None
-
-
-def record_historical_node_averages(engine, day, estimates, *, now=None):
-    """Fill missing metrics on seeded rows without adding or replacing minute facts."""
-    if not estimates:
-        return 0
-    with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
-        scope = (machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day,
-                 machines.c.resource_class == "tke_native", machines.c.cluster_id == state["scope"]["cluster_id"],
-                 machines.c.region == state["scope"]["cluster_region"])
-        existing = {row["machine_id"]: row for row in connection.execute(select(
-            machines.c.id, machines.c.machine_id, machines.c.historical_avg_json,
-            machines.c.cpu_sample_minutes, machines.c.memory_sample_minutes,
-        ).where(*scope)).mappings()}
-        updates = {}
-        for identity, metrics in estimates.items():
-            if identity not in existing:
-                raise ValueError("historical result not in the billed machine inventory")
-            row = existing[identity]
-            history = _merge_historical_averages(row["historical_avg_json"], metrics, row)
-            if history != row["historical_avg_json"]:
-                updates[row["id"]] = bindparam(None, history, type_=machines.c.historical_avg_json.type)
-        ids = list(updates)
-        for offset in range(0, len(ids), MAX_BATCH):
-            batch = ids[offset:offset+MAX_BATCH]
-            connection.execute(machines.update().where(machines.c.id.in_(batch)).values(
-                historical_avg_json=case({i: updates[i] for i in batch}, value=machines.c.id),
-            ))
-        _finish(connection, state, now)
-        return len(updates)
 
 
 def enqueue_machine_day(engine, target, intervals, *, now=None, dry_run=False):
@@ -785,16 +720,13 @@ def _apply(connection, task, values, clock):
     minutes = (task["window_end"] - task["window_start"]) // timedelta(minutes=1)
     keys = {"account_id": target["account_id"], "usage_date": day}
     if machine:
-        estimates = values.get("historical_avg_json") or {}
-        if estimates and target["resource_class"] != "tke_native":
-            raise ValueError("historical node estimates cannot be applied to other machines")
         if "intervals" in target:
             minutes = sum((policy.utc_naive(right) - policy.utc_naive(left)) // timedelta(minutes=1)
                           for left, right in target["intervals"])
         samples = [values[f"{metric}_sample_minutes"] for metric in policy.METRICS]
         if max(samples) > minutes:
             raise ValueError("machine samples exceed task window")
-        if not any(samples) and not estimates:
+        if not any(samples):
             return 0
         table, fields = machines, MACHINE_STATS
         keys.update({k: target[k] for k in ("region", "cluster_id", "machine_id")})
@@ -827,12 +759,8 @@ def _apply(connection, task, values, clock):
                 stats[field] = max((v for v in (previous[field], value) if v is not None), default=None)
             else:
                 stats[field] = previous[field] + value
-        if machine and (previous["historical_avg_json"] or estimates):
-            stats["historical_avg_json"] = _merge_historical_averages(previous["historical_avg_json"], estimates, stats)
         connection.execute(table.update().where(predicate).values(**stats))
         return 0
-    if machine and estimates:
-        stats["historical_avg_json"] = _merge_historical_averages(None, estimates, stats)
     connection.execute(table.insert().values(**keys, **extra, **stats))
     return 1
 

@@ -19,9 +19,8 @@ to billing and personal allocation.
 V3 retains four tables:
 
 - `machine_utilization_daily`: one billed machine/Beijing day, even without a
-  measurement. Keep observed minute sum/count/peak separate from nullable
-  `historical_avg_json` estimates. Zero observed minutes plus no estimate means
-  that metric is missing, not 0%. No machine specifications or capacity/group metrics.
+  measurement. Use the existing per-metric minute sum/count/peak. A zero
+  sample count and null peak indicate missing data, not 0% utilization.
 - `pod_utilization_context`: immutable query identity/requests/label snapshots for
   confirmed intervals, with a planning cursor and bounded tail. A missing cloud
   instance ID never falls back to an IP query.
@@ -35,12 +34,9 @@ V3 retains four tables:
   be called anonymous; use stable, approved non-personal values.
 
 The unapplied [SQL 031](../sql/031_create_utilization.sql) creates only the four
-V3 tables and their indexes. Apply [SQL 032](../sql/032_add_historical_machine_utilization.sql)
-separately before using the new image, including on fresh installs after 031.
-It adds one nullable estimate column, with no historical rewrite. Verify the
-column on the target TiDB version before rollout. After a partial DDL failure,
-inspect `SHOW CREATE TABLE machine_utilization_daily` before retrying. Do not
-enable against a V1/V2 schema.
+V3 tables and their indexes. No DROP/ALTER or automatic migration of existing data.
+If a prior version was independently applied, inspect schema and state and review
+an explicit migration; do not enable against a V1/V2 schema.
 
 ## Before opting in
 
@@ -195,14 +191,18 @@ that usage day; the planner clips the fee windows before reporting or enqueueing
 The planner scans both machine billing products; remove `--resource-class` from
 old commands and do not resume a legacy coordinator that alternates products.
 An empty result is not evidence that no other billing partition contains fees for
-the usage day.
-
-For the first backfill day, compare the `sync-tencent-utilization` result's
-`billed_machine_days` count with the stored machine-day inventory, checking the
-IDs against billing. Reconcile CPU and memory separately: observed minutes,
-labelled estimates, and missing. `horizon_gaps` reports gaps in exact minute
-replay even where an estimate is available. `historical_rows_updated` counts
-rows changed by that run, not how many have estimates.
+the usage day. For an authorized single-day validation, reconcile the planner's
+`billed_machine_days` against the stored machine IDs and compare
+`billed_complete_minutes` against CPU and memory `sample_minutes` separately.
+Compare minutes only after the Beijing usage day has ended and the 10-minute
+planning lag has elapsed. The billed-minute count can run through the DB clock,
+but tasks stop 10 minutes earlier, rounded down to the minute. That excluded
+tail is not a monitoring gap. The billed denominator excludes boundary
+fractions, not short-lived machines.
+Only complete monitoring should match billed minutes; an expiry, delay, or null
+response is a coverage gap. A row's presence (including the dashboard's latest
+machine date) alone does not mean it has measurements. No schema migration or
+coarse-data rewrite is needed.
 
 ### One-off machine backfill
 
@@ -237,19 +237,9 @@ run starts with a fresh budget.
 `--dry-run` inspects checkpoint counts without claiming tasks or contacting
 Monitor. `outstanding_tasks` and exit 2 flag unfinished checkpoints still present,
 including expired ones. Maintenance deletes expired checkpoints, so zero
-outstanding tasks or exit 0 does not prove coverage. The CI Dashboard status API's
-`latest_machine_usage_date` is `MAX(usage_date)`: a billed row with zero
-observations, even for the in-progress Beijing day, can advance it. It measures
-row presence, not coverage or observation freshness. Keep the existing
+outstanding tasks or exit 0 does not prove coverage: verify the billing plan,
+source horizon gaps and final daily facts separately. Keep the existing
 maintenance/admission requirements; direct mode is not an override.
-
-Expired native node days now try 5-minute then hourly Monitor averages for each
-missing metric. For completed recent native days, an otherwise successful minute
-read can supplement a missing metric the same way; failed minute requests are
-still retried. Estimates report overlap with billed time, not actual observed
-minutes or a minute peak. Existing minute consumers must not reinterpret the
-estimate as a minute observation. Nothing fabricates readings for a short-lived
-machine when the source has no data.
 
 Complete bounded scans of both billing products and all requested partitions
 precede any task writes. Full pages continue past a cached `Total`; out-of-scope
@@ -301,9 +291,10 @@ Expired windows are still rejected before a Monitor request. Network errors,
 empty targets, and failed singleton reads keep the fixed retry interval and the
 original deadline. If all returned machine points fall outside eligible intervals,
 the worker logs `has no eligible observations` with the task ID and rereads the
-bounding span on each five-minute retry until the original deadline. Look for
-that log and the task's retry status instead of a daily fact: if the condition
-persists and no other task contributed observations, there will be no daily row.
+bounding span on each five-minute retry until the original deadline. Check that
+log and the task's retry status: a complete billing scan retains the machine's
+daily row even when the condition persists. If no task contributed observations,
+both metrics have zero `sample_minutes` and NULL peaks.
 Maintenance never creates empty machine facts; before purging unfinished Pod
 work, it records confirmed missing Pod-minutes for dates still retained.
 Crash replays may repeat messages or an unfinished source read but not its

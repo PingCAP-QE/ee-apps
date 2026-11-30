@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from tencentcloud.common.exception.tencent_cloud_sdk_exception import TencentCloudSDKException
 
 from cost_insight.utilization import policy, runner, store, tencent
 
@@ -934,88 +933,6 @@ def test_long_pod_or_cross_midnight_machine_window_fails_before_source_calls(pro
     with pytest.raises(ValueError, match="Beijing midnight"):
         source.window(midnight - timedelta(minutes=1), midnight + timedelta(minutes=1), [target()])
     assert source.stats["calls"] == 0
-
-
-def test_historical_node_uses_short_billed_window_and_metric_specific_bucket_fallback(profile):
-    day = policy.usage_date(START) - timedelta(days=14)
-    start = policy.day_start(day).replace(tzinfo=UTC)
-    queried_periods = []
-
-    def call(service, action, region, params):
-        if action != "DescribeStatisticData":
-            return api_call(service, action, region, params)
-        period = params["Period"]
-        queried_periods.append(period)
-        result = tke_response("tke_native")
-        result["Period"] = period
-        for i, entry in enumerate(result["Data"]):
-            values = [0, 20] if i == 0 and period == 300 else [40] if period == 3600 else [None]
-            entry["Points"][0]["Values"] = [
-                {"Timestamp": start.timestamp() + period * j, "Value": value}
-                for j, value in enumerate(values)
-            ]
-        return result
-
-    result = reader(profile, call).historical_node_averages(day, {
-        "np-one": [(start + timedelta(minutes=4), start + timedelta(minutes=14))],
-    })
-    assert queried_periods == [300, 3600]
-    assert result == {"np-one": {
-        "cpu": {"avg": pytest.approx(100 / 6), "period_seconds": 300, "bucket_overlap_seconds": 360},
-        "memory": {"avg": 40, "period_seconds": 3600, "bucket_overlap_seconds": 600},
-    }}
-
-
-@pytest.mark.parametrize("mode", ["normal", "storage_limit", "wrong_period"])
-def test_historical_node_batches_selectors_and_preserves_finer_metrics(profile, mode):
-    day = policy.usage_date(START) - timedelta(days=14)
-    start = policy.day_start(day).replace(tzinfo=UTC)
-    nodes = [f"np-{i:02d}" for i in range(26)]
-    intervals = {node: [(start, start + timedelta(minutes=5))] for node in nodes}
-    requests = []
-    names = tencent.ALLOWED_METRICS["tke_native"]
-
-    def call(service, action, region, params):
-        if action != "DescribeStatisticData":
-            return api_call(service, action, region, params)
-        cluster, selector = params["Conditions"]
-        assert cluster == {"Key": "tke_cluster_instance_id", "Operator": "=",
-                           "Value": [profile["cluster_id"]]}
-        batch = selector["Value"]
-        assert selector["Key"] == "un_instance_id"
-        assert selector["Operator"] == ("=" if len(batch) == 1 else "in")
-        period = params["Period"]
-        requests.append((period, batch))
-        if period == 300 and mode == "storage_limit":
-            raise TencentCloudSDKException("InvalidParameter", "StartTime exceeds storage time")
-        return {"Period": 60 if mode == "wrong_period" else period, "Data": [
-            {"MetricName": name, "Points": [
-                {"Dimensions": [{"Name": "tke_cluster_instance_id", "Value": profile["cluster_id"]},
-                                {"Name": "un_instance_id", "Value": node}],
-                 "Values": [{"Timestamp": start.timestamp(), "Value": 20 if period == 300 else 40}]}
-                for node in batch if period == 3600 or metric == "cpu" or node == nodes[-1]
-            ]} for metric, name in names.items()
-        ]}
-
-    source = reader(profile, call)
-    if mode == "wrong_period":
-        with pytest.raises(ValueError, match="TKE source period/response mismatch"):
-            source.historical_node_averages(day, intervals)
-        assert requests == [(300, nodes[:25])]
-        return
-
-    result = source.historical_node_averages(day, intervals)
-    if mode == "storage_limit":
-        assert requests == [(300, nodes[:25]), (3600, nodes[:25]), (3600, nodes[25:])]
-    else:
-        assert requests == [(300, nodes[:25]), (300, nodes[25:]), (3600, nodes[:25])]
-    assert set(result) == set(nodes)
-    for node in nodes:
-        assert set(result[node]) == set(names)
-        for metric, estimate in result[node].items():
-            fine = mode == "normal" and (metric == "cpu" or node == nodes[-1])
-            assert estimate == {"avg": 20 if fine else 40, "period_seconds": 300 if fine else 3600,
-                                "bucket_overlap_seconds": 300}
 
 
 @pytest.mark.parametrize("kind", ["cvm", "tke_native"])

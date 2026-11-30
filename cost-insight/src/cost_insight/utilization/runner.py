@@ -96,7 +96,8 @@ def plan_machines(
             rows, source_days = by_machine.setdefault(key, ([], set()))
             rows.append(row)
             source_days.add(partition)
-    summaries, machine_days, billed, historical, deferred = {}, {}, {}, {}, []
+    summaries, machine_days, billed, deferred = {}, {}, {}, []
+    billed_minutes = Counter()
     cutoff = minute(clock - timedelta(minutes=10))
     first_billed_day = policy.day_start(max(oldest, date.fromisoformat(state.get("start_date", str(oldest)))))
 
@@ -114,18 +115,18 @@ def plan_machines(
         if usage_day is not None:
             raw_start, raw_end = max(raw_start, usage_start), min(raw_end, usage_end)
         target = {**candidate, "kind": "machine", "account_id": policy.ACCOUNT_ID}
-        cursor = max(raw_start, first_billed_day)
-        while cursor < min(raw_end, clock):
+        cursor, billed_end = max(raw_start, first_billed_day), min(raw_end, clock)
+        key = (target["region"], target["cluster_id"], target["machine_id"])
+        while cursor < billed_end:
             day = policy.usage_date(cursor)
-            key = (target["region"], target["cluster_id"], target["machine_id"])
+            midnight = policy.day_start(day + timedelta(days=1))
             billed.setdefault(day, {})[key] = target
+            # Exact denominator for complete one-minute observations, excluding
+            # partial boundary minutes but keeping every positive billed interval.
+            complete = minute(min(billed_end, midnight)) - minute(cursor, ceil=True)
+            billed_minutes[str(day)] += max(0, complete // timedelta(minutes=1))
             summary(day)
-            day_end = policy.day_start(day + timedelta(days=1))
-            end = min(raw_end, day_end)
-            if (target["resource_class"] == "tke_native" and day_end <= cutoff
-                    and (cursor < first_open["tke_native"] or minute(cursor, ceil=True) >= minute(end))):
-                historical.setdefault(day, {}).setdefault(target["machine_id"], []).append((cursor, end))
-            cursor = day_end
+            cursor = midnight
         start, fee_end = minute(raw_start, ceil=True), minute(raw_end)
         tail_start = max(start, cutoff)
         if tail_start < fee_end:
@@ -166,22 +167,12 @@ def plan_machines(
             result["errors"].append(
                 {"machine_id": target["machine_id"], "region": target["region"], "error": str(exc)}
             )
-    historical_updates = {}
-    if not dry_run:
-        for day, nodes in sorted(historical.items()):
-            try:
-                estimates = reader.historical_node_averages(day, nodes)
-            except Exception as exc:  # noqa: BLE001 -- inventory is durable; fail visibly without inventing telemetry
-                LOG.warning("historical machine source failed: %s", type(exc).__name__)
-                summary(day)["errors"].append({"error": f"historical estimates failed: {type(exc).__name__}"})
-            else:
-                historical_updates[str(day)] = store.record_historical_node_averages(engine, day, estimates, now=now)
     return {
         "bill_days": [day.isoformat() for day in partitions],
         **({"usage_day": usage_day.isoformat()} if usage_day is not None else {}),
         "days": [summaries[day] for day in sorted(summaries)],
         "billed_machine_days": {str(day): len(targets) for day, targets in sorted(billed.items())},
-        "historical_rows_updated": historical_updates,
+        "billed_complete_minutes": dict(sorted(billed_minutes.items())),
         "deferred": deferred,
         "source": reader.stats,
         "dry_run": dry_run,
@@ -212,36 +203,17 @@ def _worker_reader(profile, state):
     })
 
 
-def _node_estimates(reader, target, start, end, values):
-    missing = [m for m in policy.METRICS if not values[f"{m}_sample_minutes"]]
-    if not missing:
-        return {}
-    intervals = [tuple(map(policy.utc_naive, row)) for row in target.get("intervals", ())] or [(start, end)]
-    identity = target["machine_id"]
-    try:
-        result = reader.historical_node_averages(policy.usage_date(start), {identity: intervals})
-        return {metric: result[identity][metric] for metric in missing if metric in result.get(identity, {})}
-    except Exception as exc:  # noqa: BLE001 -- keep usable minute data, or retry if entirely missing
-        LOG.warning("supplemental machine source failed: %s", type(exc).__name__)
-        return {}
-
-
-def _record_result(engine, task, points, *, now, allow_empty=False, estimate_reader=None):
+def _record_result(engine, task, points, *, now, allow_empty=False):
     start, end = task["window_start"], task["window_end"]
-    target = task["payload_json"]
     try:
         if task["kind"] == "pod":
             # A union query may return observations outside this Pod's task.
             left, right = policy.utc_naive(start), policy.utc_naive(end)
             points = [point for point in points if left <= policy.utc_naive(point["timestamp"]) < right]
-        if allow_empty or estimate_reader is not None or any(point.get("value") is not None for point in points):
-            values = summarize_window(points, target, start, end)
-            estimates = _node_estimates(estimate_reader, target, start, end, values) if estimate_reader else {}
-            if estimates:
-                values["historical_avg_json"] = estimates
+        if allow_empty or any(point.get("value") is not None for point in points):
+            values = summarize_window(points, task["payload_json"], start, end)
             # A bounding-span read may return data exclusively in an excluded gap.
-            if (task["kind"] == "pod" or estimates
-                    or any(values[f"{metric}_sample_minutes"] for metric in policy.METRICS)):
+            if task["kind"] == "pod" or any(values[f"{metric}_sample_minutes"] for metric in policy.METRICS):
                 if store.complete_task(engine, task["id"], task["lease_token"], values, now=now):
                     return "done"
                 LOG.warning("utilization task %s result fenced", task["id"])
@@ -257,9 +229,8 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_mach
     """Coalesce already available compatible tasks; never delay a consumer to fill a batch."""
     if not 1 <= len(task_ids) <= 10:
         raise ValueError("worker batches contain 1..10 task references")
-    state, clock = _ready(engine, profile, now)
+    state, _ = _ready(engine, profile, now)
     reader = reader or _worker_reader(profile, state)
-    closed_day = policy.usage_date(clock - timedelta(minutes=10))
     pod_groups, machine_groups, results = {}, {}, []
     hints = store.task_hints(engine, task_ids)
 
@@ -343,8 +314,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_mach
             target = task["payload_json"]
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
-            historical = target.get("resource_class") == "tke_native" and policy.usage_date(task["window_start"]) < closed_day
-            results.append(_record_result(engine, task, own, now=now, estimate_reader=reader if historical else None))
+            results.append(_record_result(engine, task, own, now=now))
 
     # Settle already-claimed Pods before any long machine reads. Machine leases
     # start only when their group is ready to query, not when its message arrives.

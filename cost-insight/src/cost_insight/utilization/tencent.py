@@ -19,7 +19,6 @@ from cost_insight.utilization.policy import (
     POD_REPORTING_LAG,
     POD_WINDOW,
     POD_WINDOW_MINUTES,
-    day_start,
     label_keys,
 )
 
@@ -805,76 +804,8 @@ class TencentReader:
             for stamp, value in zip(timestamps, values, strict=True):
                 self._point(points, "cvm", target["machine_id"], metric, stamp, value, start, end)
 
-    def historical_node_averages(self, day, billed_intervals):
-        """Approximate means only: weight cloud bucket averages by billed overlap, not observed minutes."""
-        left = _utc(day_start(day))
-        right = left + timedelta(days=1)
-        now = datetime.now(UTC)
-        if right > now:
-            raise ValueError("historical node estimates require a completed Beijing day")
-        cluster = self.profile["cluster_id"]
-        region = self.profile["cluster_region"]
-        names = ALLOWED_METRICS["tke_native"]
-        identities = sorted(billed_intervals)
-        if not all(re.fullmatch(r"np-[a-z0-9-]+", identity) for identity in identities):
-            raise ValueError("historical node estimates require billed node IDs")
-        if not identities:
-            return {}
-        intervals = {identity: [(_utc(start), _utc(end)) for start, end in billed_intervals[identity]]
-                     for identity in identities}
-        for ranges in intervals.values():
-            cursor = left
-            for start, end in ranges:
-                if not cursor <= start < end <= right:
-                    raise ValueError("invalid historical node billing intervals")
-                cursor = end
-        self.verify_account()
-        self._verify_contracts({"tke_native"})
-        estimates = {}
-        # Tencent documents coarser stored averages for these node metrics. Its
-        # ordinary CVM coarse statistics are maxima, not equivalent averages.
-        for period, retention_days in ((300, 31), (3600, 93)):
-            if now - left >= timedelta(days=retention_days):
-                continue
-            pending = [identity for identity in identities if len(estimates.get(identity, {})) != len(names)]
-            for offset in range(0, len(pending), 25):
-                batch = pending[offset:offset+25]
-                dimensions = {"tke_cluster_instance_id": [cluster], "un_instance_id": batch}
-                conditions = [{"Key": k, "Operator": "=" if len(v) == 1 else "in", "Value": v}
-                              for k, v in dimensions.items()]
-                try:
-                    response = self.call("monitor", "DescribeStatisticData", region, Module="monitor", Namespace="QCE/TKE2",
-                                         MetricNames=list(names.values()), Period=period, StartTime=left.isoformat(),
-                                         EndTime=right.isoformat(), Conditions=conditions)
-                except Exception as exc:
-                    if (getattr(exc, "code", None) == "InvalidParameter"
-                            and getattr(exc, "message", None) == "StartTime exceeds storage time"):
-                        # The provider can enforce a shorter horizon than the published maximum.
-                        break
-                    raise
-                points = {}
-                self._parse_tke(response, "tke_native", dimensions, {(cluster, i): i for i in batch},
-                                left, right, points, period=period)
-                weighted = {}
-                for (identity, metric, stamp), point in points.items():
-                    if metric in estimates.get(identity, {}):
-                        continue
-                    if (stamp - left).total_seconds() % period:
-                        raise ValueError("misaligned coarse Monitor bucket")
-                    bucket_end = stamp + timedelta(seconds=period)
-                    overlap = sum(max(0, (min(bucket_end, end)-max(stamp, start)).total_seconds())
-                                  for start, end in intervals[identity])
-                    if overlap:
-                        total, seconds = weighted.get((identity, metric), (0, 0))
-                        weighted[(identity, metric)] = (total + overlap * point["value"], seconds + overlap)
-                for (identity, metric), (total, seconds) in weighted.items():
-                    estimates.setdefault(identity, {})[metric] = {
-                        "avg": total / seconds, "period_seconds": period, "bucket_overlap_seconds": seconds,
-                    }
-        return estimates
-
-    def _parse_tke(self, response, kind, dimensions, selectors, start, end, points, *, period=60):
-        if response.get("Period") != period or not isinstance(response.get("Data"), list):
+    def _parse_tke(self, response, kind, dimensions, selectors, start, end, points):
+        if response.get("Period") != 60 or not isinstance(response.get("Data"), list):
             raise ValueError("TKE source period/response mismatch")
         if (
             response.get("Truncated")

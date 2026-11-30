@@ -80,8 +80,6 @@ def test_split_machine_replay_plans_cvm_while_older_native_day_is_closed(configu
     recent_day = NOW.date() - timedelta(days=2)
 
     def call(service, action, region, params):
-        if action == "DescribeStatisticData":
-            return {"Period": params["Period"], "Data": []}
         if service != "billing":
             return api_call(service, action, region, params)
         day = params["BeginTime"][:10]
@@ -121,20 +119,16 @@ def test_billed_machine_days_present_even_when_minute_replay_is_closed(configure
             "resource_class": "tke_native", "observed_until": start + timedelta(minutes=10)}
     source = Mock(stats={})
     source.billing_candidates.return_value = [cvm, node, node]
-    history = {"cpu": {"avg": 21.5, "period_seconds": 3600, "bucket_overlap_seconds": 600}}
-    source.historical_node_averages.return_value = {"np-brief": history}
     for count in (1, 0):
         result = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
         report, = result["days"]
         assert report["planned"] == count and result["billed_machine_days"] == {str(day): 2}
-        assert result["historical_rows_updated"] == {str(day): count}
+        assert result["billed_complete_minutes"] == {str(day): 30 + 10}
         with engine.connect() as conn:
             assert conn.execute(select(machines.c.machine_id, machines.c.cpu_sample_minutes,
-                                       machines.c.cpu_peak_percent, machines.c.historical_avg_json)
-                                .order_by(machines.c.machine_id)).all() == [
-                ("ins-one", 0, None, None), ("np-brief", 0, None, history),
+                                       machines.c.cpu_peak_percent).order_by(machines.c.machine_id)).all() == [
+                ("ins-one", 0, None), ("np-brief", 0, None),
             ]
-        source.historical_node_averages.assert_called_with(day, {"np-brief": [(start, start + timedelta(minutes=10))]})
 
 
 @pytest.mark.parametrize("configured", [{"cvm": 32, "tke_native": 4}], indirect=True)
@@ -147,18 +141,16 @@ def test_replays_the_incident_population_instead_of_only_four_long_lived_machine
               "resource_class": "tke_native", "observed_until": start + timedelta(minutes=10)} for i in range(441)]
     source = Mock(stats={})
     source.billing_candidates.return_value = [*cvms, *nodes, *nodes]
-    observed = {"cpu": {"avg": 20, "period_seconds": 3600, "bucket_overlap_seconds": 600}}
-    source.historical_node_averages.return_value = {row["machine_id"]: observed for row in nodes}
-    result = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
-    assert result["billed_machine_days"] == {str(day): 445}
-    assert result["historical_rows_updated"] == {str(day): 441}
-    assert len(source.historical_node_averages.call_args.args[1]) == 441
-    with engine.connect() as conn:
-        rows = {row.machine_id: row for row in conn.execute(select(machines))}
-    assert set(rows) == {row["machine_id"] for row in [*nodes, *cvms]}
-    assert all(rows[node["machine_id"]].historical_avg_json == observed for node in nodes)
-    assert all(rows[cvm["machine_id"]].historical_avg_json is None for cvm in cvms)
-    assert all(row.cpu_sample_minutes == 0 and row.cpu_peak_percent is None for row in rows.values())
+    for planned in (4, 0):
+        result = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+        assert result["billed_machine_days"] == {str(day): 445}
+        assert result["billed_complete_minutes"] == {str(day): 4 * 30 + 441 * 10}
+        assert result["days"][0]["planned"] == planned
+        with engine.connect() as conn:
+            rows = {row.machine_id: row for row in conn.execute(select(machines))}
+        assert set(rows) == {row["machine_id"] for row in [*nodes, *cvms]}
+        assert len(rows) == 445
+        assert all(row.cpu_sample_minutes == 0 and row.cpu_peak_percent is None for row in rows.values())
 
 
 def test_short_billed_machine_keeps_all_ten_minutes_and_true_zero(configured):
@@ -178,6 +170,7 @@ def test_short_billed_machine_keeps_all_ten_minutes_and_true_zero(configured):
     ]
     plan = runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
     assert plan["billed_machine_days"] == {str(day): 2}
+    assert plan["billed_complete_minutes"] == {str(day): 20}
     result = runner.collect_machine_backfill(engine, profile, [day], now=NOW, reader=source)
     assert (result["done"], result["retry"]) == (1, 1)
     with engine.connect() as conn:
@@ -189,25 +182,71 @@ def test_short_billed_machine_keeps_all_ten_minutes_and_true_zero(configured):
     assert rows["np-missing"].cpu_sample_minutes == 0 and rows["np-missing"].cpu_peak_percent is None
 
 
-def test_completed_short_node_day_falls_back_when_minute_result_is_empty(configured):
+def test_billed_time_and_observed_minutes_reconcile_per_machine_and_day(configured):
     engine, profile, _ = configured
-    day = NOW.date() - timedelta(days=1)
-    start = policy.day_start(day)
-    end = start + timedelta(minutes=10)
+    second = NOW.date() - timedelta(days=2)
+    first = second - timedelta(days=1)
+    midnight = policy.day_start(second)
+    base = {**candidate(first), "resource_class": "tke_native", "cluster_id": profile["cluster_id"]}
+    across = {**base, "machine_id": "np-across", "observed_from": midnight - timedelta(minutes=6, seconds=25),
+              "observed_until": midnight + timedelta(minutes=4, seconds=30)}
+    duplicate = {**across, "observed_from": midnight - timedelta(minutes=3)}
+    later = {**across, "observed_from": midnight + timedelta(minutes=8),
+             "observed_until": midnight + timedelta(minutes=10)}
+    subminute = {**base, "machine_id": "np-seconds", "observed_from": midnight + timedelta(seconds=10),
+                 "observed_until": midnight + timedelta(seconds=42)}
     source = Mock(stats={})
-    source.billing_candidates.return_value = [
-        {**candidate(day), "resource_class": "tke_native", "cluster_id": profile["cluster_id"],
-         "machine_id": "np-short", "observed_until": end},
-    ]
-    source.window.return_value = []
-    estimate = {"cpu": {"avg": 27.5, "period_seconds": 300, "bucket_overlap_seconds": 600}}
-    source.historical_node_averages.return_value = {"np-short": estimate}
-    runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
-    report = runner.collect_machine_backfill(engine, profile, [day], now=NOW, reader=source)
-    assert report["done"] == 1 and report["outstanding_tasks"] == 0
+    source.billing_candidates.side_effect = lambda day, **_: (
+        [across, subminute] if day == first else [duplicate, later]
+    )
+
+    def monitor(start, end, targets):
+        return [{"entity": t["machine_id"], "metric": metric, "timestamp": start + timedelta(minutes=i),
+                 "value": 20, "unit": "percent"}
+                for t in targets for metric in ("cpu", "memory")
+                for i in range((end - start) // timedelta(minutes=1) + 1)]
+
+    source.window.side_effect = monitor
+    report = runner.plan_machines(engine, profile, bill_days=[first, second], now=NOW, reader=source)
+    assert report["billed_machine_days"] == {str(first): 1, str(second): 2}
+    assert report["billed_complete_minutes"] == {str(first): 6, str(second): 6}
+    assert runner.collect_machine_backfill(engine, profile, [first, second], now=NOW, reader=source)["done"] == 2
+    assert runner.plan_machines(engine, profile, bill_days=[first, second], now=NOW,
+                                reader=source)["billed_complete_minutes"] == report["billed_complete_minutes"]
+    assert runner.collect_machine_backfill(engine, profile, [first, second], now=NOW,
+                                           reader=source)["selected_ready_tasks"] == 0
     with engine.connect() as conn:
-        assert conn.execute(select(machines.c.cpu_sample_minutes, machines.c.cpu_peak_percent,
-                                   machines.c.historical_avg_json)).one() == (0, None, estimate)
+        assert conn.execute(select(machines.c.usage_date, machines.c.machine_id, machines.c.cpu_sample_minutes,
+                                   machines.c.memory_sample_minutes, machines.c.cpu_peak_percent)
+                            .order_by(machines.c.usage_date, machines.c.machine_id)).all() == [
+            (first, "np-across", 6, 6, 20), (second, "np-across", 6, 6, 20),
+            (second, "np-seconds", 0, 0, None),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("days_later", "first_day_offset"), [(0, -10), (365, 1)],
+    ids=["configured-start", "retention"],
+)
+def test_billed_inventory_clips_to_first_allowed_usage_day(configured, days_later, first_day_offset):
+    engine, profile, _ = configured
+    now = NOW + timedelta(days=days_later)
+    store.maintain(engine, now=now)
+    day = NOW.date() + timedelta(days=first_day_offset)
+    midnight = policy.day_start(day)
+    source = Mock(stats={})
+    source.billing_candidates.return_value = [{
+        **candidate(day),
+        "observed_from": midnight - timedelta(minutes=5),
+        "observed_until": midnight + timedelta(minutes=7),
+    }]
+
+    result = runner.plan_machines(engine, profile, bill_day=day, now=now, reader=source)
+
+    assert result["billed_machine_days"] == {str(day): 1}
+    assert result["billed_complete_minutes"] == {str(day): 7}
+    with engine.connect() as conn:
+        assert conn.execute(select(machines.c.usage_date)).scalars().all() == [day]
 
 
 def test_historical_plan_dispatch_consume_is_idempotent(configured):
@@ -976,7 +1015,6 @@ def test_planner_reports_exhausted_usage_day_after_bill_scan(configured, kind, m
     partition = NOW.date() - timedelta(days=1)
     usage_day = NOW.date() - timedelta(days=3)
     reader.billing_candidates.return_value = [{**candidate(usage_day), "resource_class": kind}]
-    reader.historical_node_averages.return_value = {}
     result = runner.plan_machines(engine, profile, bill_day=partition, now=NOW, reader=reader)
     reader.billing_candidates.assert_called_once_with(partition, merge=False)
     assert result["days"] == [{"usage_date": str(usage_day), "candidates": 1,
