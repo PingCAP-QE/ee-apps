@@ -148,7 +148,7 @@ test("AWS EC2 is opt-in and shows native daily CPU stats and missing instance-da
     const content = JSON.stringify(renderer.toJSON());
     assert.match(content, /AWS EC2 · 946646677266/);
     assert.match(content, /native daily Average and Maximum/);
-    assert.match(content, /New collection publishes only complete days/);
+    assert.match(content, /N\/A until CPU has been measured/);
     assert.doesNotMatch(content, /Machine CPU \/ memory|Workload business labels|Sample minutes:/);
     assert.equal(field(renderer, "EC2 start").props.min, "2025-11-25");
 

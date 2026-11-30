@@ -1,11 +1,11 @@
-"""Tencent-only planners and Kafka workers. Timers live in DB, never per-Pod threads."""
+"""Billing planners and shared utilization workers. Task timers live in the database."""
 
 import json
 import logging
 from collections import Counter
 from datetime import date, timedelta
 
-from cost_insight.utilization import policy, store
+from cost_insight.utilization import aws, policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.tencent import (
@@ -179,15 +179,16 @@ def plan_machines(
     }
 
 
-def dispatch(engine, profile, producer, *, now=None, limit=100, dry_run=False):
-    _ready(engine, profile, now)
+def dispatch(engine, profile, producer, *, now=None, limit=100, dry_run=False, account_id=policy.ACCOUNT_ID):
+    if account_id == policy.ACCOUNT_ID:
+        _ready(engine, profile, now)
     if dry_run:
         return {"dry_run": True, "sent": 0}
-    planned = store.plan_contexts(engine, now=now, limit=limit)
+    planned = store.plan_contexts(engine, now=now, limit=limit) if account_id == policy.ACCOUNT_ID else {}
     sent = 0
-    for task in store.due_tasks(engine, now=now, limit=limit):
+    for task in store.due_tasks(engine, now=now, limit=limit, account_id=account_id):
         producer.publish({"task_id": task["id"]})  # Broker acknowledgement before marking sent.
-        store.mark_dispatched(engine, task["id"], now=now)
+        store.mark_dispatched(engine, task["id"], now=now, account_id=account_id)
         sent += 1
     return {**planned, "sent": sent}
 
@@ -225,23 +226,35 @@ def _record_result(engine, task, points, *, now, allow_empty=False):
     return "retry"
 
 
-def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_machine_failures=False):
+def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=None, sources=None,
+               isolate_machine_failures=False):
     """Coalesce already available compatible tasks; never delay a consumer to fill a batch."""
     if not 1 <= len(task_ids) <= 10:
         raise ValueError("worker batches contain 1..10 task references")
-    state, _ = _ready(engine, profile, now)
-    reader = reader or _worker_reader(profile, state)
     pod_groups, machine_groups, results = {}, {}, []
     hints = store.task_hints(engine, task_ids)
+    sources = {} if sources is None else sources
+    if any(row["account_id"] == policy.ACCOUNT_ID for row in hints.values()):
+        if profile is None:
+            raise ValueError("a Tencent task requires its configured profile")
+        state, _ = _ready(engine, profile, now)
+        if reader is None:
+            if "tencent" not in sources:
+                initial = sources.get("initial_state") or state
+                sources["tencent"] = _worker_reader(profile, initial)
+            reader = sources["tencent"]
 
     def claim(task_id):
-        task = store.claim_task(engine, task_id, now=now)
+        ec2 = hints[task_id]["account_id"] == aws.ACCOUNT_ID
+        scope = {"account_id": aws.ACCOUNT_ID} if ec2 else {}
+        task = store.claim_task(engine, task_id, now=now, **scope)
         if task is None:
             results.append("ignored")
             return None
         version_key = "pod_contract_version" if task["kind"] == "pod" else "contract_version"
-        if task["payload_json"].get("contract_version") != state[version_key]:
-            store.fail_task(engine, task["id"], task["lease_token"], now=now)
+        expected = store.EC2_CONTRACT if ec2 else state[version_key]
+        if task["payload_json"].get("contract_version") != expected:
+            store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
             results.append("retry")
             return None
         return task
@@ -253,7 +266,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_mach
             continue
         if hint["kind"] == "machine":
             target = hint["payload_json"]
-            key = (target["region"], target["cluster_id"], target["resource_class"],
+            key = (hint["account_id"], target["region"], target["cluster_id"], target["resource_class"],
                    hint["window_start"], hint["window_end"])
             machine_groups.setdefault(key, []).append(task_id)
             continue
@@ -288,15 +301,23 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_mach
     def settle(batch):
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
+        ec2 = batch[0]["account_id"] == aws.ACCOUNT_ID
+        scope = {"account_id": aws.ACCOUNT_ID} if ec2 else {}
         try:
-            points = reader.window(start, end, [task["payload_json"] for task in batch])
+            if ec2:
+                if "ec2" not in sources:
+                    sources["ec2"] = ec2_reader or aws.EC2Reader()
+                daily = sources["ec2"].daily(policy.usage_date(start), batch[0]["payload_json"]["region"],
+                                              [task["payload_json"]["machine_id"] for task in batch])
+            else:
+                points = reader.window(start, end, [task["payload_json"] for task in batch])
         except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
             replay_subset = isinstance(exc, SourceReplayExpired) and any(
                 task["window_start"] > start for task in batch
             )
             is_pod = batch[0]["kind"] == "pod"
             split = (isinstance(exc, PodBatchResponseError) or replay_subset) if is_pod else (
-                isolate_machine_failures and not isinstance(exc, SourceReplayExpired)
+                not ec2 and isolate_machine_failures and not isinstance(exc, SourceReplayExpired)
             )
             if len(batch) > 1 and split:
                 LOG.warning("utilization %s batch %s; trying exact windows",
@@ -307,11 +328,20 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_mach
                 return
             LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
             for task in batch:
-                store.fail_task(engine, task["id"], task["lease_token"], now=now)
+                store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
                 results.append("retry")
             return
         for task in batch:
             target = task["payload_json"]
+            if ec2:
+                values = daily.get(target["machine_id"])
+                if values is None:
+                    failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                    results.append("retry" if failed else "fenced")
+                else:
+                    done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
+                    results.append("done" if done else "fenced")
+                continue
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
             results.append(_record_result(engine, task, own, now=now))
@@ -331,20 +361,24 @@ def work_one(engine, profile, task_id, *, now=None, reader=None):
     return work_batch(engine, profile, [task_id], now=now, reader=reader)[0]
 
 
-def collect_machine_backfill(engine, profile, usage_days, *, limit=100, dry_run=False, now=None, reader=None):
+def collect_machine_backfill(engine, profile, usage_days, *, limit=100, dry_run=False, now=None, reader=None,
+                             account_id=policy.ACCOUNT_ID):
     """Attempt an explicit set of already-planned machine days without a class barrier or Kafka."""
-    state, _ = _ready(engine, profile, now)
-    refs, statuses = store.machine_backfill_tasks(engine, usage_days, limit=limit, now=now)
+    state = _ready(engine, profile, now)[0] if account_id == policy.ACCOUNT_ID else None
+    refs, statuses = store.machine_backfill_tasks(engine, usage_days, limit=limit, now=now, account_id=account_id)
     result = {"usage_days": [str(day) for day in sorted(set(usage_days))], "dry_run": dry_run,
               "selected_ready_tasks": len(refs)}
     if not dry_run and refs:
         counts = Counter()
-        source = reader or _worker_reader(profile, state)
+        source = reader or (_worker_reader(profile, state) if state is not None else None)
+        sources = {}
         for offset in range(0, len(refs), 10):
             counts.update(work_batch(engine, profile, refs[offset:offset + 10], now=now, reader=source,
-                                     isolate_machine_failures=True))
+                                     isolate_machine_failures=True, sources=sources))
+            if account_id == aws.ACCOUNT_ID and (counts["retry"] or counts["fenced"]):
+                break
         result.update(counts)
-        _, statuses = store.machine_backfill_tasks(engine, usage_days, limit=1, now=now)
+        _, statuses = store.machine_backfill_tasks(engine, usage_days, limit=1, now=now, account_id=account_id)
     return {**result, "checkpoint_counts": statuses,
             "outstanding_tasks": sum(count for status, count in statuses.items() if status != "done")}
 
@@ -352,9 +386,9 @@ def collect_machine_backfill(engine, profile, usage_days, *, limit=100, dry_run=
 def consume(engine, profile, consumer, *, max_messages=100, now=None, reader=None):
     if not 1 <= max_messages <= 1000:
         raise ValueError("bounded worker batch required")
-    state, clock = _ready(engine, profile, now)
-    store._admit(state, clock)
-    reader = reader or _worker_reader(profile, state)
+    # Pin the Tencent reader to its initial contract while a poll drains. Admission
+    # and contract checks on Tencent references must not gate EC2-only batches.
+    sources = {"initial_state": store.load_state(engine)} if profile is not None else {}
     counts = {"done": 0, "ignored": 0, "retry": 0, "fenced": 0, "invalid": 0}
     processed = 0
     while processed < max_messages:
@@ -384,7 +418,7 @@ def consume(engine, profile, consumer, *, max_messages=100, now=None, reader=Non
                 processed += 1
         for offset in range(0, len(references), 10):
             for result in work_batch(
-                engine, profile, references[offset : offset + 10], now=now, reader=reader
+                engine, profile, references[offset : offset + 10], now=now, reader=reader, sources=sources
             ):
                 counts[result] += 1
         # A DB failure escapes before this commit; all fetched references have

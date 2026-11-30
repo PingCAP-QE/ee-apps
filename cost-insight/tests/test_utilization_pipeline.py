@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine, select, text
 
 from cost_insight.jobs import cli
-from cost_insight.utilization import policy, runner, store, tencent, transport
+from cost_insight.utilization import aws, policy, runner, store, tencent, transport
 from cost_insight.utilization.schema import contexts, machines, metadata, tasks, workloads
 from test_utilization_collection import api_call, bill
 
@@ -532,6 +532,37 @@ def test_usage_day_requires_an_explicit_partition(configured):
     with pytest.raises(ValueError, match="explicit BillDay"):
         runner.plan_machines(engine, profile, now=NOW, reader=source, usage_day=NOW.date())
     source.verify_account.assert_not_called()
+
+
+def test_one_kafka_poll_settles_both_clouds_and_duplicate_reference(configured, monkeypatch):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=3)
+    tc = Mock(stats={})
+    tc.billing_candidates.return_value = [candidate(day)]
+    runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=tc)
+    tc.window.return_value = [{"entity": "ins-one", "metric": "cpu", "timestamp": policy.day_start(day),
+                               "unit": "percent", "value": 25}]
+    store.plan_ec2_day(engine, day, {"account_id": aws.ACCOUNT_ID, "usage_date": str(day),
+                       "latest_usage_end": NOW.replace(tzinfo=UTC).isoformat(),
+                       "instances": [{"region": "us-east-1", "instance_id": "i-00000001"}]}, now=NOW)
+    ec2 = Mock()
+    ec2.daily.return_value = {"i-00000001": {"cpu_avg_percent": 5, "cpu_peak_percent": 9}}
+    monkeypatch.setattr(aws, "EC2Reader", lambda: ec2)
+    producer = Mock()
+    for account in (policy.ACCOUNT_ID, aws.ACCOUNT_ID):
+        assert runner.dispatch(engine, profile, producer, now=NOW, account_id=account)["sent"] == 1
+    messages = [call.args[0] for call in producer.publish.call_args_list]
+    consumer = Mock()
+    consumer.poll.side_effect = [{0: [Mock(value=msg) for msg in [*messages, messages[-1]]]}, {}]
+    outcome = runner.consume(engine, profile, consumer, now=NOW, reader=tc)
+    assert outcome["done"] == 2 and outcome["ignored"] == 1
+    tc.window.assert_called_once()
+    ec2.daily.assert_called_once_with(day, "us-east-1", ["i-00000001"])
+    consumer.commit.assert_called_once()
+    with engine.connect() as conn:
+        assert conn.execute(select(machines.c.resource_class, machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
+                                   machines.c.cpu_peak_percent).order_by(machines.c.resource_class)).all() == [
+            ("cvm", 25, 1, 25), ("ec2", 5, 0, 9)]
 
 
 def test_ready_compatible_machine_tasks_share_one_monitor_read(configured):
