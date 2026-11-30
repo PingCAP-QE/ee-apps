@@ -180,6 +180,24 @@ func TestCiphertextAndDelivery(t *testing.T) {
 		t.Fatalf("ciphertext not cleared: %q", got.Files[0].DownloadURLCiphertext)
 	}
 
+	delivered := time.Now().UTC().Truncate(time.Microsecond)
+	if err := st.MarkFileDelivered(ctx, fileID, delivered); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetRequest(ctx, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files[0].DeliveredAt == nil || !got.Files[0].DeliveredAt.Equal(delivered) {
+		t.Fatalf("delivered_at = %v, want %v", got.Files[0].DeliveredAt, delivered)
+	}
+	if len(got.Files[0].DownloadURLCiphertext) != 0 {
+		t.Fatalf("ciphertext not cleared by MarkFileDelivered: %q", got.Files[0].DownloadURLCiphertext)
+	}
+	if got.Files[1].DeliveredAt != nil {
+		t.Fatalf("sibling file got a delivery time: %+v", got.Files[1])
+	}
+
 	if err := st.SetDelivery(ctx, req.ID, DeliveryDelivered, 1, ""); err != nil {
 		t.Fatal(err)
 	}
