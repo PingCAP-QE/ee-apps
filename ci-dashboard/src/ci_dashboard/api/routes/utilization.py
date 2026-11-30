@@ -55,6 +55,23 @@ def daily(
     )
 
 
+@router.get("/aws-ec2/daily")
+def aws_ec2_daily(
+    request: Request,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    instance_id: str | None = Query(None, max_length=64),
+    region: str | None = Query(None, max_length=64),
+    page: int = Query(1, ge=1, le=1000),
+    page_size: int = Query(50, ge=1, le=100),
+    engine: Engine | None = Depends(utilization_engine),
+) -> dict:
+    return _call(
+        request, queries.get_aws_ec2_daily, engine, start_date=start_date, end_date=end_date,
+        instance_id=instance_id, region=region, page=page, page_size=page_size,
+    )
+
+
 @router.get("/status")
 def status(request: Request, engine: Engine | None = Depends(utilization_engine)) -> dict:
     return _call(request, queries.get_status, engine)

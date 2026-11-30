@@ -104,6 +104,75 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
   });
 }
 
+test("AWS EC2 is opt-in and shows CloudWatch samples, observed peaks, and missing instance-days", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let renderer;
+  const path = "/api/v1/utilization/aws-ec2/daily";
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    if (parsed.pathname.endsWith("/status")) {
+      return { ok: true, json: async () => ({ version: 3, available: false, reason: "missing_schema" }) };
+    }
+    assert.equal(parsed.pathname, path);
+    const page2 = parsed.searchParams.get("page") === "2";
+    return { ok: true, json: async () => ({
+      available: true, start_date: parsed.searchParams.get("start_date") || "2026-11-16", end_date: "2026-11-24",
+      machine_window: { start_date: "2025-11-25", end_date: "2026-11-24" },
+      has_more: !page2,
+      items: page2 ? [] : [
+        ["i-short", 12.28, 31.31, 74], ["i-missing", null, null, 0], ["i-idle", 0, 0, 5],
+      ].map(([instance_id, cpu_avg_percent, cpu_peak_percent, cpu_sample_count]) => ({
+        usage_date: "2026-11-23", region: "us-west-2", instance_id,
+        cpu_avg_percent, cpu_peak_percent, cpu_sample_count,
+      })),
+    }) };
+  };
+  const select = async (value) => act(async () => field(renderer, "Source").props.onChange({ target: { value } }));
+  try {
+    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+    assert.equal(field(renderer, "Source").props.value, "tencent");
+    assert.deepEqual(requests.map((url) => url.pathname), ["/api/v1/utilization/status"]);
+    await select("aws");
+    const rows = renderer.root.findByProps({ "aria-label": "EC2 daily CPU" }).findByType("tbody").findAllByType("tr");
+    assert.deepEqual(rows.map((row) => row.findAllByType("td").slice(1).map(text)), [
+      ["i-short", "us-west-2", "12.28%", "31.31%", "74"],
+      ["i-missing", "us-west-2", "N/A", "N/A", "0"],
+      ["i-idle", "us-west-2", "0.00%", "0.00%", "5"],
+    ]);
+    const content = JSON.stringify(renderer.toJSON());
+    assert.match(content, /AWS EC2 · 946646677266/);
+    assert.match(content, /SampleCount is not minutes or coverage/);
+    assert.match(content, /observed Maximum, not an instantaneous value or the largest five-minute average/);
+    assert.doesNotMatch(content, /Machine CPU \/ memory|Workload business labels|Sample minutes:/);
+    assert.equal(field(renderer, "EC2 start").props.min, "2025-11-25");
+
+    const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");
+    await act(async () => next.props.onClick());
+    assert.equal(requests.at(-1).searchParams.get("page"), "2");
+    assert.match(JSON.stringify(renderer.toJSON()), /No EC2 instance-days on this page/);
+    const requestsBeforeEdit = requests.length;
+    await act(async () => {
+      field(renderer, "EC2 start").props.onChange({ target: { value: "2026-11-23" } });
+      field(renderer, "Instance ID").props.onChange({ target: { value: "i-short" } });
+      field(renderer, "Region").props.onChange({ target: { value: "us-west-2" } });
+    });
+    assert.equal(requests.length, requestsBeforeEdit);
+    await act(async () => renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    assert.deepEqual(Object.fromEntries(requests.at(-1).searchParams), {
+      start_date: "2026-11-23", end_date: "2026-11-24", instance_id: "i-short", region: "us-west-2", page: "1",
+    });
+    assert.deepEqual(requests.slice(1).map((url) => url.pathname), [path, path, path]);
+    await select("tencent");
+    assert.equal(requests.at(-1).pathname, "/api/v1/utilization/status");
+    assert.equal(renderer.root.findAllByProps({ "aria-label": "EC2 daily CPU" }).length, 0);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("V3 machine observations and workload ratios stay separate while filters and paging are preserved", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];

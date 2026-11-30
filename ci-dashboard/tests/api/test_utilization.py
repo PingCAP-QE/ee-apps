@@ -111,12 +111,103 @@ def test_disabled_needs_no_database(monkeypatch):
     monkeypatch.delenv("CI_DASHBOARD_UTILIZATION_ENABLED", raising=False)
     monkeypatch.setattr(routes, "get_engine", lambda: pytest.fail("must not build engine"))
     with TestClient(create_app()) as client:
-        for path in ("status", "daily"):
+        for path in ("status", "daily", "aws-ec2/daily"):
             payload = client.get(f"/api/v1/utilization/{path}").json()
             assert payload["enabled"] is False and payload["available"] is False
             assert payload["reason"] == "disabled"
     assert queries.get_daily(None)["reason"] == "disabled"
     assert queries.get_status(None)["reason"] == "disabled"
+
+
+AWS_DAILY = "/api/v1/utilization/aws-ec2/daily"
+
+
+@pytest.fixture
+def aws_ec2(monkeypatch):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    with engine.begin() as connection:
+        connection.execute(text("""CREATE TABLE aws_ec2_utilization_daily (
+            account_id TEXT NOT NULL, usage_date DATE NOT NULL, region TEXT NOT NULL,
+            instance_id TEXT NOT NULL, cpu_percent_sum DOUBLE NOT NULL,
+            cpu_sample_count INT NOT NULL, cpu_peak_percent DOUBLE,
+            PRIMARY KEY (account_id, usage_date, region, instance_id))"""))
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
+    monkeypatch.setattr(queries, "utc_now", lambda: NOW)
+    monkeypatch.setattr(routes, "get_engine", lambda: engine)
+    with TestClient(create_app()) as client:
+        yield client, engine
+    engine.dispose()
+
+
+def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2):
+    client, engine = aws_ec2
+    with engine.begin() as connection:
+        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
+            ('946646677266', '2026-11-24', 'us-west-2', 'i-short', 908.72, 74, 31.31),
+            ('946646677266', '2026-11-24', 'us-west-2', 'i-missing', 0, 0, NULL),
+            ('946646677266', '2026-11-24', 'us-east-1', 'i-idle', 0, 5, 0),
+            ('946646677266', '2026-11-23', 'us-west-2', 'i-short', 8, 2, 6),
+            ('946646677266', '2026-11-15', 'us-west-2', 'i-outside-default', 2, 1, 2),
+            ('999999999999', '2026-11-24', 'us-west-2', 'i-other-account', 15, 1, 15)"""))
+
+    payload = client.get(AWS_DAILY, params={"page_size": 2}).json()
+    assert payload["available"] is True and payload["vendor"] == "aws"
+    assert payload["account_id"] == "946646677266" and payload["timezone"] == "Asia/Shanghai"
+    assert (payload["start_date"], payload["end_date"]) == ("2026-11-16", "2026-11-24")
+    assert payload["has_more"] is True
+    measured, missing = payload["items"]
+    assert measured == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-short",
+                        "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31,
+                        "cpu_sample_count": 74}
+    assert missing == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-missing",
+                       "cpu_avg_percent": None, "cpu_peak_percent": None, "cpu_sample_count": 0}
+    second = client.get(AWS_DAILY, params={"page_size": 2, "page": 2}).json()
+    assert second["has_more"] is False
+    assert [row["instance_id"] for row in second["items"]] == ["i-idle", "i-short"]
+    assert second["items"][0]["cpu_avg_percent"] == second["items"][0]["cpu_peak_percent"] == 0
+    assert second["items"][0]["cpu_sample_count"] == 5
+    filtered = client.get(AWS_DAILY, params={"region": "us-west-2", "instance_id": "i-short"}).json()
+    assert [row["usage_date"] for row in filtered["items"]] == ["2026-11-24", "2026-11-23"]
+    assert client.get(AWS_DAILY, params={"region": "us-east-1", "instance_id": "i-short"}).json()["items"] == []
+    assert client.get(AWS_DAILY, params={"instance_id": "' OR 1=1 --"}).json()["items"] == []
+
+
+def test_aws_ec2_daily_uses_365_beijing_dates_and_bounded_pagination(aws_ec2, monkeypatch):
+    client, _ = aws_ec2
+    monkeypatch.setattr(queries, "utc_now", lambda: datetime(2026, 11, 23, 16, tzinfo=UTC))
+    first, today = "2025-11-25", "2026-11-24"
+    result = client.get(AWS_DAILY, params={"start_date": first, "end_date": today}).json()
+    assert result["available"] is True and result["items"] == []
+    assert result["machine_window"] == {"start_date": first, "end_date": today}
+    for params in (
+        {"start_date": "2025-11-24", "end_date": today},
+        {"start_date": first, "end_date": "2026-11-25"},
+        {"start_date": today, "end_date": first},
+        {"start_date": first}, {"page": 0}, {"page": 1001}, {"page_size": 101},
+        {"account_id": "999999999999"}, {"kind": "workload"}, {"region": "r" * 65},
+    ):
+        assert client.get(AWS_DAILY, params=params).status_code == 422, params
+
+
+@pytest.mark.parametrize("total, count, peak", [(20, 2, None), (20, 2, 9), (0, 0, 0)])
+def test_aws_ec2_daily_rejects_inconsistent_statistics(aws_ec2, total, count, peak):
+    client, engine = aws_ec2
+    with engine.begin() as connection:
+        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
+            ('946646677266', '2026-11-24', 'us-west-2', 'i-bad', :total, :count, :peak)"""),
+            {"total": total, "count": count, "peak": peak})
+    result = client.get(AWS_DAILY).json()
+    assert result["available"] is False and result["reason"] == "invalid_data"
+
+
+def test_missing_aws_schema_does_not_affect_tencent(client):
+    payload = client.get(AWS_DAILY).json()
+    assert payload["available"] is False and payload["reason"] == "missing_schema"
+    assert payload["vendor"] == "aws" and payload["items"] == []
+    assert client.get("/api/v1/utilization/status").json()["configured"] is True
+    assert queries.get_aws_ec2_daily(None)["reason"] == "database_unavailable"
 
 
 def add_unsettled(engine, kind, start, end, *, account=queries.ACCOUNT_ID):

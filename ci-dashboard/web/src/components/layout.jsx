@@ -63,7 +63,7 @@ export function DashboardLayout({
           <NavItem
             to={UTILIZATION_PATH}
             label="Resource Utilization"
-            caption="Tencent machine history and workload labels"
+            caption="Tencent machine history and workload labels · AWS EC2 CPU"
           />
           <NavItem
             to="/cost"
