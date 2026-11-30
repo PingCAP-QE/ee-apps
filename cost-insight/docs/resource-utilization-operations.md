@@ -18,9 +18,9 @@ to billing and personal allocation.
 
 V3 retains four tables:
 
-- `machine_utilization_daily`: one machine/Beijing day; per metric sum/count/peak
-  of observed Tencent minute percentages. Missing metrics are not zero. No row
-  for an all-missing day, machine specifications, or capacity/group metrics.
+- `machine_utilization_daily`: one billed machine/Beijing day, even without a
+  measurement. Use the existing per-metric minute sum/count/peak. A zero
+  sample count and null peak indicate missing data, not 0% utilization.
 - `pod_utilization_context`: immutable query identity/requests/label snapshots for
   confirmed intervals, with a planning cursor and bounded tail. A missing cloud
   instance ID never falls back to an IP query.
@@ -191,7 +191,18 @@ that usage day; the planner clips the fee windows before reporting or enqueueing
 The planner scans both machine billing products; remove `--resource-class` from
 old commands and do not resume a legacy coordinator that alternates products.
 An empty result is not evidence that no other billing partition contains fees for
-the usage day.
+the usage day. For an authorized single-day validation, reconcile the planner's
+`billed_machine_days` against the stored machine IDs and compare
+`billed_complete_minutes` against CPU and memory `sample_minutes` separately.
+Compare minutes only after the Beijing usage day has ended and the 10-minute
+planning lag has elapsed. The billed-minute count can run through the DB clock,
+but tasks stop 10 minutes earlier, rounded down to the minute. That excluded
+tail is not a monitoring gap. The billed denominator excludes boundary
+fractions, not short-lived machines.
+Only complete monitoring should match billed minutes; an expiry, delay, or null
+response is a coverage gap. A row's presence (including the dashboard's latest
+machine date) alone does not mean it has measurements. No schema migration or
+coarse-data rewrite is needed.
 
 ### One-off machine backfill
 
@@ -280,9 +291,10 @@ Expired windows are still rejected before a Monitor request. Network errors,
 empty targets, and failed singleton reads keep the fixed retry interval and the
 original deadline. If all returned machine points fall outside eligible intervals,
 the worker logs `has no eligible observations` with the task ID and rereads the
-bounding span on each five-minute retry until the original deadline. Look for
-that log and the task's retry status instead of a daily fact: if the condition
-persists and no other task contributed observations, there will be no daily row.
+bounding span on each five-minute retry until the original deadline. Check that
+log and the task's retry status: a complete billing scan retains the machine's
+daily row even when the condition persists. If no task contributed observations,
+both metrics have zero `sample_minutes` and NULL peaks.
 Maintenance never creates empty machine facts; before purging unfinished Pod
 work, it records confirmed missing Pod-minutes for dates still retained.
 Crash replays may repeat messages or an unfinished source read but not its
