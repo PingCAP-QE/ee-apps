@@ -56,7 +56,7 @@ def _first_open_machine_day(state, kind, clock, oldest):
 
 
 def plan_machines(
-    engine, profile, *, bill_day=None, bill_days=None, resource_class=None, usage_day=None,
+    engine, profile, *, bill_day=None, bill_days=None, usage_day=None,
     dry_run=False, now=None, reader=None,
 ):
     state, clock = _ready(engine, profile, now)
@@ -64,8 +64,6 @@ def plan_machines(
         store._admit(state, clock)
     today = policy.usage_date(clock)
     oldest = today - timedelta(days=364)
-    if resource_class is not None and resource_class not in MACHINE_BILLING_PRODUCTS:
-        raise ValueError("Unsupported machine resource class")
     if usage_day is not None:
         if type(usage_day) is not date or not oldest <= usage_day <= today:
             raise ValueError("Usage day outside the last 365 Beijing days")
@@ -84,17 +82,16 @@ def plan_machines(
         raise ValueError(f"scan 1..{MAX_BILL_DAYS} distinct BillDays between 1970-01-01 and today")
     first_open = {
         kind: _first_open_machine_day(state, kind, clock, oldest)
-        for kind in ((resource_class,) if resource_class else MACHINE_BILLING_PRODUCTS)
+        for kind in MACHINE_BILLING_PRODUCTS
     }
     reader = reader or TencentReader(profile)
     reader.verify_account()
-    # No DB writes until all requested partitions and selected products are complete.
-    billing_scope = {"resource_class": resource_class} if resource_class else {}
+    # No DB writes until the billing inventory is complete for every requested partition.
     by_machine = {}
     for partition in partitions:
-        for row in reader.billing_candidates(partition, merge=False, **billing_scope):
+        for row in reader.billing_candidates(partition, merge=False):
             if row["resource_class"] not in first_open:
-                raise ValueError("Billing candidate outside the selected machine resource class")
+                raise ValueError("Unsupported billing machine source")
             key = (row["region"], row["cluster_id"], row["machine_id"])
             rows, source_days = by_machine.setdefault(key, ([], set()))
             rows.append(row)
@@ -155,7 +152,6 @@ def plan_machines(
             )
     return {
         "bill_days": [day.isoformat() for day in partitions],
-        **({"resource_class": resource_class} if resource_class else {}),
         **({"usage_day": usage_day.isoformat()} if usage_day is not None else {}),
         "days": [summaries[day] for day in sorted(summaries)],
         "deferred": deferred,

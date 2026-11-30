@@ -120,4 +120,4 @@ Pod CPU / 内存利用率通过 `pod_collection_enabled` 独立启用，默认�
 
 [SQL 031](../sql/031_create_utilization.sql) 仅创建上述四张 V3 表及其索引，未应用，不是 V1 / V2 自动升级。独立维护负责在固定期限后有界清理，停采时也运行；共享 DB 时钟、写入门禁和保留预算防止续期、复活或无限堆积，具体限额见[操作手册的维护章节](resource-utilization-operations.md#maintenance-and-stop).
 
-CI Dashboard 的利用率接口是 `/api/v1/utilization/daily`（机器或 workload）与 `/api/v1/utilization/status`。移除旧 `/api/v1/utilization/weekly` 和恒假的 `cost.available` 响应；保留范围内的日期区间从日事实查询，不发布周表。利用率不提供精确 Job 成本，普通成本页面和分摊不变。
+CI Dashboard 的利用率接口是 `/api/v1/utilization/daily`（机器或 workload）与 `/api/v1/utilization/status`。机器日报统一按日期查询，可以按机器 ID 或地域定位；监控来源和所属集群不作为报表筛选维度。旧机器任务和日事实中的来源身份保留，避免换接口时破坏断点或重算历史。移除旧 `/api/v1/utilization/weekly` 和恒假的 `cost.available` 响应；保留范围内的日期区间从日事实查询，不发布周表。利用率不提供精确 Job 成本，普通成本页面和分摊不变。

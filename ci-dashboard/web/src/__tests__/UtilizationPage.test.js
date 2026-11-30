@@ -42,8 +42,10 @@ const missingMachineMetric = { avg: null, peak: null, sample_minutes: 0 };
 const machineData = {
   available: true, has_more: true, kind: "machine", items: [{
     usage_date: "2026-11-23", machine_id: "np-actual-machine", region: "ap-beijing",
-    cluster_id: "cls-example", resource_class: "tke_native",
     metrics: { cpu: { avg: 0, peak: 0, sample_minutes: 17 }, memory: missingMachineMetric },
+  }, {
+    usage_date: "2026-11-23", machine_id: "ins-actual", region: "ap-hongkong",
+    metrics: { cpu: missingMachineMetric, memory: missingMachineMetric },
   }],
 };
 const workloadData = {
@@ -118,17 +120,17 @@ test("V3 machine observations and workload ratios stay separate while filters an
     assert.ok(requests.some((url) => url.includes("kind=machine") && url.includes("start_date=2026-11-16")));
     assert.ok(requests.some((url) => url.includes("kind=workload")));
     const content = JSON.stringify(renderer.toJSON());
-    for (const text of ["np-actual-machine", "cls-example", "ap-beijing", "tke_native", "Collection paused:", "Maintenance: ", "Health: ", "Task backlog:", "Active Pod contexts:", "machines and Pods", "largest observed one-minute mean"]) {
+    for (const text of ["np-actual-machine", "ins-actual", "ap-beijing", "Collection paused:", "Maintenance: ", "Health: ", "Task backlog:", "Active Pod contexts:", "machines and Pods", "largest observed one-minute mean"]) {
       assert.ok(content.includes(text), text);
     }
     assert.match(content, /Latest saved machine observation \(Beijing date\): .*2026-11-23.*This is not a measure of data completeness/);
-    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|core·s|byte·s/i);
+    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|core·s|byte·s|cluster ID|machine class|tke_native/i);
     assert.match(content, /do not measure machine utilization or allocate costs/);
     assert.match(content, /Partial data:.*Coverage shown is for settled windows only/);
     const machineCells = renderer.root.findByProps({ "aria-label": "Machine utilization" }).findAllByType("td");
     assert.equal(text(machineCells[0]), "2026-11-23");
-    assert.equal(text(machineCells[3]), "Mean 0.0% · Peak 0.0% · Sample minutes: 17");
-    assert.equal(text(machineCells[4]), "Mean N/A · Peak N/A · Sample minutes: 0");
+    assert.equal(text(machineCells[2]), "Mean 0.0% · Peak 0.0% · Sample minutes: 17");
+    assert.equal(text(machineCells[3]), "Mean N/A · Peak N/A · Sample minutes: 0");
     const workloadCells = renderer.root.findByProps({ "aria-label": "Workload utilization" }).findAllByType("td");
     assert.equal(workloadCells.length, 3);
     assert.equal(text(workloadCells[1]), "Mean 55.5% · Coverage 53.0%");
@@ -142,8 +144,7 @@ test("V3 machine observations and workload ratios stay separate while filters an
     assert.match(requests.at(-1), /kind=machine.*start_date=2026-11-05/);
     await act(async () => field(renderer, "Machine ID").props.onChange({ target: { value: "ins-actual" } }));
     assert.match(requests.at(-1), /machine_id=ins-actual/);
-    await act(async () => field(renderer, "Machine class").props.onChange({ target: { value: "cvm" } }));
-    assert.match(requests.at(-1), /resource_class=cvm/);
+    assert.ok(requests.every((url) => !/resource_class|cluster_id/.test(url)));
     const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");
     await act(async () => next.props.onClick());
     assert.match(requests.at(-1), /page=2/);
@@ -168,19 +169,19 @@ test("V3 machine observations and workload ratios stay separate while filters an
   }
 });
 
-test("machine interval summary is scoped by cluster and stays separate from paged day detail", async () => {
+test("machine interval summary is scoped by region and stays separate from paged day detail", async () => {
   const originalFetch = globalThis.fetch;
   let renderer;
   globalThis.fetch = async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     if (!params.has("machine_id")) return response(url);
-    const scoped = params.get("cluster_id") === "cls-example";
+    const scoped = params.get("region") === "ap-beijing";
     const secondPage = params.get("page") === "2";
     return response(url, {
       ...machineData, start_date: "2026-11-16", end_date: "2026-11-24",
       ...(secondPage ? { has_more: false, items: [] } : {}),
       interval_summary: scoped ? {
-        account_id: "100050658403", machine_id: "np-actual-machine", region: "ap-beijing", cluster_id: "cls-example",
+        account_id: "100050658403", machine_id: "np-actual-machine", region: "ap-beijing",
         days_with_facts: 2, metrics: { cpu: { avg: 31.25, peak: 81.12, sample_minutes: 29 }, memory: missingMachineMetric },
       } : { reason: "ambiguous_machine" },
     });
@@ -190,14 +191,14 @@ test("machine interval summary is scoped by cluster and stays separate from page
     await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
     assert.equal(overview().length, 0);
     await act(async () => field(renderer, "Machine ID").props.onChange({ target: { value: "np-actual-machine" } }));
-    assert.match(JSON.stringify(renderer.toJSON()), /More than one physical machine matches/);
+    assert.match(JSON.stringify(renderer.toJSON()), /More than one machine matches/);
     assert.equal(overview().length, 0);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
 
-    await act(async () => field(renderer, "Cluster ID").props.onChange({ target: { value: "cls-example" } }));
+    await act(async () => field(renderer, "Region").props.onChange({ target: { value: "ap-beijing" } }));
     const summaryText = () => overview()[0].findAllByType("p").map(text).join(" | ");
     const summary = summaryText();
-    assert.match(summary, /np-actual-machine.*ap-beijing.*cls-example/);
+    assert.match(summary, /np-actual-machine.*ap-beijing/);
     assert.match(summary, /2026-11-16.*2026-11-24.*Days with facts: 2.*weight each observed minute equally/);
     assert.match(summary, /CPU: Mean 31\.25% · Peak 81\.12% · Sample minutes: 29/);
     assert.match(summary, /Memory: Mean N\/A · Peak N\/A · Sample minutes: 0/);
@@ -228,7 +229,7 @@ test("failed machine request leaves workloads visible, and changed filters hide 
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Workload utilization" }).length, 1);
     await act(async () => resolveMachine(response("/daily?kind=machine")));
     assert.match(JSON.stringify(renderer.toJSON()), /np-actual-machine/);
-    await act(async () => field(renderer, "Machine class").props.onChange({ target: { value: "cvm" } }));
+    await act(async () => field(renderer, "Region").props.onChange({ target: { value: "ap-hongkong" } }));
     assert.doesNotMatch(JSON.stringify(renderer.toJSON()), /np-actual-machine/);
     await act(async () => resolveMachine({ ok: false, status: 503, statusText: "Unavailable" }));
     assert.match(JSON.stringify(renderer.toJSON()), /503 Unavailable/);

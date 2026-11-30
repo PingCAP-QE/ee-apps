@@ -391,17 +391,14 @@ class TencentReader:
         # kind does not verify another, even if they used the same namespace.
         self._verified_contract_kinds.update(kinds)
 
-    def billing_candidates(self, bill_day: date, *, merge=True, resource_class=None) -> list[dict]:
-        """Read every selected product completely; the planner merges across BillDays."""
+    def billing_candidates(self, bill_day: date, *, merge=True) -> list[dict]:
+        """Read the full machine billing inventory; the planner merges across BillDays."""
         if not isinstance(bill_day, date) or isinstance(bill_day, datetime):
             raise TypeError("Expected a Beijing BillDay")
-        if resource_class is not None and resource_class not in MACHINE_BILLING_PRODUCTS:
-            raise ValueError("Unsupported machine resource class")
-        products = (MACHINE_BILLING_PRODUCTS[resource_class],) if resource_class else MACHINE_BILLING_PRODUCTS.values()
         self.verify_account()
         snapshots = []
         page_size = 100
-        for product in products:
+        for product in MACHINE_BILLING_PRODUCTS.values():
             offset, expected_total, context = 0, 0, None
             pages_seen = set()
             while True:

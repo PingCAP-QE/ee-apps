@@ -170,8 +170,8 @@ cost-insight utilization-probe --profile PROFILE --bill-day 2026-11-21
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22 --dry-run
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22
 
-# Bound an historical batch to one machine source and one Beijing usage day.
-cost-insight sync-tencent-utilization --profile PROFILE --resource-class cvm \
+# Bound a historical batch to one Beijing usage day.
+cost-insight sync-tencent-utilization --profile PROFILE \
   --usage-day 2026-11-21 --bill-day 2026-11-21 --bill-day 2026-11-22 --dry-run
 
 # No per-Pod timers: dispatcher plans confirmed ten-minute windows and due tails.
@@ -186,21 +186,24 @@ replace that set, repeat `--bill-day` for up to eight distinct dates from
 to yesterday in Beijing), and samples capabilities; it does not verify the full
 horizon or metric units. A historical `BillDay` is valid independently of
 utilization retention; Tencent may still reject partitions it no longer serves.
-For a bounded backfill, the machine planner accepts `--resource-class cvm` or
-`--resource-class tke_native` to query only the corresponding billing product.
 With `--usage-day`, pass explicit `--bill-day` partitions with fee evidence for
 that usage day; the planner clips the fee windows before reporting or enqueueing.
-These flags scope planning only. Leaving them out preserves normal scheduled
-behavior. An empty result is not evidence that no other billing partition
-contains fees for the usage day.
+The planner scans both machine billing products; remove `--resource-class` from
+old commands and do not resume a legacy coordinator that alternates products.
+An empty result is not evidence that no other billing partition contains fees for
+the usage day.
 
 ### One-off machine backfill
 
-Use billing as the single machine inventory. Plan with the relevant `BillDay`
-partitions, without a product filter for a full inventory. CVM and native node
-billing IDs use different Monitor interfaces, but do not enumerate Kubernetes
-nodes or pools, run a separate import per product, or make either product's
-settlement a prerequisite for the other.
+Use billing as the single machine inventory. CVM and native-node billing IDs
+use different Monitor interfaces, but both write the same machine daily table.
+The collector does not enumerate Kubernetes nodes or pools. The source class and
+cluster identifiers remain in stored records and checkpoints for reader routing,
+replay bounds and compatibility; they are not collection or reporting groups.
+Do not infer aliases between `ins-…` and `np-…` from names or IPs. The daily
+machine API and page offer machine ID and region filters, not class or cluster.
+Remove `resource_class` and `cluster_id` from old requests; retired API filters
+return HTTP 422 rather than silently widening the result.
 
 With regular utilization dispatch and workers stopped, use the existing worker
 in direct mode for up to five completed Beijing usage days:
@@ -227,8 +230,8 @@ outstanding tasks or exit 0 does not prove coverage: verify the billing plan,
 source horizon gaps and final daily facts separately. Keep the existing
 maintenance/admission requirements; direct mode is not an override.
 
-Complete bounded scans of all selected products and partitions precede any task
-writes. Full pages continue past a cached `Total`; out-of-scope
+Complete bounded scans of both billing products and all requested partitions
+precede any task writes. Full pages continue past a cached `Total`; out-of-scope
 same-month partition rows count toward the page budget, not candidate discovery.
 `BillDay` may be a date or the same Beijing date serialized at midnight.
 A CVM full-hour bill of the form `hh:00:00` through `hh:59:59` is treated as

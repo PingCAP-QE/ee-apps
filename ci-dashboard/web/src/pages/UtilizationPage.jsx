@@ -29,7 +29,7 @@ export default function UtilizationPage() {
   const workloadDraining = status.data?.workload_draining;
   const workloadHistory = status.data?.workload_history_available;
   const workloadReady = ready && Boolean(podEnabled || workloadDraining || workloadHistory);
-  const [machineFilters, setMachineFilters] = useState({ machine_id: "", region: "", cluster_id: "", resource_class: "" });
+  const [machineFilters, setMachineFilters] = useState({ machine_id: "", region: "" });
   const [machineDates, setMachineDates] = useState({});
   const [machinePage, setMachinePage] = useState(1);
   const [workloadFilters, setWorkloadFilters] = useState({ label_key: "", label_value: "", group_by: "" });
@@ -73,19 +73,14 @@ export default function UtilizationPage() {
             <Dates prefix="Machine" dates={machineWindow} bounds={status.data.machine_window} onChange={(key, value) => { setMachineDates({ ...machineWindow, [key]: value }); setMachinePage(1); }} />
             <Field label="Machine ID"><input value={machineFilters.machine_id} maxLength={512} placeholder="All machines" onChange={(event) => { setMachineFilters({ ...machineFilters, machine_id: event.target.value }); setMachinePage(1); }} /></Field>
             <Field label="Region"><input value={machineFilters.region} maxLength={512} placeholder="All regions" onChange={(event) => { setMachineFilters({ ...machineFilters, region: event.target.value }); setMachinePage(1); }} /></Field>
-            <Field label="Cluster ID"><input value={machineFilters.cluster_id} maxLength={512} placeholder="All clusters" onChange={(event) => { setMachineFilters({ ...machineFilters, cluster_id: event.target.value }); setMachinePage(1); }} /></Field>
-            <Field label="Machine class"><select value={machineFilters.resource_class} onChange={(event) => { setMachineFilters({ ...machineFilters, resource_class: event.target.value }); setMachinePage(1); }}>
-              <option value="">All classes</option><option value="cvm">CVM</option><option value="tke_native">TKE native node</option>
-            </select></Field>
           </div>
           <Panel title="Machine CPU / memory" loading={machineLoading} error={machine.error}>
             <MachineIntervalSummary data={machine.data} />
             <Measurements data={machine.data} empty={machinePage > 1 ? "No machine facts on this page." : "No machine facts for these dates and filters."}>
               <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization">
-                <thead><tr>{["Beijing date", "Machine identity", "Class", "CPU", "Memory"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
-                <tbody>{(machine.data?.items || []).map((item) => <tr key={`${item.usage_date}:${item.region}:${item.cluster_id}:${item.machine_id}`}>
-                  <td>{item.usage_date}</td><td>{item.machine_id}<br />{item.region}<br />{item.cluster_id || "No cluster (CVM)"}</td>
-                  <td>{item.resource_class}</td>
+                <thead><tr>{["Beijing date", "Machine identity", "CPU", "Memory"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                <tbody>{(machine.data?.items || []).map((item, index) => <tr key={`${machinePage}:${index}:${item.usage_date}:${item.region}:${item.machine_id}`}>
+                  <td>{item.usage_date}</td><td>{item.machine_id}<br />{item.region}</td>
                   <td><MachineMetric value={item.metrics?.cpu} /></td><td><MachineMetric value={item.metrics?.memory} /></td>
                 </tr>)}</tbody>
               </table></div>
@@ -138,12 +133,12 @@ function MachineIntervalSummary({ data }) {
   const summary = data?.interval_summary;
   if (!summary) return null;
   if (summary.reason === "ambiguous_machine") {
-    return <p>More than one physical machine matches. Narrow by region, cluster ID, or class to see an interval summary.</p>;
+    return <p>More than one machine matches. Narrow by region or dates; an interval summary requires one machine.</p>;
   }
   if (summary.reason) return <p>Interval summary unavailable: stored measurements are invalid.</p>;
   return <section aria-label="Machine interval summary">
     <h4>Machine interval summary</h4>
-    <p>{summary.machine_id} · {summary.region} · {summary.cluster_id || "No cluster (CVM)"}</p>
+    <p>{summary.machine_id} · {summary.region}</p>
     <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. Means weight each observed minute equally, not each day.</p>
     {[["CPU", "cpu"], ["Memory", "memory"]].map(([label, key]) => <p key={key}>
       {label}: <MachineMetric value={summary.metrics?.[key]} digits={2} />
