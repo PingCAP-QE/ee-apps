@@ -596,6 +596,36 @@ def due_tasks(engine, *, now=None, limit=100):
         ]
 
 
+def machine_backfill_tasks(engine, usage_days, *, now=None, limit=100):
+    """Read only explicitly selected machine-day checkpoints, independently of Kafka."""
+    if not 1 <= len(usage_days) <= 5 or any(type(day) is not date for day in usage_days):
+        raise ValueError("select 1..5 Beijing machine usage days")
+    if not 1 <= limit <= MAX_BATCH:
+        raise ValueError("bounded machine backfill batch required")
+    starts = [policy.day_start(day) for day in sorted(set(usage_days))]
+    scope = (
+        tasks.c.account_id == policy.ACCOUNT_ID,
+        tasks.c.kind == "machine",
+        or_(*(and_(tasks.c.window_start >= start, tasks.c.window_start < start + timedelta(days=1))
+              for start in starts)),
+    )
+    with engine.connect() as connection:
+        clock = database_now(connection, now)
+        if any(day >= policy.usage_date(clock) for day in usage_days):
+            raise ValueError("machine backfill requires completed Beijing usage days")
+        _admit(_state(connection), clock)
+        refs = list(connection.execute(select(tasks.c.id).where(
+            *scope,
+            tasks.c.deadline_at > clock,
+            tasks.c.due_at <= clock,
+            or_(tasks.c.status.in_(("pending", "retry")),
+                and_(tasks.c.status == "running", tasks.c.lease_until <= clock)),
+        ).order_by(tasks.c.due_at, tasks.c.id).limit(limit)).scalars())
+        statuses = dict(connection.execute(select(tasks.c.status, func.count()).where(*scope)
+                                             .group_by(tasks.c.status)).all())
+    return refs, statuses
+
+
 def mark_dispatched(engine, task_id, *, now=None):
     with transaction(engine) as connection:
         state, clock = _state(connection, lock=True), database_now(connection, now)

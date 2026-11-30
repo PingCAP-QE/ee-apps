@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections import Counter
 from datetime import date, timedelta
 
 from cost_insight.utilization import policy, store
@@ -209,7 +210,7 @@ def _record_result(engine, task, points, *, now, allow_empty=False):
     return "retry"
 
 
-def work_batch(engine, profile, task_ids, *, now=None, reader=None):
+def work_batch(engine, profile, task_ids, *, now=None, reader=None, isolate_machine_failures=False):
     """Coalesce already available compatible tasks; never delay a consumer to fill a batch."""
     if not 1 <= len(task_ids) <= 10:
         raise ValueError("worker batches contain 1..10 task references")
@@ -278,10 +279,13 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
             replay_subset = isinstance(exc, SourceReplayExpired) and any(
                 task["window_start"] > start for task in batch
             )
-            if len(batch) > 1 and batch[0]["kind"] == "pod" and (
-                isinstance(exc, PodBatchResponseError) or replay_subset
-            ):
-                LOG.warning("utilization Pod batch %s; trying exact windows", type(exc).__name__)
+            is_pod = batch[0]["kind"] == "pod"
+            split = (isinstance(exc, PodBatchResponseError) or replay_subset) if is_pod else (
+                isolate_machine_failures and not isinstance(exc, SourceReplayExpired)
+            )
+            if len(batch) > 1 and split:
+                LOG.warning("utilization %s batch %s; trying exact windows",
+                            "Pod" if is_pod else "machine", type(exc).__name__)
                 # At most one extra window per claimed task, using the same reader budget.
                 for task in batch:
                     settle([task])
@@ -310,6 +314,24 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
 
 def work_one(engine, profile, task_id, *, now=None, reader=None):
     return work_batch(engine, profile, [task_id], now=now, reader=reader)[0]
+
+
+def collect_machine_backfill(engine, profile, usage_days, *, limit=100, dry_run=False, now=None, reader=None):
+    """Attempt an explicit set of already-planned machine days without a class barrier or Kafka."""
+    state, _ = _ready(engine, profile, now)
+    refs, statuses = store.machine_backfill_tasks(engine, usage_days, limit=limit, now=now)
+    result = {"usage_days": [str(day) for day in sorted(set(usage_days))], "dry_run": dry_run,
+              "selected_ready_tasks": len(refs)}
+    if not dry_run and refs:
+        counts = Counter()
+        source = reader or _worker_reader(profile, state)
+        for offset in range(0, len(refs), 10):
+            counts.update(work_batch(engine, profile, refs[offset:offset + 10], now=now, reader=source,
+                                     isolate_machine_failures=True))
+        result.update(counts)
+        _, statuses = store.machine_backfill_tasks(engine, usage_days, limit=1, now=now)
+    return {**result, "checkpoint_counts": statuses,
+            "outstanding_tasks": sum(count for status, count in statuses.items() if status != "done")}
 
 
 def consume(engine, profile, consumer, *, max_messages=100, now=None, reader=None):

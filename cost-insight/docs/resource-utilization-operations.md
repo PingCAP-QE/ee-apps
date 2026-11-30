@@ -190,9 +190,42 @@ For a bounded backfill, the machine planner accepts `--resource-class cvm` or
 `--resource-class tke_native` to query only the corresponding billing product.
 With `--usage-day`, pass explicit `--bill-day` partitions with fee evidence for
 that usage day; the planner clips the fee windows before reporting or enqueueing.
-The flags scope planning only, not the shared dispatcher or worker. Leaving them
-out preserves normal scheduled behavior. An empty result is not evidence that
-no other billing partition contains fees for the usage day.
+These flags scope planning only. Leaving them out preserves normal scheduled
+behavior. An empty result is not evidence that no other billing partition
+contains fees for the usage day.
+
+### One-off machine backfill
+
+Use billing as the single machine inventory. Plan with the relevant `BillDay`
+partitions, without a product filter for a full inventory. CVM and native node
+billing IDs use different Monitor interfaces, but do not enumerate Kubernetes
+nodes or pools, run a separate import per product, or make either product's
+settlement a prerequisite for the other.
+
+With regular utilization dispatch and workers stopped, use the existing worker
+in direct mode for up to five completed Beijing usage days:
+
+```bash
+cost-insight utilization-worker --profile PROFILE \
+  --machine-usage-day 2026-11-26 --machine-usage-day 2026-11-27 --limit 1000
+```
+
+Direct mode processes only already-planned machine tasks for the selected days.
+It bypasses the broker and leaves Pod tasks and Kafka state untouched. `--limit`
+caps the number of ready checkpoints selected, without a resource-class barrier.
+If a combined source read fails, the worker tries each machine separately within
+its existing lease and the shared reader budget, unless the group's window is
+already outside the source replay horizon. If the shared per-run budget (2,000
+API call attempts and 1 GiB of response bytes) is exhausted, affected tasks are
+scheduled to retry in five minutes, subject to lease and deadline fencing. Each
+run starts with a fresh budget.
+
+`--dry-run` inspects checkpoint counts without claiming tasks or contacting
+Monitor. `outstanding_tasks` and exit 2 flag unfinished checkpoints still present,
+including expired ones. Maintenance deletes expired checkpoints, so zero
+outstanding tasks or exit 0 does not prove coverage: verify the billing plan,
+source horizon gaps and final daily facts separately. Keep the existing
+maintenance/admission requirements; direct mode is not an override.
 
 Complete bounded scans of all selected products and partitions precede any task
 writes. Full pages continue past a cached `Total`; out-of-scope
@@ -215,11 +248,10 @@ first eligible interval's start to the last eligible interval's end. TKE splits
 that same bounding span into Monitor requests of at most 30 minutes. Returned
 points in gaps or already-settled minutes are filtered out; no query chunk is a
 separate checkpoint. A failed request retries the task without a partial commit. A full-day TKE read takes 48 sequential Monitor calls per batch of tasks
-with identical bounds. The worker's `--limit 100` counts messages, not API calls;
-if the shared 2,000-call reader budget is exhausted, affected tasks retry after
-five minutes if still within their original deadline. Each worker run starts with
-a fresh budget. Pods settle before machine reads, and each machine group is claimed
-just before its read so time spent on earlier groups does not consume its lease.
+with identical bounds. For the Kafka worker, `--limit 100` counts messages, not
+API calls. Both modes use the same per-run reader budgets and retry rules. Pods
+settle before machine reads, and each machine group is claimed just before its
+read so time spent on earlier groups does not consume its lease.
 A `fenced` worker outcome logs `result fenced` with the task ID. Pod windows
 remain 10 min with a 10 min reporting allowance.
 Short Pods can have a tail of confirmed whole minutes.
