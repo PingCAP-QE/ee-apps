@@ -433,22 +433,9 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="Beijing BillDay to scan, not the usage date")
     utilization_probe.set_defaults(require_database=False)
 
-    ec2_inventory = subparsers.add_parser(
-        "aws-ec2-utilization-inventory", help="Discover EC2 IDs only (does not collect CPU)"
-    )
-    ec2_inventory.add_argument("--usage-day", required=True, type=_parse_date)
-    ec2_inventory.add_argument("--publish", action="store_true", help="Publish the inventory to TiDB")
-    ec2_inventory.set_defaults(require_database=False)
-    ec2_collect = subparsers.add_parser(
-        "sync-aws-ec2-utilization", help="Read one Beijing day's native EC2 CPU statistics"
-    )
-    ec2_collect.add_argument("--usage-day", required=True, type=_parse_date)
-    inventory_source = ec2_collect.add_mutually_exclusive_group()
-    inventory_source.add_argument("--discover-inventory", action="store_true",
-                                  help="Discover EC2 IDs from CUR and collect CPU in one command")
-    inventory_source.add_argument("--inventory-file", type=argparse.FileType("r"),
-                                  help="Use the inventory command's JSON output for a read-only canary")
-    ec2_collect.add_argument("--publish", action="store_true", help="Replace the TiDB machine-day report")
+    ec2_plan = subparsers.add_parser("plan-aws-ec2-utilization", help="Plan one billed EC2 machine task per instance")
+    ec2_plan.add_argument("--usage-day", required=True, type=_parse_date)
+    ec2_plan.add_argument("--dry-run", action="store_true", help="Count CUR candidates without connecting to TiDB")
 
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
     utilization_configure.add_argument("--profile", required=True)
@@ -458,16 +445,20 @@ def build_parser() -> argparse.ArgumentParser:
     utilization_configure.add_argument("--dry-run", action="store_true")
     utilization_maintain = subparsers.add_parser("utilization-maintain", help="Bounded active-work cleanup and admission checks")
     utilization_maintain.add_argument("--dry-run", action="store_true")
+    utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID], help="Maintain EC2 instead of Tencent")
     for command in ("sync-tencent-utilization", "utilization-dispatch", "utilization-worker"):
         utilization = subparsers.add_parser(command)
-        utilization.add_argument("--profile", required=True)
         utilization.add_argument("--dry-run", action="store_true")
         if command == "sync-tencent-utilization":
+            utilization.add_argument("--profile", required=True)
             utilization.add_argument("--bill-day", dest="bill_days", type=_parse_date, action="append",
                                      help="Beijing BillDay to scan (repeatable; at most eight distinct days)")
             utilization.add_argument("--usage-day", type=_parse_date,
                                      help="Plan only this Beijing usage day (requires explicit --bill-day)")
         else:
+            scope = utilization.add_mutually_exclusive_group(required=True)
+            scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
+            scope.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID], help="EC2 dispatch or date-scoped backfill")
             utilization.add_argument("--limit", type=_parse_positive_int, default=100)
             if command == "utilization-worker":
                 utilization.add_argument("--machine-usage-day", type=_parse_date, action="append",
@@ -487,44 +478,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
-    if args.command == "aws-ec2-utilization-inventory":
-        require_database = args.publish
-    elif args.command == "sync-aws-ec2-utilization":
-        if args.inventory_file is not None and args.publish:
-            raise ValueError("--inventory-file is read-only and cannot be combined with --publish")
-        require_database = args.publish or not (args.discover_inventory or args.inventory_file)
+    if args.command == "plan-aws-ec2-utilization":
+        require_database = not args.dry_run
+    if args.command == "utilization-worker" and args.account_id and not args.machine_usage_day:
+        raise ValueError("--account-id requires --machine-usage-day; shared Kafka workers need --profile")
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
 
-    if args.command in {"aws-ec2-utilization-inventory", "sync-aws-ec2-utilization"}:
-        from cost_insight.utilization import aws
+    if args.command == "plan-aws-ec2-utilization":
+        from cost_insight.utilization import aws, store
 
-        day = args.usage_day
-        aws.validate_day(day)
-        engine = build_engine(settings) if require_database else None
+        stage = "billing discovery"
         try:
-            if args.command == "aws-ec2-utilization-inventory":
-                result = aws.fetch_inventory(day)
-                if args.publish:
-                    aws.publish_inventory(engine, day, result)
-            else:
-                if args.discover_inventory:
-                    snapshot = aws.fetch_inventory(day)
-                elif args.inventory_file is not None:
-                    with args.inventory_file as stream:
-                        snapshot = json.load(stream)
-                else:
-                    snapshot = aws.load_inventory(engine, day)
-                result = aws.collect(day, snapshot)
-                # The combined backfill must not publish an inventory-only or partial day.
-                if args.publish and not (args.discover_inventory and result["missing_count"]):
-                    aws.publish_report(engine, day, snapshot, result,
-                                       publish_snapshot=args.discover_inventory)
-            print(json.dumps(result, indent=2))
-            return 2 if result.get("missing_count") else 0
-        finally:
-            if engine is not None:
-                engine.dispose()
+            snapshot = aws.fetch_inventory(args.usage_day)
+            summary = {"usage_date": str(args.usage_day), "account_id": aws.ACCOUNT_ID,
+                       "candidates": len(snapshot["instances"]), "dry_run": args.dry_run}
+            if not args.dry_run:
+                stage = "task planning"
+                engine = build_engine(settings)
+                try:
+                    summary.update(store.plan_ec2_day(engine, args.usage_day, snapshot))
+                finally:
+                    engine.dispose()
+        except Exception as exc:  # SDK and DB exceptions may include private instance IDs.
+            logging.error("EC2 %s failed for %s (%s)", stage, args.usage_day, type(exc).__name__)
+            return 1
+        print(json.dumps(summary, default=str))
+        return 0
 
     if args.command == "utilization-probe":
         from cost_insight.utilization.tencent import load_profile, probe
@@ -539,9 +519,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         engine = build_engine(settings)
         try:
             if args.command == "utilization-maintain":
-                result = store.maintain(engine, dry_run=args.dry_run)
+                maintain = store.maintain_ec2 if args.account_id else store.maintain
+                result = maintain(engine, dry_run=args.dry_run)
             else:
-                profile = load_profile(args.profile)
+                profile = load_profile(args.profile) if args.profile else None
+                scope = {"account_id": args.account_id} if getattr(args, "account_id", None) else {}
                 if args.command == "utilization-configure":
                     if args.enable and not args.confirm_source_horizons:
                         raise ValueError("--enable requires --confirm-source-horizons and recorded canary evidence")
@@ -554,15 +536,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                 elif args.command == "utilization-worker" and args.machine_usage_day:
                     result = runner.collect_machine_backfill(engine, profile, args.machine_usage_day,
-                                                             limit=args.limit, dry_run=args.dry_run)
+                                                             limit=args.limit, dry_run=args.dry_run, **scope)
                 elif args.dry_run:
-                    result = {"dry_run": True, "state": store.load_state(engine)}
+                    result = {"dry_run": True, **(scope or {"state": store.load_state(engine)})}
                 else:
                     from cost_insight.utilization import transport
                     if args.command == "utilization-dispatch":
                         client = transport.Producer()
                         try:
-                            result = runner.dispatch(engine, profile, client, limit=args.limit)
+                            result = runner.dispatch(engine, profile, client, limit=args.limit, **scope)
                         finally:
                             client.close()
                     else:

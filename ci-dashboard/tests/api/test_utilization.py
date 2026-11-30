@@ -128,11 +128,12 @@ def aws_ec2(monkeypatch):
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     with engine.begin() as connection:
-        connection.execute(text("""CREATE TABLE aws_ec2_utilization_daily (
-            account_id TEXT NOT NULL, usage_date DATE NOT NULL, region TEXT NOT NULL,
-            instance_id TEXT NOT NULL, cpu_percent_sum DOUBLE NOT NULL,
-            cpu_sample_count INT NOT NULL, cpu_peak_percent DOUBLE,
-            PRIMARY KEY (account_id, usage_date, region, instance_id))"""))
+        connection.execute(text("""CREATE TABLE machine_utilization_daily (
+            id INTEGER PRIMARY KEY, account_id TEXT, region TEXT, cluster_id TEXT,
+            machine_id TEXT, usage_date DATE, resource_class TEXT,
+            cpu_percent_sum REAL, cpu_sample_minutes INTEGER, cpu_peak_percent REAL,
+            memory_percent_sum REAL, memory_sample_minutes INTEGER, memory_peak_percent REAL,
+            UNIQUE (account_id, region, cluster_id, machine_id, usage_date))"""))
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
     monkeypatch.setattr(queries, "utc_now", lambda: NOW)
     monkeypatch.setattr(routes, "get_engine", lambda: engine)
@@ -144,13 +145,17 @@ def aws_ec2(monkeypatch):
 def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2):
     client, engine = aws_ec2
     with engine.begin() as connection:
-        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
-            ('946646677266', '2026-11-24', 'us-west-2', 'i-short', 908.72, 74, 31.31),
-            ('946646677266', '2026-11-24', 'us-west-2', 'i-missing', 0, 0, NULL),
-            ('946646677266', '2026-11-24', 'us-east-1', 'i-idle', 0, 5, 0),
-            ('946646677266', '2026-11-23', 'us-west-2', 'i-short', 8, 2, 6),
-            ('946646677266', '2026-11-15', 'us-west-2', 'i-outside-default', 2, 1, 2),
-            ('999999999999', '2026-11-24', 'us-west-2', 'i-other-account', 15, 1, 15)"""))
+        connection.execute(text("""INSERT INTO machine_utilization_daily
+            (account_id,usage_date,region,cluster_id,machine_id,resource_class,
+             cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent) VALUES
+            ('946646677266', '2026-11-24', 'us-west-2', '', 'i-short', 'ec2', 12.28, 0, 31.31),
+            ('946646677266', '2026-11-24', 'us-west-2', '', 'i-missing', 'ec2', 0, 0, NULL),
+            ('946646677266', '2026-11-24', 'us-east-1', '', 'i-idle', 'ec2', 0, 0, 0),
+            ('946646677266', '2026-11-23', 'us-west-2', '', 'i-short', 'ec2', 4, 0, 6),
+            ('946646677266', '2026-11-15', 'us-west-2', '', 'i-outside-default', 'ec2', 2, 0, 2),
+            ('999999999999', '2026-11-24', 'us-west-2', '', 'i-other-account', 'ec2', 15, 0, 15),
+            ('946646677266', '2026-11-24', 'us-west-2', '', 'not-ec2', 'other', 20, 0, 20),
+            ('946646677266', '2026-11-24', 'us-west-2', 'cluster', 'belongs-to-cluster', 'ec2', 20, 0, 20)"""))
 
     payload = client.get(AWS_DAILY, params={"page_size": 2}).json()
     assert payload["available"] is True and payload["vendor"] == "aws"
@@ -159,15 +164,15 @@ def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2)
     assert payload["has_more"] is True
     measured, missing = payload["items"]
     assert measured == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-short",
-                        "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31,
-                        "cpu_sample_count": 74}
+                        "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31}
     assert missing == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-missing",
-                       "cpu_avg_percent": None, "cpu_peak_percent": None, "cpu_sample_count": 0}
+                       "cpu_avg_percent": None, "cpu_peak_percent": None}
+    assert all(set(row) == {"usage_date", "region", "instance_id", "cpu_avg_percent", "cpu_peak_percent"}
+               for row in payload["items"])
     second = client.get(AWS_DAILY, params={"page_size": 2, "page": 2}).json()
     assert second["has_more"] is False
     assert [row["instance_id"] for row in second["items"]] == ["i-idle", "i-short"]
     assert second["items"][0]["cpu_avg_percent"] == second["items"][0]["cpu_peak_percent"] == 0
-    assert second["items"][0]["cpu_sample_count"] == 5
     filtered = client.get(AWS_DAILY, params={"region": "us-west-2", "instance_id": "i-short"}).json()
     assert [row["usage_date"] for row in filtered["items"]] == ["2026-11-24", "2026-11-23"]
     assert client.get(AWS_DAILY, params={"region": "us-east-1", "instance_id": "i-short"}).json()["items"] == []
@@ -191,22 +196,33 @@ def test_aws_ec2_daily_uses_365_beijing_dates_and_bounded_pagination(aws_ec2, mo
         assert client.get(AWS_DAILY, params=params).status_code == 422, params
 
 
-@pytest.mark.parametrize("total, count, peak", [(20, 2, None), (20, 2, 9), (0, 0, 0)])
-def test_aws_ec2_daily_rejects_inconsistent_statistics(aws_ec2, total, count, peak):
+@pytest.mark.parametrize("average,peak", [
+    (20, None), (20, 9), (-1, 0), (0, -1), (20, 101),
+    (float("inf"), 100), (20, float("inf")), (None, 0),
+])
+def test_aws_ec2_daily_rejects_invalid_statistics(aws_ec2, average, peak):
     client, engine = aws_ec2
     with engine.begin() as connection:
-        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
-            ('946646677266', '2026-11-24', 'us-west-2', 'i-bad', :total, :count, :peak)"""),
-            {"total": total, "count": count, "peak": peak})
+        connection.execute(text("""INSERT INTO machine_utilization_daily
+            (account_id,usage_date,region,cluster_id,machine_id,resource_class,
+             cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent)
+            VALUES ('946646677266','2026-11-24','us-west-2','','i-bad','ec2',:average,0,:peak)"""),
+            {"average": average, "peak": peak})
     result = client.get(AWS_DAILY).json()
     assert result["available"] is False and result["reason"] == "invalid_data"
 
 
-def test_missing_aws_schema_does_not_affect_tencent(client):
+def test_base_machine_schema_is_valid_for_aws_and_missing_table_is_informative(client, engine):
+    payload = client.get(AWS_DAILY).json()
+    assert payload["available"] is True and payload["items"] == []
+    assert payload["vendor"] == "aws"
+    assert client.get("/api/v1/utilization/status").json()["configured"] is True
+
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE machine_utilization_daily"))
     payload = client.get(AWS_DAILY).json()
     assert payload["available"] is False and payload["reason"] == "missing_schema"
     assert payload["vendor"] == "aws" and payload["items"] == []
-    assert client.get("/api/v1/utilization/status").json()["configured"] is True
     assert queries.get_aws_ec2_daily(None)["reason"] == "database_unavailable"
 
 

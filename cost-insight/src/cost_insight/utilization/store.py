@@ -14,7 +14,7 @@ from sqlalchemy import Integer, and_, case, cast, func, literal_column, or_, sel
 from sqlalchemy.exc import DBAPIError
 
 from cost_insight.jobs.state_store import checkpoint_job_watermark
-from cost_insight.utilization import policy
+from cost_insight.utilization import aws, policy
 from cost_insight.utilization.aggregate import identity, minute, summarize_window, validate_stats
 from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.schema import (
@@ -30,6 +30,8 @@ from cost_insight.utilization.schema import (
 MAX_BATCH = 1000
 MACHINE_FIELDS = ("region", "cluster_id", "machine_id", "resource_class")
 TERMINAL = ("done", "expired")
+EC2_CONTRACT = "cloudwatch-ec2-cpu-daily-average-maximum-v1"
+EC2_GUARD = f"utilization:aws-ec2:{aws.ACCOUNT_ID}"  # Reuse the original billing watermark.
 
 
 @contextmanager
@@ -61,11 +63,11 @@ def database_now(connection, now=None):
     return policy.utc_naive(connection.execute(text(query)).scalar_one())
 
 
-def _state(connection, *, lock=False):
+def _state(connection, *, lock=False, key=policy.GUARD_KEY):
     suffix = " FOR UPDATE" if lock and connection.dialect.name != "sqlite" else ""
     value = connection.execute(
         text("SELECT watermark_json FROM cost_job_state WHERE job_name=:key" + suffix),
-        {"key": policy.GUARD_KEY},
+        {"key": key},
     ).scalar()
     return value if isinstance(value, dict) else json.loads(value) if value else {}
 
@@ -86,6 +88,8 @@ def _admit(state, clock, *, delta=0):
 
 
 def _finish(connection, state, now=None, *, delta=0):
+    if state is None:  # EC2 task operations do not share the Tencent admission budget.
+        return
     clock = database_now(connection, now)
     _admit(state, clock, delta=delta)
     state["retained_rows"] += delta
@@ -396,6 +400,79 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None, m
     return 1
 
 
+def _lock_ec2(connection):
+    # First writer initializes the lock lazily; never reset a pre-cutover watermark.
+    conflict = ("ON CONFLICT(job_name) DO NOTHING" if connection.dialect.name == "sqlite"
+                else "ON DUPLICATE KEY UPDATE job_name=job_name")
+    connection.execute(text("INSERT INTO cost_job_state (job_name,watermark_json) VALUES (:key,'{}') "
+                            + conflict), {"key": EC2_GUARD})
+    if connection.dialect.name != "sqlite":
+        connection.execute(text("SELECT 1 FROM cost_job_state WHERE job_name=:key FOR UPDATE"),
+                           {"key": EC2_GUARD}).scalar_one()
+
+
+def _ec2_deadline(day):
+    return policy.day_start(day + timedelta(days=365))
+
+
+def plan_ec2_day(engine, day, snapshot, *, now=None):
+    """Seed the billed population and its per-instance outbox in the same transaction."""
+    if snapshot["account_id"] != aws.ACCOUNT_ID or snapshot["usage_date"] != day.isoformat():
+        raise ValueError("EC2 inventory belongs to another account or usage day")
+    instances = {(i["region"], i["instance_id"]) for i in snapshot["instances"]}
+    if not 1 <= len(instances) <= aws.MAX_CANDIDATES:
+        raise ValueError("invalid EC2 inventory size")
+    start = policy.day_start(day)
+    end = start + timedelta(days=1)
+    latest = snapshot["latest_usage_end"]
+    if policy.utc_naive(latest) < end:
+        raise ValueError("incomplete EC2 billing watermark")
+    with transaction(engine) as connection:
+        _lock_ec2(connection)
+        clock = database_now(connection, now)
+        aws.validate_day(day, now=clock)
+        cursors = _state(connection, key=EC2_GUARD)
+        if str(day) in cursors and policy.utc_naive(cursors[str(day)]) > policy.utc_naive(latest):
+            raise ValueError("AWS EC2 billing progress would regress")
+        existing = set(connection.execute(select(machines.c.region, machines.c.machine_id).where(
+            machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == day,
+            machines.c.resource_class == "ec2", machines.c.cluster_id == "",
+        ).limit(aws.MAX_CANDIDATES + 1)))
+        if existing - instances:
+            raise ValueError("AWS EC2 billing would remove known instances")
+        deadline_at = _ec2_deadline(day)
+        planned = set(connection.execute(select(tasks.c.id).where(
+            tasks.c.account_id == aws.ACCOUNT_ID, tasks.c.kind == "machine",
+            tasks.c.deadline_at == deadline_at, tasks.c.window_start == start,
+        ).limit(aws.MAX_CANDIDATES + 1)).scalars())
+        fact_rows, task_rows = [], []
+        for region, instance in sorted(instances):
+            fields = {"region": region, "cluster_id": "", "machine_id": instance, "resource_class": "ec2"}
+            key = identity("machine", aws.ACCOUNT_ID, region, "", instance, str(day), EC2_CONTRACT)
+            # Only a successful remeasurement may replace a legacy weighted fact.
+            if (region, instance) not in existing:
+                if key in planned:
+                    raise ValueError("missing billed EC2 fact for existing checkpoint; repair before replay")
+                fact_rows.append({**fields, "account_id": aws.ACCOUNT_ID, "usage_date": day,
+                                  **{k: None if k.endswith("_peak_percent") else 0 for k in MACHINE_STATS}})
+            if key in planned:
+                planned.remove(key)
+                continue
+            task_rows.append({"id": key, "account_id": aws.ACCOUNT_ID, "kind": "machine",
+                              "payload_json": {**fields, "contract_version": EC2_CONTRACT},
+                              "window_start": start, "window_end": end, "due_at": clock,
+                              "deadline_at": deadline_at, "status": "pending"})
+        if planned:
+            raise ValueError("AWS EC2 billing would remove previously planned instances")
+        for table, rows in ((machines, fact_rows), (tasks, task_rows)):
+            for i in range(0, len(rows), MAX_BATCH):
+                connection.execute(table.insert(), rows[i:i + MAX_BATCH])
+        first = (policy.usage_date(clock) - timedelta(days=364)).isoformat()
+        cursors = {k: v for k, v in cursors.items() if k >= first}
+        checkpoint_job_watermark(connection, EC2_GUARD, {**cursors, str(day): latest})
+        return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
+
+
 def seed_billed_machines(engine, day, targets, *, now=None):
     """Publish the billed inventory even when no measured minutes are available."""
     with transaction(engine) as connection:
@@ -597,22 +674,36 @@ def plan_contexts(engine, *, now=None, limit=1000):
         return {"planned": added}
 
 
-def due_tasks(engine, *, now=None, limit=100):
+def _task_guard(connection, account_id, now, *, lock=False):
+    if account_id == aws.ACCOUNT_ID:
+        if lock:
+            _lock_ec2(connection)
+        return None, database_now(connection, now)
+    if account_id != policy.ACCOUNT_ID:
+        raise ValueError("unsupported utilization account")
+    state, clock = _state(connection, lock=lock), database_now(connection, now)
+    _admit(state, clock)
+    return state, clock
+
+
+def due_tasks(engine, *, now=None, limit=100, account_id=policy.ACCOUNT_ID):
     if not 1 <= limit <= MAX_BATCH:
         raise ValueError("invalid dispatch limit")
     with engine.connect() as connection:
-        clock = database_now(connection, now)
-        _admit(_state(connection), clock)
+        _, clock = _task_guard(connection, account_id, now)
+        # Missing daily EC2 data can stay absent for the entire replay horizon.
+        # Explicit date backfills retry it; the dispatcher only recovers abandoned leases.
+        dispatchable = ("pending",) if account_id == aws.ACCOUNT_ID else ("pending", "retry")
         return [
             dict(row)
             for row in connection.execute(
                 select(tasks)
                 .where(
-                    tasks.c.account_id == policy.ACCOUNT_ID,
+                    tasks.c.account_id == account_id,
                     tasks.c.due_at <= clock,
                     tasks.c.deadline_at > clock,
                     or_(
-                        tasks.c.status.in_(("pending", "retry")),
+                        tasks.c.status.in_(dispatchable),
                         and_(tasks.c.status == "running", tasks.c.lease_until <= clock),
                     ),
                     or_(
@@ -626,7 +717,7 @@ def due_tasks(engine, *, now=None, limit=100):
         ]
 
 
-def machine_backfill_tasks(engine, usage_days, *, now=None, limit=100):
+def machine_backfill_tasks(engine, usage_days, *, now=None, limit=100, account_id=policy.ACCOUNT_ID):
     """Read only explicitly selected machine-day checkpoints, independently of Kafka."""
     if not 1 <= len(usage_days) <= 5 or any(type(day) is not date for day in usage_days):
         raise ValueError("select 1..5 Beijing machine usage days")
@@ -634,16 +725,25 @@ def machine_backfill_tasks(engine, usage_days, *, now=None, limit=100):
         raise ValueError("bounded machine backfill batch required")
     starts = [policy.day_start(day) for day in sorted(set(usage_days))]
     scope = (
-        tasks.c.account_id == policy.ACCOUNT_ID,
+        tasks.c.account_id == account_id,
         tasks.c.kind == "machine",
         or_(*(and_(tasks.c.window_start >= start, tasks.c.window_start < start + timedelta(days=1))
               for start in starts)),
     )
     with engine.connect() as connection:
-        clock = database_now(connection, now)
-        if any(day >= policy.usage_date(clock) for day in usage_days):
+        _, clock = _task_guard(connection, account_id, now)
+        if account_id == aws.ACCOUNT_ID:
+            for day in usage_days:
+                aws.validate_day(day, now=clock)
+            # Full-day tasks have one indexed expiry per day. An empty/mixed unplanned
+            # selection is not a successful backfill even if it has no pending work.
+            scope += (tasks.c.deadline_at.in_([_ec2_deadline(day) for day in usage_days]),)
+            planned = set(connection.execute(select(tasks.c.window_start).distinct().where(*scope)).scalars())
+            missing = [str(policy.usage_date(start)) for start in starts if start not in planned]
+            if missing:
+                raise ValueError("no planned EC2 tasks for usage days: " + ", ".join(missing))
+        elif any(day >= policy.usage_date(clock) for day in usage_days):
             raise ValueError("machine backfill requires completed Beijing usage days")
-        _admit(_state(connection), clock)
         refs = list(connection.execute(select(tasks.c.id).where(
             *scope,
             tasks.c.deadline_at > clock,
@@ -656,15 +756,14 @@ def machine_backfill_tasks(engine, usage_days, *, now=None, limit=100):
     return refs, statuses
 
 
-def mark_dispatched(engine, task_id, *, now=None):
+def mark_dispatched(engine, task_id, *, now=None, account_id=policy.ACCOUNT_ID):
     with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
+        state, clock = _task_guard(connection, account_id, now, lock=True)
         connection.execute(
             tasks.update()
             .where(
                 tasks.c.id == task_id,
-                tasks.c.account_id == policy.ACCOUNT_ID,
+                tasks.c.account_id == account_id,
                 tasks.c.status.in_(("pending", "retry", "running")),
             )
             .values(dispatched_at=clock)
@@ -676,23 +775,23 @@ def task_hints(engine, task_ids):
     """Read immutable grouping fields without acquiring leases."""
     with engine.connect() as connection:
         rows = connection.execute(
-            select(tasks.c.id, tasks.c.kind, tasks.c.window_start, tasks.c.window_end, tasks.c.payload_json)
-            .where(tasks.c.account_id == policy.ACCOUNT_ID, tasks.c.id.in_(task_ids))
+            select(tasks.c.id, tasks.c.account_id, tasks.c.kind, tasks.c.window_start, tasks.c.window_end,
+                   tasks.c.payload_json)
+            .where(tasks.c.account_id.in_((policy.ACCOUNT_ID, aws.ACCOUNT_ID)), tasks.c.id.in_(task_ids))
         ).mappings()
         return {row["id"]: row for row in rows}
 
 
-def claim_task(engine, task_id, *, now=None):
+def _task(connection, account_id, task_id):
+    return connection.execute(select(tasks).where(
+        tasks.c.id == task_id, tasks.c.account_id == account_id,
+    )).mappings().first()
+
+
+def claim_task(engine, task_id, *, now=None, account_id=policy.ACCOUNT_ID):
     with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
-        row = (
-            connection.execute(
-                select(tasks).where(tasks.c.id == task_id, tasks.c.account_id == policy.ACCOUNT_ID)
-            )
-            .mappings()
-            .first()
-        )
+        state, clock = _task_guard(connection, account_id, now, lock=True)
+        row = _task(connection, account_id, task_id)
         if (
             not row
             or row["status"] in TERMINAL
@@ -765,17 +864,26 @@ def _apply(connection, task, values, clock):
     return 1
 
 
-def complete_task(engine, task_id, token, values, *, now=None):
+def _replace_ec2_cpu(connection, task, values):
+    avg = policy.finite(values["cpu_avg_percent"])
+    peak = policy.finite(values["cpu_peak_percent"])
+    if avg > 100 or avg > peak + 1e-9 or peak > 100:
+        raise ValueError("inconsistent EC2 CPU percentages")
+    target = task["payload_json"]
+    result = connection.execute(machines.update().where(
+        machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == policy.usage_date(task["window_start"]),
+        machines.c.region == target["region"], machines.c.machine_id == target["machine_id"],
+        machines.c.cluster_id == "", machines.c.resource_class == "ec2",
+    ).values(cpu_percent_sum=avg, cpu_peak_percent=peak, cpu_sample_minutes=0,
+             memory_percent_sum=0, memory_sample_minutes=0, memory_peak_percent=None))
+    if result.rowcount != 1:
+        raise ValueError("missing billed EC2 fact for task")
+
+
+def complete_task(engine, task_id, token, values, *, now=None, account_id=policy.ACCOUNT_ID):
     with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
-        row = (
-            connection.execute(
-                select(tasks).where(tasks.c.id == task_id, tasks.c.account_id == policy.ACCOUNT_ID)
-            )
-            .mappings()
-            .first()
-        )
+        state, clock = _task_guard(connection, account_id, now, lock=True)
+        row = _task(connection, account_id, task_id)
         if (
             not row
             or row["status"] != "running"
@@ -784,10 +892,15 @@ def complete_task(engine, task_id, token, values, *, now=None):
             or clock >= row["deadline_at"]
         ):
             return False
-        if row["payload_json"].get("contract_version") != _contract_version(state, row["kind"]):
+        expected = EC2_CONTRACT if account_id == aws.ACCOUNT_ID else _contract_version(state, row["kind"])
+        if row["payload_json"].get("contract_version") != expected:
             raise ValueError("task contract differs from registry")
-        target = _task_target(connection, row, state)
-        delta = _apply(connection, {**row, "payload_json": target}, values, clock)
+        if account_id == aws.ACCOUNT_ID:
+            _replace_ec2_cpu(connection, row, values)
+            delta = 0  # The planner already seeded the fact.
+        else:
+            target = _task_target(connection, row, state)
+            delta = _apply(connection, {**row, "payload_json": target}, values, clock)
         connection.execute(
             tasks.update()
             .where(tasks.c.id == task_id)
@@ -801,17 +914,10 @@ def complete_task(engine, task_id, token, values, *, now=None):
         return True
 
 
-def fail_task(engine, task_id, token, *, now=None):
+def fail_task(engine, task_id, token, *, now=None, account_id=policy.ACCOUNT_ID):
     with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
-        row = (
-            connection.execute(
-                select(tasks).where(tasks.c.id == task_id, tasks.c.account_id == policy.ACCOUNT_ID)
-            )
-            .mappings()
-            .first()
-        )
+        state, clock = _task_guard(connection, account_id, now, lock=True)
+        row = _task(connection, account_id, task_id)
         if (
             not row
             or row["status"] != "running"
@@ -864,6 +970,22 @@ def _bytes(connection):
     if row["n"] != len(names) or row["measured"] != len(names):
         raise ValueError("complete table and index byte statistics required")
     return int(row["size"])
+
+
+def maintain_ec2(engine, *, now=None, dry_run=False):
+    """Prune one bounded batch of unreplayable EC2 checkpoints; keep daily facts."""
+    with (engine.connect() if dry_run else transaction(engine)) as connection:
+        _, clock = _task_guard(connection, aws.ACCOUNT_ID, now, lock=not dry_run)
+        first = policy.day_start(policy.usage_date(clock) - timedelta(days=364))
+        scope = (tasks.c.account_id == aws.ACCOUNT_ID, tasks.c.kind == "machine",
+                 tasks.c.deadline_at <= clock, tasks.c.window_start < first)
+        ids = list(connection.execute(select(tasks.c.id).where(*scope)
+                   .order_by(tasks.c.deadline_at, tasks.c.id).limit(MAX_BATCH)).scalars())
+        if dry_run:
+            return {"dry_run": True, "candidates": len(ids)}
+        if ids:
+            connection.execute(tasks.delete().where(*scope, tasks.c.id.in_(ids)))
+        return {"deleted": len(ids)}
 
 
 def maintain(engine, *, now=None, dry_run=False, batch_size=1000, max_rows=50000, max_seconds=300):

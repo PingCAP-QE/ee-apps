@@ -1,99 +1,35 @@
-# AWS EC2 CPU utilization: one-day canary and opt-in collection
+# AWS EC2 daily CPU
 
-Scope: AWS account `946646677266`, EC2 only, Asia/Shanghai calendar days. The
-AWS path does not use Tencent collection state, Kafka, Pod data, CloudTrail,
-CloudWatch Agent, or Detailed Monitoring. Memory is not collected (N/A).
+One billed instance × one Beijing day, account `946646677266`, CPU only. Billing supplies the population; CloudWatch supplies the numbers. No EC2 list, Pod, memory, new agent, Detailed Monitoring or CloudTrail. No AWS-specific table, schema change or manual seed.
 
-## Read-only canary
-
-From the `cost-insight` environment with BigQuery ADC and an AWS read-only
-profile for the target account:
+## Plan, dispatch, measure
 
 ```bash
-umask 077
 export COST_INSIGHT_BILLING_BQ_PROJECT=pingcap-testing-account
 export COST_INSIGHT_BILLING_BQ_LOCATION=US
-AWS_PROFILE=your-read-only-profile cost-insight sync-aws-ec2-utilization \
-  --usage-day 2026-11-27 --discover-inventory > report.json
+ACCOUNT=946646677266
+# Billing preflight: counts only, no database or CloudWatch connection.
+cost-insight plan-aws-ec2-utilization --usage-day "$DAY" --dry-run
+# Write one billed row and one durable utilization_task per newly discovered machine-day.
+cost-insight plan-aws-ec2-utilization --usage-day "$DAY"
+# Dispatch existing task references to the configured utilization Kafka topic.
+cost-insight utilization-dispatch --account-id "$ACCOUNT" --limit 1000
+# The shared consumer routes both accounts; use the existing Tencent profile and Kafka group.
+cost-insight utilization-worker --profile "$TENCENT_PROFILE" --limit 1000
 ```
 
-Without `--publish`, this mode reads CUR and CloudWatch but does not connect
-to TiDB. Keep JSON outputs private: they include
-instance IDs. Each report row stores the three daily aggregation fields:
-`cpu_percent_sum = Average * SampleCount`, `cpu_sample_count`, and
-`cpu_peak_percent = Maximum`. The day mean is `sum/count`; across days sum
-both values before dividing. `SampleCount` is the CloudWatch sample weight,
-not uptime or a count of five-minute buckets. The peak is CloudWatch's
-maximum observed value, not an instantaneous peak or the max of five-minute
-averages. A measured zero has a positive sample count; an empty series is
-count zero and peak null, displayed as N/A.
+The planner uses the billing BigQuery identity. Workers need a short-lived AWS role in this account with `cloudwatch:GetMetricData`; STS verifies the account before reading metrics. Upgrade **all** consumers in the group, and verify signed STS and CloudWatch reads from `prow/apps`, before dispatching any EC2 tasks. Old consumers do not know these references. Existing Tencent invocations and Pod contracts stay unchanged. Neither a successful plan nor an empty Kafka poll proves a day is complete.
 
-Read-only canary, run 2026-11-30: the new collector matched all **541** EC2
-instances in the Nov 27 Beijing CUR inventory across 4 regions, with **0**
-missing. Independently reconstructed the day from **23,672** five-minute
-buckets read via `GetMetricStatistics` (116,496 native observations). All sample
-counts and peaks matched exactly; largest absolute mean difference was
-`1.42e-14` percentage points (floating-point round-off). Publishing the real
-sample twice to a disposable TiDB v8.5.3 left 541 rows and 116,496 samples.
-The dashboard API read back the same 541 rows over six pages.
+**Date-scoped backfill:** plan one day, then run `cost-insight utilization-worker --account-id "$ACCOUNT" --machine-usage-day "$DAY" --limit 1000`. Like Tencent's direct backfill, this uses the same stored tasks and worker without reading unrelated Kafka messages. Check `checkpoint_counts`: the day's `done` count must equal the fresh plan's candidate count, with no outstanding tasks. Exit 2 means the day is not done. A polled batch can be smaller than the day; if only unattempted tasks remain, drain the next bounded batch of the **same day**. On retry, missing CPU, fencing or a provider/DB error, stop and investigate; don't advance the dates. The EC2 dispatcher recovers unclaimed tasks and abandoned leases, but does not continually requeue a failed historical query. Its `retry` checkpoint stays visible; use the date-scoped worker after investigating and after the retry delay. Successful machines retain their results. Replanning is not a forced refresh of completed measurements; a corrected historical reading needs an explicit, reviewed repair. Use a pinned image and an in-cluster coordinator for a production replay: explicit dates, sequential windows of at most five days, one active child Job. No automatic deployment, backfill or schedule is provided here.
 
-## Production wiring (not deployed)
+## What is measured
 
-1. Apply [SQL 032](../sql/032_create_aws_ec2_utilization.sql) explicitly. Use
-   the existing GKE billing job identity to run the inventory stage. It reads
-   a bounded projection from the already-imported BigQuery CUR, before raw
-   usage intervals are discarded by cost rollups. This version does not
-   change the cost import query; if run independently, the inventory stage
-   incurs one extra (capped at 2 GiB) BigQuery query per day. The current raw
-   CUR table is unpartitioned; use a partitioned projection before raising
-   the cap if the table grows beyond it. The metrics stage
-   requires no BigQuery identity and does not read TiDB cost serving tables.
-2. Supply the metrics job with a dedicated short-lived AWS read-only role for
-   `cloudwatch:GetMetricData` in this account. AWS STS caller identity verifies
-   the account. AWS HTTPS egress from `prow/apps` was tested, but signed AWS
-   calls using the GKE workload identity still need a canary before deployment.
-3. After the chosen day's billing arrives (start with D-2 in Beijing), run
-   the complete day in one command, one writer per day. The job needs both
-   the BigQuery billing identity and the AWS read-only role:
+- The planner reads the existing raw CUR once (2 GiB scan cap), not the cost summary, which lost instance IDs and intervals. Qualifying positive EC2 runtime must overlap the requested day, including for terminated machines. Latest completed positive metered usage (at most 24 hours per interval) from any service in the same account must reach the end of that day; fees and future ends are not evidence. This is a freshness floor, not billing finality. Empty, invalid or over-5,000 populations fail closed. Accepted dates are D-2 through D-364. Replanning allows additions, not removed IDs or regressed billing progress.
+- Within a region the worker groups compatible tasks and queries `AWS/EC2:CPUUtilization` by `InstanceId`, daily `Average` and `Maximum`. For example, Beijing November 27 is `[November 26 16:00, November 27 16:00)` UTC. It writes a measured pair and completes that machine's lease in the same transaction. An absent measurement remains N/A and is retried; measured `(0, 0)` is a completed result. An account-day can therefore have both measured and pending machines.
+- Facts use `machine_utilization_daily`, `resource_class='ec2'`, empty `cluster_id`, `machine_id=instance_id`. EC2 stores one native average directly in `cpu_percent_sum` and its peak in `cpu_peak_percent`; minute fields stay zero. A NULL peak distinguishes an unmeasured row. Do not use Tencent's sum/minutes formula for EC2 or use the daily means to infer a sample-weighted multi-day mean. The Dashboard reads these percentages directly.
 
-   ```bash
-   cost-insight sync-aws-ec2-utilization --usage-day "$DAY" --discover-inventory --publish
-   ```
+## Cutover from #1002
 
-   The command returns success only after collecting CPU for every billed
-   candidate and committing both the inventory and report in one transaction.
-   If measurements are missing, it prints the report with `missing_count`,
-   exits 2 and leaves both tables untouched. API or DB failures also fail
-   the day. A backfill must stop on a non-zero exit, not count discovery
-   alone as completion.
+Stop old AWS writers before planning. The old inventory and `sync-aws-ec2-utilization --publish` commands have been removed, not reinterpreted as successful plans. Check `information_schema.tables` for `aws_ec2_utilization_inventory_day` and `aws_ec2_utilization_daily`, and check both for rows in this account. The obsolete 032 CREATE script is retired; do not reuse that number. Nothing here drops a table or deletes legacy data. Only existing migrations 001 and 031 are needed on a fresh database.
 
-   Scope is one date, D-2 through D-364. Candidates must have a real EC2 ID and
-   region and overlap the day. The inventory checks whether qualifying EC2
-   usage in the feed reaches the day boundary, including later days as
-   evidence of feed progress but not as candidates. A machine does not need
-   to run until midnight. This is a freshness floor, **not** proof all line
-   items have arrived: rerun late billing dates using the same day key.
-   The 5,000-candidate ceiling and query byte cap fail closed for review.
-   Do not report an empty capture as an idle fleet.
-4. An inventory revision can add IDs but cannot remove known IDs automatically;
-   investigate reclassifications or corrections before removing data. A
-   failed combined collection leaves the prior inventory and report intact.
-   The existing Tencent maintenance does not delete these AWS tables: before
-   configuring recurring writes, schedule removal of rows older than the
-   365-day display window using the account/date primary keys in both tables.
-
-### Separate stages for diagnostics or separate identities
-
-- `cost-insight aws-ec2-utilization-inventory --usage-day "$DAY" [--publish]`
-  only discovers IDs. Exit 0 here does **not** mean CPU was collected.
-- `cost-insight sync-aws-ec2-utilization --usage-day "$DAY" --publish`
-  reads a previously published inventory; it does not need BigQuery. It may
-  publish missing candidates as N/A (without wiping existing observations),
-  but returns 2 when any measurement is missing. With `--inventory-file`
-  instead of `--publish`, it can read a saved inventory without TiDB and
-  cannot publish.
-
-Requesting one CloudWatch metric per instance (three statistics share its
-billing unit), 395 instances/day comes to about $0.12/month at
-$0.01 per 1,000 metrics, excluding retries and backfills. AWS EC2 default CPU
-monitoring needs no configuration changes.
+If either old table contains data, keep the old reader live while staging the new path. For each affected day compare the exact `(region, instance_id)` set, billing progress, peak and old weighted mean (`cpu_percent_sum / NULLIF(cpu_sample_count,0)`). Inspect earlier experimental shared EC2 rows for weighted sums as well: keep an independent snapshot/old reader until replay is reconciled. A missing observation may become measured, not the reverse. Stop if older history is outside replay range or any comparison fails; do not switch readers or drop data. `utilization-maintain --account-id 946646677266` only removes expired EC2 task checkpoints in bounded batches; it does not delete facts. Tencent's physical-byte limit counts these shared tables, including EC2 bytes, even though its row counts and writes are account-scoped. Gate recurring EC2 dispatch on agreed fact retention and shared storage headroom; stop the EC2 planner and dispatcher if that headroom is exhausted.
