@@ -227,13 +227,64 @@ def deadline(state, target, start, end):
     return min(ends)
 
 
-def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
+def _machine_checkpoints(connection, payload, start, end):
+    return connection.execute(
+        select(tasks.c.id, tasks.c.status, tasks.c.window_start, tasks.c.window_end, tasks.c.payload_json)
+        .where(
+            tasks.c.account_id == policy.ACCOUNT_ID,
+            tasks.c.kind == "machine",
+            tasks.c.payload_json["machine_id"].as_string() == payload["machine_id"],
+            tasks.c.payload_json["region"].as_string() == payload["region"],
+            tasks.c.payload_json["cluster_id"].as_string() == payload["cluster_id"],
+            tasks.c.window_start < end,
+            tasks.c.window_end > start,
+        ).order_by(tasks.c.window_start)
+    )
+
+
+def _uncovered_machine_intervals(connection, payload, requested):
+    sealed, superseded = [], []
+    for task_id, status, start, end, snapshot in _machine_checkpoints(
+        connection, payload, requested[0][0], requested[-1][1]
+    ):
+        stored = snapshot.get("intervals")
+        intervals = [tuple(map(policy.utc_naive, bounds)) for bounds in stored] if stored else [(start, end)]
+        for left, right in intervals:
+            if not any(first < right and left < stop for first, stop in requested):
+                continue
+            if (
+                {key: value for key, value in snapshot.items() if key != "intervals"} != payload
+                or not any(first <= left < right <= stop for first, stop in requested)
+            ):
+                raise ValueError("overlapping task windows require explicit repair, never double-add")
+            if stored is None and status not in TERMINAL:
+                # A legacy worker cannot commit after this checkpoint is removed
+                # under the same guard used to fence writes. Kafka refs become no-ops.
+                superseded.append(task_id)
+            else:
+                sealed.append((left, right))
+    remaining = []
+    sealed.sort()
+    for left, right in requested:
+        cursor = left
+        for first, stop in sealed:
+            if stop <= cursor or first >= right:
+                continue
+            if cursor < first:
+                remaining.append((cursor, first))
+            cursor = stop
+        if cursor < right:
+            remaining.append((cursor, right))
+    return remaining, superseded
+
+
+def _enqueue(connection, state, target, start, end, clock, *, context_id=None, machine_intervals=None):
     start, end = policy.utc_naive(start), policy.utc_naive(end)
     if (
         start != minute(start)
         or end != minute(end)
         or not start < end
-        or end - start > timedelta(minutes=30)
+        or (machine_intervals is None and end - start > timedelta(minutes=30))
     ):
         raise ValueError("invalid completed task window")
     day = policy.usage_date(start)
@@ -281,40 +332,40 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
         target.get("cluster_id", ""),
         target.get("machine_id") or target.get("pod_uid"),
     )
-    key = identity(*selector, start.isoformat(), end.isoformat(), contract)
-    previous = connection.execute(
-        select(tasks.c.payload_json, tasks.c.context_id).where(tasks.c.id == key)
-    ).first()
-    if previous:
-        if previous.payload_json != payload or previous.context_id != context_id:
-            raise ValueError("conflicting snapshot for existing window; explicit repair required")
-        return 0
-    if is_machine:
-        # A growing window may reuse retained checkpoints only as an exact prefix.
-        cursor = start
-        fragments = select(tasks.c.window_start, tasks.c.window_end, tasks.c.payload_json).where(
-            tasks.c.account_id == policy.ACCOUNT_ID,
-            tasks.c.kind == kind,
-            tasks.c.payload_json["machine_id"].as_string() == payload["machine_id"],
-            tasks.c.payload_json["region"].as_string() == payload["region"],
-            tasks.c.payload_json["cluster_id"].as_string() == payload["cluster_id"],
-            tasks.c.window_start < end,
-            tasks.c.window_end > start,
-        ).order_by(tasks.c.window_start)
-        for first, stop, snapshot in connection.execute(fragments):
-            if (
-                first != cursor
-                or not cursor < stop <= end
-                or stop != minute(stop)
-                or snapshot != payload
-            ):
-                raise ValueError("overlapping task windows require explicit repair, never double-add")
-            cursor = stop
-        if cursor == end:
+    superseded = []
+    if machine_intervals is not None:
+        intervals, superseded = _uncovered_machine_intervals(connection, payload, machine_intervals)
+        if not intervals:
             return 0
-        if cursor != start:
-            start = cursor
-            key = identity(*selector, start.isoformat(), end.isoformat(), contract)
+        start, end = intervals[0][0], intervals[-1][1]
+        payload["intervals"] = [[left.isoformat(), right.isoformat()] for left, right in intervals]
+        key = identity(*selector, payload["intervals"], contract)
+    else:
+        key = identity(*selector, start.isoformat(), end.isoformat(), contract)
+        previous = connection.execute(
+            select(tasks.c.payload_json, tasks.c.context_id).where(tasks.c.id == key)
+        ).first()
+        if previous:
+            if previous.payload_json != payload or previous.context_id != context_id:
+                raise ValueError("conflicting snapshot for existing window; explicit repair required")
+            return 0
+        if is_machine:
+            # Legacy windows may reuse retained checkpoints only as an exact prefix.
+            cursor = start
+            for _, _, first, stop, snapshot in _machine_checkpoints(connection, payload, start, end):
+                if (
+                    first != cursor
+                    or not cursor < stop <= end
+                    or stop != minute(stop)
+                    or snapshot != payload
+                ):
+                    raise ValueError("overlapping task windows require explicit repair, never double-add")
+                cursor = stop
+            if cursor == end:
+                return 0
+            if cursor != start:
+                start = cursor
+                key = identity(*selector, start.isoformat(), end.isoformat(), contract)
     limit = deadline(state, target, start, end)
     if limit <= clock and context_id is None:
         raise ValueError("source window has expired; never recreate a purged checkpoint")
@@ -325,6 +376,9 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
     # The Pod cursor advances atomically with each plan; different context
     # versions are already disjoint by the watcher's interval admission rules.
     due = clock if is_machine else max(clock, end + policy.POD_REPORTING_LAG)
+    if superseded:
+        connection.execute(tasks.delete().where(tasks.c.id.in_(superseded)))
+        state["retained_rows"] = max(0, state["retained_rows"] - len(superseded))
     connection.execute(
         tasks.insert().values(
             id=key,
@@ -340,6 +394,28 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
         )
     )
     return 1
+
+
+def enqueue_machine_day(engine, target, intervals, *, now=None, dry_run=False):
+    if target["kind"] != "machine" or not 1 <= len(intervals) <= 720:
+        raise ValueError("bounded machine-day intervals required")
+    previous_end = None
+    for left, right in intervals:
+        if (
+            left != minute(left) or right != minute(right) or left >= right
+            or (previous_end is not None and previous_end >= left)
+        ):
+            raise ValueError("machine-day intervals must be disjoint, ordered and minute-aligned")
+        previous_end = right
+    if dry_run:
+        return {"dry_run": True, "planned": 1}
+    with transaction(engine) as connection:
+        state, clock = _state(connection, lock=True), database_now(connection, now)
+        _admit(state, clock)
+        added = _enqueue(connection, state, target, intervals[0][0], previous_end, clock,
+                         machine_intervals=intervals)
+        _finish(connection, state, now, delta=added)
+        return {"planned": added}
 
 
 def enqueue_windows(engine, windows, *, now=None, dry_run=False):
@@ -379,6 +455,8 @@ def _task_target(connection, task, state):
     if task["kind"] == "machine":
         target = {k: task[k] for k in ("kind", "account_id")}
         target.update({k: task["payload_json"][k] for k in MACHINE_FIELDS})
+        if "intervals" in task["payload_json"]:
+            target["intervals"] = task["payload_json"]["intervals"]
     else:
         row = connection.execute(select(contexts).where(
             contexts.c.id == task["context_id"], contexts.c.account_id == task["account_id"]
@@ -534,6 +612,16 @@ def mark_dispatched(engine, task_id, *, now=None):
         _finish(connection, state, now)
 
 
+def task_hints(engine, task_ids):
+    """Read immutable grouping fields without acquiring leases."""
+    with engine.connect() as connection:
+        rows = connection.execute(
+            select(tasks.c.id, tasks.c.kind, tasks.c.window_start, tasks.c.window_end, tasks.c.payload_json)
+            .where(tasks.c.account_id == policy.ACCOUNT_ID, tasks.c.id.in_(task_ids))
+        ).mappings()
+        return {row["id"]: row for row in rows}
+
+
 def claim_task(engine, task_id, *, now=None):
     with transaction(engine) as connection:
         state, clock = _state(connection, lock=True), database_now(connection, now)
@@ -572,6 +660,9 @@ def _apply(connection, task, values, clock):
     minutes = (task["window_end"] - task["window_start"]) // timedelta(minutes=1)
     keys = {"account_id": target["account_id"], "usage_date": day}
     if machine:
+        if "intervals" in target:
+            minutes = sum((policy.utc_naive(right) - policy.utc_naive(left)) // timedelta(minutes=1)
+                          for left, right in target["intervals"])
         samples = [values[f"{metric}_sample_minutes"] for metric in policy.METRICS]
         if max(samples) > minutes:
             raise ValueError("machine samples exceed task window")

@@ -98,7 +98,7 @@ def plan_machines(
             rows, source_days = by_machine.setdefault(key, ([], set()))
             rows.append(row)
             source_days.add(partition)
-    summaries, deferred = {}, []
+    summaries, machine_days, deferred = {}, {}, []
     cutoff = minute(clock - timedelta(minutes=10))
 
     def summary(day):
@@ -137,22 +137,21 @@ def plan_machines(
         while start < end:
             day = policy.usage_date(start)
             day_end = min(end, policy.day_start(day + timedelta(days=1)))
-            result = summary(day)
-            result["candidates"] += 1
-            windows = []
-            while start < day_end:
-                boundary = start.replace(minute=start.minute // 30 * 30) + timedelta(minutes=30)
-                stop = min(day_end, boundary)
-                windows.append((target, start, stop))
-                start = stop
-            # A conflicting snapshot rolls back only this candidate's usage day.
-            try:
-                outcome = store.enqueue_windows(engine, windows, now=now, dry_run=dry_run)
-                result["planned"] += outcome["planned"]
-            except ValueError as exc:
-                result["errors"].append(
-                    {"machine_id": target["machine_id"], "region": target["region"], "error": str(exc)}
-                )
+            key = (day, target["region"], target["cluster_id"], target["machine_id"])
+            _, intervals = machine_days.setdefault(key, (target, []))
+            intervals.append((start, day_end))
+            start = day_end
+    for (day, *_), (target, intervals) in machine_days.items():
+        result = summary(day)
+        result["candidates"] += 1
+        # A conflicting snapshot rolls back only this machine's usage day.
+        try:
+            outcome = store.enqueue_machine_day(engine, target, intervals, now=now, dry_run=dry_run)
+            result["planned"] += outcome["planned"]
+        except ValueError as exc:
+            result["errors"].append(
+                {"machine_id": target["machine_id"], "region": target["region"], "error": str(exc)}
+            )
     return {
         "bill_days": [day.isoformat() for day in partitions],
         **({"resource_class": resource_class} if resource_class else {}),
@@ -197,8 +196,13 @@ def _record_result(engine, task, points, *, now, allow_empty=False):
             points = [point for point in points if left <= policy.utc_naive(point["timestamp"]) < right]
         if allow_empty or any(point.get("value") is not None for point in points):
             values = summarize_window(points, task["payload_json"], start, end)
-            done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now)
-            return "done" if done else "fenced"
+            # A bounding-span read may return data exclusively in an excluded gap.
+            if task["kind"] == "pod" or any(values[f"{metric}_sample_minutes"] for metric in policy.METRICS):
+                if store.complete_task(engine, task["id"], task["lease_token"], values, now=now):
+                    return "done"
+                LOG.warning("utilization task %s result fenced", task["id"])
+                return "fenced"
+            LOG.warning("utilization machine task %s has no eligible observations", task["id"])
     except ValueError:
         LOG.warning("utilization task result rejected")
     store.fail_task(engine, task["id"], task["lease_token"], now=now)
@@ -211,46 +215,60 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
         raise ValueError("worker batches contain 1..10 task references")
     state, _ = _ready(engine, profile, now)
     reader = reader or _worker_reader(profile, state)
-    groups, results = {}, []
-    for task_id in task_ids:
+    pod_groups, machine_groups, results = {}, {}, []
+    hints = store.task_hints(engine, task_ids)
+
+    def claim(task_id):
         task = store.claim_task(engine, task_id, now=now)
         if task is None:
             results.append("ignored")
-            continue
-        target = task["payload_json"]
-        is_pod = task["kind"] == "pod"
-        version_key = "pod_contract_version" if is_pod else "contract_version"
-        if target.get("contract_version") != state[version_key]:
+            return None
+        version_key = "pod_contract_version" if task["kind"] == "pod" else "contract_version"
+        if task["payload_json"].get("contract_version") != state[version_key]:
             store.fail_task(engine, task["id"], task["lease_token"], now=now)
             results.append("retry")
+            return None
+        return task
+
+    for task_id in task_ids:
+        hint = hints.get(task_id)
+        if hint is None:
+            results.append("ignored")
             continue
-        if is_pod and not target.get("node_instance_id"):
+        if hint["kind"] == "machine":
+            target = hint["payload_json"]
+            key = (target["region"], target["cluster_id"], target["resource_class"],
+                   hint["window_start"], hint["window_end"])
+            machine_groups.setdefault(key, []).append(task_id)
+            continue
+        task = claim(task_id)
+        if task is None:
+            continue
+        target = task["payload_json"]
+        if not target.get("node_instance_id"):
             # This immutable context cannot acquire a selector retroactively.
             results.append(_record_result(engine, task, [], now=now, allow_empty=True))
             continue
         start, end = task["window_start"], task["window_end"]
-        scope = (task["kind"], target["region"], target.get("cluster_id", ""))
-        if is_pod:
-            stamp = minute(start)
-            width = policy.POD_WINDOW_MINUTES
-            bucket = stamp.replace(minute=stamp.minute // width * width)
-            window = (bucket,) if policy.utc_naive(end) <= bucket + policy.POD_WINDOW else (
-                start, end, target["pod_uid"]
-            )
-            key = (*scope, target["contract_version"], *window)
-            # Context splits and name reuse can make a UID or monitor selector
-            # ambiguous within a bucket. Query those windows independently.
-            selector_fields = ("node_instance_id", "namespace", "pod_name")
-            for existing in groups.get(key, ()):
-                other = existing["payload_json"]
-                if target["pod_uid"] == other["pod_uid"] or all(
-                    target[field] == other[field] for field in selector_fields
-                ):
-                    key = (*key, task["id"])
-                    break
-        else:
-            key = (*scope, target["resource_class"], start, end)
-        groups.setdefault(key, []).append(task)
+        stamp = minute(start)
+        width = policy.POD_WINDOW_MINUTES
+        bucket = stamp.replace(minute=stamp.minute // width * width)
+        window = (bucket,) if policy.utc_naive(end) <= bucket + policy.POD_WINDOW else (
+            start, end, target["pod_uid"]
+        )
+        key = (target["region"], target["cluster_id"], target["contract_version"], *window)
+        # Context splits and name reuse can make a UID or monitor selector
+        # ambiguous within a bucket. Query those windows independently.
+        selector_fields = ("node_instance_id", "namespace", "pod_name")
+        for existing in pod_groups.get(key, ()):
+            other = existing["payload_json"]
+            if target["pod_uid"] == other["pod_uid"] or all(
+                target[field] == other[field] for field in selector_fields
+            ):
+                key = (*key, task["id"])
+                break
+        pod_groups.setdefault(key, []).append(task)
+
     def settle(batch):
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
@@ -279,8 +297,14 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None):
             own = [point for point in points if point["entity"] == entity]
             results.append(_record_result(engine, task, own, now=now))
 
-    for batch in groups.values():
+    # Settle already-claimed Pods before any long machine reads. Machine leases
+    # start only when their group is ready to query, not when its message arrives.
+    for batch in pod_groups.values():
         settle(batch)
+    for refs in machine_groups.values():
+        batch = [task for task_id in refs if (task := claim(task_id)) is not None]
+        if batch:
+            settle(batch)
     return results
 
 

@@ -204,13 +204,25 @@ CVM intervals and TKE intervals are not extended. Only overlapping or adjacent f
 same canonical machine are merged. The actual interval determines usage dates,
 including across months.
 Machine planner `--dry-run` checks source reachability/contracts and counts
-candidate windows; it does **not** exercise enqueue scope, admission, expiry or
+candidate machine-days; it does **not** exercise enqueue scope, admission, expiry or
 existing-window snapshot/overlap checks. Configure/maintenance dry runs only
 return registry state. Verify enqueue behavior against an enabled, isolated
 canary before production.
 
-Machine windows are at most 30 min; Pod windows are 10 min with a 10 min
-reporting allowance. Short Pods can have a tail of confirmed whole minutes.
+The planner groups each machine's eligible billing intervals in one Beijing usage
+day. CVM pulls 60-second data once per metric per API batch, from the
+first eligible interval's start to the last eligible interval's end. TKE splits
+that same bounding span into Monitor requests of at most 30 minutes. Returned
+points in gaps or already-settled minutes are filtered out; no query chunk is a
+separate checkpoint. A failed request retries the task without a partial commit. A full-day TKE read takes 48 sequential Monitor calls per batch of tasks
+with identical bounds. The worker's `--limit 100` counts messages, not API calls;
+if the shared 2,000-call reader budget is exhausted, affected tasks retry after
+five minutes if still within their original deadline. Each worker run starts with
+a fresh budget. Pods settle before machine reads, and each machine group is claimed
+just before its read so time spent on earlier groups does not consume its lease.
+A `fenced` worker outcome logs `result fenced` with the task ID. Pod windows
+remain 10 min with a 10 min reporting allowance.
+Short Pods can have a tail of confirmed whole minutes.
 When Pod export is enabled, one shared bounded Node LIST refreshes selector
 evidence every minute. A new binding requires later Node evidence and a Node
 that predates the assignment. A mature window with no trusted historical
@@ -231,16 +243,28 @@ oldest start in a mixed-start batch is already outside the verified horizon, the
 worker tries each task's exact window once within the existing reader budget.
 Expired windows are still rejected before a Monitor request. Network errors,
 empty targets, and failed singleton reads keep the fixed retry interval and the
-original deadline. Maintenance
-never creates empty machine facts; before purging unfinished Pod work, it records
-confirmed missing Pod-minutes for dates still retained.
-Crash replays may repeat messages or an unfinished source window but not its committed
-contribution. A bill extension adds only the uncovered tail when retained
-windows form an exact contiguous prefix with the same snapshot. Conflicting
-snapshots or other overlaps are rejected, not silently added as a second
-version. New machine planning closes at the usage day's earliest
-possible task expiry, so a shifted window cannot replace a purged checkpoint.
-Do not clear done checkpoints or invent an ad-hoc repair.
+original deadline. If all returned machine points fall outside eligible intervals,
+the worker logs `has no eligible observations` with the task ID and rereads the
+bounding span on each five-minute retry until the original deadline. Look for
+that log and the task's retry status instead of a daily fact: if the condition
+persists and no other task contributed observations, there will be no daily row.
+Maintenance never creates empty machine facts; before purging unfinished Pod
+work, it records confirmed missing Pod-minutes for dates still retained.
+Crash replays may repeat messages or an unfinished source read but not its
+committed contribution. A bill extension can add only disjoint, uncovered
+minutes; a cut through a retained interval or a conflicting snapshot is an error.
+New machine planning closes at the usage day's earliest possible task expiry, so
+shifted bounds cannot replace a purged checkpoint. Do not clear done checkpoints.
+
+When upgrading from 30-minute machine tasks, stop old planners and workers first.
+Inventory existing machine task states and facts by class and usage day. Before
+starting the new dispatcher/worker, replay the complete original BillDay set for
+any still-replayable day with unfinished legacy work, checking for errors. This
+replaces covered unfinished legacy tasks under the guard; completed contributions
+and terminal checkpoints remain untouched. Old Kafka references to replaced IDs
+are ignored. Do not use the old worker after creating new day tasks: it does not
+understand disjoint eligible intervals. For a canary, check for other actionable
+backlog first because the dispatcher and worker are shared.
 Machine planning reports per-candidate snapshot/overlap validation failures in each
 usage day's `errors` list (machine ID, region, reason), while continuing unrelated
 machines and days. Conflicts roll back the affected candidate/day transaction.

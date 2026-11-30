@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ from cost_insight.utilization import policy, runner, store, tencent
 
 EXAMPLE = Path(__file__).parents[1] / "config/tencent-utilization.example.json"
 DAY = date(2026, 11, 20)
-START = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(hours=1)
+START = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
 END = START + timedelta(minutes=10)
 
 
@@ -625,10 +626,10 @@ def test_billing_scan_has_headroom_above_ten_thousand_and_reads_the_tail(profile
 @pytest.fixture
 def planning(monkeypatch, profile):
     state = {"contracts": profile["contracts"]}
-    enqueue = Mock(side_effect=lambda engine, windows, **kwargs: {"planned": len(windows)})
+    enqueue = Mock(return_value={"planned": 1})
     monkeypatch.setattr(runner, "_ready", lambda engine, profile, now: (state, now))
     monkeypatch.setattr(store, "_admit", Mock())
-    monkeypatch.setattr(store, "enqueue_windows", enqueue)
+    monkeypatch.setattr(store, "enqueue_machine_day", enqueue)
     return enqueue
 
 
@@ -664,17 +665,16 @@ def test_machine_planner_uses_fee_dates_for_late_cross_month_or_year_charges(
     assert requested == [(str(d), p) for d in (previous, bill_day) for p in ("p_cvm", "p_011691")]
     midnight = policy.day_start(bill_day)
     assert [
-        (target["machine_id"], start, end)
-        for entry in planning.call_args_list for target, start, end in entry.args[1]
+        (entry.args[1]["machine_id"], start, end)
+        for entry in planning.call_args_list for start, end in entry.args[2]
     ] == [
-        ("ins-one", midnight - timedelta(hours=2), midnight - timedelta(minutes=90)),
-        ("ins-one", midnight - timedelta(minutes=90), midnight - timedelta(hours=1)),
+        ("ins-one", midnight - timedelta(hours=2), midnight - timedelta(hours=1)),
         ("ins-midnight", midnight - timedelta(minutes=15), midnight),
         ("ins-midnight", midnight, midnight + timedelta(minutes=15)),
     ]
     assert result["bill_days"] == [str(previous), str(bill_day)]
     assert [(d["usage_date"], d["planned"]) for d in result["days"]] == [
-        (str(previous), 3), (str(bill_day), 1)
+        (str(previous), 2), (str(bill_day), 1)
     ]
 
 
@@ -702,14 +702,11 @@ def test_machine_planner_scans_default_partitions_and_skips_closed_usage_day_by_
     result = runner.plan_machines(None, profile, now=clock, reader=reader(profile, call))
     assert requests == [str(previous), str(previous), str(bill_day), str(bill_day)]
     assert result["days"] == [
-        {"usage_date": str(previous), "candidates": 2, "planned": 3, "errors": [], "horizon_gaps": 1}
+        {"usage_date": str(previous), "candidates": 2, "planned": 1, "errors": [], "horizon_gaps": 1}
     ]
-    assert [(target["resource_class"], start) for entry in planning.call_args_list
-            for target, start, _ in entry.args[1]] == [
-        ("tke_native", previous_start + timedelta(hours=22)),
-        ("tke_native", cutoff),
-        ("tke_native", previous_start + timedelta(hours=23)),
-    ]
+    planned, = planning.call_args_list
+    assert planned.args[1]["resource_class"] == "tke_native"
+    assert planned.args[2] == [(previous_start + timedelta(hours=22), previous_start + timedelta(hours=23, minutes=30))]
 
 
 @pytest.mark.parametrize("product", ["p_cvm", "p_011691"])
@@ -733,12 +730,13 @@ def test_planner_keeps_last_minute_of_inclusive_cvm_hourly_bills_only(profile, p
     start = policy.day_start(DAY)
     cvm = product == "p_cvm"
     assert result["days"] == [
-        {"usage_date": str(DAY), "candidates": 3 if cvm else 4, "planned": 7, "errors": [], "horizon_gaps": 0},
+        {"usage_date": str(DAY), "candidates": 1, "planned": 1, "errors": [], "horizon_gaps": 0},
     ]
-    assert [(left, right) for call in planning.call_args_list for _, left, right in call.args[1]] == [
+    planned, = planning.call_args_list
+    morning = [(0, 120)] if cvm else [(0, 59), (60, 120)]
+    assert planned.args[2] == [
         (start + timedelta(minutes=left), start + timedelta(minutes=right))
-        for left, right in [(0, 30), (30, 60 if cvm else 59), (60, 90), (90, 120), (135, 149),
-                            (1380, 1410), (1410, 1440 if cvm else 1439)]
+        for left, right in [*morning, (135, 149), (1380, 1440 if cvm else 1439)]
     ]
 
 
@@ -758,7 +756,7 @@ def test_long_charge_reports_deferred_tail_and_exact_partition_for_replay(profil
         "machine_id": machine["machine_id"], "region": machine["region"], "cluster_id": "",
         "start": cutoff.isoformat(), "end": end.isoformat(), "bill_days": [str(DAY)],
     }]
-    assert max(window[2] for call in planning.call_args_list for window in call.args[1]) == cutoff
+    assert max(right for call in planning.call_args_list for _, right in call.args[2]) == cutoff
     later = end + timedelta(minutes=10)
     assert not runner.plan_machines(None, profile, bill_day=DAY, now=later, reader=source)["deferred"]
 
@@ -791,10 +789,9 @@ def test_billing_spec_disagreements_do_not_conflict_or_reach_machine_planning(pr
         return api_call(service, action, region, params)
 
     result = runner.plan_machines(None, profile, bill_day=DAY, now=clock, reader=reader(profile, call))
-    assert result["days"][0]["planned"] == 4 and not result["days"][0]["errors"]
+    assert result["days"][0]["planned"] == 2 and not result["days"][0]["errors"]
     for entry in planning.call_args_list:
-        for submitted, _, _ in entry.args[1]:
-            assert not {"instance_type", "cpu_cores", "memory_bytes"} & submitted.keys()
+        assert not {"instance_type", "cpu_cores", "memory_bytes"} & entry.args[1].keys()
 
 
 def test_machine_planner_requires_all_partitions_and_products_before_enqueue(profile, planning):
@@ -865,6 +862,76 @@ def test_machine_and_pod_queries_are_independent_exact_and_normalized(profile):
                 n.startswith("K8sNode") for n in requests[0]["MetricNames"]
             )
         assert source.stats["points"] == 2 and source.stats["response_bytes"] > 0
+
+
+@pytest.mark.parametrize("machines,batch_sizes", [(1, [1, 1]), (5, [4, 4, 1, 1])])
+def test_cvm_usage_day_reads_once_per_metric_within_response_budget(profile, machines, batch_sizes):
+    end = policy.day_start(policy.usage_date(START)).replace(tzinfo=UTC)
+    start = end - timedelta(days=1)
+    requests = []
+
+    def call(service, action, region, params):
+        if action != "GetMonitorData":
+            return api_call(service, action, region, params)
+        requests.append(params)
+        assert (params["StartTime"], params["EndTime"]) == (start.isoformat(), end.isoformat())
+        assert params["Period"] == 60 and params["SpecifyStatistics"] == 1
+        stamps = [start.timestamp() + 60 * i for i in range(1441)]
+        return {"Period": 60, "DataPoints": [
+            {"Dimensions": inst["Dimensions"], "AvgValues": [0] * 1440 + [100], "Timestamps": stamps}
+            for inst in params["Instances"]
+        ]}
+
+    targets = [target(machine_id=f"ins-{i}") for i in range(machines)]
+    points = reader(profile, call).window(start, end, targets)
+    assert [len(p["Instances"]) for p in requests] == batch_sizes
+    assert [p["MetricName"] for p in requests] == ["CpuUsage", "MemUsage"] * (len(requests) // 2)
+    assert len(points) == machines * 1440 * 2
+    assert all(p["value"] == 0 and p["timestamp"] < end for p in points)
+
+
+@pytest.mark.parametrize("minutes", [70, 1440])
+@pytest.mark.parametrize("failed", [False, True])
+def test_tke_machine_window_collects_bounded_chunks_and_rejects_failing_tail(profile, minutes, failed):
+    start = policy.day_start(policy.usage_date(START) - timedelta(days=1)).replace(tzinfo=UTC)
+    end = start + timedelta(minutes=minutes)
+    chunk_starts = [start + timedelta(minutes=i) for i in range(0, minutes, 30)]
+    requests = []
+
+    def call(service, action, region, params):
+        if action != "DescribeStatisticData":
+            return api_call(service, action, region, params)
+        left, right = (datetime.fromisoformat(params[k]) for k in ("StartTime", "EndTime"))
+        requests.append((left, right))
+        assert params["Period"] == 60
+        result = tke_response("tke_native")
+        if failed and right == end:
+            result["Truncated"] = True
+        for series in result["Data"]:
+            series["Points"][0]["Values"] = [{"Timestamp": t.timestamp(), "Value": value}
+                                             for t, value in ((left, 20), (right, 99))]
+        return result
+
+    source = reader(profile, call)
+    if failed:
+        with pytest.raises(ValueError, match="truncation"):
+            source.window(start, end, [target("tke_native")])
+        assert source.stats["points"] == 0
+    else:
+        points = source.window(start, end, [target("tke_native")])
+        assert len(points) == 2 * len(chunk_starts) and all(p["value"] == 20 for p in points)
+        assert {p["timestamp"] for p in points} == set(chunk_starts)
+    assert requests == list(pairwise([*chunk_starts, end]))
+
+
+def test_long_pod_or_cross_midnight_machine_window_fails_before_source_calls(profile):
+    midnight = policy.day_start(policy.usage_date(START)).replace(tzinfo=UTC)
+    source = reader(profile)
+    with pytest.raises(ValueError, match="Pod read windows"):
+        source.window(midnight - timedelta(minutes=31), midnight, [target("pod")])
+    with pytest.raises(ValueError, match="Beijing midnight"):
+        source.window(midnight - timedelta(minutes=1), midnight + timedelta(minutes=1), [target()])
+    assert source.stats["calls"] == 0
 
 
 @pytest.mark.parametrize("kind", ["cvm", "tke_native"])
@@ -1072,6 +1139,23 @@ def test_cvm_explicit_average_and_source_checks(profile, change):
 
     with pytest.raises(ValueError):
         reader(profile, call).window(START, END, [target()])
+
+
+@pytest.mark.parametrize("flag,value", [("Truncated", True), ("HasMore", True), ("NextToken", "next")])
+@pytest.mark.parametrize("empty", [False, True])
+def test_cvm_truncated_response_rejects_entire_window(profile, flag, value, empty):
+    def call(service, action, region, params):
+        response = api_call(service, action, region, params)
+        if action == "GetMonitorData" and params["MetricName"] == "MemUsage":
+            response[flag] = value
+            if empty:
+                response["DataPoints"] = []
+        return response
+
+    source = reader(profile, call)
+    with pytest.raises(ValueError, match="CVM provider response is truncated"):
+        source.window(START, END, [target()])
+    assert source.stats["points"] == 0
 
 
 def test_cvm_values_only_allowed_after_explicit_semantics_verification(profile):
