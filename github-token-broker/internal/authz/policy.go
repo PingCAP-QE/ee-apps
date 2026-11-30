@@ -34,8 +34,10 @@ type Allow struct {
 
 // Rule binds a caller to a set of grants.
 type Rule struct {
-	Caller Caller  `yaml:"caller" json:"caller"`
-	Allow  []Allow `yaml:"allow" json:"allow"`
+	Caller Caller `yaml:"caller" json:"caller"`
+	// RequireRepositoriesForContentsRead applies to the caller across all grants.
+	RequireRepositoriesForContentsRead bool    `yaml:"require_repositories_for_contents_read,omitempty" json:"requireRepositoriesForContentsRead,omitempty"`
+	Allow                              []Allow `yaml:"allow" json:"allow"`
 }
 
 // Policy is the complete authorization policy. Access is denied by default.
@@ -97,6 +99,16 @@ func (p *Policy) Authorize(caller Caller, owner, repository string, repositories
 	for name, level := range perms {
 		if level != "read" && level != "write" {
 			return nil, fmt.Errorf("%w: %s=%s", ErrPermissionNotAllowed, name, level)
+		}
+	}
+
+	// Check before evaluating additive grants: another rule for the same caller
+	// must not bypass the restriction. Use normalized (including default) permissions.
+	if len(repositories) == 0 && perms["contents"] == "read" {
+		for _, rule := range p.Rules {
+			if rule.Caller == caller && rule.RequireRepositoriesForContentsRead {
+				return nil, fmt.Errorf("%w: contents:read requires an explicit repositories list", ErrPermissionNotAllowed)
+			}
 		}
 	}
 

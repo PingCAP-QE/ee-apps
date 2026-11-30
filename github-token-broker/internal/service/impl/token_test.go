@@ -120,6 +120,62 @@ func TestIssueApp(t *testing.T) {
 	}
 }
 
+func TestIssueRequiresRepositoriesForOptedInContentsRead(t *testing.T) {
+	cfg := testConfig(t, "write", "")
+	policy := cfg.EffectivePolicy()
+	policy.Rules[0].Allow[0].MaxPermissions["metadata"] = "read"
+	policy.Rules[0].Allow[0].MaxPermissions["pull_requests"] = "write"
+	guarded := policy.Rules[0]
+	guarded.RequireRepositoriesForContentsRead = true
+	other := guarded
+	other.Caller.ServiceAccount = "other-checkout"
+	other.RequireRepositoriesForContentsRead = false
+	// The original grant comes first and must not bypass the caller-wide guard.
+	policy.Rules = append(policy.Rules, guarded, other)
+	minter := &fakeMinter{token: githubapp.Token{Value: "ghs_test", ExpiresAt: time.Now().Add(time.Hour)}}
+	svc := newService(cfg, minter, nil)
+	otherCtx := authn.WithCaller(context.Background(), other.Caller)
+	broad := &tokenapi.TokenPayload{Repo: "example-org/example-repo"}
+	if _, err := svc.Issue(otherCtx, broad); err != nil || len(minter.repos) != 0 {
+		t.Fatalf("unrestricted caller should still get an installation-wide token: repos=%v, err=%v", minter.repos, err)
+	}
+	for _, perms := range []map[string]string{
+		nil,
+		{" Contents ": " READ "},
+		{"contents": "read", "pull_requests": "write"},
+	} {
+		payload := &tokenapi.TokenPayload{Repo: broad.Repo, Permissions: perms}
+		_, err := svc.Issue(callerContext(), payload)
+		if got := serviceError(t, err).Name; got != "forbidden" {
+			t.Fatalf("unscoped contents:read: got %s, want forbidden", got)
+		}
+	}
+	if _, err := svc.Issue(otherCtx, broad); err != nil || minter.calls != 1 {
+		t.Fatalf("expected no mint for denied requests and a cache hit for the other caller: calls=%d, err=%v", minter.calls, err)
+	}
+
+	for _, tc := range []struct {
+		permission, level string
+		repositories      []string
+		wantRepoCount     int
+	}{
+		{"metadata", "read", nil, 0},
+		{"contents", "read", []string{"example-repo"}, 1},
+		{"contents", "write", nil, 1},
+	} {
+		payload := &tokenapi.TokenPayload{
+			Repo: broad.Repo, Repositories: tc.repositories,
+			Permissions: map[string]string{tc.permission: tc.level},
+		}
+		if _, err := svc.Issue(callerContext(), payload); err != nil {
+			t.Fatalf("issue %v with repositories %v: %v", payload.Permissions, tc.repositories, err)
+		}
+		if len(minter.repos) != tc.wantRepoCount || len(minter.perms) != 1 || minter.perms[tc.permission] != tc.level {
+			t.Fatalf("unexpected mint scope: repos=%v, permissions=%v", minter.repos, minter.perms)
+		}
+	}
+}
+
 func TestIssueWriteNarrowsRepository(t *testing.T) {
 	minter := &fakeMinter{token: githubapp.Token{Value: "ghs_write", ExpiresAt: time.Unix(2000, 0), InstallationID: 42}}
 	svc := newService(testConfig(t, "write", ""), minter, nil)

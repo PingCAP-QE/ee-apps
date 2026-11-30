@@ -231,10 +231,11 @@ func TestLoadPolicyFile(t *testing.T) {
 	policy := `
 rules:
   - caller: {namespace: ci, service_account: checkout}
+    require_repositories_for_contents_read: true
     allow:
       - owner: example-org
         repositories: ["*"]
-        max_permissions: {contents: read}
+        max_permissions: {contents: read, metadata: read}
 `
 	if err := os.WriteFile(policyPath, []byte(policy), 0o600); err != nil {
 		t.Fatal(err)
@@ -254,8 +255,9 @@ policy:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := len(cfg.EffectivePolicy().Rules); got != 1 {
-		t.Fatalf("unexpected policy rules: %d", got)
+	rules := cfg.EffectivePolicy().Rules
+	if len(rules) != 1 || !rules[0].RequireRepositoriesForContentsRead {
+		t.Fatalf("expected one rule requiring repositories for contents:read, got %#v", rules)
 	}
 	if cfg.Policy.File != policyPath {
 		t.Fatalf("unexpected policy path: %s", cfg.Policy.File)

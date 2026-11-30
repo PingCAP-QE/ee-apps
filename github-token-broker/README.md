@@ -108,6 +108,20 @@ policy:
 Requested permissions must be a subset of `max_permissions`; write access is
 only granted when the policy allows it.
 
+Set `require_repositories_for_contents_read: true` alongside `caller` and `allow`
+to require an explicit, non-empty `repositories` list for any request containing
+`contents: read`, including when permissions are omitted or empty. The restriction
+applies to all rules for the same namespace and ServiceAccount, not to other
+callers. It is off by default and does not change the API format or requests
+without `contents: read`.
+For repository discovery, grant `metadata: read` in `max_permissions` and request
+only that permission; the request can then omit `repositories`.
+
+Roll out broker binaries that support this field to every instance sharing the
+policy before adding it: older brokers reject unknown policy fields. Switch the
+caller to metadata-only discovery before enabling the restriction. Remove the
+field from the shared policy before rolling back to an older binary.
+
 ### Evaluation semantics
 
 For a caller, the broker evaluates all matching `allow` entries. An entry
