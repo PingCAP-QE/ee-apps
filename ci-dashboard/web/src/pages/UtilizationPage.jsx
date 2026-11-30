@@ -162,7 +162,7 @@ function AwsEc2Utilization() {
         <button type="submit" disabled={!dates.start_date || !dates.end_date || reversed}>Apply filters</button>
       </form>
       <Panel title="Instance-day results" loading={daily.loading || daily.responseKey !== JSON.stringify(params)} error={daily.error}>
-        {data?.reason === "missing_schema" ? <EmptyState message="The AWS EC2 utilization table is not installed." /> :
+        {data?.reason === "missing_schema" ? <EmptyState message="The AWS EC2 utilization schema is not installed." /> :
           <Measurements data={data} empty={page > 1 ? "No EC2 instance-days on this page." : "No stored EC2 instance-days for these dates and filters."}>
             <div className="table-scroll"><table className="data-table data-table--compact" aria-label="EC2 daily CPU">
               <thead><tr>{["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak", "CloudWatch samples"].map((label) => <th key={label}>{label}</th>)}</tr></thead>

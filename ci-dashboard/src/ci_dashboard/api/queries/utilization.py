@@ -393,19 +393,19 @@ def get_aws_ec2_daily(
         return unavailable_aws("disabled")
     if engine is None:
         return unavailable_aws("database_unavailable")
-    clauses = ["account_id=:account", "usage_date BETWEEN :start AND :end"]
+    clauses = ["account_id=:account", "usage_date BETWEEN :start AND :end", "resource_class='ec2'", "cluster_id=''"]
     params = {
         "account": AWS_ACCOUNT_ID, "start": start.isoformat(), "end": end.isoformat(),
         "limit": page_size + 1, "offset": (page - 1) * page_size,
     }
-    for key, value in (("instance_id", instance_id), ("region", region)):
+    for key, value in (("machine_id", instance_id), ("region", region)):
         if value is not None:
             clauses.append(f"{key}=:{key}")  # Fixed column names; bind the user input.
             params[key] = value
     query = text(
-        "SELECT usage_date,region,instance_id,cpu_percent_sum,cpu_sample_count,cpu_peak_percent "
-        "FROM aws_ec2_utilization_daily WHERE " + " AND ".join(clauses)
-        + " ORDER BY usage_date DESC,region DESC,instance_id DESC LIMIT :limit OFFSET :offset"
+        "SELECT usage_date,region,machine_id AS instance_id,cpu_percent_sum,cpu_sample_count,cpu_peak_percent "
+        "FROM machine_utilization_daily WHERE " + " AND ".join(clauses)
+        + " ORDER BY usage_date DESC,region DESC,machine_id DESC LIMIT :limit OFFSET :offset"
     )
     try:
         with engine.connect() as connection:

@@ -1,11 +1,8 @@
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import IntegrityError
 
 from cost_insight.jobs import cli
 from cost_insight.utilization import aws, policy
@@ -45,9 +42,9 @@ def test_cur_scope_interval_freshness_and_cap(monkeypatch):
 
     def query(sql, *, job_config):
         assert aws.BILLING_TABLE in sql and "line_item_usage_amount > 0" in sql
-        assert "line_item_usage_start_date < @end AS overlaps_day" in sql
+        assert "line_item_usage_start_date < @end AND line_item_product_code = 'AmazonEC2'" in sql
         assert "line_item_usage_end_date > @start" in sql
-        assert "MAX(usage_end) OVER () AS usage_end FROM runtime)\n        WHERE overlaps_day" in sql
+        assert "MAX(latest) OVER () AS usage_end FROM grouped)\n        WHERE candidate" in sql
         assert "SavingsPlanCoveredUsage" in sql and "SpotUsage" in sql
         assert job_config.maximum_bytes_billed == aws.MAX_BILLING_BYTES
         assert {p.name: p.value for p in job_config.query_parameters} == {
@@ -152,65 +149,6 @@ def test_collect_checks_account_and_batches_by_region():
         aws.collect(DAY, {**snapshot(), "account_id": account}, session=session)
 
 
-@pytest.fixture
-def engine(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'aws.sqlite'}")
-    sql = Path(__file__).parents[1] / "sql/032_create_aws_ec2_utilization.sql"
-    ddl = "\n".join(line for line in sql.read_text().splitlines() if not line.startswith("--"))
-    with engine.begin() as conn:
-        for statement in ddl.replace(" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "").split(";"):
-            if statement.strip():
-                conn.execute(text(statement))
-    yield engine
-    engine.dispose()
-
-
-def test_publish_uses_same_inventory_and_replaces_one_day_atomically(engine):
-    source = snapshot((WEST, INSTANCE), (WEST, OTHER))
-    with pytest.raises(ValueError, match="No published"):
-        aws.load_inventory(engine, DAY)
-    aws.publish_inventory(engine, DAY, source)
-    assert aws.load_inventory(engine, DAY) == source
-    observed = {"region": WEST, "instance_id": INSTANCE, "cpu_percent_sum": 18.5,
-                "cpu_sample_count": 2, "cpu_peak_percent": 10}
-    missing = {"region": WEST, "instance_id": OTHER, "cpu_percent_sum": 0,
-               "cpu_sample_count": 0, "cpu_peak_percent": None}
-    report = {"rows": [observed, missing], "measured_count": 1}
-    aws.publish_report(engine, DAY, source, report)
-    aws.publish_report(engine, DAY, source, report)  # repeated run doesn't add samples
-    with pytest.raises(ValueError, match="does not match the inventory"):
-        aws.publish_report(engine, DAY, source, {"measured_count": 1, "rows": [observed]})
-    with pytest.raises(ValueError, match="previously observed"):
-        aws.publish_report(engine, DAY, source, {"measured_count": 1, "rows": [
-            {**observed, "instance_id": OTHER}, {**missing, "instance_id": INSTANCE},
-        ]})
-    with pytest.raises(ValueError, match="empty replacement"):
-        aws.publish_report(engine, DAY, source, {"measured_count": 0, "rows": []})
-    extra = "i-00000002"
-    later = END + timedelta(minutes=5)
-    for candidates in ([(WEST, OTHER)], [(WEST, OTHER), (WEST, extra)]):
-        # Neither shrinking nor replacing an old candidate with a different ID is safe.
-        with pytest.raises(ValueError, match="would remove known instances"):
-            aws.publish_inventory(engine, DAY, snapshot(*candidates, cutoff=later))
-        assert aws.load_inventory(engine, DAY) == source
-    newer = snapshot((WEST, INSTANCE), (WEST, OTHER), (WEST, extra), cutoff=later)
-    aws.publish_inventory(engine, DAY, newer)
-    with pytest.raises(ValueError, match="inventory changed"):
-        aws.publish_report(engine, DAY, source, report)
-    with pytest.raises(ValueError, match="regress"):
-        aws.publish_inventory(engine, DAY, source)
-    with engine.connect() as conn:
-        assert [tuple(r) for r in conn.execute(text("""
-            SELECT instance_id, cpu_sample_count, cpu_peak_percent
-            FROM aws_ec2_utilization_daily ORDER BY instance_id
-        """))] == [(INSTANCE, 2, 10), (OTHER, 0, None)]
-    aws.publish_report(engine, DAY, newer, {"measured_count": 2, "rows": [
-        observed, missing, {**observed, "instance_id": extra},
-    ]})
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT COUNT(*) FROM aws_ec2_utilization_daily")).scalar_one() == 3
-
-
 def test_read_only_cli_wires_inventory_to_collector_without_database(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(aws, "fetch_inventory", lambda day: snapshot())
     monkeypatch.setattr(aws, "collect", lambda day, s: {"missing_count": int(s != snapshot())})
@@ -220,6 +158,9 @@ def test_read_only_cli_wires_inventory_to_collector_without_database(monkeypatch
     inventory_file.write_text(capsys.readouterr().out)
     args = ["sync-aws-ec2-utilization", "--usage-day", DAY.isoformat(), "--inventory-file", str(inventory_file)]
     assert cli.main(args) == 0
+    with pytest.raises(SystemExit) as inventory_publish:
+        cli.main(["aws-ec2-utilization-inventory", "--usage-day", DAY.isoformat(), "--publish"])
+    assert inventory_publish.value.code == 2
     with pytest.raises(ValueError, match="read-only"):
         cli.main([*args, "--publish"])
     with pytest.raises(SystemExit) as usage_error:
@@ -227,10 +168,8 @@ def test_read_only_cli_wires_inventory_to_collector_without_database(monkeypatch
     assert usage_error.value.code == 2
 
 
-@pytest.mark.parametrize("mode", ["complete", "read-only", "missing", "aws-error", "db-error"])
-def test_discover_inventory_always_attempts_cpu_and_only_publishes_a_complete_day(
-    monkeypatch, capsys, engine, mode,
-):
+@pytest.mark.parametrize("mode", ["complete", "compat-flag", "read-only", "missing", "aws-error", "db-error"])
+def test_sync_always_discovers_and_only_publishes_a_complete_day(monkeypatch, capsys, caplog, mode):
     source = snapshot((WEST, INSTANCE), (EAST, OTHER))
     calls = []
 
@@ -249,7 +188,7 @@ def test_discover_inventory_always_attempts_cpu_and_only_publishes_a_complete_da
             identifiers = {q["MetricStat"]["Metric"]["Dimensions"][0]["Value"] for q in queries}
             calls.append((region_name, identifiers))
             if mode == "aws-error" and region_name == WEST:
-                raise RuntimeError("CloudWatch unavailable")
+                raise RuntimeError(f"CloudWatch unavailable for {INSTANCE}")
             values = (0, 0, 4) if not (mode == "missing" and region_name == WEST) else (None,) * 3
             return {"MetricDataResults": [metric_result(q["Id"], value)
                                           for q, value in zip(queries, values, strict=True)]}
@@ -257,40 +196,43 @@ def test_discover_inventory_always_attempts_cpu_and_only_publishes_a_complete_da
         return SimpleNamespace(get_metric_data=get_metric_data)
 
     def build_engine(_):
-        assert mode != "read-only", "read-only combined canary must not connect to TiDB"
-        return engine
+        assert mode in {"complete", "compat-flag", "db-error"}
+        return SimpleNamespace(dispose=lambda: calls.append("dispose"))
+
+    def publish(engine, day, inventory, result):
+        assert day == DAY and inventory == source and result["measured_count"] == 2
+        calls.append("publish")
+        if mode == "db-error":
+            raise RuntimeError(f"CPU report insert failed for {INSTANCE}")
+
+    monkeypatch.setattr(aws, "publish_report", publish)
 
     monkeypatch.setattr(aws, "fetch_inventory", discover)
     monkeypatch.setattr(aws.boto3, "Session", lambda: SimpleNamespace(client=client))
     monkeypatch.setattr(cli, "get_settings", lambda **kwargs: SimpleNamespace(log_level="INFO"))
     monkeypatch.setattr(cli, "build_engine", build_engine)
-    argv = ["sync-aws-ec2-utilization", "--usage-day", DAY.isoformat(), "--discover-inventory"]
+    argv = ["sync-aws-ec2-utilization", "--usage-day", DAY.isoformat()]
     if mode != "read-only":
         argv.append("--publish")
-    if mode == "db-error":
-        with engine.begin() as conn:
-            conn.exec_driver_sql("""
-                CREATE TRIGGER fail_cpu_insert BEFORE INSERT ON aws_ec2_utilization_daily
-                BEGIN SELECT RAISE(ABORT, 'CPU report insert failed'); END
-            """)
-        with pytest.raises(IntegrityError, match="CPU report insert failed"):
-            cli.main(argv)
-    elif mode == "aws-error":
-        with pytest.raises(RuntimeError, match="CloudWatch unavailable"):
-            cli.main(argv)
+    if mode == "compat-flag":
+        argv.append("--discover-inventory")
+    if mode in {"db-error", "aws-error"}:
+        assert cli.main(argv) == 1
+        assert ("publication" if mode == "db-error" else "collection") in caplog.text
+        assert INSTANCE not in caplog.text and not capsys.readouterr().out
     else:
         assert cli.main(argv) == (2 if mode == "missing" else 0)
-        report = json.loads(capsys.readouterr().out)
+        stdout = capsys.readouterr().out
+        report = json.loads(stdout)
         assert report["candidate_count"] == 2
         assert report["measured_count"] == (1 if mode == "missing" else 2)
         assert report["missing_count"] == (1 if mode == "missing" else 0)
-    assert calls == ["billing", "sts", (EAST, {OTHER}), (WEST, {INSTANCE})]
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM aws_ec2_utilization_daily")).scalar_one() == (
-            2 if mode == "complete" else 0
-        )
-        assert conn.execute(text("SELECT count(*) FROM aws_ec2_utilization_inventory_day")).scalar_one() == (
-            1 if mode == "complete" else 0
-        )
-    if mode == "complete":
-        assert aws.load_inventory(engine, DAY) == source
+        if mode == "read-only":
+            assert len(report["rows"]) == 2 and INSTANCE in stdout
+        else:
+            assert set(report) == {"account_id", "usage_date", "candidate_count", "measured_count",
+                                   "missing_count", "published"}
+            assert report["published"] == (mode != "missing")
+            assert INSTANCE not in stdout and OTHER not in stdout
+    db_calls = ["publish", "dispose"] if mode in {"complete", "compat-flag", "db-error"} else []
+    assert calls == ["billing", "sts", (EAST, {OTHER}), (WEST, {INSTANCE}), *db_calls]

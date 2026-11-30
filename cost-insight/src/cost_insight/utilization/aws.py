@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections import defaultdict
@@ -17,7 +16,9 @@ from google.cloud import bigquery
 from sqlalchemy import text
 
 from cost_insight.common.bigquery import build_billing_bigquery_client
+from cost_insight.jobs.state_store import get_job_state, mark_job_succeeded
 from cost_insight.utilization import policy
+from cost_insight.utilization.store import transaction
 
 ACCOUNT_ID = "946646677266"
 BILLING_TABLE = "pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost"
@@ -68,32 +69,32 @@ def normalize_inventory(day: date, snapshot: dict) -> dict:
 
 
 def fetch_inventory(day: date, *, client=None) -> dict:
-    """Project EC2 runtime IDs from raw CUR once; the metrics job need not read BigQuery."""
+    """Discover overlapping EC2 IDs and independent metered-account progress in one CUR scan."""
     validate_day(day)
     start, end = _utc_window(day)
-    # Later usage is evidence the feed has advanced, not an inventory candidate.
-    # Group it into one bucket so the cursor and day IDs use the same bounded table read.
     query = f"""
-        WITH runtime AS (
-            SELECT line_item_usage_start_date < @end AS overlaps_day,
-                   IF(line_item_usage_start_date < @end, NULLIF(product_region_code, ''), NULL) AS region,
-                   IF(line_item_usage_start_date < @end, line_item_resource_id, NULL) AS instance_id,
-                   MAX(line_item_usage_end_date) AS usage_end
+        WITH metered AS (
+            SELECT line_item_usage_start_date < @end AND line_item_product_code = 'AmazonEC2'
+                     AND STARTS_WITH(line_item_operation, 'RunInstances')
+                     AND REGEXP_CONTAINS(line_item_usage_type,
+                             r'(^|[-:])(BoxUsage|SpotUsage|DedicatedUsage|HostBoxUsage):') AS candidate,
+                   NULLIF(product_region_code, '') AS region, line_item_resource_id AS instance_id,
+                   IF(line_item_usage_end_date <= CURRENT_TIMESTAMP()
+                      AND line_item_usage_end_date <= TIMESTAMP_ADD(line_item_usage_start_date, INTERVAL 1 DAY),
+                      line_item_usage_end_date, NULL) AS metered_end
             FROM `{BILLING_TABLE}`
-            WHERE line_item_usage_account_id = @account
-              AND line_item_product_code = 'AmazonEC2'
-              AND STARTS_WITH(line_item_operation, 'RunInstances')
-              AND line_item_usage_amount > 0
+            WHERE line_item_usage_account_id = @account AND line_item_usage_amount > 0
               AND line_item_line_item_type IN ('Usage', 'DiscountedUsage', 'SavingsPlanCoveredUsage')
-              AND REGEXP_CONTAINS(line_item_usage_type,
-                                  r'(^|[-:])(BoxUsage|SpotUsage|DedicatedUsage|HostBoxUsage):')
               AND line_item_usage_end_date > @start
               AND line_item_usage_end_date > line_item_usage_start_date
-            GROUP BY 1, 2, 3
+        ), grouped AS (
+            SELECT candidate, IF(candidate, region, NULL) AS region, IF(candidate, instance_id, NULL) AS instance_id,
+                   MAX(metered_end) AS latest
+            FROM metered GROUP BY 1, 2, 3
         )
         SELECT region, instance_id, usage_end
-        FROM (SELECT overlaps_day, region, instance_id, MAX(usage_end) OVER () AS usage_end FROM runtime)
-        WHERE overlaps_day
+        FROM (SELECT *, MAX(latest) OVER () AS usage_end FROM grouped)
+        WHERE candidate
         LIMIT {MAX_CANDIDATES + 1}
     """
     client = client or build_billing_bigquery_client()
@@ -195,95 +196,41 @@ def collect(day: date, snapshot: dict, *, session=None) -> dict:
             "measured_count": measured, "missing_count": len(rows) - measured, "rows": rows}
 
 
-_INVENTORY_TABLE = "aws_ec2_utilization_inventory_day"
-_DAILY_TABLE = "aws_ec2_utilization_daily"
+_GUARD = f"utilization:aws-ec2:{ACCOUNT_ID}"
+_SCOPE = "account_id=:account_id AND usage_date=:usage_date AND resource_class='ec2' AND cluster_id=''"
 
 
-def _key(day: date) -> dict:
-    return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat()}
-
-
-def _load_inventory(connection, day: date, *, lock: bool = False) -> dict | None:
-    suffix = " FOR UPDATE" if lock and connection.dialect.name != "sqlite" else ""
-    raw = connection.execute(text(f"""
-        SELECT inventory_json FROM {_INVENTORY_TABLE}
-        WHERE account_id=:account_id AND usage_date=:usage_date{suffix}
-    """), _key(day)).scalar_one_or_none()
-    if raw is None:
-        return None
-    return normalize_inventory(day, json.loads(raw) if isinstance(raw, (str, bytes)) else raw)
-
-
-def load_inventory(engine, day: date) -> dict:
-    with engine.connect() as connection:
-        snapshot = _load_inventory(connection, day)
-    if snapshot is None:
-        raise ValueError("No published AWS EC2 inventory for this usage day")
-    return snapshot
-
-
-def publish_inventory(engine, day: date, snapshot: dict) -> None:
-    validate_day(day)
-    snapshot = normalize_inventory(day, snapshot)
-    with engine.begin() as connection:
-        _write_inventory(connection, day, snapshot)
-
-
-def _write_inventory(connection, day: date, snapshot: dict) -> None:
-    previous = _load_inventory(connection, day, lock=True)
-    params = {**_key(day), "inventory": json.dumps(snapshot)}
-    if previous is None:
-        connection.execute(text(f"""
-            INSERT INTO {_INVENTORY_TABLE} (account_id, usage_date, inventory_json)
-            VALUES (:account_id, :usage_date, :inventory)
-        """), params)
-    elif previous != snapshot:
-        if previous["latest_usage_end"] > snapshot["latest_usage_end"]:
-            raise ValueError("EC2 billing inventory would regress; refusing to replace it")
-        before = {(row["region"], row["instance_id"]) for row in previous["instances"]}
-        after = {(row["region"], row["instance_id"]) for row in snapshot["instances"]}
-        if before - after:
-            raise ValueError("EC2 billing inventory would remove known instances; review the correction")
-        connection.execute(text(f"""
-            UPDATE {_INVENTORY_TABLE} SET inventory_json=:inventory
-            WHERE account_id=:account_id AND usage_date=:usage_date
-        """), params)
-
-
-def publish_report(
-    engine, day: date, snapshot: dict, report: Mapping, *, publish_snapshot: bool = False,
-) -> None:
-    """Replace a day atomically, optionally committing its newly discovered inventory as well."""
+def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
+    """Replace only a complete EC2 day; the existing state row serializes even first writes."""
     validate_day(day)
     snapshot = normalize_inventory(day, snapshot)
     rows = report["rows"]
     expected = {(row["region"], row["instance_id"]) for row in snapshot["instances"]}
-    if not report["measured_count"]:
-        raise ValueError("CloudWatch did not observe any EC2 instances; refusing empty replacement")
-    if len(rows) != len(expected) or {(row["region"], row["instance_id"]) for row in rows} != expected:
+    if (any(report[key] != snapshot[key] for key in ("account_id", "usage_date", "latest_usage_end"))
+            or len(rows) != len(expected) or {(r["region"], r["instance_id"]) for r in rows} != expected):
         raise ValueError("AWS EC2 report does not match the inventory")
-    if publish_snapshot and any(not row["cpu_sample_count"] for row in rows):
-        raise ValueError("Cannot publish a new inventory with missing CPU observations")
-    with engine.begin() as connection:
-        if publish_snapshot:
-            _write_inventory(connection, day, snapshot)
-        elif _load_inventory(connection, day, lock=True) != snapshot:
-            raise ValueError("AWS EC2 inventory changed during collection; retry the day")
-        previous = connection.execute(text(f"""
-            SELECT region, instance_id FROM {_DAILY_TABLE}
-            WHERE account_id=:account_id AND usage_date=:usage_date AND cpu_sample_count > 0
-        """), _key(day))
-        old = {(row.region, row.instance_id) for row in previous}
-        new_missing = {(row["region"], row["instance_id"]) for row in rows
-                       if not row["cpu_sample_count"]}
-        if old & new_missing:
-            raise ValueError("CloudWatch lost previously observed CPU statistics; retry the day")
-        connection.execute(text(f"""
-            DELETE FROM {_DAILY_TABLE} WHERE account_id=:account_id AND usage_date=:usage_date
-        """), _key(day))
-        connection.execute(text(f"""
-            INSERT INTO {_DAILY_TABLE} (account_id, usage_date, region, instance_id,
-                                      cpu_percent_sum, cpu_sample_count, cpu_peak_percent)
-            VALUES (:account_id, :usage_date, :region, :instance_id,
-                    :cpu_percent_sum, :cpu_sample_count, :cpu_peak_percent)
-        """), [{**row, **_key(day)} for row in rows])
+    if (report["candidate_count"] != len(rows) or report["measured_count"] != len(rows)
+            or report["missing_count"] != 0 or any(r["cpu_sample_count"] <= 0 for r in rows)):
+        raise ValueError("Refusing to publish an incomplete EC2 day")
+    params = {"account_id": ACCOUNT_ID, "usage_date": day.isoformat()}
+    with transaction(engine) as conn:
+        guard = get_job_state(conn, _GUARD, for_update=True)
+        if guard is None:
+            raise ValueError("AWS EC2 publication guard not initialized; apply migration 033")
+        latest = snapshot["latest_usage_end"]
+        if guard.watermark.get(day.isoformat(), "") > latest:
+            raise ValueError("AWS EC2 billing progress would regress")
+        old = conn.execute(text(f"SELECT region,machine_id FROM machine_utilization_daily WHERE {_SCOPE}"), params)
+        if set(old) - expected:
+            raise ValueError("AWS EC2 billing would remove known instances")
+        conn.execute(text(f"DELETE FROM machine_utilization_daily WHERE {_SCOPE}"), params)
+        conn.execute(text("""
+            INSERT INTO machine_utilization_daily (account_id, usage_date, region, machine_id, cluster_id,
+                resource_class, cpu_percent_sum, cpu_sample_count, cpu_peak_percent, cpu_sample_minutes,
+                memory_percent_sum, memory_sample_minutes, memory_peak_percent)
+            VALUES (:account_id, :usage_date, :region, :instance_id, '', 'ec2', :cpu_percent_sum,
+                :cpu_sample_count, :cpu_peak_percent, 0, 0, 0, NULL)
+        """), [{**row, **params} for row in rows])
+        first = (policy.usage_date(datetime.now(UTC)) - timedelta(days=364)).isoformat()
+        cursors = {d: v for d, v in guard.watermark.items() if d >= first}
+        mark_job_succeeded(conn, _GUARD, {**cursors, day.isoformat(): latest})

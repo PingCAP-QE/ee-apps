@@ -128,11 +128,12 @@ def aws_ec2(monkeypatch):
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     with engine.begin() as connection:
-        connection.execute(text("""CREATE TABLE aws_ec2_utilization_daily (
+        connection.execute(text("""CREATE TABLE machine_utilization_daily (
             account_id TEXT NOT NULL, usage_date DATE NOT NULL, region TEXT NOT NULL,
-            instance_id TEXT NOT NULL, cpu_percent_sum DOUBLE NOT NULL,
-            cpu_sample_count INT NOT NULL, cpu_peak_percent DOUBLE,
-            PRIMARY KEY (account_id, usage_date, region, instance_id))"""))
+            machine_id TEXT NOT NULL, cpu_percent_sum DOUBLE NOT NULL,
+            cpu_sample_count INT, cpu_peak_percent DOUBLE,
+            resource_class TEXT NOT NULL DEFAULT 'ec2', cluster_id TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account_id, usage_date, region, cluster_id, machine_id))"""))
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
     monkeypatch.setattr(queries, "utc_now", lambda: NOW)
     monkeypatch.setattr(routes, "get_engine", lambda: engine)
@@ -144,13 +145,17 @@ def aws_ec2(monkeypatch):
 def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2):
     client, engine = aws_ec2
     with engine.begin() as connection:
-        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
+        connection.execute(text("""INSERT INTO machine_utilization_daily
+            (account_id,usage_date,region,machine_id,cpu_percent_sum,cpu_sample_count,cpu_peak_percent) VALUES
             ('946646677266', '2026-11-24', 'us-west-2', 'i-short', 908.72, 74, 31.31),
             ('946646677266', '2026-11-24', 'us-west-2', 'i-missing', 0, 0, NULL),
             ('946646677266', '2026-11-24', 'us-east-1', 'i-idle', 0, 5, 0),
             ('946646677266', '2026-11-23', 'us-west-2', 'i-short', 8, 2, 6),
             ('946646677266', '2026-11-15', 'us-west-2', 'i-outside-default', 2, 1, 2),
             ('999999999999', '2026-11-24', 'us-west-2', 'i-other-account', 15, 1, 15)"""))
+        connection.execute(text("""INSERT INTO machine_utilization_daily VALUES
+            ('946646677266','2026-11-24','us-west-2','not-ec2',0,NULL,NULL,'other',''),
+            ('946646677266','2026-11-24','us-west-2','belongs-to-cluster',0,NULL,NULL,'ec2','cluster')"""))
 
     payload = client.get(AWS_DAILY, params={"page_size": 2}).json()
     assert payload["available"] is True and payload["vendor"] == "aws"
@@ -195,8 +200,8 @@ def test_aws_ec2_daily_uses_365_beijing_dates_and_bounded_pagination(aws_ec2, mo
 def test_aws_ec2_daily_rejects_inconsistent_statistics(aws_ec2, total, count, peak):
     client, engine = aws_ec2
     with engine.begin() as connection:
-        connection.execute(text("""INSERT INTO aws_ec2_utilization_daily VALUES
-            ('946646677266', '2026-11-24', 'us-west-2', 'i-bad', :total, :count, :peak)"""),
+        connection.execute(text("""INSERT INTO machine_utilization_daily VALUES
+            ('946646677266', '2026-11-24', 'us-west-2', 'i-bad', :total, :count, :peak, 'ec2','')"""),
             {"total": total, "count": count, "peak": peak})
     result = client.get(AWS_DAILY).json()
     assert result["available"] is False and result["reason"] == "invalid_data"

@@ -252,7 +252,7 @@ Notes:
 `CI_DASHBOARD_UTILIZATION_ENABLED=true` enables the read-only utilization APIs.
 The **Resource Utilization** page defaults to Tencent. Select **AWS EC2** to
 read billing-discovered instance-days for account `946646677266` from the
-cost-insight `aws_ec2_utilization_daily` table. AWS has CPU only; there is no
+shared `machine_utilization_daily` table (`resource_class='ec2'`, empty `cluster_id`). AWS has CPU only; there is no
 memory or Pod view.
 
 `GET /api/v1/utilization/aws-ec2/daily` accepts paired `start_date` and

@@ -437,15 +437,14 @@ def build_parser() -> argparse.ArgumentParser:
         "aws-ec2-utilization-inventory", help="Discover EC2 IDs only (does not collect CPU)"
     )
     ec2_inventory.add_argument("--usage-day", required=True, type=_parse_date)
-    ec2_inventory.add_argument("--publish", action="store_true", help="Publish the inventory to TiDB")
     ec2_inventory.set_defaults(require_database=False)
     ec2_collect = subparsers.add_parser(
-        "sync-aws-ec2-utilization", help="Read one Beijing day's native EC2 CPU statistics"
+        "sync-aws-ec2-utilization", help="Discover billed EC2 instances and collect one Beijing day's CPU"
     )
     ec2_collect.add_argument("--usage-day", required=True, type=_parse_date)
     inventory_source = ec2_collect.add_mutually_exclusive_group()
-    inventory_source.add_argument("--discover-inventory", action="store_true",
-                                  help="Discover EC2 IDs from CUR and collect CPU in one command")
+    # Compatibility with the previously documented backfill command; discovery is now the default.
+    inventory_source.add_argument("--discover-inventory", action="store_true", help=argparse.SUPPRESS)
     inventory_source.add_argument("--inventory-file", type=argparse.FileType("r"),
                                   help="Use the inventory command's JSON output for a read-only canary")
     ec2_collect.add_argument("--publish", action="store_true", help="Replace the TiDB machine-day report")
@@ -487,12 +486,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
-    if args.command == "aws-ec2-utilization-inventory":
-        require_database = args.publish
-    elif args.command == "sync-aws-ec2-utilization":
+    if args.command == "sync-aws-ec2-utilization":
         if args.inventory_file is not None and args.publish:
             raise ValueError("--inventory-file is read-only and cannot be combined with --publish")
-        require_database = args.publish or not (args.discover_inventory or args.inventory_file)
+        require_database = args.publish
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
 
@@ -500,31 +497,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         from cost_insight.utilization import aws
 
         day = args.usage_day
-        aws.validate_day(day)
-        engine = build_engine(settings) if require_database else None
+        if args.command == "aws-ec2-utilization-inventory":
+            print(json.dumps(aws.fetch_inventory(day), indent=2))
+            return 0
+        stage = "billing"
         try:
-            if args.command == "aws-ec2-utilization-inventory":
-                result = aws.fetch_inventory(day)
-                if args.publish:
-                    aws.publish_inventory(engine, day, result)
+            if args.inventory_file is None:
+                snapshot = aws.fetch_inventory(day)
             else:
-                if args.discover_inventory:
-                    snapshot = aws.fetch_inventory(day)
-                elif args.inventory_file is not None:
-                    with args.inventory_file as stream:
-                        snapshot = json.load(stream)
-                else:
-                    snapshot = aws.load_inventory(engine, day)
-                result = aws.collect(day, snapshot)
-                # The combined backfill must not publish an inventory-only or partial day.
-                if args.publish and not (args.discover_inventory and result["missing_count"]):
-                    aws.publish_report(engine, day, snapshot, result,
-                                       publish_snapshot=args.discover_inventory)
+                with args.inventory_file as stream:
+                    snapshot = json.load(stream)
+            stage = "collection"
+            result = aws.collect(day, snapshot)
+            complete = result["missing_count"] == 0
+            if args.publish and complete:
+                stage = "publication"
+                engine = build_engine(settings)
+                try:
+                    aws.publish_report(engine, day, snapshot, result)
+                finally:
+                    engine.dispose()
+        except Exception as exc:
+            if not args.publish:
+                raise
+            # Provider errors and SQL exceptions can include instance IDs or all bound rows.
+            logging.error("AWS EC2 %s %s failed at %s (%s)", aws.ACCOUNT_ID, day, stage, type(exc).__name__)
+            return 1
+        if args.publish:
+            # Job logs need completion evidence, not instance identifiers or measurements.
+            print(json.dumps({key: result[key] for key in (
+                "account_id", "usage_date", "candidate_count", "measured_count", "missing_count",
+            )} | {"published": complete}))
+        else:
             print(json.dumps(result, indent=2))
-            return 2 if result.get("missing_count") else 0
-        finally:
-            if engine is not None:
-                engine.dispose()
+        return 0 if complete else 2
 
     if args.command == "utilization-probe":
         from cost_insight.utilization.tencent import load_profile, probe
