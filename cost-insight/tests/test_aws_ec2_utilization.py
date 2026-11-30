@@ -75,11 +75,10 @@ def test_daily_bucket_pagination_preserves_measured_zero_and_missing():
         {"NextToken": "page-2", "MetricDataResults": [
             metric_result("m0", 0, status="PartialData"), metric_result("m3"),
         ]},
-        {"MetricDataResults": [metric_result("m0"), metric_result("m1", 0),
-                               metric_result("m2", 74), metric_result("m4"), metric_result("m5")]},
+        {"MetricDataResults": [metric_result("m0"), metric_result("m1", 0), metric_result("m2")]},
     )
     assert list(aws._daily_metrics(api, [INSTANCE, OTHER], START, END)) == [
-        (INSTANCE, 0.0, 74, 0), (OTHER, 0.0, 0, None),
+        (INSTANCE, 0, 0), (OTHER, None, None),
     ]
     first, second = api.params
     assert first["StartTime"].hour == first["EndTime"].hour == 16
@@ -87,12 +86,12 @@ def test_daily_bucket_pagination_preserves_measured_zero_and_missing():
     assert second["NextToken"] == "page-2"
     stats = [q["MetricStat"] for q in first["MetricDataQueries"]]
     assert all(s["Period"] == 86400 and s["Unit"] == "Percent" for s in stats)
-    assert [s["Stat"] for s in stats] == list(aws.STATS) * 2
+    assert [s["Stat"] for s in stats] == ["Average", "Maximum"] * 2
 
 
 def test_pagination_does_not_silently_accept_a_later_partial_result():
     api = CloudWatch(
-        {"NextToken": "page-2", "MetricDataResults": [metric_result(f"m{i}") for i in range(3)]},
+        {"NextToken": "page-2", "MetricDataResults": [metric_result(f"m{i}") for i in range(2)]},
         {"NextToken": "page-3", "MetricDataResults": [metric_result("m0", status="PartialData")]},
         {"MetricDataResults": []},
     )
@@ -101,13 +100,12 @@ def test_pagination_does_not_silently_accept_a_later_partial_result():
 
 
 @pytest.mark.parametrize(("rows", "reason"), [
-    ([metric_result("m0"), metric_result("m1")], "omitted"),
-    ([metric_result("m0", status="PartialData"), metric_result("m1"), metric_result("m2")], "usable"),
-    ([metric_result("m0", timestamp=END, value=5), metric_result("m1", 5), metric_result("m2", 1)],
-     "misaligned"),
-    ([metric_result("m0", 10), metric_result("m1"), metric_result("m2", 1)], "incomplete"),
-    ([metric_result("m0", 10), metric_result("m1", 9), metric_result("m2", 1)], "inconsistent"),
-    ([metric_result("m0", 10), metric_result("m1", 15), metric_result("m2", 1.5)], "inconsistent"),
+    ([metric_result("m0")], "omitted"),
+    ([metric_result("m0", status="PartialData"), metric_result("m1")], "usable"),
+    ([metric_result("m0", timestamp=END, value=5), metric_result("m1", 5)], "misaligned"),
+    ([metric_result("m0", 10), metric_result("m1")], "incomplete"),
+    ([metric_result("m0", 10), metric_result("m1", 9)], "inconsistent"),
+    ([metric_result("m0", float("nan")), metric_result("m1", 15)], "invalid"),
 ])
 def test_malformed_or_partial_metrics_fail_closed(rows, reason):
     api = CloudWatch({"MetricDataResults": rows})
@@ -122,7 +120,7 @@ def test_collect_checks_account_and_batches_by_region():
     def get_metric_data(**params):
         q = params["MetricDataQueries"]
         limits.append(len(q))
-        return {"MetricDataResults": [metric_result(qi["Id"], (10, 23, 4)[i % 3])
+        return {"MetricDataResults": [metric_result(qi["Id"], (10, 23)[i % 2])
                                       for i, qi in enumerate(q)]}
 
     account = aws.ACCOUNT_ID
@@ -134,14 +132,14 @@ def test_collect_checks_account_and_batches_by_region():
         return SimpleNamespace(get_metric_data=get_metric_data)
 
     session = SimpleNamespace(client=client)
-    instances = [(WEST, f"i-{n:08x}") for n in range(167)] + [(EAST, INSTANCE)]
+    instances = [(WEST, f"i-{n:08x}") for n in range(251)] + [(EAST, INSTANCE)]
     report = aws.collect(DAY, snapshot(*instances), session=session)
-    assert report["measured_count"] == report["candidate_count"] == 168
+    assert report["measured_count"] == report["candidate_count"] == 252
     assert report["missing_count"] == 0
     assert sites == [EAST, WEST]
-    assert limits == [3, 498, 3]
-    assert report["rows"][0] == {"region": EAST, "instance_id": INSTANCE, "cpu_percent_sum": 40,
-                                 "cpu_sample_count": 4, "cpu_peak_percent": 23}
+    assert limits == [2, 500, 2]
+    assert report["rows"][0] == {"region": EAST, "instance_id": INSTANCE,
+                                 "cpu_avg_percent": 10, "cpu_peak_percent": 23}
     account = "123456789000"
     with pytest.raises(ValueError, match="AWS caller"):
         aws.collect(DAY, snapshot(), session=session)
@@ -189,7 +187,7 @@ def test_sync_always_discovers_and_only_publishes_a_complete_day(monkeypatch, ca
             calls.append((region_name, identifiers))
             if mode == "aws-error" and region_name == WEST:
                 raise RuntimeError(f"CloudWatch unavailable for {INSTANCE}")
-            values = (0, 0, 4) if not (mode == "missing" and region_name == WEST) else (None,) * 3
+            values = (None, None) if mode == "missing" and region_name == WEST else (0, 0)
             return {"MetricDataResults": [metric_result(q["Id"], value)
                                           for q, value in zip(queries, values, strict=True)]}
 

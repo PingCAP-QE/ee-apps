@@ -259,11 +259,11 @@ memory or Pod view.
 `end_date` within the last 365 Beijing dates, including today. When omitted,
 the default is the previous Beijing week plus the current week to date.
 Optional exact `instance_id` and `region` filters and bounded `page`/`page_size`
-parameters apply to the returned rows. Mean CPU is CloudWatch `Sum / SampleCount`;
-the peak is CloudWatch's observed `Maximum`. `SampleCount` is not elapsed time
-or coverage. A stored instance-day with no samples keeps its row and shows mean
-and peak as N/A. An empty result denotes no stored rows, not zero utilization
-or proof that no instance ran.
+parameters apply to the returned rows. Mean and peak CPU are CloudWatch's native
+daily `Average` and `Maximum`; new collection publishes only complete days. A
+legacy stored instance-day without an observation shows mean and peak as N/A,
+while a measured zero remains 0%. An empty result denotes no stored rows, not
+zero utilization or proof that no instance ran.
 
 ## Daily cost source freshness
 

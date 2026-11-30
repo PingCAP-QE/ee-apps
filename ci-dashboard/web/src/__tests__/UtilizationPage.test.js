@@ -104,7 +104,7 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
   });
 }
 
-test("AWS EC2 is opt-in and shows CloudWatch samples, observed peaks, and missing instance-days", async () => {
+test("AWS EC2 is opt-in and shows native daily CPU stats and missing instance-days", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   let renderer;
@@ -122,10 +122,10 @@ test("AWS EC2 is opt-in and shows CloudWatch samples, observed peaks, and missin
       machine_window: { start_date: "2025-11-25", end_date: "2026-11-24" },
       has_more: !page2,
       items: page2 ? [] : [
-        ["i-short", 12.28, 31.31, 74], ["i-missing", null, null, 0], ["i-idle", 0, 0, 5],
-      ].map(([instance_id, cpu_avg_percent, cpu_peak_percent, cpu_sample_count]) => ({
+        ["i-short", 12.28, 31.31], ["i-missing", null, null], ["i-idle", 0, 0],
+      ].map(([instance_id, cpu_avg_percent, cpu_peak_percent]) => ({
         usage_date: "2026-11-23", region: "us-west-2", instance_id,
-        cpu_avg_percent, cpu_peak_percent, cpu_sample_count,
+        cpu_avg_percent, cpu_peak_percent,
       })),
     }) };
   };
@@ -135,16 +135,20 @@ test("AWS EC2 is opt-in and shows CloudWatch samples, observed peaks, and missin
     assert.equal(field(renderer, "Source").props.value, "tencent");
     assert.deepEqual(requests.map((url) => url.pathname), ["/api/v1/utilization/status"]);
     await select("aws");
-    const rows = renderer.root.findByProps({ "aria-label": "EC2 daily CPU" }).findByType("tbody").findAllByType("tr");
+    const table = renderer.root.findByProps({ "aria-label": "EC2 daily CPU" });
+    const rows = table.findByType("tbody").findAllByType("tr");
+    assert.deepEqual(table.findAllByType("th").map(text),
+      ["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak"]);
     assert.deepEqual(rows.map((row) => row.findAllByType("td").slice(1).map(text)), [
-      ["i-short", "us-west-2", "12.28%", "31.31%", "74"],
-      ["i-missing", "us-west-2", "N/A", "N/A", "0"],
-      ["i-idle", "us-west-2", "0.00%", "0.00%", "5"],
+      ["i-short", "us-west-2", "12.28%", "31.31%"],
+      ["i-missing", "us-west-2", "N/A", "N/A"],
+      ["i-idle", "us-west-2", "0.00%", "0.00%"],
     ]);
+    assert.ok(rows.every((row) => row.findAllByType("td").length === 5));
     const content = JSON.stringify(renderer.toJSON());
     assert.match(content, /AWS EC2 · 946646677266/);
-    assert.match(content, /SampleCount is not minutes or coverage/);
-    assert.match(content, /observed Maximum, not an instantaneous value or the largest five-minute average/);
+    assert.match(content, /native daily Average and Maximum/);
+    assert.match(content, /New collection publishes only complete days/);
     assert.doesNotMatch(content, /Machine CPU \/ memory|Workload business labels|Sample minutes:/);
     assert.equal(field(renderer, "EC2 start").props.min, "2025-11-25");
 

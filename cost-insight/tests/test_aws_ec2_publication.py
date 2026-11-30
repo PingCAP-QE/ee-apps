@@ -20,7 +20,6 @@ def db(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'facts.db'}")
     machines.create(engine)
     with engine.begin() as conn:
-        conn.exec_driver_sql("ALTER TABLE machine_utilization_daily ADD cpu_sample_count INTEGER")
         conn.exec_driver_sql("""CREATE TABLE cost_job_state(job_name TEXT PRIMARY KEY, watermark_json JSON,
             last_started_at DATETIME, last_succeeded_at DATETIME, last_status TEXT, last_error TEXT, updated_at DATETIME)""")
         conn.execute(
@@ -33,10 +32,7 @@ def db(tmp_path):
 
 def capture(*ids, through=END):
     snapshot = aws._inventory(DAY, through, (("us-east-1", i) for i in ids))
-    rows = [
-        {**i, "cpu_percent_sum": 0.0, "cpu_sample_count": 1, "cpu_peak_percent": 0.0}
-        for i in snapshot["instances"]
-    ]
+    rows = [{**i, "cpu_avg_percent": 0.0, "cpu_peak_percent": 0.0} for i in snapshot["instances"]]
     return snapshot, {
         **{k: snapshot[k] for k in ("account_id", "usage_date", "latest_usage_end")},
         "rows": rows,
@@ -76,13 +72,14 @@ def test_publish_and_replay_respect_identity_progress_and_source(db):
     with pytest.raises(ValueError, match="remove known"):
         aws.publish_report(db, DAY, *capture(B, through=END + timedelta(hours=3)))
     expanded, report = capture(A, B, through=END + timedelta(hours=4))
+    report["rows"][1].update(cpu_avg_percent=12.5, cpu_peak_percent=31.0)
     aws.publish_report(db, DAY, expanded, report)
     with pytest.raises(ValueError, match="incomplete"):
         aws.publish_report(
             db,
             DAY,
             expanded,
-            {**report, "rows": [report["rows"][0], {**report["rows"][1], "cpu_sample_count": 0}]},
+            {**report, "rows": [report["rows"][0], {**report["rows"][1], "cpu_avg_percent": None}]},
         )
     with pytest.raises(ValueError, match="match"):
         aws.publish_report(db, DAY, expanded, {**report, "account_id": "another"})
@@ -98,11 +95,14 @@ def test_publish_and_replay_respect_identity_progress_and_source(db):
             ).scalar_one()
             == 3
         )
-        assert conn.exec_driver_sql("""SELECT machine_id,cpu_sample_count,cpu_sample_minutes,cpu_peak_percent,
+        assert conn.execute(
+            text("""SELECT machine_id,cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent,
             memory_sample_minutes,memory_peak_percent FROM machine_utilization_daily
-            WHERE cpu_sample_count IS NOT NULL ORDER BY machine_id""").all() == [
-            (A, 1, 0, 0, 0, None),
-            (B, 1, 0, 0, 0, None),
+            WHERE account_id=:account AND resource_class='ec2' AND cluster_id='' ORDER BY machine_id"""),
+            {"account": aws.ACCOUNT_ID},
+        ).all() == [
+            (A, 0, 0, 0, 0, None),
+            (B, 12.5, 0, 31, 0, None),
         ]
         assert json.loads(
             conn.exec_driver_sql("SELECT watermark_json FROM cost_job_state").scalar_one()

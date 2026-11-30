@@ -403,7 +403,7 @@ def get_aws_ec2_daily(
             clauses.append(f"{key}=:{key}")  # Fixed column names; bind the user input.
             params[key] = value
     query = text(
-        "SELECT usage_date,region,machine_id AS instance_id,cpu_percent_sum,cpu_sample_count,cpu_peak_percent "
+        "SELECT usage_date,region,machine_id AS instance_id,cpu_percent_sum,cpu_peak_percent "
         "FROM machine_utilization_daily WHERE " + " AND ".join(clauses)
         + " ORDER BY usage_date DESC,region DESC,machine_id DESC LIMIT :limit OFFSET :offset"
     )
@@ -416,16 +416,17 @@ def get_aws_ec2_daily(
     items = []
     try:
         for row in rows[:page_size]:
-            total = _valid_number(row["cpu_percent_sum"])
-            count, peak = row["cpu_sample_count"], row["cpu_peak_percent"]
-            if type(count) is not int or count < 0 or (peak is None) != (count == 0) or (not count and total):
-                raise ValueError("invalid CloudWatch sample count")
-            avg = total / count if count else None
-            if peak is not None and (_valid_number(peak) > 100 or avg > peak + 1e-9):
+            avg = _valid_number(row["cpu_percent_sum"])
+            peak = row["cpu_peak_percent"]
+            if peak is None:
+                if avg:
+                    raise ValueError("daily average requires a peak")
+                avg = None
+            elif _valid_number(peak) > 100 or avg > peak + 1e-9:
                 raise ValueError("invalid CloudWatch CPU percentages")
             items.append({
                 "usage_date": str(row["usage_date"])[:10], "region": row["region"],
-                "instance_id": row["instance_id"], "cpu_sample_count": count,
+                "instance_id": row["instance_id"],
                 "cpu_avg_percent": avg, "cpu_peak_percent": peak,
             })
     except (ValueError, TypeError, OverflowError):

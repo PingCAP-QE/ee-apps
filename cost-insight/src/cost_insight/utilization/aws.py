@@ -24,7 +24,7 @@ ACCOUNT_ID = "946646677266"
 BILLING_TABLE = "pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost"
 MAX_CANDIDATES = 5_000
 MAX_BILLING_BYTES = 2 * 1024**3
-STATS = ("Average", "Maximum", "SampleCount")
+STATS = ("Average", "Maximum")
 READ_CONFIG = Config(connect_timeout=5, read_timeout=30, retries={"mode": "standard", "max_attempts": 3})
 
 
@@ -156,18 +156,15 @@ def _daily_metrics(client, instances: list[str], start: datetime, end: datetime)
     if statuses.keys() != expected or any(status != "Complete" for status in statuses.values()):
         raise ValueError("CloudWatch omitted or did not complete one or more requested daily results")
     for j, instance in enumerate(instances):
-        vals = [points[f"m{i}"] for i in range(j * len(STATS), (j + 1) * len(STATS))
-                if f"m{i}" in points]
-        if not vals:
-            yield instance, 0.0, 0, None
+        avg, peak = (points.get(f"m{i}") for i in range(j * len(STATS), (j + 1) * len(STATS)))
+        if avg is None and peak is None:
+            yield instance, None, None
             continue
-        if len(vals) != len(STATS) or not all(math.isfinite(v) for v in vals):
+        if avg is None or peak is None or not (math.isfinite(avg) and math.isfinite(peak)):
             raise ValueError("CloudWatch returned incomplete or invalid CPU statistics")
-        avg, peak, count = vals
-        if not (0 <= avg <= peak + 1e-9 and 0 <= peak <= 100 and 0 < count <= 2**31 - 1
-                and count == int(count)):
+        if not (0 <= avg <= peak + 1e-9 and 0 <= peak <= 100):
             raise ValueError("CloudWatch returned inconsistent CPU statistics")
-        yield instance, avg * count, int(count), peak
+        yield instance, avg, peak
 
 
 def collect(day: date, snapshot: dict, *, session=None) -> dict:
@@ -185,12 +182,12 @@ def collect(day: date, snapshot: dict, *, session=None) -> dict:
     for region, targets in sorted(regions.items()):
         client = session.client("cloudwatch", region_name=region, config=READ_CONFIG)
         instances = iter(targets)
-        # Three statistics for each metric; the API accepts at most 500 query entries.
+        # The API accepts at most 500 query entries.
         while batch := list(islice(instances, 500 // len(STATS))):
-            for instance, total, count, peak in _daily_metrics(client, batch, start, end):
-                rows.append({"region": region, "instance_id": instance, "cpu_percent_sum": total,
-                             "cpu_sample_count": count, "cpu_peak_percent": peak})
-    measured = sum(row["cpu_sample_count"] > 0 for row in rows)
+            for instance, avg, peak in _daily_metrics(client, batch, start, end):
+                rows.append({"region": region, "instance_id": instance,
+                             "cpu_avg_percent": avg, "cpu_peak_percent": peak})
+    measured = sum(row["cpu_avg_percent"] is not None for row in rows)
     return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat(),
             "latest_usage_end": inventory["latest_usage_end"], "candidate_count": len(rows),
             "measured_count": measured, "missing_count": len(rows) - measured, "rows": rows}
@@ -210,7 +207,8 @@ def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
             or len(rows) != len(expected) or {(r["region"], r["instance_id"]) for r in rows} != expected):
         raise ValueError("AWS EC2 report does not match the inventory")
     if (report["candidate_count"] != len(rows) or report["measured_count"] != len(rows)
-            or report["missing_count"] != 0 or any(r["cpu_sample_count"] <= 0 for r in rows)):
+            or report["missing_count"] != 0
+            or any(r["cpu_avg_percent"] is None or r["cpu_peak_percent"] is None for r in rows)):
         raise ValueError("Refusing to publish an incomplete EC2 day")
     params = {"account_id": ACCOUNT_ID, "usage_date": day.isoformat()}
     with transaction(engine) as conn:
@@ -224,12 +222,13 @@ def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
         if set(old) - expected:
             raise ValueError("AWS EC2 billing would remove known instances")
         conn.execute(text(f"DELETE FROM machine_utilization_daily WHERE {_SCOPE}"), params)
+        # EC2 contributes one daily Average to cpu_percent_sum; there are no minute observations.
         conn.execute(text("""
             INSERT INTO machine_utilization_daily (account_id, usage_date, region, machine_id, cluster_id,
-                resource_class, cpu_percent_sum, cpu_sample_count, cpu_peak_percent, cpu_sample_minutes,
+                resource_class, cpu_percent_sum, cpu_peak_percent, cpu_sample_minutes,
                 memory_percent_sum, memory_sample_minutes, memory_peak_percent)
-            VALUES (:account_id, :usage_date, :region, :instance_id, '', 'ec2', :cpu_percent_sum,
-                :cpu_sample_count, :cpu_peak_percent, 0, 0, 0, NULL)
+            VALUES (:account_id, :usage_date, :region, :instance_id, '', 'ec2', :cpu_avg_percent,
+                :cpu_peak_percent, 0, 0, 0, NULL)
         """), [{**row, **params} for row in rows])
         first = (policy.usage_date(datetime.now(UTC)) - timedelta(days=364)).isoformat()
         cursors = {d: v for d, v in guard.watermark.items() if d >= first}

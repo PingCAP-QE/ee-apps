@@ -151,7 +151,7 @@ function AwsEc2Utilization() {
     setPage(1);
   };
 
-  return <Panel title="EC2 daily CPU" subtitle="Mean is CloudWatch Sum divided by SampleCount. SampleCount is not minutes or coverage. The peak is CloudWatch’s observed Maximum, not an instantaneous value or the largest five-minute average. A billed instance-day with zero samples shows N/A, not 0%.">
+  return <Panel title="EC2 daily CPU" subtitle="Mean and peak are CloudWatch’s native daily Average and Maximum. New collection publishes only complete days. A legacy billed instance-day without an observation shows N/A, not 0%.">
       <form onSubmit={apply}>
         <div className="filter-grid">
           <Dates prefix="EC2" dates={dates} bounds={data?.machine_window} onChange={setFilter} />
@@ -165,11 +165,11 @@ function AwsEc2Utilization() {
         {data?.reason === "missing_schema" ? <EmptyState message="The AWS EC2 utilization schema is not installed." /> :
           <Measurements data={data} empty={page > 1 ? "No EC2 instance-days on this page." : "No stored EC2 instance-days for these dates and filters."}>
             <div className="table-scroll"><table className="data-table data-table--compact" aria-label="EC2 daily CPU">
-              <thead><tr>{["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak", "CloudWatch samples"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+              <thead><tr>{["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
               <tbody>{data?.items?.map((item) => <tr key={`${item.usage_date}:${item.region}:${item.instance_id}`}>
                 <td>{item.usage_date}</td><td>{item.instance_id}</td><td>{item.region}</td>
                 <td>{utilizationPercent(item.cpu_avg_percent, false, 2)}</td>
-                <td>{utilizationPercent(item.cpu_peak_percent, false, 2)}</td><td>{numeric(item.cpu_sample_count)}</td>
+                <td>{utilizationPercent(item.cpu_peak_percent, false, 2)}</td>
               </tr>)}</tbody>
             </table></div>
           </Measurements>}
