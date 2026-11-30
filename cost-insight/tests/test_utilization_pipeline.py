@@ -996,6 +996,129 @@ def test_cli_replays_all_deferred_bill_days_together(configured, monkeypatch, ca
     assert json.loads(capsys.readouterr().out) == result
 
 
+def test_machine_backfill_uses_billing_checkpoints_without_a_class_barrier(configured):
+    engine, profile, _ = configured
+    first, second, excluded = (NOW.date() - timedelta(days=n) for n in (5, 3, 4))
+    bills = {day: [candidate(day)] for day in (first, second, excluded)}
+    bills[first].extend({**candidate(first), "resource_class": "tke_native",
+                         "cluster_id": profile["cluster_id"], "machine_id": node}
+                        for node in ("np-one", "np-two"))
+    source = Mock(stats={})
+    source.billing_candidates.side_effect = lambda day, **_: bills[day]
+    plan = runner.plan_machines(engine, profile, bill_days=list(bills), now=NOW, reader=source)
+    assert [day["planned"] for day in plan["days"]] == [3, 1, 1]
+    with engine.begin() as connection:
+        pending = connection.execute(select(tasks.c.id, tasks.c.payload_json)).all()
+        native, = (row.id for row in pending if row.payload_json["machine_id"] == "np-one")
+        connection.execute(tasks.update().where(tasks.c.id == native).values(
+            due_at=NOW - timedelta(minutes=1), dispatched_at=NOW,
+        ))
+
+    def read(start, _, targets):
+        if any(machine["machine_id"] == "np-one" for machine in targets):
+            raise RuntimeError("node monitoring unavailable")
+        return [{"entity": machine["machine_id"], "metric": "cpu", "timestamp": start,
+                 "value": 0, "unit": "percent"} for machine in targets]
+
+    source.window.side_effect = read
+    before = runner.collect_machine_backfill(engine, profile, [second, first], now=NOW,
+                                             reader=source, dry_run=True)
+    assert before["selected_ready_tasks"] == 4 and before["checkpoint_counts"] == {"pending": 4}
+    source.window.assert_not_called()
+    report = runner.collect_machine_backfill(engine, profile, [first, second], now=NOW, reader=source)
+    assert (report["done"], report["retry"], report["outstanding_tasks"]) == (3, 1, 1)
+    assert [tuple(target["machine_id"] for target in call.args[2])
+            for call in source.window.call_args_list] == [
+        ("np-one", "np-two"), ("np-one",), ("np-two",), ("ins-one",), ("ins-one",),
+    ]
+    early = runner.collect_machine_backfill(engine, profile, [first, second], now=NOW,
+                                            reader=source)
+    assert early["selected_ready_tasks"] == 0 and early["outstanding_tasks"] == 1
+    with engine.connect() as connection:
+        assert connection.execute(select(machines.c.usage_date, machines.c.machine_id,
+                                         machines.c.cpu_sample_minutes).order_by(
+            machines.c.usage_date, machines.c.machine_id)).all() == [
+            (first, "ins-one", 1), (first, "np-two", 1), (second, "ins-one", 1),
+        ]
+        assert connection.execute(select(tasks.c.status).where(
+            tasks.c.window_start == policy.day_start(excluded))).scalar_one() == "pending"
+
+    source.window.side_effect = None
+    source.window.return_value = [{"entity": "np-one", "metric": "cpu", "timestamp": policy.day_start(first),
+                                   "value": 10, "unit": "percent"}]
+    recovered = runner.collect_machine_backfill(engine, profile, [first, second], reader=source,
+                                                 now=NOW + policy.RETRY_INTERVAL)
+    assert recovered["selected_ready_tasks"] == recovered["done"] == 1
+    assert recovered["outstanding_tasks"] == 0
+
+
+def test_machine_backfill_cli_limits_matching_checkpoints(configured, monkeypatch, capsys):
+    engine, profile, path = configured
+    day = NOW.date() - timedelta(days=1)
+    start = policy.day_start(day)
+    end = start + policy.POD_WINDOW
+    source = Mock()
+    source.billing_candidates.return_value = [candidate(day), {**candidate(day), "machine_id": "ins-two"}]
+    runner.plan_machines(engine, profile, bill_day=day, now=NOW, reader=source)
+    with engine.begin() as connection:
+        connection.execute(contexts.insert().values(
+            context_key="pod", account_id=profile["account_id"], cluster_id=profile["cluster_id"],
+            namespace=profile["namespaces"][0], pod_uid="uid-pod", pod_name="pod", node_instance_id="ins-pod",
+            cpu_request_cores=1, labels_json={}, observed_from=start, observed_until=end,
+            planned_until=start, closed_at=end, expires_at=NOW + timedelta(days=1),
+        ))
+        row = connection.execute(select(tasks)).mappings().first()
+        connection.execute(tasks.insert().values(**{**row, "id": "0" * 64, "account_id": "other",
+                                                    "due_at": NOW - timedelta(minutes=1)}))
+    assert store.plan_contexts(engine, now=NOW)["planned"] == 1
+    first, second = (row["id"] for row in store.due_tasks(engine, now=NOW) if row["kind"] == "machine")
+    leased = store.claim_task(engine, first, now=NOW)
+    point = {"entity": leased["payload_json"]["machine_id"], "metric": "cpu", "timestamp": start,
+             "value": 10, "unit": "percent"}
+    source.window.return_value = [point]
+    monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
+    monkeypatch.setattr(cli, "build_engine", lambda settings: engine)
+    monkeypatch.setattr(runner, "_worker_reader", lambda *_: source)
+    monkeypatch.setattr(store, "database_now", lambda _connection, now=None: now or leased["lease_until"])
+    args = ["utilization-worker", "--profile", str(path), "--machine-usage-day", str(day)]
+    with pytest.raises(ValueError, match="bounded machine backfill batch"):
+        cli.main([*args, "--limit", "1001"])
+    assert cli.main([*args, "--limit", "1"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["selected_ready_tasks"] == 1 and result["outstanding_tasks"] == 1
+    assert result["checkpoint_counts"] == {"done": 1, "pending": 1}
+    source.window.assert_called_once()
+    with engine.connect() as connection:
+        statuses = dict(connection.execute(select(tasks.c.id, tasks.c.status)).all())
+        pod = connection.execute(select(tasks.c.id).where(tasks.c.kind == "pod")).scalar_one()
+    assert statuses == {first: "done", second: "pending", pod: "pending", "0" * 64: "pending"}
+
+
+@pytest.mark.parametrize("days", [[], [NOW.date()], [date(2026, 11, 1)] * 6])
+def test_machine_backfill_rejects_unbounded_or_incomplete_day_selection(configured, days):
+    engine, profile, _ = configured
+    with pytest.raises(ValueError, match="usage days"):
+        runner.collect_machine_backfill(engine, profile, days, now=NOW)
+
+
+@pytest.mark.parametrize(("dry_run", "pending", "exit_code"), [(True, 0, 0), (False, 2, 2)])
+def test_machine_backfill_cli_does_not_open_kafka(configured, monkeypatch, dry_run, pending, exit_code):
+    engine, profile, path = configured
+    monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
+    monkeypatch.setattr(cli, "build_engine", lambda settings: engine)
+    monkeypatch.setattr(tencent, "load_profile", lambda path: profile)
+    direct = Mock(return_value={"outstanding_tasks": pending})
+    kafka = Mock(side_effect=AssertionError("Kafka is not used for direct replay"))
+    monkeypatch.setattr(runner, "collect_machine_backfill", direct)
+    monkeypatch.setattr(transport, "consumer", kafka)
+    args = ["utilization-worker", "--profile", str(path), "--machine-usage-day", "2026-11-20",
+            "--machine-usage-day", "2026-11-21", "--limit", "12"]
+    assert cli.main(args + (["--dry-run"] if dry_run else [])) == exit_code
+    direct.assert_called_once_with(engine, profile, [date(2026, 11, 20), date(2026, 11, 21)],
+                                   limit=12, dry_run=dry_run)
+    kafka.assert_not_called()
+
+
 def test_kafka_transport_requires_tls_and_no_auto_create(monkeypatch):
     for name in (
         "UTILIZATION_KAFKA_BOOTSTRAP_SERVERS",

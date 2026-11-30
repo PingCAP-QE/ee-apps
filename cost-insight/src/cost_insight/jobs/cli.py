@@ -454,6 +454,10 @@ def build_parser() -> argparse.ArgumentParser:
                                      help="Plan only this Beijing usage day (requires explicit --bill-day)")
         else:
             utilization.add_argument("--limit", type=_parse_positive_int, default=100)
+            if command == "utilization-worker":
+                utilization.add_argument("--machine-usage-day", type=_parse_date, action="append",
+                                         help="Drain previously planned machine tasks directly, without Kafka "
+                                              "(repeatable; 1..5 completed Beijing usage days)")
 
     return parser
 
@@ -497,6 +501,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
                         resource_class=args.resource_class, usage_day=args.usage_day,
                     )
+                elif args.command == "utilization-worker" and args.machine_usage_day:
+                    result = runner.collect_machine_backfill(engine, profile, args.machine_usage_day,
+                                                             limit=args.limit, dry_run=args.dry_run)
                 elif args.dry_run:
                     result = {"dry_run": True, "state": store.load_state(engine)}
                 else:
@@ -517,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             incomplete_days = any(
                 day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
             )
-            return 2 if (result.get("retry") or result.get("fenced")
+            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")
                          or result.get("deferred") or incomplete_days) else 0
         finally:
             engine.dispose()
