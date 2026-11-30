@@ -247,6 +247,24 @@ Notes:
   - `curl http://127.0.0.1:8000/api/v1/status/freshness`
   - `curl http://127.0.0.1:5173/api/v1/status/freshness`
 
+## Resource utilization
+
+`CI_DASHBOARD_UTILIZATION_ENABLED=true` enables the read-only utilization APIs.
+The **Resource Utilization** page defaults to Tencent. Select **AWS EC2** to
+read billing-discovered instance-days for account `946646677266` from the
+cost-insight `aws_ec2_utilization_daily` table. AWS has CPU only; there is no
+memory or Pod view.
+
+`GET /api/v1/utilization/aws-ec2/daily` accepts paired `start_date` and
+`end_date` within the last 365 Beijing dates, including today. When omitted,
+the default is the previous Beijing week plus the current week to date.
+Optional exact `instance_id` and `region` filters and bounded `page`/`page_size`
+parameters apply to the returned rows. Mean CPU is CloudWatch `Sum / SampleCount`;
+the peak is CloudWatch's observed `Maximum`. `SampleCount` is not elapsed time
+or coverage. A stored instance-day with no samples keeps its row and shows mean
+and peak as N/A. An empty result denotes no stored rows, not zero utilization
+or proof that no instance ran.
+
 ## Daily cost source freshness
 
 The existing `check-data-freshness` job can also compare each active cost account's

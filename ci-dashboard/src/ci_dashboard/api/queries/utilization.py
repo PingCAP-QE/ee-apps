@@ -1,4 +1,4 @@
-"""Read-only V3 machine observations and bounded, label-based workload statistics."""
+"""Read-only Tencent utilization and AWS EC2 daily CPU observations."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 VENDOR = "tencent"
 ACCOUNT_ID = "100050658403"
 STATE_KEY = f"utilization:{VENDOR}:{ACCOUNT_ID}"
+AWS_ACCOUNT_ID = "946646677266"
 BEIJING = ZoneInfo("Asia/Shanghai")
 IDENTITY_KEYS = {
     "author", "owner", "email", "user", "username", "employee", "employeeid",
@@ -82,11 +83,11 @@ def unavailable(reason: str) -> dict:
     return {**_base(), "available": False, "configured": None, "reason": reason, "items": []}
 
 
-def _failure(error: SQLAlchemyError) -> dict:
+def _failure_reason(error: SQLAlchemyError) -> str:
     missing = any(word in str(error).lower() for word in (
         "no such table", "doesn't exist", "unknown column", "no such column",
     ))
-    return unavailable("missing_schema" if missing else "database_unavailable")
+    return "missing_schema" if missing else "database_unavailable"
 
 
 def _json(value):
@@ -327,7 +328,7 @@ def get_daily(
             else:
                 rows = connection.execute(select, params).mappings().all()
     except SQLAlchemyError as error:
-        return _failure(error)
+        return unavailable(_failure_reason(error))
     if kind == "workload" and len(rows) > WORKLOAD_ROW_LIMIT:
         return {**unavailable("query_too_large"), "row_limit": WORKLOAD_ROW_LIMIT}
     try:
@@ -373,6 +374,70 @@ def get_daily(
     }
 
 
+def get_aws_ec2_daily(
+    engine: Engine | None, *, start_date: date | None = None, end_date: date | None = None,
+    instance_id: str | None = None, region: str | None = None, page: int = 1, page_size: int = 50,
+) -> dict:
+    if not 1 <= page <= 1000 or not 1 <= page_size <= 100:
+        raise ValueError("invalid pagination (page 1..1000, page_size 1..100)")
+    now = utc_now()
+    start, end = date_range(start_date, end_date, now=now)
+    today = now.astimezone(BEIJING).date()
+    base = {"enabled": is_enabled(), "vendor": "aws", "account_id": AWS_ACCOUNT_ID,
+            "timezone": "Asia/Shanghai"}
+
+    def unavailable_aws(reason: str) -> dict:
+        return {**base, "available": False, "reason": reason, "items": []}
+
+    if not base["enabled"]:
+        return unavailable_aws("disabled")
+    if engine is None:
+        return unavailable_aws("database_unavailable")
+    clauses = ["account_id=:account", "usage_date BETWEEN :start AND :end"]
+    params = {
+        "account": AWS_ACCOUNT_ID, "start": start.isoformat(), "end": end.isoformat(),
+        "limit": page_size + 1, "offset": (page - 1) * page_size,
+    }
+    for key, value in (("instance_id", instance_id), ("region", region)):
+        if value is not None:
+            clauses.append(f"{key}=:{key}")  # Fixed column names; bind the user input.
+            params[key] = value
+    query = text(
+        "SELECT usage_date,region,instance_id,cpu_percent_sum,cpu_sample_count,cpu_peak_percent "
+        "FROM aws_ec2_utilization_daily WHERE " + " AND ".join(clauses)
+        + " ORDER BY usage_date DESC,region DESC,instance_id DESC LIMIT :limit OFFSET :offset"
+    )
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(query, params).mappings().all()
+    except SQLAlchemyError as error:
+        return unavailable_aws(_failure_reason(error))
+
+    items = []
+    try:
+        for row in rows[:page_size]:
+            total = _valid_number(row["cpu_percent_sum"])
+            count, peak = row["cpu_sample_count"], row["cpu_peak_percent"]
+            if type(count) is not int or count < 0 or (peak is None) != (count == 0) or (not count and total):
+                raise ValueError("invalid CloudWatch sample count")
+            avg = total / count if count else None
+            if peak is not None and (_valid_number(peak) > 100 or avg > peak + 1e-9):
+                raise ValueError("invalid CloudWatch CPU percentages")
+            items.append({
+                "usage_date": str(row["usage_date"])[:10], "region": row["region"],
+                "instance_id": row["instance_id"], "cpu_sample_count": count,
+                "cpu_avg_percent": avg, "cpu_peak_percent": peak,
+            })
+    except (ValueError, TypeError, OverflowError):
+        return unavailable_aws("invalid_data")
+    return {
+        **base, "available": True, "start_date": start.isoformat(), "end_date": end.isoformat(),
+        "machine_window": {"start_date": _machine_window_start(today).isoformat(),
+                           "end_date": today.isoformat()},
+        "page": page, "page_size": page_size, "has_more": len(rows) > page_size, "items": items,
+    }
+
+
 def get_status(engine: Engine | None, *, now: datetime | None = None) -> dict:
     if not is_enabled():
         return unavailable("disabled")
@@ -407,7 +472,7 @@ def get_status(engine: Engine | None, *, now: datetime | None = None) -> dict:
                 + "GROUP BY status"
             ), params).all())
     except SQLAlchemyError as error:
-        return _failure(error)
+        return unavailable(_failure_reason(error))
     timestamps = {}
     for field in ("maintenance_at", "bytes_observed_at"):
         try:

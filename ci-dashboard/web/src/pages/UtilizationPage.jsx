@@ -22,6 +22,21 @@ function numeric(value) {
 }
 
 export default function UtilizationPage() {
+  const [source, setSource] = useState("tencent");
+  const aws = source === "aws";
+  return <div className="page-stack">
+    <PageIntro eyebrow="Resource Utilization" title={aws ? "AWS EC2 · 946646677266" : "Tencent CICD · 100050658403"}
+      description={aws
+        ? "Daily CPU for billing-discovered instances on Beijing dates. Billing and collection can lag. Memory and Pod utilization are not collected for this source."
+        : "Beijing dates. Machine-day facts are retained for one year; workload label statistics are retained for the current and previous Beijing week. Missing measurements are not zero."}
+      kicker={<Field label="Source"><select value={source} onChange={(event) => setSource(event.target.value)}>
+        <option value="tencent">Tencent CICD</option><option value="aws">AWS EC2</option>
+      </select></Field>} />
+    {aws ? <AwsEc2Utilization /> : <TencentUtilization />}
+  </div>;
+}
+
+function TencentUtilization() {
   const status = useApiData("/api/v1/utilization/status");
   const ready = status.data?.version === 3 && Boolean(status.data.available && status.data.configured);
   const podEnabled = status.data?.pod_collection_enabled;
@@ -51,9 +66,7 @@ export default function UtilizationPage() {
   const labels = status.data?.label_keys || [];
 
   return (
-    <div className="page-stack">
-      <PageIntro eyebrow="Resource Utilization" title="Tencent CICD · 100050658403"
-        description="Beijing dates. Machine-day facts are retained for one year; workload label statistics are retained for the current and previous Beijing week. Missing measurements are not zero." />
+    <>
       <Panel title="Collection status" loading={status.loading} error={status.error}>
         {!ready ? <EmptyState message={REASONS[status.data?.reason] || "Utilization is not ready."} /> : <>
           <p>Latest saved machine observation (Beijing date): {status.data.latest_machine_usage_date ?? "None saved"}. This is not a measure of data completeness.</p>
@@ -117,8 +130,52 @@ export default function UtilizationPage() {
           </Panel>
         </Panel>
       )}
-    </div>
+    </>
   );
+}
+
+function AwsEc2Utilization() {
+  const [draft, setDraft] = useState({});
+  const [filters, setFilters] = useState({});
+  const [page, setPage] = useState(1);
+  const params = { ...filters, page };
+  const daily = useApiData("/api/v1/utilization/aws-ec2/daily", params);
+  const data = daily.data;
+  const dates = { start_date: data?.start_date, end_date: data?.end_date, ...filters, ...draft };
+  const reversed = dates.start_date > dates.end_date;
+  const setFilter = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
+  const apply = (event) => {
+    event.preventDefault();
+    if (!dates.start_date || !dates.end_date || reversed) return;
+    setFilters(dates);
+    setPage(1);
+  };
+
+  return <Panel title="EC2 daily CPU" subtitle="Mean is CloudWatch Sum divided by SampleCount. SampleCount is not minutes or coverage. The peak is CloudWatch’s observed Maximum, not an instantaneous value or the largest five-minute average. A billed instance-day with zero samples shows N/A, not 0%.">
+      <form onSubmit={apply}>
+        <div className="filter-grid">
+          <Dates prefix="EC2" dates={dates} bounds={data?.machine_window} onChange={setFilter} />
+          <Field label="Instance ID"><input value={draft.instance_id || ""} maxLength={64} placeholder="All instances" onChange={(event) => setFilter("instance_id", event.target.value)} /></Field>
+          <Field label="Region"><input value={draft.region || ""} maxLength={64} placeholder="All regions" onChange={(event) => setFilter("region", event.target.value)} /></Field>
+        </div>
+        {reversed && <p>Start date must not be after end date.</p>}
+        <button type="submit" disabled={!dates.start_date || !dates.end_date || reversed}>Apply filters</button>
+      </form>
+      <Panel title="Instance-day results" loading={daily.loading || daily.responseKey !== JSON.stringify(params)} error={daily.error}>
+        {data?.reason === "missing_schema" ? <EmptyState message="The AWS EC2 utilization table is not installed." /> :
+          <Measurements data={data} empty={page > 1 ? "No EC2 instance-days on this page." : "No stored EC2 instance-days for these dates and filters."}>
+            <div className="table-scroll"><table className="data-table data-table--compact" aria-label="EC2 daily CPU">
+              <thead><tr>{["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak", "CloudWatch samples"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+              <tbody>{data?.items?.map((item) => <tr key={`${item.usage_date}:${item.region}:${item.instance_id}`}>
+                <td>{item.usage_date}</td><td>{item.instance_id}</td><td>{item.region}</td>
+                <td>{utilizationPercent(item.cpu_avg_percent, false, 2)}</td>
+                <td>{utilizationPercent(item.cpu_peak_percent, false, 2)}</td><td>{numeric(item.cpu_sample_count)}</td>
+              </tr>)}</tbody>
+            </table></div>
+          </Measurements>}
+        {data?.available && <Pagination page={page} hasMore={data.has_more} onChange={setPage} />}
+      </Panel>
+    </Panel>;
 }
 
 function Field({ label, children }) {

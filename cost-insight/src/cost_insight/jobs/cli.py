@@ -433,6 +433,20 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="Beijing BillDay to scan, not the usage date")
     utilization_probe.set_defaults(require_database=False)
 
+    ec2_inventory = subparsers.add_parser(
+        "aws-ec2-utilization-inventory", help="Project one Beijing day's EC2 IDs from the existing AWS CUR"
+    )
+    ec2_inventory.add_argument("--usage-day", required=True, type=_parse_date)
+    ec2_inventory.add_argument("--publish", action="store_true", help="Publish the inventory to TiDB")
+    ec2_inventory.set_defaults(require_database=False)
+    ec2_collect = subparsers.add_parser(
+        "sync-aws-ec2-utilization", help="Read one Beijing day's native EC2 CPU statistics"
+    )
+    ec2_collect.add_argument("--usage-day", required=True, type=_parse_date)
+    ec2_collect.add_argument("--inventory-file", type=argparse.FileType("r"),
+                             help="Use the inventory command's JSON output for a read-only canary")
+    ec2_collect.add_argument("--publish", action="store_true", help="Replace the TiDB machine-day report")
+
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
     utilization_configure.add_argument("--profile", required=True)
     utilization_configure.add_argument("--start-date", type=_parse_date, required=True)
@@ -470,8 +484,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
+    if args.command == "aws-ec2-utilization-inventory":
+        require_database = args.publish
+    elif args.command == "sync-aws-ec2-utilization" and args.inventory_file is not None:
+        if args.publish:
+            raise ValueError("--inventory-file is read-only and cannot be combined with --publish")
+        require_database = False
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
+
+    if args.command in {"aws-ec2-utilization-inventory", "sync-aws-ec2-utilization"}:
+        from cost_insight.utilization import aws
+
+        day = args.usage_day
+        aws.validate_day(day)
+        engine = build_engine(settings) if require_database else None
+        try:
+            if args.command == "aws-ec2-utilization-inventory":
+                result = aws.fetch_inventory(day)
+                if args.publish:
+                    aws.publish_inventory(engine, day, result)
+            else:
+                if args.inventory_file is None:
+                    snapshot = aws.load_inventory(engine, day)
+                else:
+                    with args.inventory_file as stream:
+                        snapshot = json.load(stream)
+                result = aws.collect(day, snapshot)
+                if args.publish:
+                    aws.publish_report(engine, day, snapshot, result)
+            print(json.dumps(result, indent=2))
+            return 2 if result.get("missing_count") else 0
+        finally:
+            if engine is not None:
+                engine.dispose()
 
     if args.command == "utilization-probe":
         from cost_insight.utilization.tencent import load_profile, probe
