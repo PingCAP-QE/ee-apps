@@ -13,13 +13,12 @@ profile for the target account:
 umask 077
 export COST_INSIGHT_BILLING_BQ_PROJECT=pingcap-testing-account
 export COST_INSIGHT_BILLING_BQ_LOCATION=US
-cost-insight aws-ec2-utilization-inventory --usage-day 2026-11-27 > inventory.json
-AWS_PROFILE=<read-only-profile> cost-insight sync-aws-ec2-utilization \
-  --usage-day 2026-11-27 --inventory-file inventory.json > report.json
+AWS_PROFILE=your-read-only-profile cost-insight sync-aws-ec2-utilization \
+  --usage-day 2026-11-27 --discover-inventory > report.json
 ```
 
-Both commands default to read-only, and this file-based path needs no DB.
-`--inventory-file` cannot publish. Keep JSON outputs private: they include
+Without `--publish`, this mode reads CUR and CloudWatch but does not connect
+to TiDB. Keep JSON outputs private: they include
 instance IDs. Each report row stores the three daily aggregation fields:
 `cpu_percent_sum = Average * SampleCount`, `cpu_sample_count`, and
 `cpu_peak_percent = Maximum`. The day mean is `sum/count`; across days sum
@@ -54,12 +53,19 @@ The dashboard API read back the same 541 rows over six pages.
    the account. AWS HTTPS egress from `prow/apps` was tested, but signed AWS
    calls using the GKE workload identity still need a canary before deployment.
 3. After the chosen day's billing arrives (start with D-2 in Beijing), run
-   the two steps in sequence, one writer per day:
+   the complete day in one command, one writer per day. The job needs both
+   the BigQuery billing identity and the AWS read-only role:
 
    ```bash
-   cost-insight aws-ec2-utilization-inventory --usage-day "$DAY" --publish
-   cost-insight sync-aws-ec2-utilization --usage-day "$DAY" --publish
+   cost-insight sync-aws-ec2-utilization --usage-day "$DAY" --discover-inventory --publish
    ```
+
+   The command returns success only after collecting CPU for every billed
+   candidate and committing both the inventory and report in one transaction.
+   If measurements are missing, it prints the report with `missing_count`,
+   exits 2 and leaves both tables untouched. API or DB failures also fail
+   the day. A backfill must stop on a non-zero exit, not count discovery
+   alone as completion.
 
    Scope is one date, D-2 through D-364. Candidates must have a real EC2 ID and
    region and overlap the day. The inventory checks whether qualifying EC2
@@ -69,17 +75,23 @@ The dashboard API read back the same 541 rows over six pages.
    items have arrived: rerun late billing dates using the same day key.
    The 5,000-candidate ceiling and query byte cap fail closed for review.
    Do not report an empty capture as an idle fleet.
-4. Results are published as one atomic replacement, only after every regional
-   batch returns usable results and the inventory hasn't changed since the
-   read. A partial set of metrics reports N/A for missing candidates and exits
-   2; a repeat run cannot wipe a previously observed instance to N/A. An
-   inventory revision can add IDs but cannot remove known IDs automatically;
+4. An inventory revision can add IDs but cannot remove known IDs automatically;
    investigate reclassifications or corrections before removing data. A
-   failed collection leaves the prior report intact. An accepted inventory
-   revision becomes visible in the report only after successful collection.
+   failed combined collection leaves the prior inventory and report intact.
    The existing Tencent maintenance does not delete these AWS tables: before
    configuring recurring writes, schedule removal of rows older than the
    365-day display window using the account/date primary keys in both tables.
+
+### Separate stages for diagnostics or separate identities
+
+- `cost-insight aws-ec2-utilization-inventory --usage-day "$DAY" [--publish]`
+  only discovers IDs. Exit 0 here does **not** mean CPU was collected.
+- `cost-insight sync-aws-ec2-utilization --usage-day "$DAY" --publish`
+  reads a previously published inventory; it does not need BigQuery. It may
+  publish missing candidates as N/A (without wiping existing observations),
+  but returns 2 when any measurement is missing. With `--inventory-file`
+  instead of `--publish`, it can read a saved inventory without TiDB and
+  cannot publish.
 
 Requesting one CloudWatch metric per instance (three statistics share its
 billing unit), 395 instances/day comes to about $0.12/month at

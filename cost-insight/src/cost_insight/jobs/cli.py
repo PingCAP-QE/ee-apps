@@ -434,7 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     utilization_probe.set_defaults(require_database=False)
 
     ec2_inventory = subparsers.add_parser(
-        "aws-ec2-utilization-inventory", help="Project one Beijing day's EC2 IDs from the existing AWS CUR"
+        "aws-ec2-utilization-inventory", help="Discover EC2 IDs only (does not collect CPU)"
     )
     ec2_inventory.add_argument("--usage-day", required=True, type=_parse_date)
     ec2_inventory.add_argument("--publish", action="store_true", help="Publish the inventory to TiDB")
@@ -443,8 +443,11 @@ def build_parser() -> argparse.ArgumentParser:
         "sync-aws-ec2-utilization", help="Read one Beijing day's native EC2 CPU statistics"
     )
     ec2_collect.add_argument("--usage-day", required=True, type=_parse_date)
-    ec2_collect.add_argument("--inventory-file", type=argparse.FileType("r"),
-                             help="Use the inventory command's JSON output for a read-only canary")
+    inventory_source = ec2_collect.add_mutually_exclusive_group()
+    inventory_source.add_argument("--discover-inventory", action="store_true",
+                                  help="Discover EC2 IDs from CUR and collect CPU in one command")
+    inventory_source.add_argument("--inventory-file", type=argparse.FileType("r"),
+                                  help="Use the inventory command's JSON output for a read-only canary")
     ec2_collect.add_argument("--publish", action="store_true", help="Replace the TiDB machine-day report")
 
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
@@ -486,10 +489,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_database = True
     if args.command == "aws-ec2-utilization-inventory":
         require_database = args.publish
-    elif args.command == "sync-aws-ec2-utilization" and args.inventory_file is not None:
-        if args.publish:
+    elif args.command == "sync-aws-ec2-utilization":
+        if args.inventory_file is not None and args.publish:
             raise ValueError("--inventory-file is read-only and cannot be combined with --publish")
-        require_database = False
+        require_database = args.publish or not (args.discover_inventory or args.inventory_file)
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
 
@@ -505,14 +508,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.publish:
                     aws.publish_inventory(engine, day, result)
             else:
-                if args.inventory_file is None:
-                    snapshot = aws.load_inventory(engine, day)
-                else:
+                if args.discover_inventory:
+                    snapshot = aws.fetch_inventory(day)
+                elif args.inventory_file is not None:
                     with args.inventory_file as stream:
                         snapshot = json.load(stream)
+                else:
+                    snapshot = aws.load_inventory(engine, day)
                 result = aws.collect(day, snapshot)
-                if args.publish:
-                    aws.publish_report(engine, day, snapshot, result)
+                # The combined backfill must not publish an inventory-only or partial day.
+                if args.publish and not (args.discover_inventory and result["missing_count"]):
+                    aws.publish_report(engine, day, snapshot, result,
+                                       publish_snapshot=args.discover_inventory)
             print(json.dumps(result, indent=2))
             return 2 if result.get("missing_count") else 0
         finally:

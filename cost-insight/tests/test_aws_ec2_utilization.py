@@ -1,9 +1,11 @@
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from cost_insight.jobs import cli
 from cost_insight.utilization import aws, policy
@@ -150,14 +152,20 @@ def test_collect_checks_account_and_batches_by_region():
         aws.collect(DAY, {**snapshot(), "account_id": account}, session=session)
 
 
-def test_publish_uses_same_inventory_and_replaces_one_day_atomically():
-    engine = create_engine("sqlite://")
+@pytest.fixture
+def engine(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'aws.sqlite'}")
     sql = Path(__file__).parents[1] / "sql/032_create_aws_ec2_utilization.sql"
     ddl = "\n".join(line for line in sql.read_text().splitlines() if not line.startswith("--"))
     with engine.begin() as conn:
         for statement in ddl.replace(" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "").split(";"):
             if statement.strip():
                 conn.execute(text(statement))
+    yield engine
+    engine.dispose()
+
+
+def test_publish_uses_same_inventory_and_replaces_one_day_atomically(engine):
     source = snapshot((WEST, INSTANCE), (WEST, OTHER))
     with pytest.raises(ValueError, match="No published"):
         aws.load_inventory(engine, DAY)
@@ -214,3 +222,75 @@ def test_read_only_cli_wires_inventory_to_collector_without_database(monkeypatch
     assert cli.main(args) == 0
     with pytest.raises(ValueError, match="read-only"):
         cli.main([*args, "--publish"])
+    with pytest.raises(SystemExit) as usage_error:
+        cli.main([*args, "--discover-inventory"])
+    assert usage_error.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["complete", "read-only", "missing", "aws-error", "db-error"])
+def test_discover_inventory_always_attempts_cpu_and_only_publishes_a_complete_day(
+    monkeypatch, capsys, engine, mode,
+):
+    source = snapshot((WEST, INSTANCE), (EAST, OTHER))
+    calls = []
+
+    def discover(day):
+        assert day == DAY
+        calls.append("billing")
+        return source
+
+    def client(service, *, region_name, config):
+        if service == "sts":
+            calls.append("sts")
+            return SimpleNamespace(get_caller_identity=lambda: {"Account": aws.ACCOUNT_ID})
+
+        def get_metric_data(**kwargs):
+            queries = kwargs["MetricDataQueries"]
+            identifiers = {q["MetricStat"]["Metric"]["Dimensions"][0]["Value"] for q in queries}
+            calls.append((region_name, identifiers))
+            if mode == "aws-error" and region_name == WEST:
+                raise RuntimeError("CloudWatch unavailable")
+            values = (0, 0, 4) if not (mode == "missing" and region_name == WEST) else (None,) * 3
+            return {"MetricDataResults": [metric_result(q["Id"], value)
+                                          for q, value in zip(queries, values, strict=True)]}
+
+        return SimpleNamespace(get_metric_data=get_metric_data)
+
+    def build_engine(_):
+        assert mode != "read-only", "read-only combined canary must not connect to TiDB"
+        return engine
+
+    monkeypatch.setattr(aws, "fetch_inventory", discover)
+    monkeypatch.setattr(aws.boto3, "Session", lambda: SimpleNamespace(client=client))
+    monkeypatch.setattr(cli, "get_settings", lambda **kwargs: SimpleNamespace(log_level="INFO"))
+    monkeypatch.setattr(cli, "build_engine", build_engine)
+    argv = ["sync-aws-ec2-utilization", "--usage-day", DAY.isoformat(), "--discover-inventory"]
+    if mode != "read-only":
+        argv.append("--publish")
+    if mode == "db-error":
+        with engine.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE TRIGGER fail_cpu_insert BEFORE INSERT ON aws_ec2_utilization_daily
+                BEGIN SELECT RAISE(ABORT, 'CPU report insert failed'); END
+            """)
+        with pytest.raises(IntegrityError, match="CPU report insert failed"):
+            cli.main(argv)
+    elif mode == "aws-error":
+        with pytest.raises(RuntimeError, match="CloudWatch unavailable"):
+            cli.main(argv)
+    else:
+        assert cli.main(argv) == (2 if mode == "missing" else 0)
+        report = json.loads(capsys.readouterr().out)
+        assert report["candidate_count"] == 2
+        assert report["measured_count"] == (1 if mode == "missing" else 2)
+        assert report["missing_count"] == (1 if mode == "missing" else 0)
+    assert calls == ["billing", "sts", (EAST, {OTHER}), (WEST, {INSTANCE})]
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM aws_ec2_utilization_daily")).scalar_one() == (
+            2 if mode == "complete" else 0
+        )
+        assert conn.execute(text("SELECT count(*) FROM aws_ec2_utilization_inventory_day")).scalar_one() == (
+            1 if mode == "complete" else 0
+        )
+    if mode == "complete":
+        assert aws.load_inventory(engine, DAY) == source

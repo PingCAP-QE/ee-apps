@@ -226,28 +226,34 @@ def publish_inventory(engine, day: date, snapshot: dict) -> None:
     validate_day(day)
     snapshot = normalize_inventory(day, snapshot)
     with engine.begin() as connection:
-        previous = _load_inventory(connection, day, lock=True)
-        params = {**_key(day), "inventory": json.dumps(snapshot)}
-        if previous is None:
-            connection.execute(text(f"""
-                INSERT INTO {_INVENTORY_TABLE} (account_id, usage_date, inventory_json)
-                VALUES (:account_id, :usage_date, :inventory)
-            """), params)
-        elif previous != snapshot:
-            if previous["latest_usage_end"] > snapshot["latest_usage_end"]:
-                raise ValueError("EC2 billing inventory would regress; refusing to replace it")
-            before = {(row["region"], row["instance_id"]) for row in previous["instances"]}
-            after = {(row["region"], row["instance_id"]) for row in snapshot["instances"]}
-            if before - after:
-                raise ValueError("EC2 billing inventory would remove known instances; review the correction")
-            connection.execute(text(f"""
-                UPDATE {_INVENTORY_TABLE} SET inventory_json=:inventory
-                WHERE account_id=:account_id AND usage_date=:usage_date
-            """), params)
+        _write_inventory(connection, day, snapshot)
 
 
-def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
-    """Replace a day atomically; a failed batch or superseded inventory cannot publish."""
+def _write_inventory(connection, day: date, snapshot: dict) -> None:
+    previous = _load_inventory(connection, day, lock=True)
+    params = {**_key(day), "inventory": json.dumps(snapshot)}
+    if previous is None:
+        connection.execute(text(f"""
+            INSERT INTO {_INVENTORY_TABLE} (account_id, usage_date, inventory_json)
+            VALUES (:account_id, :usage_date, :inventory)
+        """), params)
+    elif previous != snapshot:
+        if previous["latest_usage_end"] > snapshot["latest_usage_end"]:
+            raise ValueError("EC2 billing inventory would regress; refusing to replace it")
+        before = {(row["region"], row["instance_id"]) for row in previous["instances"]}
+        after = {(row["region"], row["instance_id"]) for row in snapshot["instances"]}
+        if before - after:
+            raise ValueError("EC2 billing inventory would remove known instances; review the correction")
+        connection.execute(text(f"""
+            UPDATE {_INVENTORY_TABLE} SET inventory_json=:inventory
+            WHERE account_id=:account_id AND usage_date=:usage_date
+        """), params)
+
+
+def publish_report(
+    engine, day: date, snapshot: dict, report: Mapping, *, publish_snapshot: bool = False,
+) -> None:
+    """Replace a day atomically, optionally committing its newly discovered inventory as well."""
     validate_day(day)
     snapshot = normalize_inventory(day, snapshot)
     rows = report["rows"]
@@ -256,8 +262,12 @@ def publish_report(engine, day: date, snapshot: dict, report: Mapping) -> None:
         raise ValueError("CloudWatch did not observe any EC2 instances; refusing empty replacement")
     if len(rows) != len(expected) or {(row["region"], row["instance_id"]) for row in rows} != expected:
         raise ValueError("AWS EC2 report does not match the inventory")
+    if publish_snapshot and any(not row["cpu_sample_count"] for row in rows):
+        raise ValueError("Cannot publish a new inventory with missing CPU observations")
     with engine.begin() as connection:
-        if _load_inventory(connection, day, lock=True) != snapshot:
+        if publish_snapshot:
+            _write_inventory(connection, day, snapshot)
+        elif _load_inventory(connection, day, lock=True) != snapshot:
             raise ValueError("AWS EC2 inventory changed during collection; retry the day")
         previous = connection.execute(text(f"""
             SELECT region, instance_id FROM {_DAILY_TABLE}
