@@ -8,6 +8,7 @@ from cost_insight.utilization import policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.tencent import (
+    MACHINE_BILLING_PRODUCTS,
     PodBatchResponseError,
     SourceReplayExpired,
     TencentReader,
@@ -53,12 +54,24 @@ def _first_open_machine_day(state, kind, clock, oldest):
     return policy.day_start(last_closed_day + timedelta(days=1))
 
 
-def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=False, now=None, reader=None):
+def plan_machines(
+    engine, profile, *, bill_day=None, bill_days=None, resource_class=None, usage_day=None,
+    dry_run=False, now=None, reader=None,
+):
     state, clock = _ready(engine, profile, now)
     if not dry_run:
         store._admit(state, clock)
     today = policy.usage_date(clock)
     oldest = today - timedelta(days=364)
+    if resource_class is not None and resource_class not in MACHINE_BILLING_PRODUCTS:
+        raise ValueError("Unsupported machine resource class")
+    if usage_day is not None:
+        if type(usage_day) is not date or not oldest <= usage_day <= today:
+            raise ValueError("Usage day outside the last 365 Beijing days")
+        if bill_day is None and bill_days is None:
+            raise ValueError("A usage day requires explicit BillDay partitions")
+        usage_start = policy.day_start(usage_day)
+        usage_end = usage_start + timedelta(days=1)
     if bill_day is not None and bill_days is not None:
         raise ValueError("supply bill_day or bill_days, not both")
     partitions = sorted(set(bill_days if bill_days is not None else (
@@ -70,14 +83,17 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
         raise ValueError(f"scan 1..{MAX_BILL_DAYS} distinct BillDays between 1970-01-01 and today")
     first_open = {
         kind: _first_open_machine_day(state, kind, clock, oldest)
-        for kind in ("cvm", "tke_native")
+        for kind in ((resource_class,) if resource_class else MACHINE_BILLING_PRODUCTS)
     }
     reader = reader or TencentReader(profile)
     reader.verify_account()
-    # No DB writes until all requested partitions and both products have completed.
+    # No DB writes until all requested partitions and selected products are complete.
+    billing_scope = {"resource_class": resource_class} if resource_class else {}
     by_machine = {}
     for partition in partitions:
-        for row in reader.billing_candidates(partition, merge=False):
+        for row in reader.billing_candidates(partition, merge=False, **billing_scope):
+            if row["resource_class"] not in first_open:
+                raise ValueError("Billing candidate outside the selected machine resource class")
             key = (row["region"], row["cluster_id"], row["machine_id"])
             rows, source_days = by_machine.setdefault(key, ([], set()))
             rows.append(row)
@@ -97,6 +113,8 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
     for candidate, source_days in merged:
         start = minute(candidate["observed_from"], ceil=True)
         fee_end = minute(candidate["observed_until"])
+        if usage_day is not None:
+            start, fee_end = max(start, usage_start), min(fee_end, usage_end)
         tail_start = max(start, cutoff)
         if tail_start < fee_end:
             deferred.append({
@@ -137,6 +155,8 @@ def plan_machines(engine, profile, *, bill_day=None, bill_days=None, dry_run=Fal
                 )
     return {
         "bill_days": [day.isoformat() for day in partitions],
+        **({"resource_class": resource_class} if resource_class else {}),
+        **({"usage_day": usage_day.isoformat()} if usage_day is not None else {}),
         "days": [summaries[day] for day in sorted(summaries)],
         "deferred": deferred,
         "source": reader.stats,

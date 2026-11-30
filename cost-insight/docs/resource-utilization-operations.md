@@ -170,6 +170,10 @@ cost-insight utilization-probe --profile PROFILE --bill-day 2026-11-21
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22 --dry-run
 cost-insight sync-tencent-utilization --profile PROFILE --bill-day 2026-11-21 --bill-day 2026-11-22
 
+# Bound an historical batch to one machine source and one Beijing usage day.
+cost-insight sync-tencent-utilization --profile PROFILE --resource-class cvm \
+  --usage-day 2026-11-21 --bill-day 2026-11-21 --bill-day 2026-11-22 --dry-run
+
 # No per-Pod timers: dispatcher plans confirmed ten-minute windows and due tails.
 cost-insight utilization-dispatch --profile PROFILE --limit 100
 cost-insight utilization-worker --profile PROFILE --limit 100
@@ -180,12 +184,18 @@ The machine planner defaults to Beijing `BillDay` partitions D-4 and D-3. To
 replace that set, repeat `--bill-day` for up to eight distinct dates from
 1970-01-01 through today in Beijing. The probe accepts one `--bill-day` (defaults
 to yesterday in Beijing), and samples capabilities; it does not verify the full
-horizon or metric units. Neither command has a usage-date option. A historical
-`BillDay` is valid independently of utilization retention; Tencent may still
-reject partitions it no longer serves.
+horizon or metric units. A historical `BillDay` is valid independently of
+utilization retention; Tencent may still reject partitions it no longer serves.
+For a bounded backfill, the machine planner accepts `--resource-class cvm` or
+`--resource-class tke_native` to query only the corresponding billing product.
+With `--usage-day`, pass explicit `--bill-day` partitions with fee evidence for
+that usage day; the planner clips the fee windows before reporting or enqueueing.
+The flags scope planning only, not the shared dispatcher or worker. Leaving them
+out preserves normal scheduled behavior. An empty result is not evidence that
+no other billing partition contains fees for the usage day.
 
-Complete bounded scans of both billing products for all selected partitions
-precede any task writes. Full pages continue past a cached `Total`; out-of-scope
+Complete bounded scans of all selected products and partitions precede any task
+writes. Full pages continue past a cached `Total`; out-of-scope
 same-month partition rows count toward the page budget, not candidate discovery.
 `BillDay` may be a date or the same Beijing date serialized at midnight.
 A CVM full-hour bill of the form `hh:00:00` through `hh:59:59` is treated as

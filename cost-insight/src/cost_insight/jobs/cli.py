@@ -448,6 +448,10 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "sync-tencent-utilization":
             utilization.add_argument("--bill-day", dest="bill_days", type=_parse_date, action="append",
                                      help="Beijing BillDay to scan (repeatable; at most eight distinct days)")
+            utilization.add_argument("--resource-class", choices=("cvm", "tke_native"),
+                                     help="Scan only the selected machine billing product")
+            utilization.add_argument("--usage-day", type=_parse_date,
+                                     help="Plan only this Beijing usage day (requires explicit --bill-day)")
         else:
             utilization.add_argument("--limit", type=_parse_positive_int, default=100)
 
@@ -489,7 +493,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     result = store.configure(engine, profile, start_date=args.start_date,
                                              enabled=args.enable, dry_run=args.dry_run)
                 elif args.command == "sync-tencent-utilization":
-                    result = runner.plan_machines(engine, profile, dry_run=args.dry_run, bill_days=args.bill_days)
+                    result = runner.plan_machines(
+                        engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
+                        resource_class=args.resource_class, usage_day=args.usage_day,
+                    )
                 elif args.dry_run:
                     result = {"dry_run": True, "state": store.load_state(engine)}
                 else:
