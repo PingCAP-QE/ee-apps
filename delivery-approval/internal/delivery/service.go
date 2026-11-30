@@ -146,8 +146,8 @@ func (s *Service) Deliver(ctx context.Context, requestID string) error {
 	}
 
 	for _, f := range req.Files {
-		if err := s.Store.ClearFileCiphertext(ctx, f.ID); err != nil {
-			s.Logger.Printf("delivery ciphertext cleanup failed request=%s", req.ID)
+		if err := s.Store.MarkFileDelivered(ctx, f.ID, time.Now().UTC()); err != nil {
+			s.Logger.Printf("delivery delivered_at write failed request=%s", req.ID)
 		}
 	}
 	if err := s.Store.SetDelivery(ctx, req.ID, store.DeliveryDelivered, attempts, ""); err != nil {

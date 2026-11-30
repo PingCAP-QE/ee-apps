@@ -73,6 +73,15 @@ func (f *fakeStore) ClearFileCiphertext(_ context.Context, fileID string) error 
 	}
 	return nil
 }
+func (f *fakeStore) MarkFileDelivered(_ context.Context, fileID string, at time.Time) error {
+	for i := range f.req.Files {
+		if f.req.Files[i].ID == fileID {
+			f.req.Files[i].DownloadURLCiphertext = nil
+			f.req.Files[i].DeliveredAt = &at
+		}
+	}
+	return nil
+}
 func (f *fakeStore) SaveApprovalCards(context.Context, string, []store.ApprovalCard) error {
 	return nil
 }
@@ -178,6 +187,9 @@ func TestDeliverSuccess(t *testing.T) {
 	for _, f := range st.req.Files {
 		if f.ShareID == "" || len(f.DownloadURLCiphertext) != 0 {
 			t.Fatalf("file not finalized: %+v", f)
+		}
+		if f.DeliveredAt == nil {
+			t.Fatalf("file delivery time not recorded: %+v", f)
 		}
 	}
 	if len(st.events) != 3 || st.events[0].Action != "issued" || st.events[2].Action != "delivered" {

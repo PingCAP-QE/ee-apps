@@ -105,6 +105,7 @@ func (f *fakeStore) AppendEvent(context.Context, *store.Event) error            
 func (f *fakeStore) SetFileShare(context.Context, string, string, []byte) error { return nil }
 func (f *fakeStore) SaveFileCiphertext(context.Context, string, []byte) error   { return nil }
 func (f *fakeStore) ClearFileCiphertext(context.Context, string) error          { return nil }
+func (f *fakeStore) MarkFileDelivered(context.Context, string, time.Time) error { return nil }
 func (f *fakeStore) SaveApprovalCards(_ context.Context, requestID string, cards []store.ApprovalCard) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

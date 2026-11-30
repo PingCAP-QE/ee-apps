@@ -106,5 +106,6 @@ type Store interface {
 	SetFileShare(ctx context.Context, fileID, shareID string, ciphertext []byte) error
 	SaveFileCiphertext(ctx context.Context, fileID string, ciphertext []byte) error
 	ClearFileCiphertext(ctx context.Context, fileID string) error
+	MarkFileDelivered(ctx context.Context, fileID string, at time.Time) error
 	Close() error
 }

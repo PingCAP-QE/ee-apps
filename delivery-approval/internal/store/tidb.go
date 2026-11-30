@@ -317,6 +317,16 @@ func (s *TiDB) ClearFileCiphertext(ctx context.Context, fileID string) error {
 	return err
 }
 
+// MarkFileDelivered drops the sealed URL and stamps the delivery time in one
+// update, so a file is never left delivered without an audit timestamp.
+func (s *TiDB) MarkFileDelivered(ctx context.Context, fileID string, at time.Time) error {
+	_, err := s.client.RequestFile.UpdateOneID(fileID).
+		ClearDownloadURLCiphertext().
+		SetDeliveredAt(at).
+		Save(ctx)
+	return err
+}
+
 func requestFromEnt(row *dbent.Request) *Request {
 	out := &Request{
 		ID:               row.ID,
