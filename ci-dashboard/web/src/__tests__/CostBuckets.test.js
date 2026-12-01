@@ -42,7 +42,8 @@ async function withCostApp(search, run) {
   let renderer;
   globalThis.fetch = async (url) => {
     requests.push(String(url));
-    return { ok: true, json: async () => ({ items: [] }) };
+    const data = url === "/api/v1/utilization/access" ? { allowed: false } : { items: [] };
+    return { ok: true, json: async () => data };
   };
   globalThis.window = {
     scrollY: 0,

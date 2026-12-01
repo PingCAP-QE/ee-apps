@@ -18,6 +18,7 @@ from google.auth import crypt, jwt
 from ci_dashboard.api import auth
 from ci_dashboard.api.dependencies import get_engine
 from ci_dashboard.api.main import create_app
+from ci_dashboard.api.routes import utilization
 
 CLIENT_ID = "dashboard-test.apps.googleusercontent.com"
 
@@ -129,6 +130,56 @@ def test_missing_identity_rejected_before_queries_or_validation(secured_app, pat
     assert response.status_code == 401
     assert response.headers["cache-control"] == "no-store"
     assert secured_app.state.certificate_requests == []
+
+
+UTILIZATION_DATA_PATHS = (
+    "status", "daily", "machine-report", "aws-ec2/daily",
+    "machine-metadata?account_id=100050658403&usage_date=2026-11-01&machine_id=ins-a&region=ap-beijing",
+)
+
+
+def test_only_allowlisted_company_emails_can_access_utilization(secured_app, token, monkeypatch):
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS", " , Employee@Pingcap.COM , peer@pingcap.com ")
+    monkeypatch.setattr(utilization.queries, "utc_now", lambda: datetime(2026, 11, 2, tzinfo=UTC))
+    paths = [f"/api/v1/utilization/{suffix}" for suffix in UTILIZATION_DATA_PATHS]
+    capability = "/api/v1/utilization/access"
+    allowed = {auth.ID_TOKEN_HEADER: token(email="EMPLOYEE@pingcap.com")}
+    denied = {auth.ID_TOKEN_HEADER: token(email="other@pingcap.com"), "X-Forwarded-Email": "employee@pingcap.com"}
+    secured_app.dependency_overrides[utilization.utilization_engine] = lambda: pytest.fail("must not build engine")
+    with TestClient(secured_app) as client:
+        for headers in (allowed, denied):
+            assert client.get("/api/auth-check", headers=headers).json() == {"ok": True}
+        response = client.get(capability, headers=denied)
+        assert response.json() == {"allowed": False}
+        assert response.headers["cache-control"] == "private, no-store"
+        for path in paths:
+            response = client.get(path, headers=denied)
+            assert response.status_code == 403
+            assert response.headers["cache-control"] == "private, no-store"
+            assert client.get(path).status_code == 401
+        response = client.get(capability, headers=allowed)
+        assert response.json() == {"allowed": True}
+        assert response.headers["cache-control"] == "private, no-store"
+        secured_app.dependency_overrides[utilization.utilization_engine] = lambda: None
+        for path in paths:
+            assert client.get(path, headers=allowed).json()["reason"] == "database_unavailable"
+        monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "false")
+        assert client.get(capability, headers=allowed).json() == {"allowed": False}
+        monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
+        monkeypatch.delenv("CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS")
+        assert client.get(capability, headers=allowed).json() == {"allowed": False}
+        assert client.get(paths[0], headers=allowed).status_code == 403
+
+
+def test_utilization_does_not_trust_email_headers_without_company_auth(monkeypatch):
+    monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", "true")
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS", "employee@pingcap.com")
+    with TestClient(create_app()) as client:
+        headers = {"X-Forwarded-Email": "employee@pingcap.com", "X-Verified-Company-Email": "employee@pingcap.com"}
+        assert client.get("/api/v1/utilization/access", headers=headers).json() == {"allowed": False}
+        assert client.get("/api/v1/utilization/status", headers=headers).status_code == 403
 
 
 def test_plain_headers_bearer_and_cookies_are_not_identity(secured_app, token):

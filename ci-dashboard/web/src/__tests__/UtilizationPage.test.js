@@ -4,12 +4,11 @@ import { after, before, test } from "node:test";
 
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { createServer } from "vite";
 
 let server;
 let cacheDir;
-let UtilizationPage;
 let App;
 let utilizationPercent;
 
@@ -19,7 +18,7 @@ before(async () => {
     root: process.cwd(), appType: "custom", logLevel: "silent", server: { middlewareMode: true },
     configLoader: "runner", cacheDir,
   });
-  ({ default: UtilizationPage, utilizationPercent } = await server.ssrLoadModule("/src/pages/UtilizationPage.jsx"));
+  ({ utilizationPercent } = await server.ssrLoadModule("/src/pages/UtilizationPage.jsx"));
   ({ default: App } = await server.ssrLoadModule("/src/App.jsx"));
 });
 
@@ -28,13 +27,32 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
+function LocationProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return React.createElement("output", { id: "location", navigate }, `${location.pathname}${location.search}`);
+}
+
+function mountUtilization(entry = "/utilization", options) {
+  return TestRenderer.create(React.createElement(MemoryRouter, { initialEntries: [entry] },
+    React.createElement(App), React.createElement(LocationProbe)), options);
+}
+
+const tencentAccount = { account_id: "100050658403", label: "Tencent CICD", vendor: "tencent" };
+const awsAccount = { account_id: "946646677266", label: "AWS qa-infra-dev", vendor: "aws" };
+const accounts = [tencentAccount, awsAccount];
+const accessUrl = "/api/v1/utilization/access";
+const statusUrl = `/api/v1/utilization/status?account_id=${tencentAccount.account_id}`;
+const jsonResponse = (data) => ({ ok: true, json: async () => data });
 const readyStatus = {
+  ...tencentAccount, accounts,
   version: 3, available: true, configured: true, collection_enabled: true, healthy: false,
   latest_machine_usage_date: "2026-11-23", pod_collection_enabled: true, workload_history_available: false,
   maintenance_stale: false, paused: true, pause_reasons: ["budget"], active_contexts: 12,
   task_backlog: { pending: 2, running: 1, retry: 3 },
   label_keys: ["repo", "job", "test_project", "test_plan", "environment", "project", "service"],
   machine_window: { start_date: "2025-11-25", end_date: "2026-11-24" },
+  machine_report_window: { start_date: "2026-10-26", end_date: "2026-11-24" },
   default_window: { start_date: "2026-11-16", end_date: "2026-11-24" },
   workload_window: { start_date: "2026-11-16", end_date: "2026-11-24" },
 };
@@ -42,10 +60,8 @@ const missingMachineMetric = { avg: null, peak: null, sample_minutes: 0 };
 const machineData = {
   available: true, has_more: true, kind: "machine", items: [{
     usage_date: "2026-11-23", machine_id: "np-actual-machine", region: "ap-beijing",
+    cluster_id: "cls-example", resource_class: "tke_native",
     metrics: { cpu: { avg: 0, peak: 0, sample_minutes: 17 }, memory: missingMachineMetric },
-  }, {
-    usage_date: "2026-11-23", machine_id: "ins-actual", region: "ap-hongkong",
-    metrics: { cpu: { avg: 0, peak: null, sample_minutes: null }, memory: missingMachineMetric },
   }],
 };
 const workloadData = {
@@ -63,11 +79,22 @@ function field(renderer, label) {
     .findAll((node) => node.type === "input" || node.type === "select")[0];
 }
 
+const machineTable = (renderer) => renderer.root.findByProps({ "aria-label": "Machine utilization" });
+const machineMetadataButtons = (renderer) => machineTable(renderer).findAllByProps({ "aria-haspopup": "dialog" });
+const machineIds = (renderer) => machineMetadataButtons(renderer).map(text);
+const loadMore = (renderer) => renderer.root.findByProps({ className: "donut-card__action" });
+
+const reportData = {
+  available: true, start_date: "2026-11-16", end_date: "2026-11-22",
+  metrics: { cpu: { avg: null, machines: 0 }, memory: { avg: null, machines: 0 } }, items: [], daily_trend: [],
+};
+
 function response(url, machine = machineData, workload = workloadData, status = readyStatus) {
   const parsed = new URL(url, "http://localhost");
-  const data = parsed.pathname.endsWith("/status") ? status
-    : parsed.searchParams.get("kind") === "machine" ? machine : workload;
-  return { ok: true, json: async () => data };
+  return jsonResponse(parsed.pathname === accessUrl ? { allowed: true }
+    : parsed.pathname.endsWith("/status") ? status
+    : parsed.pathname.endsWith("/machine-report") ? reportData
+    : parsed.searchParams.get("kind") === "machine" ? machine : workload);
 }
 
 for (const reason of ["disabled", "missing_schema", "database_unavailable", "unconfigured", "legacy_backend"]) {
@@ -77,6 +104,7 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
     let renderer;
     globalThis.fetch = async (url) => {
       requests.push(String(url));
+      if (url === accessUrl) return response(url);
       const status = reason === "legacy_backend" ? { ...readyStatus, version: 2 } : {
         version: 3, available: reason === "unconfigured", configured: false, reason,
         pod_collection_enabled: true, workload_history_available: false,
@@ -87,15 +115,18 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
       await act(async () => {
         renderer = TestRenderer.create(React.createElement(MemoryRouter, { initialEntries: ["/utilization"] }, React.createElement(App)));
       });
-      assert.deepEqual(requests, ["/api/v1/utilization/status"]);
+      assert.deepEqual(requests, [accessUrl, statusUrl]);
       const content = JSON.stringify(renderer.toJSON());
       assert.match(content, /Resource Utilization/);
-      assert.match(content, /Tencent machine history and workload labels/);
+      assert.match(content, /AWS EC2 CPU/);
       assert.match(content, /Tencent CICD/);
+      assert.equal(field(renderer, "Account").props.value, tencentAccount.account_id);
       assert.doesNotMatch(content, /Mean 0\.0%|Workload business labels/);
-      assert.equal(renderer.root.findAllByType("input").length, 0, "no unrelated CI filters");
+      const dateInputs = renderer.root.findAllByType("input");
+      assert.deepEqual(dateInputs.map((node) => node.props.type), ["date", "date"], "dates, but no unrelated CI filters");
+      assert.ok(dateInputs.every((node) => /^\d{4}-\d{2}-\d{2}$/.test(node.props.value)));
       const links = renderer.root.findAllByType("a");
-      assert.ok(links.some((node) => node.props.href === "/utilization"));
+      assert.ok(links.some((node) => node.props.href.startsWith(`/utilization?account_id=${tencentAccount.account_id}`)));
       assert.ok(links.some((node) => node.props.href.startsWith("/cost")));
     } finally {
       await act(async () => renderer?.unmount());
@@ -104,78 +135,78 @@ for (const reason of ["disabled", "missing_schema", "database_unavailable", "unc
   });
 }
 
-test("AWS EC2 is opt-in and shows native daily CPU stats and missing instance-days", async () => {
+test("Weekly Summary shows both utilization links only after access is granted, without loading utilization data", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   let renderer;
-  const path = "/api/v1/utilization/aws-ec2/daily";
+  let finishAccess;
   globalThis.fetch = async (url) => {
-    const parsed = new URL(url, "http://localhost");
-    requests.push(parsed);
-    if (parsed.pathname.endsWith("/status")) {
-      return { ok: true, json: async () => ({ version: 3, available: false, reason: "missing_schema" }) };
-    }
-    assert.equal(parsed.pathname, path);
-    const page2 = parsed.searchParams.get("page") === "2";
-    return { ok: true, json: async () => ({
-      available: true, start_date: parsed.searchParams.get("start_date") || "2026-11-16", end_date: "2026-11-24",
-      machine_window: { start_date: "2025-11-25", end_date: "2026-11-24" },
-      has_more: !page2,
-      items: page2 ? [] : [
-        ["i-short", 12.28, 31.31], ["i-missing", null, null], ["i-idle", 0, 0],
-      ].map(([instance_id, cpu_avg_percent, cpu_peak_percent]) => ({
-        usage_date: "2026-11-23", region: "us-west-2", instance_id,
-        cpu_avg_percent, cpu_peak_percent,
-      })),
-    }) };
+    requests.push(String(url));
+    if (url === accessUrl) return new Promise((resolve) => { finishAccess = resolve; });
+    return jsonResponse({});
   };
-  const select = async (value) => act(async () => field(renderer, "Source").props.onChange({ target: { value } }));
   try {
-    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
-    assert.equal(field(renderer, "Source").props.value, "tencent");
-    assert.deepEqual(requests.map((url) => url.pathname), ["/api/v1/utilization/status"]);
-    await select("aws");
-    const table = renderer.root.findByProps({ "aria-label": "EC2 daily CPU" });
-    const rows = table.findByType("tbody").findAllByType("tr");
-    assert.deepEqual(table.findAllByType("th").map(text),
-      ["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak"]);
-    assert.deepEqual(rows.map((row) => row.findAllByType("td").slice(1).map(text)), [
-      ["i-short", "us-west-2", "12.28%", "31.31%"],
-      ["i-missing", "us-west-2", "N/A", "N/A"],
-      ["i-idle", "us-west-2", "0.00%", "0.00%"],
-    ]);
-    assert.ok(rows.every((row) => row.findAllByType("td").length === 5));
-    const content = JSON.stringify(renderer.toJSON());
-    assert.match(content, /AWS EC2 · 946646677266/);
-    assert.match(content, /native daily Average and Maximum/);
-    assert.match(content, /N\/A until CPU has been measured/);
-    assert.doesNotMatch(content, /Machine CPU \/ memory|Workload business labels|Sample minutes:/);
-    assert.equal(field(renderer, "EC2 start").props.min, "2025-11-25");
+    await act(async () => { renderer = mountUtilization("/"); });
+    const intro = renderer.root.findByProps({ className: "page-intro__kicker" });
+    const nav = renderer.root.findByProps({ "aria-label": "Primary" });
+    assert.equal(intro.findAllByType("a").length, 0);
+    assert.ok(nav.findAllByType("a").every((node) => node.props.href !== "/utilization"));
+    assert.match(text(renderer.root.findByType("main")), /The last complete CI week/);
 
-    const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");
-    await act(async () => next.props.onClick());
-    assert.equal(requests.at(-1).searchParams.get("page"), "2");
-    assert.match(JSON.stringify(renderer.toJSON()), /No EC2 instance-days on this page/);
-    const requestsBeforeEdit = requests.length;
-    await act(async () => {
-      field(renderer, "EC2 start").props.onChange({ target: { value: "2026-11-23" } });
-      field(renderer, "Instance ID").props.onChange({ target: { value: "i-short" } });
-      field(renderer, "Region").props.onChange({ target: { value: "us-west-2" } });
-    });
-    assert.equal(requests.length, requestsBeforeEdit);
-    await act(async () => renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }));
-    assert.deepEqual(Object.fromEntries(requests.at(-1).searchParams), {
-      start_date: "2026-11-23", end_date: "2026-11-24", instance_id: "i-short", region: "us-west-2", page: "1",
-    });
-    assert.deepEqual(requests.slice(1).map((url) => url.pathname), [path, path, path]);
-    await select("tencent");
-    assert.equal(requests.at(-1).pathname, "/api/v1/utilization/status");
-    assert.equal(renderer.root.findAllByProps({ "aria-label": "EC2 daily CPU" }).length, 0);
+    await act(async () => finishAccess(jsonResponse({ allowed: true })));
+    assert.equal(intro.findByType("a").props.href, "/utilization");
+    assert.ok(nav.findAllByType("a").some((node) => node.props.href === "/utilization"));
+    assert.deepEqual(requests.filter((url) => url.includes("/utilization/")), [accessUrl]);
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
   }
 });
+
+for (const [name, path, accessResponse] of [
+  ["denied", "/utilization", jsonResponse({ allowed: false })],
+  ["malformed", "/utilization/", jsonResponse({ allowed: "true" })],
+  ["failed", "/utilization", { ok: false, status: 503, statusText: "Unavailable" }],
+]) {
+  test(`${name} utilization access hides both links and prevents direct-route data requests`, async () => {
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    let renderer;
+    let finishAccess;
+    globalThis.fetch = async (url) => {
+      requests.push(String(url));
+      if (url === accessUrl) return new Promise((resolve) => { finishAccess = resolve; });
+      return jsonResponse({});
+    };
+    try {
+      const entry = `${path}?account_id=${awsAccount.account_id}`;
+      await act(async () => { renderer = mountUtilization(entry); });
+      const location = renderer.root.findByProps({ id: "location" });
+      assert.match(text(renderer.root.findByType("main")), /Checking access/);
+      assert.equal(renderer.root.findAllByType("label").length, 0);
+      assert.deepEqual(requests, [accessUrl]);
+
+      await act(async () => finishAccess(accessResponse));
+      assert.equal(text(location), entry);
+      assert.match(text(renderer.root.findByType("main")), /This page is restricted/);
+      assert.equal(renderer.root.findAllByType("label").length, 0);
+      assert.deepEqual(requests, [accessUrl]);
+
+      await act(async () => location.props.navigate("/"));
+      assert.match(text(renderer.root.findByType("main")), /The last complete CI week/);
+      const links = renderer.root.findAllByType("a").map((node) => text(node));
+      assert.deepEqual(links, [
+        "Weekly Summary", "CI Status", "Flaky", "Tencent Migration",
+        "QA Cost Weekly", "CI Cost Weekly", "Cost", "CI details insight",
+      ]);
+      assert.ok(requests.some((url) => url.startsWith("/api/v1/pages/ci-status?")));
+      assert.deepEqual(requests.filter((url) => url.includes("/utilization/")), [accessUrl]);
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
 
 test("V3 machine observations and workload ratios stay separate while filters and paging are preserved", async () => {
   const originalFetch = globalThis.fetch;
@@ -183,28 +214,38 @@ test("V3 machine observations and workload ratios stay separate while filters an
   let renderer;
   globalThis.fetch = async (url) => {
     requests.push(String(url));
-    return response(url, machineData, { ...workloadData, partial: true });
+    const machine = new URL(url, "http://localhost").searchParams.get("page") === "2"
+      ? { ...machineData, has_more: false, items: [{ ...machineData.items[0], usage_date: "2026-11-22" }] }
+      : machineData;
+    return response(url, machine, { ...workloadData, partial: true });
   };
   try {
-    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
-    assert.deepEqual(requests.map((url) => url.split("?")[0]), [
-      "/api/v1/utilization/status", "/api/v1/utilization/daily", "/api/v1/utilization/daily",
+    await act(async () => { renderer = mountUtilization(); });
+    const location = () => renderer.root.findByProps({ id: "location" });
+    assert.equal(text(location()), "/utilization?account_id=100050658403&start_date=2026-10-26&end_date=2026-11-24");
+    assert.deepEqual(requests.slice(0, 2), [accessUrl, statusUrl]);
+    assert.ok(requests.slice(1).every((url) => new URL(url, "http://localhost").searchParams.get("account_id") === tencentAccount.account_id));
+    assert.deepEqual(requests.slice(2).map((url) => url.split("?")[0]).sort(), [
+      "/api/v1/utilization/daily", "/api/v1/utilization/daily", "/api/v1/utilization/machine-report",
     ]);
-    assert.ok(requests.some((url) => url.includes("kind=machine") && url.includes("start_date=2026-11-16")));
+    assert.ok(requests.some((url) => url.includes("kind=machine") && url.includes("start_date=2026-10-26")));
     assert.ok(requests.some((url) => url.includes("kind=workload")));
     const content = JSON.stringify(renderer.toJSON());
-    for (const text of ["np-actual-machine", "ins-actual", "ap-beijing", "Collection paused:", "Maintenance: ", "Health: ", "Task backlog:", "Active Pod contexts:", "machines and Pods", "largest observed one-minute mean"]) {
+    for (const text of ["np-actual-machine", "cls-example", "ap-beijing", "tke_native", "Collection paused:", "Maintenance: ", "Health: ", "Task backlog:", "Active Pod contexts:", "machines and Pods", "CPU mean and peak both below 1%", "Missing required metrics are not flagged"]) {
       assert.ok(content.includes(text), text);
     }
     assert.match(content, /Latest saved machine observation \(Beijing date\): .*2026-11-23.*This is not a measure of data completeness/);
-    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|core·s|byte·s|cluster ID|machine class|tke_native/i);
+    assert.doesNotMatch(content, /cutoff|refresh window|absolute usage|expected capacity|historical spec|core·s|byte·s/i);
     assert.match(content, /do not measure machine utilization or allocate costs/);
     assert.match(content, /Partial data:.*Coverage shown is for settled windows only/);
-    const machineCells = renderer.root.findByProps({ "aria-label": "Machine utilization" }).findAllByType("td");
+    const table = machineTable(renderer);
+    assert.deepEqual(table.findAllByType("th").map((header) =>
+      text(header.findAllByType("button")[0]?.findAllByType("span")[0] || header)), [
+      "Beijing date", "Machine identity", "Class", "Duration", "Average CPU", "Max CPU", "Average Memory", "Max Memory",
+    ]);
+    const machineCells = table.findAllByType("td");
     assert.equal(text(machineCells[0]), "2026-11-23");
-    assert.equal(text(machineCells[2]), "Mean 0.0% · Peak 0.0% · Sample minutes: 17");
-    assert.equal(text(machineCells[3]), "N/A");
-    assert.equal(text(machineCells[6]), "Daily mean 0.0%");
+    assert.deepEqual(machineCells.slice(3).map(text), ["CPU: 0.3 hMemory: 0.0 h", "0.0%", "0.0%", "N/A", "N/A"]);
     const workloadCells = renderer.root.findByProps({ "aria-label": "Workload utilization" }).findAllByType("td");
     assert.equal(workloadCells.length, 3);
     assert.equal(text(workloadCells[1]), "Mean 55.5% · Coverage 53.0%");
@@ -213,14 +254,27 @@ test("V3 machine observations and workload ratios stay separate while filters an
     assert.equal(utilizationPercent(0), "0.0%");
     assert.equal(utilizationPercent(1.43, true), "143.0%");
 
-    assert.equal(field(renderer, "Machine start").props.min, "2025-11-25");
-    await act(async () => field(renderer, "Machine start").props.onChange({ target: { value: "2026-11-05" } }));
-    assert.match(requests.at(-1), /kind=machine.*start_date=2026-11-05/);
+    const bar = renderer.root.findByProps({ className: "filter-bar" });
+    const column = renderer.root.findByProps({ className: "main-column" });
+    assert.equal(column.findByType("main").findAllByProps({ className: "filter-bar" }).length, 0);
+    assert.equal(bar.parent.parent, column, "the same layout mounts the shared filter bar before main");
+    assert.deepEqual(renderer.root.findAll((node) => node.type === "input" && node.props.type === "date"),
+      [field(renderer, "Start"), field(renderer, "End")]);
+    assert.equal(bar.findAll((node) => node.type === "input" && node.props.type === "date").length, 2);
+    assert.doesNotMatch(content, /Apply dates|Last complete week|Trend machine|Trend metric/);
+    assert.equal(field(renderer, "Start").props.min, "2025-11-25");
+    assert.equal(field(renderer, "Start").props.value, "2026-10-26");
+    assert.equal(field(renderer, "End").props.value, "2026-11-24");
+    await act(async () => field(renderer, "Start").props.onChange({ target: { value: "2026-11-05" } }));
+    assert.ok(requests.slice(-2).some((url) => /kind=machine.*start_date=2026-11-05/.test(url)));
+    assert.ok(requests.slice(-2).some((url) => /machine-report\?start_date=2026-11-05/.test(url)));
+    assert.equal(text(location()), "/utilization?account_id=100050658403&start_date=2026-11-05&end_date=2026-11-24");
     await act(async () => field(renderer, "Machine ID").props.onChange({ target: { value: "ins-actual" } }));
     assert.match(requests.at(-1), /machine_id=ins-actual/);
-    assert.ok(requests.every((url) => !/resource_class|cluster_id/.test(url)));
-    const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");
-    await act(async () => next.props.onClick());
+    assert.match(text(location()), /[?&]machine_id=ins-actual/);
+    await act(async () => field(renderer, "Machine class").props.onChange({ target: { value: "cvm" } }));
+    assert.match(requests.at(-1), /resource_class=cvm/);
+    await act(async () => loadMore(renderer).props.onClick());
     assert.match(requests.at(-1), /page=2/);
     await act(async () => field(renderer, "Region").props.onChange({ target: { value: "ap-hongkong" } }));
     assert.match(requests.at(-1), /region=ap-hongkong/);
@@ -243,66 +297,593 @@ test("V3 machine observations and workload ratios stay separate while filters an
   }
 });
 
-test("native interval shows observed Beijing days without minute counts or peaks", async () => {
+test("fleet charts use the full account report and drill down by exact machine identity", async () => {
   const originalFetch = globalThis.fetch;
+  const requests = [];
+  const sample = (avg, peak = avg) => ({ avg, peak, sample_minutes: 17 });
+  const first = { ...machineData.items[0], cluster_id: "cls-one", metrics: { cpu: sample(0), memory: sample(20) }, status: "thin" };
+  const second = { ...first, cluster_id: "cls-two", metrics: { cpu: sample(80, 96), memory: sample(80, 93) }, status: "load" };
+  const third = { ...first, machine_id: "np-memory-missing", metrics: { cpu: sample(25), memory: missingMachineMetric }, status: "thin" };
+  const fleet = {
+    ...reportData, start_date: "2026-11-20", end_date: "2026-11-22",
+    metrics: { cpu: { avg: 35, machines: 3 }, memory: { avg: 50, machines: 2 } }, items: [first, second, third],
+    daily_trend: [
+      { usage_date: "2026-11-20", metrics: { cpu: { avg: 0, machines: 2 }, memory: { avg: 30, machines: 1 } } },
+      { usage_date: "2026-11-22", metrics: { cpu: { avg: 90, machines: 1 }, memory: { avg: 60, machines: 1 } } },
+    ],
+  };
   let renderer;
-  const cpu = { avg: 12.5, peak: null, sample_minutes: null, valid_days: 2 };
-  globalThis.fetch = async (url) => response(url, { ...machineData, interval_summary: {
-    days_with_facts: 3, metrics: { cpu, memory: missingMachineMetric },
-  } });
+  let resolveDelayed;
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    const json = (data) => ({ ok: true, json: async () => data });
+    if (parsed.pathname.endsWith("/machine-report")) {
+      if (parsed.searchParams.get("start_date") !== fleet.start_date) return new Promise((resolve) => { resolveDelayed = resolve; });
+      return json(fleet);
+    }
+    if (parsed.searchParams.has("machine_id")) {
+      const item = parsed.searchParams.get("cluster_id") === "cls-two" ? second : first;
+      return json({ ...machineData, has_more: false, items: ["2026-11-20", "2026-11-22"].map((usage_date) => ({
+        ...item, usage_date, metrics: { ...item.metrics, cpu: sample(6, 12) },
+      })) });
+    }
+    return response(url, machineData, workloadData, { ...readyStatus,
+      machine_report_window: { start_date: fleet.start_date, end_date: fleet.end_date } });
+  };
   try {
-    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
-    const summary = text(renderer.root.findByProps({ "aria-label": "Machine interval summary" }));
-    assert.match(summary, /each observed Beijing day equally/);
-    assert.match(summary, /Daily mean 12\.50% · Observed days: 2/);
-    assert.doesNotMatch(summary, /Peak|Sample minutes/);
+    await act(async () => { renderer = mountUtilization("/utilization/?start_date=2026-11-20&end_date=2026-11-22&repo=ignored&granularity=day"); });
+    assert.equal(text(renderer.root.findByProps({ id: "location" })), "/utilization?account_id=100050658403&start_date=2026-11-20&end_date=2026-11-22");
+    assert.equal(field(renderer, "Start").props.value, "2026-11-20");
+    assert.equal(field(renderer, "End").props.value, "2026-11-22");
+    const report = () => renderer.root.findByProps({ "aria-label": "Machine utilization report" });
+    assert.deepEqual(report().findAllByType("strong").slice(0, 2).map(text), ["35.0%", "50.0%"]);
+    const distribution = report().findAll((node) => node.type === "div" && node.props.role === "img");
+    assert.match(distribution[0].props["aria-label"], /CPU: <20%: 1, 20–<40%: 1.*≥80%: 1, N\/A: 0/);
+    assert.match(distribution[1].props["aria-label"], /Memory: <20%: 0, 20–<40%: 1.*≥80%: 1, N\/A: 1/);
+    const dots = report().findAllByProps({ className: "utilization-report__dot" });
+    assert.equal(dots.length, 2, "do not plot machines missing one of the axes");
+    assert.match(text(report()), /2 machines plotted across 3 selected Beijing days/);
+    const fleetTrend = report().findByProps({ "aria-label": "Fleet daily utilization trend" });
+    assert.deepEqual(fleetTrend.findAllByProps({ className: "chart-axis-label chart-axis-label--bottom" }).map(text), ["11-20", "11-21", "11-22"]);
+    const tencentTooltip = report().findByProps({ ariaLabel: "Fleet daily utilization trend" }).props.tooltipLabelFormatter;
+    assert.equal(tencentTooltip("2026-11-20"), "2026-11-20 · CPU 2 / Memory 1 machines");
+    assert.equal(tencentTooltip("2026-11-21"), "2026-11-21 · No observation");
+    assert.ok(report().findByProps({ "aria-label": "Fleet daily utilization trend" }));
+    assert.equal(report().findAllByType("select").length, 0);
+    const lines = report().findAllByType("polyline");
+    assert.equal(lines.length, 4, "both fleet series break over a missing calendar day, while retaining 0%");
+    assert.ok(lines.every((line) => !line.props.strokeDasharray), "fleet trend has no peak series");
+    assert.ok(requests.every((url) => !url.searchParams.has("machine_id")), "fleet is the default and does not fetch a machine");
+    await act(async () => dots.find((node) => text(node).includes("cls-two")).props.onClick());
+    assert.equal(requests.at(-1).searchParams.get("start_date"), fleet.start_date);
+    assert.equal(requests.at(-1).searchParams.get("end_date"), fleet.end_date);
+    assert.equal(requests.at(-1).searchParams.get("page_size"), "31");
+    assert.equal(requests.at(-1).searchParams.get("account_id"), tencentAccount.account_id);
+    assert.equal(requests.at(-1).searchParams.get("cluster_id"), "cls-two");
+    assert.equal(requests.at(-1).searchParams.get("region"), "ap-beijing");
+    assert.equal(requests.at(-1).searchParams.get("resource_class"), "tke_native");
+    assert.ok(report().findAllByType("polyline").some((node) => node.props.strokeDasharray === "7 6"));
+    const machineCpu = report().findByProps({ "aria-label": "np-actual-machine · CPU daily trend" });
+    assert.equal(text(machineCpu.findAllByProps({ className: "chart-axis-label" }).at(-1)), "15.0%", "drilldown scale includes the peak series");
+    assert.ok(report().findByProps({ "aria-label": "np-actual-machine · Memory daily trend" }));
+    assert.ok(report().findByProps({ "aria-label": "Fleet daily utilization trend" }), "scatter drilldown does not replace fleet trend");
+    const beforeToggle = requests.length;
+    await act(async () => report().findAllByProps({ className: "utilization-report__dot" }).find((node) => node.props["aria-pressed"]).props.onClick());
+    assert.equal(report().findAllByProps({ "aria-label": "np-actual-machine · Memory daily trend" }).length, 0);
+    assert.equal(requests.length, beforeToggle);
+
+    await act(async () => field(renderer, "Start").props.onChange({ target: { value: "" } }));
+    assert.equal(requests.length, beforeToggle, "clearing a date does not issue a request");
+    await act(async () => field(renderer, "Start").props.onChange({ target: { value: "2026-10-01" } }));
+    const reportRequest = () => requests.findLast((url) => url.pathname.endsWith("/machine-report"));
+    assert.equal(reportRequest().searchParams.get("start_date"), "2026-10-01");
+    assert.equal(reportRequest().searchParams.get("end_date"), "2026-10-31", "a distant date shifts the opposite boundary");
+    assert.match(JSON.stringify(renderer.toJSON()), /do not overlap retained workload history/);
+    await act(async () => field(renderer, "End").props.onChange({ target: { value: "2026-11-22" } }));
+    assert.equal(reportRequest().searchParams.get("start_date"), "2026-10-23");
+    assert.equal(reportRequest().searchParams.get("end_date"), "2026-11-22");
+    assert.equal(requests.findLast((url) => url.searchParams.get("kind") === "workload").searchParams.get("start_date"), "2026-11-16");
+    assert.equal(report().findAllByProps({ className: "stat-card__value" }).length, 0, "hide stale KPIs during date changes");
+    await act(async () => resolveDelayed({ ok: true, json: async () => ({ ...reportData, start_date: "2026-10-23" }) }));
+    assert.deepEqual(report().findAllByProps({ className: "stat-card__value" }).map(text), ["N/A", "N/A"]);
+    assert.match(text(report()), /No saved machine observations/);
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
   }
 });
 
-test("machine interval summary is scoped by region and stays separate from paged day detail", async () => {
+test("Tencent daily detail and drilldown keep mean-only days, billed duration, peaks and gaps distinct", async () => {
+  const originalFetch = globalThis.fetch;
+  const dates = { start_date: "2026-11-20", end_date: "2026-11-22" };
+  const native = (avg) => ({ avg, peak: null, sample_minutes: null });
+  const cpu = native(0);
+  const memory = native(26);
+  const first = { ...machineData.items[0], usage_date: dates.start_date, metrics: { cpu, memory } };
+  const details = { ...dates, ...machineData, has_more: false, items: [
+    first,
+    { ...first, usage_date: "2026-11-21", metrics: { cpu: missingMachineMetric, memory: { avg: 40, peak: 55, sample_minutes: 90 } } },
+    { ...first, usage_date: dates.end_date, metrics: { cpu: native(6), memory: missingMachineMetric } },
+  ] };
+  const interval = { ...first, days_with_facts: 3, metrics: {
+    cpu: { ...native(3), valid_days: 2 }, memory: { ...native(33), valid_days: 2 },
+  } };
+  const fleet = { ...reportData, ...dates, uses_native_daily: true, items: [{ ...interval, status: "thin" }],
+    metrics: { cpu: { avg: 3, machines: 1 }, memory: { avg: 33, machines: 1 } },
+    daily_trend: details.items.map(({ usage_date, metrics }) => ({ usage_date, metrics: Object.fromEntries(
+      Object.entries(metrics).map(([key, value]) => [key, { ...value, machines: Number(value.avg != null) }]),
+    ) })),
+  };
+  let renderer;
+  globalThis.fetch = async (url) => {
+    const { pathname, searchParams } = new URL(url, "http://localhost");
+    if (pathname.endsWith("/machine-report")) return { ok: true, json: async () => fleet };
+    return response(url, { ...details, ...(searchParams.has("machine_id") && { interval_summary: interval }) });
+  };
+  try {
+    await act(async () => { renderer = mountUtilization(`/utilization?start_date=${dates.start_date}&end_date=${dates.end_date}&machine_id=${first.machine_id}`); });
+    const rows = machineTable(renderer).findByType("tbody").findAllByType("tr");
+    assert.deepEqual(rows[0].findAllByType("td").slice(3).map(text), ["N/A", "0.0%", "N/A", "26.0%", "N/A"]);
+    assert.deepEqual(rows[1].findAllByType("td").slice(3).map(text), ["CPU: 0.0 hMemory: 1.5 h", "N/A", "N/A", "40.0%", "55.0%"]);
+    const summary = text(renderer.root.findByProps({ "aria-label": "Machine interval summary" }));
+    assert.match(summary, /weights each observed day equally/);
+    assert.match(summary, /CPU: Mean 3\.00% · Peak N\/A · Duration: N\/A · Observed days: 2/);
+
+    const report = renderer.root.findByProps({ "aria-label": "Machine utilization report" });
+    assert.match(text(report), /interval averages weight observed days equally.*weight billed minutes/);
+    assert.match(text(report), /observed machines count equally per metric\. On other dates, each metric is weighted by billed minutes/);
+    const dot = report.findByProps({ className: "utilization-report__dot" });
+    assert.match(dot.props["aria-label"], /Limited samples/);
+    await act(async () => dot.props.onClick());
+    const chart = (metric) => report.findByProps({ ariaLabel: `${first.machine_id} · ${metric} daily trend` });
+    assert.deepEqual(chart("CPU").props.series.map(({ points }) => points.map(([, value]) => value)),
+      [[0, null, 6], [null, null, null]]);
+    const lines = chart("CPU").findAllByType("polyline");
+    assert.equal(lines.length, 2, "zero is plotted, a missing date breaks the line, and no CPU peaks are invented");
+    assert.ok(lines.every((line) => !line.props.strokeDasharray));
+    assert.deepEqual(chart("Memory").props.series[1].points.map(([, value]) => value), [null, 55, null]);
+    assert.match(chart("CPU").props.tooltipLabelFormatter(dates.start_date), /Duration: N\/A/);
+    assert.match(chart("Memory").props.tooltipLabelFormatter("2026-11-21"), /Duration: 1\.5 h/);
+    assert.match(text(report), /Interval mean 3\.0% · peak N\/A · Duration: N\/A · Observed days: 2/);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("switching fleets clears detail scope and stale responses, and AWS renders native CPU independently of duration", async () => {
+  const originalFetch = globalThis.fetch;
+  const dates = { start_date: "2026-11-20", end_date: "2026-11-22" };
+  const { account_id: awsId } = awsAccount;
+  const { account_id: tencentId } = tencentAccount;
+  const tencentItem = { ...machineData.items[0], status: "keep", metrics: {
+    cpu: { avg: 61, peak: 83, sample_minutes: 75 }, memory: { avg: 33, peak: 55, sample_minutes: 75 },
+  } };
+  const awsItem = {
+    usage_date: dates.start_date, machine_id: "i-aws", region: "us-west-2", cluster_id: "", resource_class: "ec2",
+    metrics: { cpu: { avg: 0, peak: 56.7, sample_minutes: null, observed_days: 1 },
+      memory: { avg: null, peak: null, sample_minutes: null } },
+  };
+  const awsItems = [awsItem,
+    { ...awsItem, machine_id: "i-billed", metrics: { ...awsItem.metrics, cpu: { avg: 12.28, peak: 31.31, sample_minutes: 75 } } },
+    { ...awsItem, machine_id: "i-missing", metrics: { ...awsItem.metrics, cpu: { avg: null, peak: null, sample_minutes: null } } },
+  ];
+  const awsStatus = {
+    ...awsAccount, accounts, version: 3, available: true, configured: true,
+    latest_machine_usage_date: dates.end_date,
+    machine_window: readyStatus.machine_window, machine_report_window: readyStatus.machine_report_window,
+  };
+  const requests = [];
+  let renderer;
+  let resolveAwsStatus;
+  let resolveAwsReport;
+  let resolveTencentDrilldown;
+  const json = (data) => ({ ok: true, json: async () => data });
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    const { pathname, searchParams } = parsed;
+    if (searchParams.get("account_id") === awsId) {
+      if (pathname.endsWith("/status")) return new Promise((resolve) => { resolveAwsStatus = resolve; });
+      if (pathname.endsWith("/machine-report")) return new Promise((resolve) => { resolveAwsReport = resolve; });
+      const exact = searchParams.has("machine_id");
+      return json({ ...dates, available: true, items: exact ? [awsItem] : awsItems,
+        ...(exact && { interval_summary: { ...awsItem, days_with_facts: 2 } }),
+      });
+    }
+    if (pathname.endsWith("/machine-report")) return json({ ...reportData, ...dates, items: [tencentItem],
+      metrics: { cpu: { avg: 61, machines: 1 }, memory: { avg: 33, machines: 1 } },
+    });
+    if (searchParams.get("page_size") === "31") return new Promise((resolve) => { resolveTencentDrilldown = resolve; });
+    return response(url);
+  };
+  try {
+    const content = () => JSON.stringify(renderer.toJSON());
+    const location = () => text(renderer.root.findByProps({ id: "location" }));
+    const change = (label, value) => act(async () => field(renderer, label).props.onChange({ target: { value } }));
+    const dateQuery = `start_date=${dates.start_date}&end_date=${dates.end_date}`;
+    await act(async () => { renderer = mountUtilization(`/utilization?${dateQuery}&machine_id=old-node&region=old-region&cluster_id=old-cluster&resource_class=tke_native&label_key=repo&label_value=old-repo&group_by=repo`); });
+    assert.deepEqual(field(renderer, "Account").findAllByType("option").map(text), [
+      `Tencent CICD · ${tencentId}`, `AWS qa-infra-dev · ${awsId}`,
+    ]);
+    await act(async () => renderer.root.findByProps({ className: "utilization-report__dot" }).props.onClick());
+    assert.match(content(), /Machine daily detail · np-actual-machine/);
+    const switchIndex = requests.length;
+    await change("Account", awsId);
+    assert.equal(location(), `/utilization?account_id=${awsId}&${dateQuery}`);
+    assert.deepEqual(requests.slice(switchIndex).map((url) => url.pathname), ["/api/v1/utilization/status"]);
+    assert.equal(requests.at(-1).searchParams.get("account_id"), awsId);
+    assert.equal(field(renderer, "Start").props.value, dates.start_date);
+    assert.equal(field(renderer, "End").props.value, dates.end_date);
+    assert.match(content(), /Loading/);
+    assert.doesNotMatch(content(), /61\.0%|Task backlog|Workload business labels|np-actual-machine|Utilization is not ready/);
+    for (const path of ["/ci-status", "/cost"]) {
+      const link = renderer.root.findAllByType("a").find((node) => node.props.href.startsWith(`${path}?`));
+      assert.doesNotMatch(link.props.href, /account_id|old-region|old-node/);
+    }
+
+    await act(async () => resolveAwsStatus(json(awsStatus)));
+    const awsRequests = requests.slice(switchIndex + 1);
+    assert.deepEqual(awsRequests.map((url) => url.pathname).sort(), ["/api/v1/utilization/daily", "/api/v1/utilization/machine-report"]);
+    for (const url of awsRequests) {
+      assert.equal(url.searchParams.get("account_id"), awsId);
+      for (const [key, value] of Object.entries(dates)) assert.equal(url.searchParams.get(key), value);
+      for (const detail of ["machine_id", "region", "cluster_id", "resource_class", "label_key", "label_value", "group_by"]) {
+        assert.ok(!url.searchParams.has(detail), detail);
+      }
+    }
+    assert.equal(field(renderer, "Start").props.value, dates.start_date);
+    assert.equal(field(renderer, "End").props.value, dates.end_date);
+    assert.deepEqual(field(renderer, "Machine class").findAllByType("option").map((option) => option.props.value), ["", "ec2"]);
+    assert.doesNotMatch(content(), /61\.0%|CPU × Memory|Cluster ID|Label key|Task backlog|Pod collection|one-minute|No cluster \(CVM\)/);
+    assert.match(content(), /CloudWatch daily mean and maximum/);
+    assert.doesNotMatch(content(), /Apply filters|EC2 start|Instance-day results/);
+    const table = machineTable(renderer);
+    assert.match(table.findAllByType("th").find((header) => text(header) === "Duration").props.title, /not CloudWatch measurement coverage/);
+    assert.deepEqual(table.findByType("tbody").findAllByType("tr").map((row) => row.findAllByType("td").slice(3).map(text)), [
+      ["N/A", "0.0%", "56.7%", "N/A", "N/A"],
+      ["1.3 h", "12.3%", "31.3%", "N/A", "N/A"],
+      ["N/A", "N/A", "N/A", "N/A", "N/A"],
+    ]);
+
+    await act(async () => resolveAwsReport(json({ ...reportData, ...dates, items: [{ ...awsItem, status: null }],
+      metrics: { cpu: { avg: 0, machines: 1 }, memory: { avg: null, machines: 0 } },
+      daily_trend: [
+        { usage_date: dates.start_date, metrics: { cpu: { avg: 0, machines: 1 } } },
+        { usage_date: dates.end_date, metrics: { cpu: { avg: 8.08, machines: 1 } } },
+      ],
+    })));
+    const report = renderer.root.findByProps({ "aria-label": "Machine utilization report" });
+    assert.deepEqual(report.findAllByProps({ className: "stat-card__value" }).map(text), ["0.0%", "N/A"]);
+    const trend = report.findByProps({ "aria-label": "Fleet daily CPU trend" });
+    const awsTooltip = report.findByProps({ ariaLabel: "Fleet daily CPU trend" }).props.tooltipLabelFormatter;
+    assert.equal(awsTooltip("2026-11-20"), "2026-11-20 · 1 observed machines");
+    assert.equal(awsTooltip("2026-11-21"), "2026-11-21 · No observation");
+    const yTicks = trend.findAllByProps({ className: "chart-axis-label" }).map(text);
+    assert.deepEqual(yTicks, ["0.0%", "2.5%", "5.0%", "7.5%", "10.0%"]);
+    assert.equal(trend.findAllByType("polyline").length, 2, "observed zero is plotted and the missing day breaks the line");
+    assert.match(text(report), /machines observed that day, weighted equally/);
+    await change("Machine class", "ec2");
+    await change("Machine ID", awsItem.machine_id);
+    assert.equal(requests.at(-1).searchParams.get("resource_class"), "ec2");
+    assert.match(text(renderer.root.findByProps({ "aria-label": "Machine interval summary" })), /Observed CPU days: 1.*Mean 0\.00% · Peak 56\.70% · Duration: N\/A/);
+    await act(async () => resolveTencentDrilldown(json({ available: true, items: [tencentItem] })));
+    assert.doesNotMatch(content(), /np-actual-machine/);
+
+    const backIndex = requests.length;
+    await change("Account", tencentId);
+    assert.equal(location(), `/utilization?account_id=${tencentId}&${dateQuery}`);
+    assert.equal(renderer.root.findByProps({ className: "utilization-report__dot" }).props["aria-pressed"], false);
+    assert.ok(requests.slice(backIndex).every((url) => url.searchParams.get("account_id") === tencentId
+      && !url.searchParams.has("machine_id") && url.searchParams.get("page_size") !== "31"));
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("machine interval summary is scoped by cluster and stays separate from paged day detail", async () => {
   const originalFetch = globalThis.fetch;
   let renderer;
   globalThis.fetch = async (url) => {
     const params = new URL(url, "http://localhost").searchParams;
     if (!params.has("machine_id")) return response(url);
-    const scoped = params.get("region") === "ap-beijing";
+    const scoped = params.get("cluster_id") === "cls-example";
     const secondPage = params.get("page") === "2";
     return response(url, {
       ...machineData, start_date: "2026-11-16", end_date: "2026-11-24",
       ...(secondPage ? { has_more: false, items: [] } : {}),
       interval_summary: scoped ? {
-        account_id: "100050658403", machine_id: "np-actual-machine", region: "ap-beijing",
+        account_id: "100050658403", machine_id: "np-actual-machine", region: "ap-beijing", cluster_id: "cls-example",
         days_with_facts: 2, metrics: { cpu: { avg: 31.25, peak: 81.12, sample_minutes: 29 }, memory: missingMachineMetric },
       } : { reason: "ambiguous_machine" },
     });
   };
   const overview = () => renderer.root.findAllByProps({ "aria-label": "Machine interval summary" });
   try {
-    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+    await act(async () => { renderer = mountUtilization(); });
     assert.equal(overview().length, 0);
     await act(async () => field(renderer, "Machine ID").props.onChange({ target: { value: "np-actual-machine" } }));
-    assert.match(JSON.stringify(renderer.toJSON()), /More than one machine matches/);
+    assert.match(JSON.stringify(renderer.toJSON()), /More than one physical machine matches/);
     assert.equal(overview().length, 0);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
 
-    await act(async () => field(renderer, "Region").props.onChange({ target: { value: "ap-beijing" } }));
+    await act(async () => field(renderer, "Cluster ID").props.onChange({ target: { value: "cls-example" } }));
     const summaryText = () => overview()[0].findAllByType("p").map(text).join(" | ");
     const summary = summaryText();
-    assert.match(summary, /np-actual-machine.*ap-beijing/);
-    assert.match(summary, /2026-11-16.*2026-11-24.*Days with facts: 2.*weight each observed minute equally/);
-    assert.match(summary, /CPU: Mean 31\.25% · Peak 81\.12% · Sample minutes: 29/);
-    assert.match(summary, /Memory: N\/A/);
+    assert.match(summary, /np-actual-machine.*ap-beijing.*cls-example/);
+    assert.match(summary, /2026-11-16.*2026-11-24.*Days with facts: 2.*weight daily values by billed minutes or.*observed minutes/);
+    assert.match(summary, /CPU: Mean 31\.25% · Peak 81\.12% · Duration: 0\.5 h/);
+    assert.match(summary, /Memory: Mean N\/A · Peak N\/A · Duration: 0\.0 h/);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
 
-    const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");
-    await act(async () => next.props.onClick());
+    await act(async () => loadMore(renderer).props.onClick());
     assert.equal(summaryText(), summary);
-    assert.ok(renderer.root.findAllByType("span").some((node) => node.children.join("") === "Page 2"));
-    assert.match(JSON.stringify(renderer.toJSON()), /No machine facts on this page/);
+    assert.deepEqual(machineIds(renderer), ["np-actual-machine"], "an empty last page does not clear prior rows");
+    assert.equal(renderer.root.findAllByProps({ className: "donut-card__action" }).length, 0);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Workload utilization" }).length, 1);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("machine metadata opens lazily for the clicked Tencent machine-day and preserves missing values", async () => {
+  const originalFetch = globalThis.fetch;
+  const first = machineData.items[0];
+  const second = { ...first, usage_date: "2026-11-24" };
+  const details = { ...machineData, items: [first, second] };
+  const queries = [];
+  let renderer;
+  let finishMetadata;
+  let focusCalls = 0;
+  let showModalCalls = 0;
+  const dialog = () => renderer.root.findByType("dialog");
+  const open = (index) => act(async () => machineMetadataButtons(renderer)[index].props.onClick({
+    currentTarget: { focus: () => focusCalls++ },
+  }));
+  globalThis.fetch = async (url) => {
+    const { pathname, searchParams } = new URL(url, "http://localhost");
+    if (pathname !== "/api/v1/utilization/machine-metadata") return response(url, details);
+    queries.push(Object.fromEntries(searchParams));
+    const result = (tags) => ({ ok: true, json: async () => ({ available: true, source: "tencent_billing", name: null, tags }) });
+    if (searchParams.get("usage_date") === second.usage_date) return result([]);
+    return new Promise((resolve) => {
+      finishMetadata = () => resolve(result([{ key: "owner", values: ["CI", "QA"] }]));
+    });
+  };
+  const expectedQuery = {
+    account_id: tencentAccount.account_id, usage_date: first.usage_date, region: first.region,
+    cluster_id: first.cluster_id, machine_id: first.machine_id,
+  };
+  try {
+    await act(async () => {
+      renderer = mountUtilization(undefined, { createNodeMock: ({ type }) => type === "dialog"
+        ? { showModal() { this.open = true; showModalCalls++; } } : null });
+    });
+    assert.deepEqual(queries, []);
+    assert.equal(renderer.root.findAllByType("dialog").length, 0);
+    await open(0);
+    assert.deepEqual(queries, [expectedQuery]);
+    assert.equal(focusCalls, 1);
+    assert.equal(showModalCalls, 1);
+    assert.equal(dialog().props["aria-label"], "Machine metadata");
+    assert.match(text(dialog()), /Loading machine metadata/);
+    await act(async () => finishMetadata());
+    assert.match(text(dialog()), /Account 100050658403 · 2026-11-23 Beijing · tke_native · ap-beijing · cls-example/);
+    assert.match(text(dialog()), /Name: Not recorded.*Tencent billing tags.*not Kubernetes Node labels/);
+    assert.equal(text(dialog().findByType("dt")), "owner");
+    assert.deepEqual(dialog().findByType("dd").children.map(text), ["CI", "QA"]);
+    assert.equal(dialog().findByType("form").props.method, "dialog");
+    assert.equal(text(dialog().findByType("button")), "Close");
+    await act(async () => dialog().props.onClose());
+    assert.equal(renderer.root.findAllByType("dialog").length, 0);
+    assert.equal(queries.length, 1);
+
+    await open(1);
+    assert.deepEqual(queries[1], { ...expectedQuery, usage_date: second.usage_date });
+    assert.match(text(dialog()), /Name: Not recorded.*No billing tags recorded/);
+    assert.equal(dialog().findAllByType("dt").length, 0);
+    assert.deepEqual(machineIds(renderer), [first.machine_id, second.machine_id]);
+    assert.equal(text(loadMore(renderer)), "Load more");
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("AWS machine metadata omits the empty cluster and distinguishes recorded names, unavailable data and request failure", async () => {
+  const originalFetch = globalThis.fetch;
+  const item = { ...machineData.items[0], machine_id: "i-aws", region: "us-west-2", cluster_id: "", resource_class: "ec2" };
+  const queries = [];
+  let renderer;
+  let metadata = {
+    available: true, source: "aws_billing", name: "qa-runner", tags: [{ key: "Name", values: ["qa-runner"] }],
+  };
+  const dialog = () => renderer.root.findByType("dialog");
+  const open = () => act(async () => machineMetadataButtons(renderer)[0].props.onClick({ currentTarget: { focus() {} } }));
+  const close = () => act(async () => dialog().props.onClose());
+  globalThis.fetch = async (url) => {
+    const { pathname, searchParams } = new URL(url, "http://localhost");
+    if (pathname !== "/api/v1/utilization/machine-metadata") {
+      return response(url, { ...machineData, items: [item] }, workloadData, { ...readyStatus, ...awsAccount });
+    }
+    queries.push(Object.fromEntries(searchParams));
+    if (metadata instanceof Error) throw metadata;
+    return { ok: true, json: async () => metadata };
+  };
+  try {
+    await act(async () => { renderer = mountUtilization(`/utilization?account_id=${awsAccount.account_id}`); });
+    assert.deepEqual(queries, []);
+    await open();
+    assert.deepEqual(queries, [{
+      account_id: awsAccount.account_id, usage_date: item.usage_date, region: item.region, machine_id: item.machine_id,
+    }]);
+    assert.match(text(dialog()), /Name: qa-runner.*AWS billing tags/);
+    await close();
+
+    metadata = { available: false, reason: "machine_not_found" };
+    await open();
+    assert.match(text(dialog()), /Machine metadata unavailable\. No matching machine/);
+    assert.doesNotMatch(text(dialog()), /qa-runner|No billing tags recorded/);
+    await close();
+
+    metadata = new Error("Network is offline");
+    await open();
+    assert.match(text(dialog().findByProps({ role: "alert" })), /Could not load machine metadata: Network is offline/);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+for (const account of accounts) {
+  test(`${account.vendor} uses its own review badge label and only marks API candidates`, async () => {
+    const originalFetch = globalThis.fetch;
+    let renderer;
+    const isAws = account.vendor === "aws";
+    const details = { ...machineData, items: [true, false].map((review_candidate, index) => ({
+      ...machineData.items[0], machine_id: `test-${index}`, review_candidate,
+    })) };
+    globalThis.fetch = async (url) => response(url, details, workloadData, { ...readyStatus, ...account });
+    try {
+      await act(async () => { renderer = mountUtilization(`/utilization?account_id=${account.account_id}`); });
+      const rows = machineTable(renderer).findAllByType("tr").slice(1);
+      const badges = (row) => row.findAllByProps({ className: "status-pill status-pill--low-cpu" }).map(text);
+      assert.deepEqual(badges(rows[0]), [isAws ? "Low CPU" : "Low CPU & Memory"]);
+      assert.deepEqual(badges(rows[1]), []);
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+test("machine Load more keeps prior rows visible and appends the next API page", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let renderer;
+  let finishPage;
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    if (parsed.searchParams.get("kind") === "machine" && parsed.searchParams.get("page") === "2") {
+      return new Promise((resolve) => { finishPage = resolve; });
+    }
+    return response(url, { ...machineData, review_summary: {
+      machines: 38, machine_days: 48, assessable_days: 5, selected_days: 30, avg_machines_per_day: 9.6,
+    } });
+  };
+  try {
+    await act(async () => { renderer = mountUtilization(); });
+    const reviewSummary = () => renderer.root.findByProps({ "aria-label": "Machine review summary" });
+    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38", "9.6"]);
+    assert.doesNotMatch(text(reviewSummary()), /Days with flags/);
+    assert.match(text(reviewSummary()), /within 5 business days/);
+    assert.equal(requests.find((url) => url.searchParams.get("kind") === "machine").searchParams.get("include_review_summary"), "true");
+    assert.deepEqual(machineIds(renderer), ["np-actual-machine"]);
+    assert.equal(text(loadMore(renderer)), "Load more");
+    assert.deepEqual(renderer.root.findAllByProps({ className: "panel__actions" })
+      .filter((node) => text(node).includes("Page")).map(text), ["PreviousPage 1Next"], "only workload keeps the pager");
+    const requestCount = requests.length;
+    await act(async () => loadMore(renderer).props.onClick());
+    assert.equal(requests.length, requestCount + 1, "load more does not refetch the fleet or workload");
+    assert.deepEqual(Object.fromEntries(requests.at(-1).searchParams), {
+      kind: "machine", start_date: "2026-10-26", end_date: "2026-11-24", account_id: tencentAccount.account_id, page: "2", page_size: "50",
+    });
+    assert.equal(loadMore(renderer).props.disabled, true);
+    assert.equal(machineTable(renderer).props["aria-busy"], true);
+    assert.deepEqual(machineIds(renderer), ["np-actual-machine"]);
+    await act(async () => finishPage(response("/daily?kind=machine", {
+      ...machineData, has_more: false, items: [{ ...machineData.items[0], machine_id: "second-machine" }],
+    })));
+    assert.deepEqual(machineIds(renderer), ["np-actual-machine", "second-machine"]);
+    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38", "9.6"], "summary is not page-local");
+    assert.equal(renderer.root.findAllByProps({ className: "donut-card__action" }).length, 0);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("machine CPU sort and filter scopes restart at page one and ignore late pages", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let renderer;
+  let finishPage;
+  let finishSortedPage;
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    const params = parsed.searchParams;
+    requests.push(parsed);
+    const isAws = params.get("account_id") === awsAccount.account_id;
+    if (params.get("kind") !== "machine") {
+      return response(url, machineData, workloadData, isAws ? { ...readyStatus, ...awsAccount } : readyStatus);
+    }
+    const machineId = isAws ? "aws-machine"
+      : params.has("region") ? params.get("start_date") : "tencent-machine";
+    const second = params.get("page") === "2";
+    const result = response(url, { ...machineData, items: [{ ...machineData.items[0],
+      machine_id: second ? `${machineId}-page-2` : machineId,
+    }] });
+    if (second) return new Promise((resolve) => { finishPage = () => resolve(result); });
+    if (params.get("sort_by") === "cpu_avg" && params.get("sort_direction") === "desc") {
+      return new Promise((resolve) => { finishSortedPage = () => resolve(result); });
+    }
+    return result;
+  };
+  const selectSort = (label) => act(async () => machineTable(renderer).findByProps({ "aria-label": label }).props.onClick());
+  const load = () => act(async () => loadMore(renderer).props.onClick());
+  const machineParams = () => requests.findLast((url) => url.searchParams.get("kind") === "machine").searchParams;
+  const change = (label, value) => act(async () => field(renderer, label).props.onChange({ target: { value } }));
+  try {
+    await act(async () => { renderer = mountUtilization("/utilization?start_date=2026-11-20&end_date=2026-11-22"); });
+    assert.ok(!machineParams().has("sort_by") && !machineParams().has("sort_direction"));
+    assert.equal(machineTable(renderer).findAllByType("th").filter((th) => th.props["aria-sort"]).length, 0);
+    await load();
+    const staleUnsortedPage = finishPage;
+    const beforeSort = requests.length;
+    await selectSort("Sort Average CPU descending");
+    assert.equal(requests.length, beforeSort + 1, "sorting does not refetch the fleet or workload");
+    assert.deepEqual(["page", "sort_by", "sort_direction"].map((key) => machineParams().get(key)), ["1", "cpu_avg", "desc"]);
+    const averageHeader = machineTable(renderer).findByProps({ "aria-sort": "descending" });
+    assert.equal(averageHeader.props.title, "Daily CPU mean (source-provided or calculated over observed minutes)");
+    assert.equal(text(averageHeader.findByProps({ "aria-hidden": "true" })), "↓");
+    assert.deepEqual(machineIds(renderer), [], "old rows clear while the sorted page loads");
+    await act(async () => staleUnsortedPage());
+    assert.deepEqual(machineIds(renderer), []);
+    await act(async () => finishSortedPage());
+    assert.deepEqual(machineIds(renderer), ["tencent-machine"]);
+
+    await selectSort("Sort Average CPU ascending");
+    assert.equal(machineParams().get("sort_direction"), "asc");
+    assert.equal(text(machineTable(renderer).findByProps({ "aria-sort": "ascending" }).findByProps({ "aria-hidden": "true" })), "↑");
+    await selectSort("Sort Max CPU descending");
+    assert.deepEqual(["page", "sort_by", "sort_direction"].map((key) => machineParams().get(key)), ["1", "cpu_peak", "desc"]);
+    assert.equal(machineTable(renderer).findByProps({ "aria-sort": "descending" }).props.title, "Recorded daily CPU peak");
+    assert.equal(machineTable(renderer).findAllByProps({ "aria-sort": "ascending" }).length, 0);
+    await load();
+    assert.deepEqual(["page", "sort_by", "sort_direction"].map((key) => machineParams().get(key)), ["2", "cpu_peak", "desc"]);
+    await act(async () => finishPage());
+    assert.deepEqual(machineIds(renderer), ["tencent-machine", "tencent-machine-page-2"]);
+
+    await change("Region", "ap-hongkong");
+    assert.deepEqual(["page", "region", "sort_by"].map((key) => machineParams().get(key)), ["1", "ap-hongkong", "cpu_peak"]);
+    assert.deepEqual(machineIds(renderer), ["2026-11-20"]);
+    await load();
+    const staleDatePage = finishPage;
+    await change("Start", "2026-11-21");
+    assert.deepEqual(["page", "start_date", "sort_by"].map((key) => machineParams().get(key)), ["1", "2026-11-21", "cpu_peak"]);
+    await act(async () => staleDatePage());
+    assert.deepEqual(machineIds(renderer), ["2026-11-21"]);
+
+    await load();
+    const staleAccountPage = finishPage;
+    await change("Account", awsAccount.account_id);
+    assert.deepEqual(["page", "account_id"].map((key) => machineParams().get(key)), ["1", awsAccount.account_id]);
+    await act(async () => staleAccountPage());
+    assert.deepEqual(machineIds(renderer), ["aws-machine"]);
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
@@ -318,11 +899,11 @@ test("failed machine request leaves workloads visible, and changed filters hide 
     return response(url);
   };
   try {
-    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+    await act(async () => { renderer = mountUtilization(); });
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Workload utilization" }).length, 1);
     await act(async () => resolveMachine(response("/daily?kind=machine")));
     assert.match(JSON.stringify(renderer.toJSON()), /np-actual-machine/);
-    await act(async () => field(renderer, "Region").props.onChange({ target: { value: "ap-hongkong" } }));
+    await act(async () => field(renderer, "Machine class").props.onChange({ target: { value: "cvm" } }));
     assert.doesNotMatch(JSON.stringify(renderer.toJSON()), /np-actual-machine/);
     await act(async () => resolveMachine({ ok: false, status: 503, statusText: "Unavailable" }));
     assert.match(JSON.stringify(renderer.toJSON()), /503 Unavailable/);
@@ -357,7 +938,7 @@ for (const state of ["never enabled", "stopped", "draining", "retained history"]
       return response(url, { ...machineData, items: [] }, { ...workload, group_by }, status);
     };
     try {
-      await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+      await act(async () => { renderer = mountUtilization(); });
       const content = JSON.stringify(renderer.toJSON());
       assert.match(content, /Latest saved machine observation \(Beijing date\): .*None saved/);
       assert.match(content, stopped ? /Pod collection: .*stopped/ : /Pod collection: .*not enabled/);
@@ -375,7 +956,7 @@ for (const state of ["never enabled", "stopped", "draining", "retained history"]
         assert.doesNotMatch(content, /Workload results are retained history|Mean 0\.0%/);
       } else if (history) {
         assert.match(content, /Workload results are retained history/);
-        assert.equal(field(renderer, "Workload start").props.min, "2026-11-16");
+        assert.match(content, /Workload dates within retention: .*2026-11-16/);
         await act(async () => field(renderer, "Group by label").props.onChange({ target: { value: "service" } }));
         const cells = renderer.root.findByProps({ "aria-label": "Workload utilization" }).findAllByType("td");
         assert.match(text(cells[0]), /service: \(unlabelled\)/);
@@ -404,7 +985,7 @@ for (const [reason, message] of Object.entries({
       ? { ...readyStatus, pod_collection_enabled: false, workload_history_available: true } : readyStatus;
     globalThis.fetch = async (url) => response(url, machineData, { available: false, reason, items: [] }, status);
     try {
-      await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+      await act(async () => { renderer = mountUtilization(); });
       assert.equal(renderer.root.findAllByProps({ "aria-label": "Workload utilization" }).length, 0);
       assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
       const content = JSON.stringify(renderer.toJSON());

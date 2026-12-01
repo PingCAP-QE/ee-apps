@@ -5,6 +5,7 @@ export const COST_PATH = "/cost";
 export const WEEKLY_COST_PATH = "/qa-cost-weekly";
 export const CI_WEEKLY_COST_PATH = "/ci-cost-weekly";
 export const UTILIZATION_PATH = "/utilization";
+export const DEFAULT_UTILIZATION_ACCOUNT = "100050658403";
 export const ALL_COST_SOURCES = "all";
 export const DEFAULT_COST_SOURCE = "gcp:pingcap-testing-account";
 export const COST_DEFAULT_LAG_DAYS = 3;
@@ -25,6 +26,14 @@ export const FILTER_QUERY_KEYS = [
   "project_exclude",
   "granularity",
 ];
+const UTILIZATION_DETAIL_KEYS = ["machine_id", "region", "cluster_id", "resource_class", "label_key", "label_value", "group_by"];
+const UTILIZATION_QUERY_KEYS = ["account_id", "start_date", "end_date", ...UTILIZATION_DETAIL_KEYS];
+
+export function readUtilizationAccount(search) {
+  return new URLSearchParams(search).get("account_id") || DEFAULT_UTILIZATION_ACCOUNT;
+}
+const UTILIZATION_MAX_DAYS = 31;
+
 export const WEEK_GRANULARITY_PATHS = new Set([
   RUNTIME_INSIGHTS_PATH,
   COST_PATH,
@@ -151,8 +160,35 @@ export function normalizeFiltersForPath(pathname, filters) {
   return next;
 }
 
-export function readFiltersFromSearch(defaultRange, pathname, search) {
+export function readFiltersFromSearch(defaultRange, pathname, search, utilizationStatus) {
   const params = new URLSearchParams(search);
+  if (pathname === UTILIZATION_PATH) {
+    const next = Object.fromEntries(UTILIZATION_QUERY_KEYS.map((key) => [key, params.get(key) || ""]));
+    next.account_id ||= DEFAULT_UTILIZATION_ACCOUNT;
+    const { machine_report_window: defaultDates, machine_window: bounds } =
+      utilizationStatus?.machine_report_window && utilizationStatus?.machine_window
+        ? utilizationStatus : getUtilizationDateWindows();
+    if (utilizationStatus) {
+      const isAws = utilizationStatus.vendor === "aws";
+      const classes = isAws ? ["ec2"] : ["cvm", "tke_native"];
+      if (!classes.includes(next.resource_class)) next.resource_class = "";
+      if (isAws) next.cluster_id = "";
+      for (const key of ["machine_id", "region", "cluster_id", "label_value"]) next[key] = next[key].slice(0, 512);
+      const labels = isAws ? [] : utilizationStatus.label_keys || [];
+      if (!labels.includes(next.group_by)) next.group_by = "";
+      if (!labels.includes(next.label_key)) {
+        next.label_key = "";
+        next.label_value = "";
+      }
+    }
+    const selectedStart = parseCostDate(next.start_date) ? next.start_date : "";
+    const selectedEnd = parseCostDate(next.end_date) ? next.end_date : "";
+    return normalizeUtilizationDates({
+      ...next,
+      start_date: selectedStart || defaultDates.start_date,
+      end_date: selectedEnd || defaultDates.end_date,
+    }, bounds, selectedStart && !selectedEnd ? "start_date" : "end_date");
+  }
   const next = buildDefaultFilters(defaultRange, pathname);
   FILTER_QUERY_KEYS.forEach((key) => {
     if (params.has(key)) {
@@ -163,13 +199,14 @@ export function readFiltersFromSearch(defaultRange, pathname, search) {
 }
 
 export function buildFilterSearch(filters, pathname) {
-  if (pathname === "/" || pathname === WEEKLY_COST_PATH || pathname === CI_WEEKLY_COST_PATH || pathname === UTILIZATION_PATH) {
+  if (pathname === "/" || pathname === WEEKLY_COST_PATH || pathname === CI_WEEKLY_COST_PATH) {
     return "";
   }
-  const normalized = normalizeFiltersForPath(pathname, filters);
+  const isUtilization = pathname === UTILIZATION_PATH;
+  const normalized = isUtilization ? filters : normalizeFiltersForPath(pathname, filters);
   const defaults = pathname === "/flaky" ? buildDefaultFilters(normalized, pathname) : {};
   const params = new URLSearchParams();
-  FILTER_QUERY_KEYS.forEach((key) => {
+  (isUtilization ? UTILIZATION_QUERY_KEYS : FILTER_QUERY_KEYS).forEach((key) => {
     const value = normalized[key];
     // Flaky's All choices must not become non-empty defaults on URL round trips.
     if (value !== undefined && value !== null && (value !== "" || Boolean(defaults[key]))) {
@@ -181,29 +218,60 @@ export function buildFilterSearch(filters, pathname) {
 }
 
 export function sameFilters(left, right) {
-  return FILTER_QUERY_KEYS.every((key) => (left?.[key] || "") === (right?.[key] || ""));
+  return [...FILTER_QUERY_KEYS, "account_id", ...UTILIZATION_DETAIL_KEYS].every((key) => (left?.[key] || "") === (right?.[key] || ""));
 }
 
-export function buildNavSearchByPath(filtersByPath, defaultRange, currentFilters) {
+export function buildNavSearchByPath(filtersByPath, defaultRange, currentFilters, currentPath) {
   const activeRangeIsDefault =
     currentFilters.start_date === defaultRange.start_date && currentFilters.end_date === defaultRange.end_date;
 
   return NAV_PATHS.reduce((accumulator, pathname) => {
     const hasRouteFilters = Boolean(filtersByPath[pathname]);
     const routeFilters = filtersByPath[pathname] || buildDefaultFilters(defaultRange, pathname);
-    const useLaggedCostDefault = pathname === COST_PATH && !hasRouteFilters && activeRangeIsDefault;
+    if (pathname === UTILIZATION_PATH) {
+      accumulator[pathname] = buildFilterSearch(filtersByPath[pathname] || {}, pathname);
+      return accumulator;
+    }
+    const keepRouteDates = currentPath === UTILIZATION_PATH || (pathname === COST_PATH && !hasRouteFilters && activeRangeIsDefault);
     return {
       ...accumulator,
       [pathname]: buildFilterSearch(
         {
           ...routeFilters,
-          start_date: useLaggedCostDefault ? routeFilters.start_date : currentFilters.start_date,
-          end_date: useLaggedCostDefault ? routeFilters.end_date : currentFilters.end_date,
+          start_date: keepRouteDates ? routeFilters.start_date : currentFilters.start_date,
+          end_date: keepRouteDates ? routeFilters.end_date : currentFilters.end_date,
         },
         pathname,
       ),
     };
   }, {});
+}
+
+function shiftDate(value, days) {
+  return new Date(Date.parse(value) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+export function getUtilizationDateWindows(now = new Date()) {
+  const end_date = new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10); // Beijing (UTC+8).
+  return {
+    machine_window: { start_date: shiftDate(end_date, -364), end_date },
+    machine_report_window: { start_date: shiftDate(end_date, -29), end_date },
+  };
+}
+
+export function normalizeUtilizationDates(filters, bounds, anchor) {
+  const clamp = (value) => value < bounds.start_date ? bounds.start_date : value > bounds.end_date ? bounds.end_date : value;
+  let start_date = clamp(filters.start_date);
+  let end_date = clamp(filters.end_date);
+  // Keep the date the user changed and move the opposite boundary only when needed.
+  if (anchor === "start_date") {
+    const lastEnd = shiftDate(start_date, UTILIZATION_MAX_DAYS - 1);
+    end_date = end_date < start_date ? start_date : end_date > lastEnd ? lastEnd : end_date;
+  } else {
+    const firstStart = shiftDate(end_date, 1 - UTILIZATION_MAX_DAYS);
+    start_date = start_date > end_date ? end_date : start_date < firstStart ? firstStart : start_date;
+  }
+  return { ...filters, start_date, end_date };
 }
 
 export function getLatestCostDate(referenceDate = new Date()) {

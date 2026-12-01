@@ -6,6 +6,9 @@ import TestRenderer, { act } from "react-test-renderer";
 import { createPath, MemoryRouter, parsePath, Router } from "react-router-dom";
 import { createServer } from "vite";
 
+const utilizationAccessUrl = "/api/v1/utilization/access";
+const utilizationDenied = { ok: true, json: async () => ({ allowed: false }) };
+
 const cachedCostUrl = "/cost?start_date=2026-07-27&end_date=2026-08-31&cost_source=gcp%3Apingcap-testing-account&granularity=week";
 const ciStatusUrl = "/ci-status?start_date=2026-08-10&end_date=2026-08-10&granularity=week";
 const incomingCostUrl = "/cost?start_date=2026-08-10&end_date=2026-08-10&cost_source=gcp%3Apingcap-testing-account&granularity=week";
@@ -95,7 +98,7 @@ test("CI filters use the historical date window and ignore clearing either date"
   globalThis.window = { scrollY: 0, addEventListener() {}, removeEventListener() {} };
   globalThis.fetch = async (url) => {
     requests.push(new URL(url, "https://example.test"));
-    return { ok: true, json: async () => ({ items: [] }) };
+    return url === utilizationAccessUrl ? utilizationDenied : { ok: true, json: async () => ({ items: [] }) };
   };
   try {
     await act(async () => {
@@ -138,7 +141,7 @@ test("Flaky All issues stays selected and does not send a closed-only API filter
   globalThis.window = { scrollY: 0, addEventListener() {}, removeEventListener() {} };
   globalThis.fetch = async (url) => {
     requests.push(new URL(url, "https://example.test"));
-    return { ok: true, json: async () => ({ items: [] }) };
+    return url === utilizationAccessUrl ? utilizationDenied : { ok: true, json: async () => ({ items: [] }) };
   };
   try {
     await act(async () => {
@@ -206,7 +209,7 @@ test("compact primary navigation keeps all tabs and puts descriptions in hover t
       renderer = TestRenderer.create(React.createElement(
         MemoryRouter,
         { initialEntries: ["/cost"] },
-        React.createElement(DashboardLayout, { showFilters: false }, "Preview"),
+        React.createElement(DashboardLayout, { showFilters: false, canViewUtilization: true }, "Preview"),
       ));
     });
     const links = renderer.root.findByProps({ "aria-label": "Primary" }).findAllByType("a");
@@ -831,6 +834,7 @@ test("QA Cost Weekly direct route uses its fixed API URL and explains an old sou
 
   globalThis.fetch = async (url) => {
     requests.push(String(url));
+    if (url === utilizationAccessUrl) return utilizationDenied;
     return {
       ok: true,
       json: async () => ({
@@ -865,7 +869,7 @@ test("QA Cost Weekly direct route uses its fixed API URL and explains an old sou
       await Promise.resolve();
     });
 
-    assert.deepEqual(requests, ["/api/v1/pages/weekly-cost?include_trend=false"]);
+    assert.deepEqual(requests, ["/api/v1/pages/weekly-cost?include_trend=false", utilizationAccessUrl]);
     const rendered = JSON.stringify(renderer.toJSON());
     assert.match(rendered, /QA Cost Weekly/);
     assert.match(rendered, /Sunday–Saturday UTC week \(inclusive dates\)/);
@@ -894,6 +898,7 @@ test("CI Cost Weekly stacks GCP list and Tencent net costs against a weekly budg
 
   globalThis.fetch = async (url) => {
     requests.push(String(url));
+    if (url === utilizationAccessUrl) return utilizationDenied;
     return {
       ok: true,
       json: async () => ({
@@ -1019,6 +1024,7 @@ test("CI Cost Weekly stacks GCP list and Tencent net costs against a weekly budg
 
     assert.deepEqual(requests, [
       "/api/v1/pages/ci-weekly-cost?section=overview",
+      utilizationAccessUrl,
       "/api/v1/pages/ci-weekly-cost?section=share",
       "/api/v1/pages/ci-weekly-cost?section=categories",
     ]);
@@ -1138,7 +1144,7 @@ test("CI Cost Weekly distinguishes a zero weekly budget from an unavailable budg
   const originalFetch = globalThis.fetch;
   let periodBudget = 0;
   let renderer;
-  globalThis.fetch = async () => ({
+  globalThis.fetch = async (url) => url === utilizationAccessUrl ? utilizationDenied : ({
     ok: true,
     json: async () => ({
       weekly_cost_history: {
@@ -2012,7 +2018,7 @@ test("incoming route filters win over cached filters without URL or request osci
 
   globalThis.fetch = async (url) => {
     requests.push(String(url));
-    return { ok: true, json: async () => ({}) };
+    return url === utilizationAccessUrl ? utilizationDenied : { ok: true, json: async () => ({}) };
   };
   globalThis.window = {
     scrollY: 0,

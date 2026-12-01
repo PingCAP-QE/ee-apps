@@ -14,6 +14,7 @@ from ci_dashboard.api.queries import utilization as queries
 from ci_dashboard.api.routes import utilization as routes
 
 NOW = datetime(2026, 11, 24, 5, tzinfo=UTC)
+MACHINE_REPORT_PATH = "/api/v1/utilization/machine-report"
 MISSING_MACHINE_METRIC = {"percent_sum": 0, "sample_minutes": 0, "peak_percent": None}
 
 
@@ -58,6 +59,7 @@ def client(engine, monkeypatch):
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
     monkeypatch.setattr(queries, "utc_now", lambda: NOW)
     app = create_app()
+    app.dependency_overrides[routes.utilization_allowed] = lambda: True
     app.dependency_overrides[routes.utilization_engine] = lambda: engine
     with TestClient(app) as client:
         yield client
@@ -110,13 +112,16 @@ def insert(engine, kind="machine", cpu=None, memory=None, **extra):
 def test_disabled_needs_no_database(monkeypatch):
     monkeypatch.delenv("CI_DASHBOARD_UTILIZATION_ENABLED", raising=False)
     monkeypatch.setattr(routes, "get_engine", lambda: pytest.fail("must not build engine"))
-    with TestClient(create_app()) as client:
-        for path in ("status", "daily", "aws-ec2/daily"):
+    app = create_app()
+    app.dependency_overrides[routes.utilization_allowed] = lambda: True
+    with TestClient(app) as client:
+        for path in ("status", "daily", "machine-report", "aws-ec2/daily"):
             payload = client.get(f"/api/v1/utilization/{path}").json()
             assert payload["enabled"] is False and payload["available"] is False
             assert payload["reason"] == "disabled"
     assert queries.get_daily(None)["reason"] == "disabled"
     assert queries.get_status(None)["reason"] == "disabled"
+    assert queries.get_machine_report(None)["reason"] == "disabled"
 
 
 AWS_DAILY = "/api/v1/utilization/aws-ec2/daily"
@@ -137,7 +142,9 @@ def aws_ec2(monkeypatch):
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
     monkeypatch.setattr(queries, "utc_now", lambda: NOW)
     monkeypatch.setattr(routes, "get_engine", lambda: engine)
-    with TestClient(create_app()) as client:
+    app = create_app()
+    app.dependency_overrides[routes.utilization_allowed] = lambda: True
+    with TestClient(app) as client:
         yield client, engine
     engine.dispose()
 
@@ -264,24 +271,78 @@ def test_workload_coverage_is_partial_until_confirmed_windows_settle(client, eng
 def test_machine_identity_observed_peak_and_derived_metrics(client, engine):
     insert(engine)
     insert(engine, account_id="other-account")
-    insert(engine, machine_id="np-other", cluster_id="cls-a", resource_class="tke_native")
-    all_facts = client.get("/api/v1/utilization/daily").json()["items"]
-    assert [item["machine_id"] for item in all_facts] == ["ins-example", "np-other"]
-    assert all(set(item) == {"account_id", "usage_date", "region", "machine_id", "metrics"}
-               for item in all_facts)
+    insert(engine, machine_id="np-other", resource_class="tke_native")
     payload = client.get("/api/v1/utilization/daily", params={
         "kind": "machine", "machine_id": "ins-example", "region": "ap-beijing",
+        "resource_class": "cvm",
     }).json()
     assert payload["available"] is True and payload["kind"] == "machine"
     assert len(payload["items"]) == 1
     row = payload["items"][0]
     assert row["machine_id"] == "ins-example" and row["region"] == "ap-beijing"
-    assert row["usage_date"] == "2026-11-24"
+    assert row["cluster_id"] == "" and row["usage_date"] == "2026-11-24"
     assert row["metrics"] == {
         "cpu": {"avg": 25, "peak": 93.12, "sample_minutes": 10},
         "memory": {"avg": None, "peak": None, "sample_minutes": 0},
     }
+    assert set(row) == {"account_id", "usage_date", "region", "cluster_id", "machine_id", "resource_class", "metrics",
+                        "review_candidate"}
+    assert row["review_candidate"] is False
     assert client.get("/api/v1/utilization/daily", params={"machine_id": "' OR 1=1 --"}).json()["items"] == []
+
+
+def test_machine_metadata_matches_tencent_billing_id_and_selected_day(client, engine):
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE cost_bq_export_summary_daily (vendor TEXT,account_id TEXT,"
+                                "usage_date DATE,resource_name TEXT,vendor_tags_json JSON)"))
+        connection.execute(text("INSERT INTO cost_bq_export_summary_daily VALUES (:v,:a,:d,:r,:j)"), [
+            {"v": "tencent", "a": account, "d": day, "r": rid, "j": json.dumps(tags)}
+            for account, day, rid, tags in [
+                (queries.ACCOUNT_ID, "2026-11-24", "cls-a_np-node", {"owner": "a", "__tencent_product_code": "internal"}),
+                (queries.ACCOUNT_ID, "2026-11-24", "cls-a_np-node", {"owner": "b", "service": "ci"}),
+                (queries.ACCOUNT_ID, "2026-11-24", "cls-b_np-node", {"owner": "wrong-cluster"}),
+                (queries.ACCOUNT_ID, "2026-11-23", "cls-a_np-node", {"owner": "wrong-day"}),
+                ("another-account", "2026-11-24", "cls-a_np-node", {"owner": "wrong-account"}),
+            ]
+        ])
+    insert(engine, machine_id="np-node", cluster_id="cls-a", resource_class="tke_native")
+    insert(engine, machine_id="ins-no-metadata")
+    params = {"account_id": queries.ACCOUNT_ID, "usage_date": "2026-11-24", "machine_id": "np-node",
+              "region": "ap-beijing", "cluster_id": "cls-a"}
+    url = "/api/v1/utilization/machine-metadata"
+    assert client.get(url, params=params).json() == {"available": True, "name": None, "source": "tencent_billing",
+                                                      "tags": [{"key": "owner", "values": ["a", "b"]},
+                                                               {"key": "service", "values": ["ci"]}]}
+    assert client.get(url, params={**params, "cluster_id": "cls-b"}).json()["reason"] == "machine_not_found"
+    assert client.get(url, params={**params, "machine_id": "ins-no-metadata", "cluster_id": ""}).json()["tags"] == []
+    insert(engine, machine_id="np-node", cluster_id="cls-a", region="other", resource_class="tke_native")
+    assert client.get(url, params=params).json()["reason"] == "ambiguous_machine"
+    assert client.get(url, params={**params, "account_id": "unsupported"}).status_code == 422
+
+
+def test_machine_metadata_uses_published_aws_name_tag(client, engine):
+    account_id = queries.AWS_ACCOUNT_ID
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+            "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-24": "checkpoint"}),
+        })
+        connection.execute(text("CREATE TABLE cost_resource_serving_publication (vendor TEXT,account_id TEXT,"
+                                "usage_date DATE,basis_key TEXT,active_materialization_version TEXT)"))
+        connection.execute(text("CREATE TABLE cost_resource_serving_daily (vendor TEXT,account_id TEXT,usage_date DATE,"
+                                "basis_key TEXT,materialization_version TEXT,resource_id TEXT,representative_labels_json JSON)"))
+        connection.execute(text("INSERT INTO cost_resource_serving_publication VALUES "
+                                "('aws',:account,'2026-11-24','native','active')"), {"account": account_id})
+        connection.execute(text("INSERT INTO cost_resource_serving_daily VALUES "
+                                "('aws',:account,'2026-11-24','native',:version,:rid,:tags)"), [
+            {"account": account_id, "version": version, "rid": rid, "tags": json.dumps({"name": name})}
+            for version, rid, name in [("active", "i-node", "runner"), ("inactive", "i-node", "stale"),
+                                       ("active", "i-other", "unrelated")]
+        ])
+    insert(engine, account_id=account_id, machine_id="i-node", region="us-west-2", resource_class="ec2")
+    params = {"account_id": account_id, "usage_date": "2026-11-24", "machine_id": "i-node", "region": "us-west-2"}
+    payload = client.get("/api/v1/utilization/machine-metadata", params=params).json()
+    assert payload == {"available": True, "name": "runner", "source": "aws_billing",
+                       "tags": [{"key": "name", "values": ["runner"]}]}
 
 
 def test_machine_reads_365_days_with_direct_pagination(client, engine):
@@ -295,6 +356,80 @@ def test_machine_reads_365_days_with_direct_pagination(client, engine):
     assert payload["items"][0]["machine_id"] == "old-machine" and payload["has_more"] is False
     params["start_date"] = (first - timedelta(days=1)).isoformat()
     assert client.get("/api/v1/utilization/daily", params=params).status_code == 422
+
+
+@pytest.mark.parametrize("is_aws", [False, True])
+def test_daily_review_badges_and_summary_use_account_rule_over_all_scoped_rows(client, engine, is_aws):
+    account_id = queries.AWS_ACCOUNT_ID if is_aws else queries.ACCOUNT_ID
+    resource_class = "ec2" if is_aws else "cvm"
+    if is_aws:
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+                "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-23": "checkpoint"}),
+            })
+    for day, machine_id, peak, memory in [
+        ("2026-11-21", "repeat", 0.99, machine_metric(50, 10, 9.99)),
+        ("2026-11-21", "another", 0, machine_metric(0, 10, 0)),
+        ("2026-11-22", "repeat", 0.01, machine_metric(50, 10, 9.99)),
+        ("2026-11-23", "at-cpu-threshold", 1, machine_metric(10, 10, 8)),
+        ("2026-11-23", "at-memory-threshold", 0, machine_metric(25, 10, 10)),
+        ("2026-11-23", "missing-memory-peak", 0, machine_metric(0.5, -1, None)),
+    ]:
+        insert(engine, account_id=account_id, resource_class=resource_class, usage_date=day, machine_id=machine_id,
+               cpu=machine_metric(peak, 0 if is_aws else 1, peak), memory=None if is_aws else memory)
+    insert(engine, account_id=account_id, resource_class=resource_class, cpu=MISSING_MACHINE_METRIC)
+    insert(engine, usage_date="2026-11-23", region="other", cpu=machine_metric(0, 10, 0))
+    insert(engine, usage_date="2026-11-23", account_id="other", cpu=machine_metric(0, 10, 0))
+    params = {"account_id": account_id, "start_date": "2026-11-21", "end_date": "2026-11-24",
+              "region": "ap-beijing", "include_review_summary": True, "sort_by": "cpu_peak"}
+    endpoint = "/api/v1/utilization/daily"
+    payload = client.get(endpoint, params={**params, "page_size": 1}).json()
+    assert len(payload["items"]) == 1 and payload["has_more"]
+    days = 5 if is_aws else 3
+    assert payload["review_summary"] == {"machines": 4 if is_aws else 2, "assessable_days": 3,
+                                         "machine_days": days, "selected_days": 4, "avg_machines_per_day": days / 3}
+    assert "review_summary" not in client.get(endpoint, params={**params, "page_size": 1, "page": 2}).json()
+    items = client.get(endpoint, params=params).json()["items"]
+    assert {row["machine_id"] for row in items if row["review_candidate"]} == (
+        {"repeat", "another", "at-memory-threshold", "missing-memory-peak"} if is_aws else {"repeat", "another"}
+    )
+    missing = client.get(endpoint, params={**params, "start_date": "2026-11-24"}).json()["review_summary"]
+    assert missing["assessable_days"] == 0 and missing["avg_machines_per_day"] is None
+
+
+@pytest.mark.parametrize("is_aws", [False, True])
+def test_machine_cpu_sort_orders_all_pages_and_keeps_missing_last(client, engine, is_aws):
+    scoped = {}
+    if is_aws:
+        scoped = {"account_id": queries.AWS_ACCOUNT_ID, "resource_class": "ec2"}
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+                "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-23": "checkpoint"}),
+            })
+    # Highest mean has a smaller minute sum and peak than the next row on Tencent.
+    for name, average, count, peak in [("high", 20, 2, 50), ("spike", 10, 100, 90),
+                                      ("spike-tie", 10, 9, 90), ("zero", 0, 3, 0)]:
+        cpu = machine_metric(average, 0, peak) if is_aws else machine_metric(average * count, count, peak)
+        insert(engine, **scoped, machine_id=name, cpu=cpu)
+    insert(engine, **scoped, machine_id="missing", cpu=MISSING_MACHINE_METRIC)
+    insert(engine, **scoped, machine_id="other-region", region="us-west-2", cpu=machine_metric(100, 0, 100))
+
+    endpoint = "/api/v1/utilization/daily"
+    params = {**scoped, "region": "ap-beijing", "page_size": 2}
+    for by, direction, expected in (
+        ("cpu_avg", "desc", ["high", "spike", "spike-tie", "zero", "missing"]),
+        ("cpu_avg", "asc", ["zero", "spike", "spike-tie", "high", "missing"]),
+        ("cpu_peak", "desc", ["spike", "spike-tie", "high", "zero", "missing"]),
+        ("cpu_peak", "asc", ["zero", "high", "spike", "spike-tie", "missing"]),
+    ):
+        values = []
+        for page in (1, 2, 3):
+            response = client.get(endpoint, params={**params, "page": page, "sort_by": by, "sort_direction": direction})
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["has_more"] == (page < 3)
+            values.extend(row["machine_id"] for row in payload["items"])
+        assert values == expected
 
 
 @pytest.mark.parametrize("utc_time,today", [
@@ -323,7 +458,7 @@ def test_machine_interval_summary_is_weighted_and_independent_of_page(client, en
     params = {"machine_id": "ins-example", "start_date": "2026-11-22", "end_date": "2026-11-24",
               "page_size": 1}
     expected = {
-        "account_id": queries.ACCOUNT_ID, "region": "ap-beijing",
+        "account_id": queries.ACCOUNT_ID, "region": "ap-beijing", "cluster_id": "",
         "machine_id": "ins-example", "days_with_facts": 2,
         "metrics": {"cpu": {"avg": 25, "peak": 75, "sample_minutes": 8},
                     "memory": {"avg": 0, "peak": 0, "sample_minutes": 1}},
@@ -368,21 +503,24 @@ def test_native_zero_missing_and_legacy_days(client, engine):
     }
 
 
-def test_duplicate_machine_ids_require_one_internal_identity_for_summary(client, engine):
-    insert(engine, cluster_id="cls-a", machine_id="np-example", resource_class="tke_native")
-    insert(engine, cluster_id="cls-b", machine_id="np-example", resource_class="tke_native", cpu_peak_percent=100)
-    insert(engine, usage_date="2026-11-22", region="ap-shanghai", machine_id="np-example", cluster_id="cls-a")
-    params = {"machine_id": "np-example", "page_size": 1, "region": "ap-beijing"}
-    for page, peak in ((1, 93.12), (2, 100)):
-        payload = client.get("/api/v1/utilization/daily", params={**params, "page": page}).json()
+def test_duplicate_machine_ids_require_matching_region_and_cluster_for_summary(client, engine):
+    insert(engine, cluster_id="cls-a", resource_class="tke_native")
+    insert(engine, usage_date="2026-11-23", cluster_id="cls-b", resource_class="tke_native", cpu_peak_percent=100)
+    insert(engine, usage_date="2026-11-22", region="ap-shanghai", cluster_id="cls-a", cpu_peak_percent=100)
+    params = {"machine_id": "ins-example", "page_size": 1}
+    for scope in ({}, {"region": "ap-beijing"}, {"cluster_id": "cls-a"}):
+        payload = client.get("/api/v1/utilization/daily", params={**params, **scope}).json()
         assert payload["interval_summary"] == {"reason": "ambiguous_machine"}
-        row, = payload["items"]
-        assert row["metrics"]["cpu"]["peak"] == peak
-        assert "cluster_id" not in row
-        assert payload["has_more"] is (page == 1)
-    payload = client.get("/api/v1/utilization/daily", params={**params, "region": "ap-shanghai"}).json()
+        assert payload["has_more"] is True and len(payload["items"]) == 1
+    payload = client.get("/api/v1/utilization/daily", params={
+        **params, "region": "ap-beijing", "cluster_id": "cls-a",
+    }).json()
+    assert payload["has_more"] is False
+    summary = payload["interval_summary"]
+    assert summary["cluster_id"] == payload["items"][0]["cluster_id"] == "cls-a"
+    assert summary["metrics"] == payload["items"][0]["metrics"]
+    payload = client.get("/api/v1/utilization/daily", params={**params, "resource_class": "cvm"}).json()
     assert payload["interval_summary"]["region"] == payload["items"][0]["region"] == "ap-shanghai"
-    assert "cluster_id" not in payload["interval_summary"]
 
 
 def test_duplicate_machine_ids_on_one_day_keep_database_pagination(client, engine):
@@ -403,6 +541,255 @@ def test_invalid_off_page_machine_data_withholds_only_the_interval_summary(clien
     payload = client.get("/api/v1/utilization/daily?machine_id=ins-example&page_size=1").json()
     assert payload["interval_summary"] == {"reason": "invalid_data"}
     assert payload["has_more"] is True and len(payload["items"]) == 1
+
+
+def test_machine_report_weights_minutes_per_machine_and_votes_per_observed_machine(client, engine):
+    identity = {"machine_id": "np-same", "cluster_id": "cls-a", "resource_class": "tke_native"}
+    insert(engine, **identity, usage_date="2026-11-16", cpu=machine_metric(80, 2, 75))
+    insert(engine, **identity, usage_date="2026-11-22", cpu=machine_metric(120, 6, 70))
+    insert(engine, **{**identity, "cluster_id": "cls-b"}, usage_date="2026-11-22",
+           cpu=machine_metric(0, 100, 0), memory=machine_metric(50, 1, 50))
+    insert(engine, **identity, region="ap-shanghai", usage_date="2026-11-21",
+           cpu=MISSING_MACHINE_METRIC, memory=machine_metric(0, 100, 0))
+    insert(engine, usage_date="2026-11-16", account_id="different-account")
+    insert(engine, usage_date="2026-11-15")
+    insert(engine, usage_date="2026-11-23")
+    queries_run = []
+
+    def record(_conn, _cursor, statement, *_args):
+        queries_run.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = client.get(MACHINE_REPORT_PATH, params={"start_date": "2026-11-16", "end_date": "2026-11-22"})
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert response.status_code == 200
+    assert response.json() == {
+        "available": True, "configured": True, "version": 3, "account_id": queries.ACCOUNT_ID,
+        "timezone": "Asia/Shanghai", "start_date": "2026-11-16", "end_date": "2026-11-22",
+        "metrics": {"cpu": {"avg": 12.5, "machines": 2}, "memory": {"avg": 25, "machines": 2}},
+        "daily_trend": [
+            {"usage_date": "2026-11-16", "metrics": {
+                "cpu": {"avg": 40, "sample_minutes": 2, "machines": 1},
+                "memory": {"avg": None, "sample_minutes": 0, "machines": 0},
+            }},
+            {"usage_date": "2026-11-21", "metrics": {
+                "cpu": {"avg": None, "sample_minutes": 0, "machines": 0},
+                "memory": {"avg": 0, "sample_minutes": 100, "machines": 1},
+            }},
+            {"usage_date": "2026-11-22", "metrics": {
+                "cpu": {"avg": pytest.approx(120 / 106), "sample_minutes": 106, "machines": 2},
+                "memory": {"avg": 50, "sample_minutes": 1, "machines": 1},
+            }},
+        ],
+        "items": [
+            {**identity, "region": "ap-beijing", "status": "thin", "metrics": {
+                "cpu": {"avg": 25, "peak": 75, "sample_minutes": 8},
+                "memory": {"avg": None, "peak": None, "sample_minutes": 0},
+            }},
+            {**identity, "region": "ap-beijing", "cluster_id": "cls-b", "status": "thin", "metrics": {
+                "cpu": {"avg": 0, "peak": 0, "sample_minutes": 100},
+                "memory": {"avg": 50, "peak": 50, "sample_minutes": 1},
+            }},
+            {**identity, "region": "ap-shanghai", "status": "thin", "metrics": {
+                "cpu": {"avg": None, "peak": None, "sample_minutes": 0},
+                "memory": {"avg": 0, "peak": 0, "sample_minutes": 100},
+            }},
+        ],
+    }
+    assert len(queries_run) == 3  # Configuration and two grouped queries, not one per machine or date.
+    assert "GROUP BY region,cluster_id,machine_id" in queries_run[1]
+    assert "GROUP BY usage_date" in queries_run[2]
+
+
+@pytest.mark.parametrize("utc_time,expected", [
+    ("2026-11-22T15:59:59+00:00", ("2026-10-24", "2026-11-22")),
+    ("2026-11-22T16:00:00+00:00", ("2026-10-25", "2026-11-23")),
+])
+def test_machine_report_defaults_to_30_beijing_dates_including_today(client, monkeypatch, utc_time, expected):
+    monkeypatch.setattr(queries, "utc_now", lambda: datetime.fromisoformat(utc_time))
+    payload = client.get(MACHINE_REPORT_PATH).json()
+    assert (payload["start_date"], payload["end_date"]) == expected
+    status = client.get("/api/v1/utilization/status").json()
+    assert status["machine_report_window"] == dict(zip(("start_date", "end_date"), expected, strict=True))
+    assert payload["items"] == payload["daily_trend"] == []
+    assert payload["metrics"] == {metric: {"avg": None, "machines": 0} for metric in queries.METRICS}
+
+
+@pytest.mark.parametrize("start,end", [("2026-10-25", "2026-11-24"), ("2025-11-25", "2025-11-25")])
+def test_machine_report_accepts_31_inclusive_days_and_oldest_retained_date(client, engine, start, end):
+    insert(engine, usage_date=start)
+    payload = client.get(MACHINE_REPORT_PATH, params={"start_date": start, "end_date": end}).json()
+    assert payload["available"] is True and len(payload["items"]) == 1
+    assert (payload["start_date"], payload["end_date"]) == (start, end)
+
+
+@pytest.mark.parametrize("pattern,expected", [
+    ("HHHLL--", "load"),  # Inclusive 85% peak, 65% mean, and 60 qualifying minutes.
+    ("PPPAAAL", "load"),  # The mean and peak evidence can come from different days/metrics.
+    ("PPPLLLL", "spike"), ("RRRLLLL", "spike"),
+    ("PPRRLLL", "keep"),  # Cannot combine CPU and memory counts to reach three peak days.
+    ("HHHLLxx-", "thin"), ("LLLL---", "thin"), ("LLLLLLL---", "low"),
+    ("PPxLLLL", "keep"), ("PPyLLLL", "keep"),  # Both metrics need 60 minutes on a qualifying day.
+    ("LLLLB--", "low"),  # Exactly 80% of qualified days is sufficient.
+    ("LLLBM--", "keep"),  # CPU 25% and memory 40% are excluded by the strict low bounds.
+    ("LLLLLx-", "keep"),  # An unqualified day's saved high peak still rules out low.
+    ("L", "low"), ("LL", "low"), ("HH", "keep"),
+])
+def test_machine_report_screening_status(client, engine, pattern, expected):
+    low_cpu, low_memory = machine_metric(1200, 60, 24), machine_metric(1200, 60, 39)
+    pairs = {
+        "L": (low_cpu, low_memory),
+        "H": (machine_metric(3900, 60, 85), low_memory),
+        "P": (machine_metric(1200, 60, 85), low_memory),
+        "R": (low_cpu, machine_metric(1200, 60, 85)),
+        "A": (low_cpu, machine_metric(3900, 60, 65)),
+        "B": (machine_metric(1200, 60, 25), low_memory),
+        "M": (low_cpu, machine_metric(1200, 60, 40)),
+        "x": (machine_metric(1180, 59, 85), low_memory),
+        "y": (machine_metric(1200, 60, 85), machine_metric(1180, 59, 39)),
+    }
+    start = date(2026, 11, 15)
+    for offset, evidence in enumerate(pattern):
+        if evidence != "-":
+            cpu, memory = pairs[evidence]
+            insert(engine, usage_date=(start + timedelta(days=offset)).isoformat(), cpu=cpu, memory=memory)
+    result = client.get(MACHINE_REPORT_PATH, params={
+        "start_date": start, "end_date": start + timedelta(days=len(pattern) - 1),
+    }).json()
+    assert result["items"][0]["status"] == expected
+
+
+def test_machine_report_limits_identities_not_daily_facts_and_never_returns_partial_kpis(client, engine, monkeypatch):
+    monkeypatch.setattr(queries, "MACHINE_REPORT_LIMIT", 2)
+    for day in ("2026-11-16", "2026-11-17", "2026-11-18"):
+        insert(engine, usage_date=day)
+    insert(engine, usage_date="2026-11-16", machine_id="ins-second")
+    assert len(client.get(MACHINE_REPORT_PATH).json()["items"]) == 2
+    insert(engine, usage_date="2026-11-16", machine_id="ins-third")
+    payload = client.get(MACHINE_REPORT_PATH).json()
+    assert payload["available"] is False and payload["reason"] == "report_too_large"
+    assert payload["row_limit"] == 2 and payload["items"] == [] and "metrics" not in payload
+
+
+@pytest.mark.parametrize("invalid", [
+    {"cpu_percent_sum": -1}, {"cpu_percent_sum": None}, {"cpu_percent_sum": "bad"},
+    {"cpu_sample_minutes": 0}, {"cpu_sample_minutes": -1},
+    {"cpu_peak_percent": None}, {"cpu_peak_percent": -1}, {"cpu_peak_percent": float("inf")},
+    {"cpu_percent_sum": 0, "cpu_sample_minutes": 0, "cpu_peak_percent": 0},
+    {"resource_class": "tke_native"},
+])
+def test_machine_report_invalid_daily_rows_cannot_be_masked_by_aggregates(client, engine, invalid):
+    insert(engine, usage_date="2026-11-16")
+    insert(engine, usage_date="2026-11-17", **invalid)
+    payload = client.get(MACHINE_REPORT_PATH).json()
+    assert payload["available"] is False and payload["reason"] == "invalid_data"
+    assert payload["items"] == [] and "metrics" not in payload
+
+
+def test_tencent_native_daily_means_render_and_mix_with_legacy_minute_facts(client, engine):
+    def native(avg):
+        return machine_metric(avg, -1, None)
+
+    insert(engine, machine_id="mixed", usage_date="2026-11-21", cpu=machine_metric(200, 10, 65))
+    insert(engine, machine_id="mixed", usage_date="2026-11-22", cpu=native(0), memory=native(20))
+    insert(engine, machine_id="legacy", usage_date="2026-11-22", cpu=machine_metric(2400, 80, 80))
+    insert(engine, machine_id="native-memory-only", usage_date="2026-11-22", cpu=MISSING_MACHINE_METRIC, memory=native(40))
+    insert(engine, machine_id="empty", usage_date="2026-11-23", cpu=MISSING_MACHINE_METRIC)
+    params = {"start_date": "2026-11-21", "end_date": "2026-11-23"}
+    report = client.get(MACHINE_REPORT_PATH, params=params).json()
+    assert report["available"] and report["uses_native_daily"]
+    assert report["metrics"] == {"cpu": {"avg": 20, "machines": 2}, "memory": {"avg": 30, "machines": 2}}
+    items = {row["machine_id"]: row for row in report["items"]}
+    assert set(items) == {"mixed", "legacy", "native-memory-only"}
+    mixed = items["mixed"]
+    assert mixed["status"] == "thin"
+    assert mixed["metrics"]["cpu"] == {"avg": 10, "peak": None, "sample_minutes": None, "valid_days": 2}
+    assert items["legacy"]["metrics"]["cpu"] == {"avg": 30, "peak": 80, "sample_minutes": 80}
+    assert [row["usage_date"] for row in report["daily_trend"]] == ["2026-11-21", "2026-11-22"]
+    assert [row["metrics"]["cpu"] for row in report["daily_trend"]] == [
+        {"avg": 20, "machines": 1, "sample_minutes": 10}, {"avg": 15, "machines": 2, "sample_minutes": None},
+    ]
+    detail = client.get("/api/v1/utilization/daily", params={**params, "machine_id": "mixed"}).json()
+    assert detail["interval_summary"]["metrics"] == mixed["metrics"]
+    assert detail["items"][0]["metrics"]["cpu"] == {"avg": 0, "peak": None, "sample_minutes": None}
+    assert detail["items"][1]["metrics"]["cpu"] == {"avg": 20, "peak": 65, "sample_minutes": 10}
+    sorted_detail = client.get("/api/v1/utilization/daily", params={**params, "sort_by": "cpu_avg"}).json()
+    assert [row["machine_id"] for row in sorted_detail["items"][:3]] == ["legacy", "mixed", "mixed"]
+
+
+@pytest.mark.parametrize("avg,count,peak", [(101, -1, None), (2, -1, 3), (2, -2, None)])
+def test_malformed_tencent_native_daily_mean_still_fails_closed(client, engine, avg, count, peak):
+    insert(engine, cpu=machine_metric(avg, count, peak))
+    assert client.get(MACHINE_REPORT_PATH).json()["reason"] == "invalid_data"
+    assert client.get("/api/v1/utilization/daily").json()["reason"] == "invalid_data"
+
+
+def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine, monkeypatch):
+    account_id = queries.AWS_ACCOUNT_ID
+    scope = {"account_id": account_id, "resource_class": "ec2", "region": "us-west-2"}
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+            "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-23": "2026-11-24T05:00:00+00:00"}),
+        })
+    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-22", cpu=machine_metric(10, 0, 60))
+    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-23", cpu=machine_metric(30, 0, 45))
+    insert(engine, **scope, machine_id="i-b", usage_date="2026-11-23", cpu=machine_metric(0, 0, 0))
+    insert(engine, **scope, machine_id="i-placeholder", cpu=MISSING_MACHINE_METRIC)
+    insert(engine, machine_id="i-a", usage_date="2026-11-23")
+    options = {"account_id": account_id}
+    status = client.get("/api/v1/utilization/status", params=options).json()
+    assert status["configured"] and status["vendor"] == "aws" and status["account_id"] == account_id
+    assert status["latest_machine_usage_date"] == "2026-11-23"  # Placeholder on the next day.
+    assert [account["account_id"] for account in status["accounts"]] == [queries.ACCOUNT_ID, account_id]
+    assert {"task_backlog", "workload_window", "healthy"}.isdisjoint(status)
+    workload = client.get("/api/v1/utilization/daily", params={**options, "kind": "workload"}).json()
+    assert workload["reason"] == "pod_collection_disabled" and workload["account_id"] == account_id
+
+    report = client.get(MACHINE_REPORT_PATH, params=options).json()
+    assert report["account_id"] == account_id
+    assert report["metrics"] == {"cpu": {"avg": 10, "machines": 2}, "memory": {"avg": None, "machines": 0}}
+    assert [(row["usage_date"], row["metrics"]["cpu"]) for row in report["daily_trend"]] == [
+        ("2026-11-22", {"avg": 10, "machines": 1, "sample_minutes": None}),
+        ("2026-11-23", {"avg": 15, "machines": 2, "sample_minutes": None}),
+    ]
+    daily = client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-a",
+                                                          "resource_class": "ec2"}).json()
+    assert daily["items"][0]["metrics"] == {
+        "cpu": {"avg": 30, "peak": 45, "sample_minutes": None, "observed_days": 1},
+        "memory": {"avg": None, "peak": None, "sample_minutes": None},
+    }
+    assert daily["interval_summary"]["metrics"]["cpu"] == {
+        "avg": 20, "peak": 60, "sample_minutes": None, "observed_days": 2,
+    }
+    assert report["items"][0]["metrics"] == daily["interval_summary"]["metrics"]
+    assert report["items"][0]["status"] is None
+    assert [row["machine_id"] for row in client.get(MACHINE_REPORT_PATH).json()["items"]] == ["i-a"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(queries, "AWS_MACHINE_REPORT_LIMIT", 1)
+        oversized = client.get(MACHINE_REPORT_PATH, params=options).json()
+        assert oversized["reason"] == "report_too_large" and oversized["row_limit"] == 1
+        assert oversized["items"] == [] and "daily_trend" not in oversized
+
+    insert(engine, **scope, machine_id="i-bad", cpu=machine_metric(80, 0, 50))
+    assert client.get(MACHINE_REPORT_PATH, params=options).json()["reason"] == "invalid_data"
+    assert client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-bad"}).json()["reason"] == "invalid_data"
+
+
+def test_machine_report_ignores_empty_machine_days_without_hiding_observed_zero(client, engine):
+    empty = MISSING_MACHINE_METRIC
+    insert(engine, machine_id="ins-no-observations", usage_date="2026-11-22", cpu=empty, memory=empty)
+    insert(engine, machine_id="ins-no-observations", usage_date="2026-11-23", cpu=empty, memory=empty)
+    insert(engine, machine_id="ins-observed-zero", usage_date="2026-11-22", cpu=machine_metric(0, 100, 0), memory=empty)
+    insert(engine, machine_id="ins-observed-zero", usage_date="2026-11-23", cpu=empty, memory=empty)
+    report = client.get(MACHINE_REPORT_PATH, params={"start_date": "2026-11-22", "end_date": "2026-11-23"}).json()
+    assert report["available"] is True
+    assert [row["machine_id"] for row in report["items"]] == ["ins-observed-zero"]
+    assert report["metrics"]["cpu"] == {"avg": 0, "machines": 1}
+    assert [row["usage_date"] for row in report["daily_trend"]] == ["2026-11-22"]
+    assert report["daily_trend"][0]["metrics"]["cpu"] == {"avg": 0, "machines": 1, "sample_minutes": 100}
 
 
 def test_generic_workload_groups_sum_integrals_not_percentages(client, engine):
@@ -581,6 +968,7 @@ def test_machine_only_source_works_without_pod_tables_or_status(client, engine):
     assert {"workload_window", "active_contexts", "label_keys"}.isdisjoint(status)
     assert status["task_backlog"] == {"pending": 1, "running": 0, "retry": 0}
     assert client.get("/api/v1/utilization/daily").json()["available"] is True
+    assert client.get(MACHINE_REPORT_PATH).json()["available"] is True
     response = client.get("/api/v1/utilization/daily?kind=workload").json()
     assert response["reason"] == "pod_collection_disabled" and "partial" not in response
 
@@ -685,6 +1073,8 @@ def test_legacy_or_incomplete_guard_cannot_configure_v3(client, engine, extra):
     payload = client.get("/api/v1/utilization/status").json()
     assert payload["configured"] is False and payload["reason"] == "unconfigured"
     assert client.get("/api/v1/utilization/daily").json()["reason"] == "unconfigured"
+    report = client.get(MACHINE_REPORT_PATH).json()
+    assert report["reason"] == "unconfigured" and report["configured"] is False
 
 
 @pytest.mark.parametrize("maintenance", [None, "bad", "2026-11-23T00:00:00Z"])
@@ -706,16 +1096,33 @@ def test_status_missing_or_stale_maintenance_is_unhealthy(client, engine, mainte
     ("daily", {"start_date": "2020-01-01", "end_date": "2020-01-01"}),
     ("daily", {"kind": "workload", "start_date": "2026-11-15", "end_date": "2026-11-24"}),
     ("daily", {"kind": "workload", "machine_id": "node"}),
-    ("daily", {"cluster_id": "cls-a"}), ("daily", {"cluster_id": ""}),
+    ("daily", {"kind": "workload", "cluster_id": "cls-a"}),
+    ("daily", {"cluster_id": "x" * 513}),
     ("daily", {"kind": "machine", "group_by": "service"}),
     ("daily", {"kind": "workload", "group_by": "author"}),
     ("daily", {"kind": "workload", "label_key": 'repo\") OR 1=1 --', "label_value": "x"}),
     ("daily", {"kind": "workload", "label_key": "service"}),
     ("daily", {"kind": "workload", "label_value": "build"}),
-    ("daily", {"resource_class": "cvm"}), ("daily", {"resource_class": ""}),
-    ("daily", {"machine_id": "x" * 513}),
+    ("daily", {"resource_class": "pod"}), ("daily", {"machine_id": "x" * 513}),
     ("daily", {"start_date": "not-a-date"}),
-    ("status", {"owner": "someone"}),
+    ("status", {"owner": "someone"}), ("status", {"account_id": "different-account"}),
+    ("daily", {"account_id": "different-account"}),
+    ("daily", {"account_id": queries.AWS_ACCOUNT_ID, "resource_class": "cvm"}),
+    ("daily", {"resource_class": "ec2"}),
+    ("daily", {"sort_by": "machine_id"}),
+    ("daily", {"sort_by": "cpu_avg", "sort_direction": "sideways"}),
+    ("daily", {"sort_direction": "asc"}),
+    ("daily", {"kind": "workload", "include_review_summary": True}),
+    ("daily", {"start_date": "2026-10-24", "end_date": "2026-11-24", "include_review_summary": True}),
+    ("daily", {"kind": "workload", "sort_by": "cpu_peak"}),
+    ("machine-report", {"region": "ap-beijing"}), ("machine-report", {"page": 1}),
+    ("machine-report", {"account_id": "different-account"}),
+    ("machine-report", {"start_date": "2026-11-24"}), ("machine-report", {"end_date": "2026-11-24"}),
+    ("machine-report", {"start_date": "not-a-date", "end_date": "2026-11-24"}),
+    ("machine-report", {"start_date": "2026-10-24", "end_date": "2026-11-24"}),
+    ("machine-report", {"start_date": "2025-11-24", "end_date": "2025-11-24"}),
+    ("machine-report", {"start_date": "2026-11-24", "end_date": "2026-11-25"}),
+    ("machine-report", {"start_date": "2026-11-24", "end_date": "2026-11-23"}),
 ])
 def test_invalid_inputs_do_not_query_database(client, engine, path, params):
     reads = []
@@ -794,6 +1201,8 @@ def test_missing_v3_schema_is_informative(client, engine, table):
     if table in {"machine_utilization_daily", "workload_utilization_daily", "cost_job_state"}:
         kind = "workload" if table == "workload_utilization_daily" else "machine"
         assert client.get(f"/api/v1/utilization/daily?kind={kind}").json()["reason"] == "missing_schema"
+    if table in {"machine_utilization_daily", "cost_job_state"}:
+        assert client.get(MACHINE_REPORT_PATH).json()["reason"] == "missing_schema"
     assert client.get("/healthz").status_code == 200
 
 
@@ -811,8 +1220,11 @@ def test_database_construction_failure_is_informative(monkeypatch):
         raise ValueError("missing DB config")
 
     monkeypatch.setattr(routes, "get_engine", fail)
-    with TestClient(create_app()) as client:
+    app = create_app()
+    app.dependency_overrides[routes.utilization_allowed] = lambda: True
+    with TestClient(app) as client:
         assert client.get("/api/v1/utilization/status").json()["reason"] == "database_unavailable"
+        assert client.get(MACHINE_REPORT_PATH).json()["reason"] == "database_unavailable"
     assert queries.get_daily(None)["reason"] == "database_unavailable"
     assert queries.get_status(None)["reason"] == "database_unavailable"
 
@@ -832,7 +1244,7 @@ def test_database_read_failure_is_not_reported_as_missing_schema(client, engine)
 
 @pytest.mark.parametrize("params", [
     {"kind": "bogus"}, {"page": 1001}, {"machine_id": "x" * 513},
-    {"kind": "workload", "label_key": "author", "label_value": "x"},
+    {"resource_class": "pod"}, {"kind": "workload", "label_key": "author", "label_value": "x"},
 ])
 def test_direct_query_validation(engine, monkeypatch, params):
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
@@ -847,5 +1259,5 @@ def test_utilization_keeps_existing_company_auth_gate(monkeypatch):
     monkeypatch.delenv("CI_DASHBOARD_OIDC_CLIENT_ID", raising=False)
     get_identity_verifier.cache_clear()
     with TestClient(create_app()) as client:
-        for path in ("status", "daily"):
+        for path in ("access", "status", "daily", "machine-report", "machine-metadata"):
             assert client.get(f"/api/v1/utilization/{path}").status_code == 503

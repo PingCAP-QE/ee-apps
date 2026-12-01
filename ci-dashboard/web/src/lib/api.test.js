@@ -3,11 +3,20 @@ import test from "node:test";
 
 import {
   COST_DATA_LAG_DAYS,
+  formatSampleDuration,
   getLaggedTrailingDateRange,
   getLatestBranchValue,
   getPreviousCompleteMondayWeek,
   getStableCostSummaryWeek,
 } from "./api.js";
+
+test("sample duration is always shown in hours with one decimal", () => {
+  assert.equal(formatSampleDuration(1440), "24.0 h");
+  assert.equal(formatSampleDuration(95), "1.6 h");
+  assert.equal(formatSampleDuration(30), "0.5 h");
+  assert.equal(formatSampleDuration(0), "0.0 h");
+  assert.equal(formatSampleDuration(null), "N/A");
+});
 
 test("Cost trailing dates share the T+3 default lag", () => {
   assert.equal(COST_DATA_LAG_DAYS, 3);
