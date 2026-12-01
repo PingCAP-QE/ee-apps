@@ -57,13 +57,18 @@ ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev ser
 
 ## Container Builds
 
-All services use **Skaffold v4beta6** with multi-arch (`linux/amd64,linux/arm64`).
+Local **Skaffold v4beta6** platform settings stay unchanged. Dashboard Actions use `.github/workflows/build-dashboards.yaml` for parallel AMD64 builds and Skaffold dry-run tags; other services keep their existing build paths.
+
+- Callers must declare permissions explicitly: dashboard PR calls are `contents: read` + `pull-requests: read`; release adds `packages: write`. The callee inherits, never elevates.
+- PRs only restore caches; release exports `max` app / `min` jobs caches. Changed PR layers are not saved, so dependency changes or missing main caches may be cold on every rerun.
+- Dependencies come from `pyproject.toml` before source COPY; project installation retains PEP 517 isolation. Cache/input changes control dependency refresh; dockerignore only reduces context, not build triggers.
+- CI app/jobs share a tag; deploy only after both builds succeed. Image formats and schema-safe rollback checks belong in the [cutover runbook](ci-dashboard/docs/ci-dashboard-v2.5-cutover-runbook.md#141-image-format-checks-for-a-schema-compatible-rollback).
 
 ```bash
-# Build without push (CI)
+# Local build without push
 skaffold build --push=false -f <subproject>/skaffold.yaml
 
-# Build with push (release)
+# Local build with push (requires publication authorization)
 skaffold build -f <subproject>/skaffold.yaml
 ```
 
@@ -78,9 +83,10 @@ Charts: `chatops-lark`, `ci-dashboard`, `cloudevents-server`, `dl`, `delivery-ap
 
 | File | Trigger | Scope |
 |------|---------|-------|
-| `ci.yaml` | PR to main | Skaffold build (no push) for changed services |
+| `ci.yaml` | PR to main | Build without push (dashboard Buildx jobs; other services Skaffold) |
 | `ci-tibuild-v2.yaml` | PR to main (tibuild-v2 changes) | `go test` + `go build` |
-| `release.yaml` | Push to main/tags | Skaffold build + push |
+| `release.yaml` | Push to main/tags | Build + push (dashboard Buildx jobs; other services Skaffold) |
+| `build-dashboards.yaml` | Called by CI/release | Parallel AMD64 builds, existing Skaffold tags, per-image layer cache |
 | `charts-release.yaml` | Push to main (chart changes) | Helm package + push to OCI |
 | `weekly-release.yaml` | Weekly cron (Sunday UTC) | Creates `vYYYY.M.D` tag + release |
 

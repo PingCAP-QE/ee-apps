@@ -1,0 +1,117 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Build dashboard images
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      projects: ${{ steps.changes.outputs.changes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: changes
+        with:
+          filters: |
+            ci-dashboard:
+              - 'ci-dashboard/**'
+              - '.github/workflows/ci.yaml'
+              - '.github/workflows/release.yaml'
+              - '.github/workflows/build-dashboards.yaml'
+            cost-insight:
+              - 'cost-insight/**'
+              - '.github/workflows/ci.yaml'
+              - '.github/workflows/release.yaml'
+              - '.github/workflows/build-dashboards.yaml'
+
+  build:
+    name: Build ${{ matrix.image }}
+    needs: changes
+    if: needs.changes.outputs.projects != '' && needs.changes.outputs.projects != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Inherit the caller's token: read-only in PR CI, packages:write in release.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ci-dashboard
+            project: ci-dashboard
+            dockerfile: Dockerfile.app
+            cache_mode: max
+          - image: ci-dashboard-jobs
+            project: ci-dashboard
+            dockerfile: Dockerfile.jobs
+            cache_mode: min
+          - image: cost-insight-jobs
+            project: cost-insight
+            dockerfile: Dockerfile.jobs
+            cache_mode: min
+    env:
+      SELECTED: ${{ contains(fromJSON(needs.changes.outputs.projects), matrix.project) }}
+      SKAFFOLD_VER: v2.25.0
+    steps:
+      - name: Not selected
+        if: env.SELECTED != 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+        run: printf '::notice::%s not selected by %s\n' "$IMAGE" "$PROJECTS"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: env.SELECTED == 'true'
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        if: env.SELECTED == 'true'
+      - name: Log in to GHCR
+        if: env.SELECTED == 'true' && inputs.publish
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the existing Skaffold image tag
+        if: env.SELECTED == 'true'
+        id: tag
+        working-directory: ${{ matrix.project }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/skaffold" \
+            "https://storage.googleapis.com/skaffold/releases/$SKAFFOLD_VER/skaffold-linux-amd64"
+          chmod +x "$RUNNER_TEMP/skaffold"
+          "$RUNNER_TEMP/skaffold" build --dry-run \
+            --default-repo ghcr.io/pingcap-qe/ee-apps \
+            --file-output "$RUNNER_TEMP/dashboard-tags.json"
+          tag=$(jq -er --arg image "$IMAGE" \
+            '.builds[] | select(.imageName == $image) | .tag' "$RUNNER_TEMP/dashboard-tags.json")
+          echo "Resolved image tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build and optionally publish
+        if: env.SELECTED == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ matrix.project }}
+          file: ${{ matrix.project }}/${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          provenance: false
+          push: ${{ inputs.publish }}
+          tags: ${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.image }}-amd64
+          # PRs only restore; keep their caches from evicting main's entries.
+          cache-to: ${{ inputs.publish && format('type=gha,mode={0},scope={1}-amd64', matrix.cache_mode, matrix.image) || '' }}

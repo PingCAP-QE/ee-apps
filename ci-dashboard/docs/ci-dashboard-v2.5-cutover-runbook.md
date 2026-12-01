@@ -479,6 +479,51 @@ Safe reruns:
 - the one-off backfill and reconcile jobs are safe to rerun for the same date ranges
 - `sync-pods` recurring logic remains overlap-safe and idempotent
 
+### 14.1 Image format checks for a schema-compatible rollback
+
+These checks do not authorize a rollout or override the schema restrictions above:
+after the V2.5 migration, do not resume old V1/V2 images; fix forward instead.
+
+- Use the exact recorded app/jobs tags from a successful release; do not infer
+  tags from dates. The app chart renders `repository:tag`: deploy the app by tag,
+  and use its recorded digest for inspection/integrity checks, not as a bare
+  `sha256:...` value in `image.tag`. Jobs with an explicitly specified full image
+  reference (for example, kubectl `--image`) can use `repository@sha256:...`.
+  Check both images before an image/manifest rollback.
+- New dashboard Actions publish only a runnable `linux/amd64` image with
+  `provenance: false`, producing a single image manifest. Older released tags may
+  be multi-architecture lists/indexes containing both AMD64 and ARM64 images.
+  The approved platform reduction is intentional; it does not preserve the old
+  top-level manifest shape or ARM64 support.
+- Provenance is disabled to avoid adding attestation descriptors absent from the
+  inspected existing final dashboard tags. #916 made Skaffold able to read
+  attested per-platform indexes; its final manifest assembly selects runnable
+  platform images and does not preserve those attestation entries. This build
+  acceleration change does not introduce a new attestation/verification policy.
+- Inspect the actual rollback target rather than assuming its shape. For a
+  list/index, verify a runnable `linux/amd64` child and resolve that image config;
+  for a single manifest, verify its config reports `os=linux`,
+  `architecture=amd64`. Do not infer a runnable platform merely from a tag name
+  or treat any unknown-platform metadata descriptor as runnable.
+
+Read-only inspection example (for jobs, replace `ci-dashboard` with
+`ci-dashboard-jobs` and `${APP_TAG}` with `${JOBS_TAG}`):
+
+```bash
+docker buildx imagetools inspect "ghcr.io/pingcap-qe/ee-apps/ci-dashboard:${APP_TAG}"
+docker buildx imagetools inspect --raw "ghcr.io/pingcap-qe/ee-apps/ci-dashboard:${APP_TAG}"
+docker buildx imagetools inspect "ghcr.io/pingcap-qe/ee-apps/ci-dashboard:${APP_TAG}" \
+  --format '{{json .Image}}' | \
+  jq -e '(.["linux/amd64"] // .) | {os, architecture} | select(.os == "linux" and .architecture == "amd64")'
+```
+
+Pass means output equivalent to `{"os":"linux","architecture":"amd64"}`
+and exit 0. If inspection succeeds but jq emits nothing and exits 4, no runnable
+`linux/amd64` config was found; do not use that image for rollback. First check
+for registry/network/authentication errors from `imagetools`: a failed inspection
+can also leave jq with empty input. Any inspection/jq error or missing output
+means stop, not permission to proceed with rollback.
+
 ## 15. Completion Criteria
 
 The cutover is complete when all of the following are true:

@@ -6,5 +6,7 @@
 .venv
 __pycache__
 tests
+docs
+scripts
 web/dist
 web/node_modules

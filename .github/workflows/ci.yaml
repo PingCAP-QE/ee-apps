@@ -7,6 +7,9 @@ on:
     paths:
       - .github/workflows/ci.yaml
       - .github/workflows/release.yaml
+      - .github/workflows/build-dashboards.yaml
+      - "ci-dashboard/**"
+      - "cost-insight/**"
       - "experiments/portal/**"
       - "**/Dockerfile*"
       - "**/skaffold.yaml"
@@ -33,6 +36,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dashboards:
+    uses: ./.github/workflows/build-dashboards.yaml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      publish: false
+
   build:
     name: Skaffold Build
     runs-on: ubuntu-latest
@@ -57,12 +68,6 @@ jobs:
         id: changes
         with:
           filters: |
-            ci-dashboard:
-              - 'ci-dashboard/**'
-              - '.github/workflows/ci.yaml'
-              - '.github/workflows/release.yaml'
-            cost-insight:
-              - 'cost-insight/**'
             roster:
               - 'roster/**'
             cloudevents-server:
@@ -107,22 +112,6 @@ jobs:
       - name: Build image - cloudevents-server
         if: steps.changes.outputs.cloudevents-server == 'true'
         working-directory: cloudevents-server
-        run: |
-          skaffold build \
-            --push=false \
-            --platform ${{ matrix.platform }} \
-            --default-repo ghcr.io/pingcap-qe/ee-apps
-      - name: Build image - ci-dashboard
-        if: steps.changes.outputs.ci-dashboard == 'true'
-        working-directory: ci-dashboard
-        run: |
-          skaffold build \
-            --push=false \
-            --platform ${{ matrix.platform }} \
-            --default-repo ghcr.io/pingcap-qe/ee-apps
-      - name: Build image - cost-insight
-        if: steps.changes.outputs.cost-insight == 'true'
-        working-directory: cost-insight
         run: |
           skaffold build \
             --push=false \

@@ -10,6 +10,9 @@ on:
     paths:
       - .github/workflows/ci.yaml
       - .github/workflows/release.yaml
+      - .github/workflows/build-dashboards.yaml
+      - "ci-dashboard/**"
+      - "cost-insight/**"
       - "experiments/portal/**"
       - "**/Dockerfile*"
       - "**/skaffold.yaml"
@@ -36,6 +39,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  dashboards:
+    uses: ./.github/workflows/build-dashboards.yaml
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: write
+    with:
+      publish: true
+
   build:
     name: Skaffold Build
     runs-on: ubuntu-latest
@@ -56,12 +68,6 @@ jobs:
         id: changes
         with:
           filters: |
-            ci-dashboard:
-              - 'ci-dashboard/**'
-              - '.github/workflows/ci.yaml'
-              - '.github/workflows/release.yaml'
-            cost-insight:
-              - 'cost-insight/**'
             roster:
               - 'roster/**'
             cloudevents-server:
@@ -110,18 +116,6 @@ jobs:
       - name: Publish image - cloudevents-server
         if: steps.changes.outputs.cloudevents-server == 'true'
         working-directory: cloudevents-server
-        run: |
-          skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
-      - name: Publish image - ci-dashboard
-        timeout-minutes: 20
-        if: steps.changes.outputs.ci-dashboard == 'true'
-        working-directory: ci-dashboard
-        run: |
-          skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
-      - name: Publish image - cost-insight
-        timeout-minutes: 20
-        if: steps.changes.outputs.cost-insight == 'true'
-        working-directory: cost-insight
         run: |
           skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
       - name: Publish image - roster
