@@ -57,17 +57,12 @@ ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev ser
 
 ## Container Builds
 
-Local build definitions use **Skaffold v4beta6** with their existing `linux/amd64,linux/arm64` platforms. Dashboard Actions publish only `linux/amd64` for their verified GCP/Tencent application runtimes; this does not restrict local Skaffold builds or other services.
+Local **Skaffold v4beta6** platform settings stay unchanged. Dashboard Actions use `.github/workflows/build-dashboards.yaml` for parallel AMD64 builds and Skaffold dry-run tags; other services keep their existing build paths.
 
-Dashboard Actions call `.github/workflows/build-dashboards.yaml`: coarse project-path filters select a fixed, explicit Buildx image matrix; Skaffold dry-run preserves existing release tags. CI app/jobs share a release tag, so deploy only after both succeed. Unselected rows emit an explicit notice and skip checkout/build.
-
-Every caller must explicitly declare its token permissions: PR CI grants only `contents: read` and `pull-requests: read`; release additionally grants `packages: write`. The called build job inherits that exact set. Do not add a fixed write grant to the callee: it cannot request more than the read-only PR caller allows. New callers must follow this contract rather than rely on repository defaults.
-
-PR jobs only restore caches; release jobs export per-image caches (`max` for the multi-stage app, `min` for single-stage jobs). PRs can reuse matching main-branch layers but do not save their changed layers: dependency changes or missing main caches can therefore be cold on every push/rerun. The former PR-ref cache-backed warm timings are not a guaranteed baseline for this policy.
-
-Provenance is retained with `mode=min`, consistent with #916. Buildx pushes directly, so Skaffold's former manifest-assembly bug does not apply. New release tags contain only an AMD64 runnable image, potentially wrapped in an OCI index with attestations; older release tags may also contain ARM64. For rollback, use the recorded tag/digest and verify its AMD64 runnable child; do not assume a plain top-level manifest, treat attestation entries as runnable platforms, or expect an older/newer tag to have the same platform set.
-
-Dependencies come from `pyproject.toml` before source COPY; project installation keeps PEP 517 build isolation so `build-system.requires` is honored. Cached runtime dependencies refresh when layer inputs change or the cache is deliberately bypassed. Dockerignore exclusions reduce transferred context only; they do not suppress project-triggered builds.
+- Callers must declare permissions explicitly: dashboard PR calls are `contents: read` + `pull-requests: read`; release adds `packages: write`. The callee inherits, never elevates.
+- PRs only restore caches; release exports `max` app / `min` jobs caches. Changed PR layers are not saved, so dependency changes or missing main caches may be cold on every rerun.
+- Dependencies come from `pyproject.toml` before source COPY; project installation retains PEP 517 isolation. Cache/input changes control dependency refresh; dockerignore only reduces context, not build triggers.
+- CI app/jobs share a tag; deploy only after both builds succeed. Image formats and schema-safe rollback checks belong in the [cutover runbook](ci-dashboard/docs/ci-dashboard-v2.5-cutover-runbook.md#141-image-format-checks-for-a-schema-compatible-rollback).
 
 ```bash
 # Local build without push
@@ -88,7 +83,7 @@ Charts: `chatops-lark`, `ci-dashboard`, `cloudevents-server`, `dl`, `delivery-ap
 
 | File | Trigger | Scope |
 |------|---------|-------|
-| `ci.yaml` | PR to main | Skaffold build (no push) for changed services |
+| `ci.yaml` | PR to main | Build without push (dashboard Buildx jobs; other services Skaffold) |
 | `ci-tibuild-v2.yaml` | PR to main (tibuild-v2 changes) | `go test` + `go build` |
 | `release.yaml` | Push to main/tags | Build + push (dashboard Buildx jobs; other services Skaffold) |
 | `build-dashboards.yaml` | Called by CI/release | Parallel AMD64 builds, existing Skaffold tags, per-image layer cache |
