@@ -8,8 +8,6 @@ on:
       - .github/workflows/ci.yaml
       - .github/workflows/release.yaml
       - .github/workflows/build-dashboards.yaml
-      - .github/dashboard-image-paths.json
-      - ".github/tests/**"
       - "ci-dashboard/**"
       - "cost-insight/**"
       - "experiments/portal/**"
@@ -43,7 +41,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      packages: write
     with:
       publish: false
 

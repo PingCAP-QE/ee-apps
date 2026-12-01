@@ -28,6 +28,6 @@ COPY README.md ./
 COPY src ./src
 COPY sql ./sql
 
-RUN python -m pip install --no-deps --no-build-isolation .
+RUN python -m pip install --no-deps .
 
 ENTRYPOINT ["python", "-m", "ci_dashboard.jobs.cli"]

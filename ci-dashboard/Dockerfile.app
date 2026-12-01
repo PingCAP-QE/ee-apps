@@ -45,7 +45,7 @@ COPY README.md ./
 COPY src ./src
 COPY sql ./sql
 
-RUN python -m pip install --no-deps --no-build-isolation .
+RUN python -m pip install --no-deps .
 
 COPY --from=web-build /app/web/dist ./web/dist
 

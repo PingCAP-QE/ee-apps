@@ -57,15 +57,15 @@ ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev ser
 
 ## Container Builds
 
-Build definitions use **Skaffold v4beta6**. CI Dashboard and cost-insight publish `linux/amd64` images for their GCP and Tencent application runtimes; other services retain their configured platforms, generally `linux/amd64,linux/arm64`.
+Local build definitions use **Skaffold v4beta6** with their existing `linux/amd64,linux/arm64` platforms. Dashboard Actions publish only `linux/amd64` for their verified GCP/Tencent application runtimes; this does not restrict local Skaffold builds or other services.
 
-Dashboard Actions call `.github/workflows/build-dashboards.yaml`: changed images build in parallel with Buildx and per-image GitHub Actions layer caches; Skaffold dry-run preserves existing release tags. `.github/dashboard-image-paths.json` selects actual image inputs, excluding tests and design docs. CI app/jobs are selected together with the same tag because deployment shares it; only deploy after both builds succeed. Cached dependency versions refresh when their layer inputs change or the build cache is deliberately bypassed. Check these contracts with `python3 -m unittest discover -s .github/tests -v` (Python 3.11+).
+Dashboard Actions call `.github/workflows/build-dashboards.yaml`: coarse project-path filters select a fixed, explicit Buildx image matrix; Skaffold dry-run preserves existing release tags. CI app/jobs share a release tag, so deploy only after both succeed. PR jobs inherit read-only permissions and only restore caches; release jobs export per-image caches (`max` for the multi-stage app, `min` for single-stage jobs). Provenance is disabled to avoid adding attestation manifests. Dependencies come from `pyproject.toml` before source COPY; project installation keeps PEP 517 build isolation so `build-system.requires` is honored. Cached runtime dependencies refresh when layer inputs change or the cache is deliberately bypassed.
 
 ```bash
-# Build without push (CI)
+# Local build without push
 skaffold build --push=false -f <subproject>/skaffold.yaml
 
-# Build with push (release)
+# Local build with push (requires publication authorization)
 skaffold build -f <subproject>/skaffold.yaml
 ```
 
