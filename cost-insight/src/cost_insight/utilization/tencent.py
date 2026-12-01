@@ -38,6 +38,9 @@ ALLOWED_METRICS = {
     "tke_native": {"cpu": "K8sNodeCpuUsage", "memory": "K8sNodeMemUsage"},
     "pod": {"cpu": "K8sPodCpuCoreUsed", "memory": "K8sPodMemWorkingSetBytes"},
 }
+# Native-node metrics expose no max statistic on the average metric; the provider
+# publishes a parallel *Max metric whose daily value is the day's largest minute sample.
+NATIVE_MAX_METRICS = {"cpu": "K8sNodeCpuUsageMax", "memory": "K8sNodeMemUsageMax"}
 REGION_IDS = {"5": "ap-hongkong", "8": "ap-beijing"}
 MACHINE_BILLING_PRODUCTS = {"cvm": "p_cvm", "tke_native": "p_011691"}
 BILLING_ROW_LIMIT = 30_000  # Per product scan, including non-target rows in a month-wide reply.
@@ -643,7 +646,7 @@ class TencentReader:
         return kind, entity
 
     def machine_daily(self, day: date, targets: list[dict]) -> dict:
-        """One provider daily average per billed identity/metric; no minute replay contract."""
+        """One provider daily mean and daily peak per billed identity/metric."""
         start = datetime.combine(day, datetime.min.time(), BEIJING)
         end = start + timedelta(days=1)
         scope = {"Period": 86400, "StartTime": start.isoformat(), "EndTime": end.isoformat()}
@@ -660,14 +663,18 @@ class TencentReader:
             key = (region, cluster, entity)
             if key in result:
                 raise MachineDayError("duplicate billed machine")
-            result[key] = {"cpu": None, "memory": None}
+            result[key] = {"cpu": None, "cpu_peak": None, "memory": None, "memory_peak": None}
             groups.setdefault((kind, region, cluster), []).append(entity)
 
-        def daily_value(timestamps, values):
-            if not isinstance(timestamps, list) or not isinstance(values, list) or len(timestamps) != len(values):
-                raise MachineDayError("invalid daily timestamps or values")
-            daily, seen = None, set()
-            for stamp, value in zip(timestamps, values, strict=True):
+        def daily_sample(timestamps, arrays):
+            """Read one value per named statistic at Beijing midnight; skip the next bucket."""
+            if not isinstance(timestamps, list):
+                raise MachineDayError("invalid daily timestamps")
+            for name, values in arrays.items():
+                if not isinstance(values, list) or len(values) != len(timestamps):
+                    raise MachineDayError(f"invalid daily {name} values")
+            found, seen = {name: None for name in arrays}, set()
+            for index, stamp in enumerate(timestamps):
                 try:
                     stamp = _number(stamp)
                 except (ValueError, OverflowError) as exc:
@@ -675,14 +682,20 @@ class TencentReader:
                 if stamp not in (start.timestamp(), end.timestamp()) or stamp in seen:
                     raise MachineDayError("duplicate or misaligned Beijing daily timestamp")
                 seen.add(stamp)
-                if stamp == start.timestamp() and value is not None:
+                if stamp != start.timestamp():
+                    continue  # The provider also returns the next midnight bucket; it is not this day.
+                for name, values in arrays.items():
+                    value = values[index]
+                    if value is None:
+                        continue
                     try:
-                        daily = _number(value)
+                        value = _number(value)
                     except (ValueError, OverflowError) as exc:
-                        raise MachineDayError("invalid daily percentage") from exc
-                    if daily > 100:
-                        raise MachineDayError("daily percentage outside 0..100")
-            return daily
+                        raise MachineDayError(f"invalid daily {name} percentage") from exc
+                    if value > 100:
+                        raise MachineDayError(f"daily {name} percentage outside 0..100")
+                    found[name] = value
+            return found
 
         def daily_dimensions(series):
             try:
@@ -694,13 +707,16 @@ class TencentReader:
             cvm = kind == "cvm"
             namespace = "QCE/CVM" if cvm else "QCE/TKE2"
             names = ALLOWED_METRICS[kind]
-            for name in names.values():
+            # CVM advertises only MAX at 86400; AvgValues is consumed as separately verified evidence.
+            wanted = [(name, "max" if cvm else "avg") for name in names.values()]
+            if not cvm:
+                wanted += [(NATIVE_MAX_METRICS[field], "max") for field in names]
+            for name, statistic in wanted:
                 response = self.call("monitor", "DescribeBaseMetrics", region, Namespace=namespace, MetricName=name)
                 try:
                     metric, = (m for m in response["MetricSet"] if m["MetricName"] == name)
-                    # CVM advertises MAX by default. Only its explicit AvgValues is accepted below.
                     valid = metric["Unit"] == "%" and any(str(p["Period"]) == "86400" and
-                        ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"])
+                        statistic in p["StatType"] for p in metric["Periods"])
                 except (KeyError, TypeError, ValueError) as exc:
                     raise MachineDayError("invalid daily source metadata") from exc
                 if not valid:
@@ -711,7 +727,7 @@ class TencentReader:
                 if cvm:
                     for field, name in names.items():
                         data = self.call("monitor", "GetMonitorData", region, **scope, Namespace=namespace,
-                                         MetricName=name, SpecifyStatistics=1, Instances=[{"Dimensions": [
+                                         MetricName=name, SpecifyStatistics=3, Instances=[{"Dimensions": [
                                              {"Name": "InstanceId", "Value": i}]} for i in ids])
                         self._check_daily_response(data)
                         if data.get("MetricName", name) != name or not isinstance(data.get("DataPoints"), list):
@@ -723,13 +739,19 @@ class TencentReader:
                             if set(dims) != {"InstanceId"} or entity not in ids or entity in seen:
                                 raise MachineDayError("unexpected or duplicate CVM daily identity")
                             seen.add(entity)
-                            values = series.get("AvgValues")
+                            values, peaks = series.get("AvgValues"), series.get("MaxValues")
                             if not isinstance(values, list):
                                 raise MachineDayError("missing or invalid CVM daily AvgValues")
-                            result[(region, cluster, entity)][field] = daily_value(series.get("Timestamps"), values)
+                            if not isinstance(peaks, list):
+                                raise MachineDayError("missing or invalid CVM daily MaxValues")
+                            stats = daily_sample(series.get("Timestamps"), {"avg": values, "max": peaks})
+                            row = result[(region, cluster, entity)]
+                            row[field], row[f"{field}_peak"] = stats["avg"], stats["max"]
                     continue
+                pairs = [(field, name, "avg") for field, name in names.items()]
+                pairs += [(field, NATIVE_MAX_METRICS[field], "max") for field in names]
                 data = self.call("monitor", "DescribeStatisticData", region, **scope, Module="monitor",
-                                 Namespace=namespace, MetricNames=list(names.values()), Conditions=[
+                                 Namespace=namespace, MetricNames=[name for _, name, _ in pairs], Conditions=[
                                      {"Key": "tke_cluster_instance_id", "Operator": "=", "Value": [cluster]},
                                      {"Key": "un_instance_id", "Operator": "in" if len(ids) > 1 else "=", "Value": ids},
                                  ])
@@ -740,9 +762,9 @@ class TencentReader:
                     by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
                 except (KeyError, TypeError) as exc:
                     raise MachineDayError("invalid TKE daily metric group") from exc
-                if len(by_name) != len(data["Data"]) or by_name.keys() - names.values():
+                if len(by_name) != len(data["Data"]) or by_name.keys() - {name for _, name, _ in pairs}:
                     raise MachineDayError("unexpected or duplicate TKE daily metric group")
-                for field, name in names.items():
+                for field, name, statistic in pairs:
                     points = by_name.get(name, [])
                     if not isinstance(points, list) or len(points) > len(ids):
                         raise MachineDayError("invalid TKE node series")
@@ -762,7 +784,18 @@ class TencentReader:
                             percentages = [v["Value"] for v in values]
                         except (KeyError, TypeError) as exc:
                             raise MachineDayError("invalid TKE daily values") from exc
-                        result[(region, cluster, entity)][field] = daily_value(timestamps, percentages)
+                        value = daily_sample(timestamps, {"value": percentages})["value"]
+                        row = result[(region, cluster, entity)]
+                        row[field if statistic == "avg" else f"{field}_peak"] = value
+        for row in result.values():
+            for metric in ("cpu", "memory"):
+                mean, peak = row[metric], row[f"{metric}_peak"]
+                if mean is None:
+                    if peak is not None:
+                        raise MachineDayError("daily peak without a daily mean")
+                    continue
+                if peak is not None and not mean - 1e-9 <= peak <= 100:
+                    raise MachineDayError("daily peak below the daily mean or outside 0..100")
         return result
 
     @staticmethod

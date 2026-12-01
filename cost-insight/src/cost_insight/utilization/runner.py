@@ -66,6 +66,19 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
     return {"days": days, "dry_run": dry_run}
 
 
+def _billed_minutes(spans, left, right):
+    """Whole minutes of the Beijing day covered by the union of its charge intervals."""
+    merged = []
+    for start, end in sorted((max(s, left), min(e, right)) for s, e in spans):
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return int(sum((end - start).total_seconds() // 60 for start, end in merged))
+
+
 def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
     one_day = timedelta(days=1)
     partitions = {day - one_day, day, day + one_day, *(bill_days or ())}
@@ -76,13 +89,14 @@ def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
 
     reader.verify_account()
     left, right = policy.day_start(day), policy.day_start(day + one_day)
-    billed = {}
+    billed, spans = {}, {}
     for partition in sorted(partitions):
         for row in reader.billing_candidates(partition, merge=False):
-            # Even a sub-minute bill proves membership, not a fraction/weight of the day point.
+            # Even a sub-minute bill proves membership; its minutes still come from the union.
             if row["observed_from"] < right and row["observed_until"] > left:
                 key = (row["region"], row["cluster_id"], row["machine_id"])
                 billed[key] = {**row, "kind": "machine", "account_id": policy.ACCOUNT_ID}
+                spans.setdefault(key, []).append((row["observed_from"], row["observed_until"]))
     if not 1 <= len(billed) <= MAX_MACHINE_CANDIDATES:
         raise policy.MachineDayError(f"billed machine inventory must contain 1..{MAX_MACHINE_CANDIDATES} identities; got {len(billed)}")
     averages = reader.machine_daily(day, list(billed.values()))
@@ -91,8 +105,9 @@ def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
     observed = {metric: sum(row[metric] is not None for row in averages.values()) for metric in policy.METRICS}
     if not any(observed.values()):
         raise policy.MachineDayError(f"Tencent Monitor returned no CPU or memory readings for {len(billed)} billed machines on {day}")
+    coverage = {key: _billed_minutes(intervals, left, right) for key, intervals in spans.items()}
     if not dry_run:
-        store.replace_tencent_machine_day(engine, day, billed, averages, now=now)
+        store.replace_tencent_machine_day(engine, day, billed, averages, coverage, now=now)
     return {"usage_date": str(day), "timezone": "Asia/Shanghai", "account_id": policy.ACCOUNT_ID,
             "bill_days": [str(p) for p in sorted(partitions)], "billed_machines": len(billed),
             "observed": observed, "missing": {m: len(billed) - n for m, n in observed.items()},

@@ -427,17 +427,24 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
 
 
-def replace_tencent_machine_day(engine, day, billed, averages, *, now=None):
-    """Replace this account/day only. -1 = measured daily mean with unknown minute count."""
+def replace_tencent_machine_day(engine, day, billed, averages, coverage, *, now=None):
+    """Replace this account/day only, with percent-minutes, billed minutes and the daily peak."""
     columns = (*MACHINE_FIELDS, *MACHINE_STATS)
     expected = {}
     for key, target in billed.items():
         row = {k: target[k] for k in MACHINE_FIELDS}
+        minutes = coverage[key]
         for metric in policy.METRICS:
-            value = averages[key][metric]
-            row.update({f"{metric}_percent_sum": 0 if value is None else value,
-                        f"{metric}_sample_minutes": 0 if value is None else -1,
-                        f"{metric}_peak_percent": None})
+            value, peak = averages[key][metric], averages[key][f"{metric}_peak"]
+            if value is None or not minutes:
+                # A day point without an existence duration is not an observation.
+                value, peak = None, None
+            elif peak is not None and not value - 1e-9 <= peak <= 100:
+                raise policy.MachineDayError("daily peak is below the daily mean or outside 0..100")
+            # percent_sum stays a sum of one-minute percentages: daily mean x observed minutes.
+            row.update({f"{metric}_percent_sum": 0 if value is None else value * minutes,
+                        f"{metric}_sample_minutes": 0 if value is None else minutes,
+                        f"{metric}_peak_percent": peak})
         expected[key] = row
     scope = (machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day)
     with transaction(engine) as conn:
@@ -778,7 +785,7 @@ def _apply(connection, task, values, clock):
             raise ValueError("machine samples exceed task window")
         if not any(samples):
             return 0
-        # Even a missing machine on an imported day must not acquire legacy minutes.
+        # A provider daily point is not a minute total; never mix the two encodings.
         if connection.execute(select(machines.c.id).where(
             machines.c.account_id == target["account_id"], machines.c.usage_date == day,
             or_(machines.c.cpu_sample_minutes == -1, machines.c.memory_sample_minutes == -1),
@@ -815,6 +822,9 @@ def _apply(connection, task, values, clock):
                 stats[field] = max((v for v in (previous[field], value) if v is not None), default=None)
             else:
                 stats[field] = previous[field] + value
+        if machine and max(stats[f"{metric}_sample_minutes"] for metric in policy.METRICS) > 1440:
+            # A Beijing day has 1,440 minutes; more means the same interval was counted twice.
+            raise ValueError("machine minutes exceed one Beijing day")
         connection.execute(table.update().where(predicate).values(**stats))
         return 0
     connection.execute(table.insert().values(**keys, **extra, **stats))
