@@ -19,6 +19,7 @@ from cost_insight.utilization.policy import (
     POD_REPORTING_LAG,
     POD_WINDOW,
     POD_WINDOW_MINUTES,
+    MachineDayError,
     label_keys,
 )
 
@@ -40,6 +41,8 @@ ALLOWED_METRICS = {
 REGION_IDS = {"5": "ap-hongkong", "8": "ap-beijing"}
 MACHINE_BILLING_PRODUCTS = {"cvm": "p_cvm", "tke_native": "p_011691"}
 BILLING_ROW_LIMIT = 30_000  # Per product scan, including non-target rows in a month-wide reply.
+CVM_BATCH_SIZE = 50
+TKE_BATCH_SIZE = 10
 CVM_POINT_LIMIT = 7200  # GetMonitorData response budget, including the right endpoint.
 SHORT_WINDOW = timedelta(minutes=30)
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -392,7 +395,7 @@ class TencentReader:
         self._verified_contract_kinds.update(kinds)
 
     def billing_candidates(self, bill_day: date, *, merge=True) -> list[dict]:
-        """Read the full machine billing inventory; the planner merges across BillDays."""
+        """Read a full BillDay partition; callers may request the unmerged fee intervals."""
         if not isinstance(bill_day, date) or isinstance(bill_day, datetime):
             raise TypeError("Expected a Beijing BillDay")
         self.verify_account()
@@ -424,15 +427,15 @@ class TencentReader:
                     or len(rows) > page_size
                     or offset + len(rows) > BILLING_ROW_LIMIT
                 ):
-                    raise ValueError("Incomplete or over-budget billing pagination")
+                    raise MachineDayError("Incomplete or over-budget billing pagination")
                 if offset == 0:
                     count = page.get("Total")
                     if type(count) is not int or not 0 <= count <= BILLING_ROW_LIMIT:
-                        raise ValueError("Invalid or over-budget billing total")
+                        raise MachineDayError("Invalid or over-budget billing total")
                     expected_total = count
                 page_hash = _hash(rows)
                 if rows and page_hash in pages_seen:
-                    raise ValueError("Repeated billing page; complete scan cannot be established")
+                    raise MachineDayError("Repeated billing page; complete scan cannot be established")
                 pages_seen.add(page_hash)
                 for row in rows:
                     if str(row.get("OwnerUin")) != ACCOUNT_ID:
@@ -484,12 +487,12 @@ class TencentReader:
                 # to the first count is still evidence of possible truncation.
                 if len(rows) < page_size:
                     if offset < expected_total:
-                        raise ValueError(
+                        raise MachineDayError(
                             "Billing pagination incomplete: shortfall against reported total"
                         )
                     break
                 if offset >= BILLING_ROW_LIMIT:
-                    raise ValueError("Billing pagination incomplete or over budget")
+                    raise MachineDayError("Billing pagination incomplete or over budget")
                 context = page.get("Context")
                 if context is not None and (not isinstance(context, str) or len(context) > 65536):
                     raise ValueError("Invalid billing pagination context")
@@ -683,7 +686,7 @@ class TencentReader:
                 if metric["Unit"] != "%" or not any(str(p["Period"]) == "86400" and
                         ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"]):
                     raise ValueError("unexpected daily source metadata")
-            size = 50 if cvm else 10
+            size = CVM_BATCH_SIZE if cvm else TKE_BATCH_SIZE
             for offset in range(0, len(members), size):
                 ids = members[offset:offset + size]
                 if cvm:
@@ -709,8 +712,8 @@ class TencentReader:
                                      {"Key": "un_instance_id", "Operator": "in" if len(ids) > 1 else "=", "Value": ids},
                                  ])
                 self._check_daily_response(data)
-                if not isinstance(data.get("Data"), list) or data.get("TotalCount", 0) >= 2000:
-                    raise ValueError("invalid or truncated TKE daily series")
+                if not isinstance(data.get("Data"), list):
+                    raise TypeError("invalid TKE daily series")
                 by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
                 if len(by_name) != len(data["Data"]) or by_name.keys() - names.values():
                     raise ValueError("unexpected or duplicate TKE daily metric group")
@@ -786,7 +789,7 @@ class TencentReader:
             groups.setdefault(key, []).append((target, entity))
         for (kind, region, cluster, _), group in groups.items():
             points_per_series = (end - start) // timedelta(minutes=1) + 1
-            size = min(50, CVM_POINT_LIMIT // points_per_series) if kind == "cvm" else 10
+            size = min(CVM_BATCH_SIZE, CVM_POINT_LIMIT // points_per_series) if kind == "cvm" else TKE_BATCH_SIZE
             for offset in range(0, len(group), size):
                 batch = {entity: target for target, entity in group[offset:offset+size]}
                 if kind == "cvm":

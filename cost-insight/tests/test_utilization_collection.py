@@ -1,4 +1,4 @@
-"""Offline V3 source and machine planning tests: SDK calls and task admission mocked."""
+"""Offline Tencent source and profile contract tests with mocked SDK calls."""
 
 import json
 from datetime import UTC, date, datetime, timedelta
@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from cost_insight.utilization import policy, runner, store, tencent
+from cost_insight.utilization import policy, tencent
 
 EXAMPLE = Path(__file__).parents[1] / "config/tencent-utilization.example.json"
 DAY = date(2026, 11, 20)
@@ -623,24 +623,10 @@ def test_billing_scan_has_headroom_above_ten_thousand_and_reads_the_tail(profile
     assert len(snapshots) == 1 and snapshots[0]["machine_id"] == "ins-one"
 
 
-@pytest.fixture
-def planning(monkeypatch, profile):
-    state = {"contracts": profile["contracts"]}
-    enqueue = Mock(return_value={"planned": 1})
-    monkeypatch.setattr(runner, "_ready", lambda engine, profile, now: (state, now))
-    monkeypatch.setattr(store, "_admit", Mock())
-    monkeypatch.setattr(store, "enqueue_machine_day", enqueue)
-    monkeypatch.setattr(store, "seed_billed_machines", Mock())
-    return enqueue
-
-
 @pytest.mark.parametrize("partition_prefix", [10, 7], ids=["exact-bill-day", "bill-month"])
 @pytest.mark.parametrize("bill_day", [date(2026, 11, 1), date(2027, 1, 1)])
-def test_machine_planner_uses_fee_dates_for_late_cross_month_or_year_charges(
-    profile, planning, partition_prefix, bill_day
-):
+def test_billing_reader_preserves_fee_dates_for_late_cross_month_or_year_charges(profile, partition_prefix, bill_day):
     previous = bill_day - timedelta(days=1)
-    clock = policy.day_start(bill_day + timedelta(days=3)) + timedelta(hours=6, minutes=30)
     rows = [
         bill(BillDay=str(bill_day), FeeBeginTime=f"{previous} 22:00:00", FeeEndTime=f"{previous} 23:00:00"),
         bill(BillDay=str(bill_day), ResourceId="ins-midnight",
@@ -662,56 +648,17 @@ def test_machine_planner_uses_fee_dates_for_late_cross_month_or_year_charges(
         ]
         return {"DetailSet": response_rows, "Total": len(response_rows)}
 
-    result = runner.plan_machines(None, profile, now=clock, reader=reader(profile, call))
-    assert requested == [(str(d), p) for d in (previous, bill_day) for p in ("p_cvm", "p_011691")]
+    snapshots = reader(profile, call).billing_candidates(bill_day, merge=False)
+    assert requested == [(str(bill_day), p) for p in ("p_cvm", "p_011691")]
     midnight = policy.day_start(bill_day)
-    assert [
-        (entry.args[1]["machine_id"], start, end)
-        for entry in planning.call_args_list for start, end in entry.args[2]
-    ] == [
+    assert [(s["machine_id"], s["observed_from"], s["observed_until"]) for s in snapshots] == [
         ("ins-one", midnight - timedelta(hours=2), midnight - timedelta(hours=1)),
-        ("ins-midnight", midnight - timedelta(minutes=15), midnight),
-        ("ins-midnight", midnight, midnight + timedelta(minutes=15)),
+        ("ins-midnight", midnight - timedelta(minutes=15), midnight + timedelta(minutes=15)),
     ]
-    assert result["bill_days"] == [str(previous), str(bill_day)]
-    assert [(d["usage_date"], d["planned"]) for d in result["days"]] == [
-        (str(previous), 2), (str(bill_day), 1)
-    ]
-
-
-def test_machine_planner_scans_default_partitions_and_skips_closed_usage_day_by_kind(profile, planning):
-    bill_day = date(2026, 11, 1)
-    previous = bill_day - timedelta(days=1)
-    clock = policy.day_start(bill_day + timedelta(days=3)) + timedelta(hours=6, minutes=30)
-    previous_start = policy.day_start(previous)
-    cutoff = previous_start + timedelta(hours=22, minutes=30)
-    metric = profile["contracts"]["cvm"]["cpu"]
-    metric["verified_horizon_seconds"] = (clock - cutoff).total_seconds() + metric["safety_margin_seconds"]
-    repin(profile)
-    requests = []
-
-    def call(service, action, region, params):
-        if service != "billing":
-            return api_call(service, action, region, params)
-        partition = params["BeginTime"][:10]
-        requests.append(partition)
-        rows = [bill(params["BusinessCode"], BillDay=partition,
-                     FeeBeginTime=f"{previous} 22:00:00", FeeEndTime=f"{previous} 23:30:00")
-                ] if partition == str(bill_day) else []
-        return {"DetailSet": rows, "Total": len(rows)}
-
-    result = runner.plan_machines(None, profile, now=clock, reader=reader(profile, call))
-    assert requests == [str(previous), str(previous), str(bill_day), str(bill_day)]
-    assert result["days"] == [
-        {"usage_date": str(previous), "candidates": 2, "planned": 1, "errors": [], "horizon_gaps": 1}
-    ]
-    planned, = planning.call_args_list
-    assert planned.args[1]["resource_class"] == "tke_native"
-    assert planned.args[2] == [(previous_start + timedelta(hours=22), previous_start + timedelta(hours=23, minutes=30))]
 
 
 @pytest.mark.parametrize("product", ["p_cvm", "p_011691"])
-def test_planner_keeps_last_minute_of_inclusive_cvm_hourly_bills_only(profile, planning, product):
+def test_reader_normalizes_the_inclusive_end_of_cvm_hourly_bills_only(profile, product):
     fees = [
         (f"{DAY} 00:00:00", f"{DAY} 00:59:59"),
         (f"{DAY} 01:00:00", f"{DAY} 02:00:00"),  # Already half-open.
@@ -726,57 +673,16 @@ def test_planner_keeps_last_minute_of_inclusive_cvm_hourly_bills_only(profile, p
                 for start, end in fees] if params["BusinessCode"] == product else []
         return {"DetailSet": rows, "Total": len(rows)}
 
-    clock = policy.day_start(DAY + timedelta(days=4))
-    result = runner.plan_machines(None, profile, bill_day=DAY, now=clock, reader=reader(profile, call))
+    snapshots = reader(profile, call).billing_candidates(DAY, merge=False)
+    end_adjustment = timedelta(seconds=0 if product == "p_cvm" else -1)
     start = policy.day_start(DAY)
-    cvm = product == "p_cvm"
-    assert result["days"] == [
-        {"usage_date": str(DAY), "candidates": 1, "planned": 1, "errors": [], "horizon_gaps": 0},
-    ]
-    planned, = planning.call_args_list
-    morning = [(0, 120)] if cvm else [(0, 59), (60, 120)]
-    assert planned.args[2] == [
-        (start + timedelta(minutes=left), start + timedelta(minutes=right))
-        for left, right in [*morning, (135, 149), (1380, 1440 if cvm else 1439)]
+    assert [s["observed_until"] for s in snapshots] == [
+        start + timedelta(hours=1) + end_adjustment, start + timedelta(hours=2),
+        start + timedelta(hours=2, minutes=29, seconds=59), start + timedelta(days=1) + end_adjustment,
     ]
 
 
-def test_long_charge_reports_deferred_tail_and_exact_partition_for_replay(profile, planning):
-    clock = policy.day_start(DAY + timedelta(days=4)) + timedelta(hours=6, minutes=30)
-    end = policy.day_start(DAY + timedelta(days=6)) + timedelta(hours=10)
-    machine = {
-        **target("cvm"),
-        "observed_from": policy.day_start(DAY),
-        "observed_until": end,
-    }
-    source = Mock(stats={})
-    source.billing_candidates.side_effect = lambda day, **_: [machine] if day == DAY else []
-    result = runner.plan_machines(None, profile, now=clock, reader=source)
-    cutoff = clock - timedelta(minutes=10)
-    assert result["deferred"] == [{
-        "machine_id": machine["machine_id"], "region": machine["region"], "cluster_id": "",
-        "start": cutoff.isoformat(), "end": end.isoformat(), "bill_days": [str(DAY)],
-    }]
-    assert max(right for call in planning.call_args_list for _, right in call.args[2]) == cutoff
-    later = end + timedelta(minutes=10)
-    assert not runner.plan_machines(None, profile, bill_day=DAY, now=later, reader=source)["deferred"]
-
-
-def test_bill_partition_age_is_not_usage_date_retention(profile, planning):
-    clock = policy.day_start(DAY + timedelta(days=365)) + timedelta(hours=6, minutes=30)
-    start = clock - timedelta(hours=1)
-    source = Mock(stats={})
-    source.billing_candidates.return_value = [{
-        **target("cvm"),
-        "observed_from": start, "observed_until": start + timedelta(minutes=5),
-    }]
-    result = runner.plan_machines(None, profile, bill_days=[DAY], now=clock, reader=source)
-    source.billing_candidates.assert_called_once_with(DAY, merge=False)
-    assert result["days"][0]["planned"] == 1
-
-
-def test_billing_spec_disagreements_do_not_conflict_or_reach_machine_planning(profile, planning):
-    clock = policy.day_start(DAY + timedelta(days=4))
+def test_billing_spec_disagreements_do_not_affect_billed_identities(profile):
     cvm, native = bill(), bill("p_011691")
     cvm["ComponentSet"][0]["ComponentConfig"].append({"Name": "机型", "Value": "other"})
     corrected = json.loads(json.dumps(native))
@@ -789,23 +695,10 @@ def test_billing_spec_disagreements_do_not_conflict_or_reach_machine_planning(pr
             return {"DetailSet": rows, "Total": len(rows)}
         return api_call(service, action, region, params)
 
-    result = runner.plan_machines(None, profile, bill_day=DAY, now=clock, reader=reader(profile, call))
-    assert result["days"][0]["planned"] == 2 and not result["days"][0]["errors"]
-    for entry in planning.call_args_list:
-        assert not {"instance_type", "cpu_cores", "memory_bytes"} & entry.args[1].keys()
-
-
-def test_machine_planner_requires_all_partitions_and_products_before_enqueue(profile, planning):
-    clock = policy.day_start(DAY + timedelta(days=4))
-    call = Mock(side_effect=lambda service, action, region, params: (
-        {"DetailSet": [], "Total": 1}
-        if service == "billing" and params["BeginTime"].startswith(str(DAY + timedelta(days=1)))
-        and params["BusinessCode"] == "p_011691"
-        else api_call(service, action, region, params)
-    ))
-    with pytest.raises(ValueError, match="pagination incomplete"):
-        runner.plan_machines(None, profile, now=clock, reader=reader(profile, call))
-    planning.assert_not_called()
+    snapshots = reader(profile, call).billing_candidates(DAY, merge=False)
+    assert [s["machine_id"] for s in snapshots] == ["ins-one", "np-one", "np-one"]
+    assert snapshots[1] == snapshots[2]
+    assert all(not {"instance_type", "cpu_cores", "memory_bytes"} & s.keys() for s in snapshots)
 
 
 def test_bill_overlap_and_adjacent_merge_do_not_bridge_gaps():

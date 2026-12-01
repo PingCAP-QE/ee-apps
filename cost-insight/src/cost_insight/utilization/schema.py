@@ -24,6 +24,7 @@ metadata = MetaData()
 ID_TYPE = BigInteger().with_variant(Integer, "sqlite")
 _MYSQL_OPTIONS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_bin"}
 
+# Tencent: sample_minutes == -1 means percent_sum is one native daily mean, not a minute total.
 _machine_stats = (
     Column("cpu_percent_sum", Double, nullable=False),
     Column("cpu_sample_minutes", Integer, nullable=False),

@@ -19,8 +19,8 @@ to billing and personal allocation.
 V3 retains four tables:
 
 - `machine_utilization_daily`: one billed machine/Beijing day, even without a
-  measurement. Use the existing per-metric minute sum/count/peak. A zero
-  sample count and null peak indicate missing data, not 0% utilization.
+  measurement. The existing per-metric fields distinguish a provider day mean
+  (`sample_minutes=-1`), a legacy minute aggregate, and missing data.
 - `pod_utilization_context`: immutable query identity/requests/label snapshots for
   confirmed intervals, with a planning cursor and bounded tail. A missing cloud
   instance ID never falls back to an IP query.
@@ -46,9 +46,19 @@ Validate in an isolated canary:
    headroom for both products. Record `Total` and actual rows/pages per partition;
    the cap is 30,000 rows per product/day (300 pages of 100), and a scan that
    cannot prove completion within it fails closed.
-2. Each source's 60-second average units, bucket alignment, memory conversion,
-   billing/reporting delay, minimum replay horizon and safety margin. Verify
-   enough replay time remains after billing discovery.
+2. **Machine cutover gate:** in the isolated canary DB, run `cost-insight utilization-configure
+   --profile PROFILE --start-date YYYY-MM-DD` **without** `--enable`. Choose a completed Beijing day
+   on or after its `--start-date` with CVMs and multiple billed TKE nodes. Before enabling the
+   schedule, run `cost-insight sync-tencent-utilization --profile PROFILE --dry-run --usage-day YYYY-MM-DD`
+   with the candidate build and read-only Tencent credentials. Attach the date,
+   build, `billed_machines`, and per-metric `observed`/`missing` to the rollout record (`verified_rows=0`
+   on a dry run). Reconcile the inventory with billing and spot-check source values for both classes:
+   CVM `SpecifyStatistics=1`/`AvgValues`, and a multi-node TKE `in` query with `Period=86400`.
+   Confirm the selected timestamp is Beijing midnight and any next-midnight point is excluded.
+   A failed request, unexplained coverage difference or default CVM max is not a pass. Offline
+   replay is not a substitute. Also time a no-date dry run against both days before unsuspending:
+   the run must fit the shared API/byte budgets and the existing 1,200-second job deadline with
+   headroom. Minute-unit/horizon checks remain separate for Pod/legacy readers.
 3. Target TiDB query plans and cleanup indexes, pessimistic locking, lease
    fencing, JSON SQL, concurrency, result-plus-checkpoint atomicity, and failure
    recovery. Measure RU, backlog and cleanup throughput under realistic volumes;
@@ -172,19 +182,26 @@ cost-insight utilization-worker --profile PROFILE --limit 100
 cost-insight utilization-maintain --dry-run
 ```
 
-The default usage day is D-3 (Beijing). The importer scans that day and its two
+By default the importer processes Beijing D-3, then D-4, in separate transactions
+(skipping dates before the registry start). For each usage day it scans that day and its two
 adjacent BillDays for overlapping fees from both products. Include known late
-partitions explicitly (eight partitions total). Each billed machine has one row;
+partitions explicitly (eight partitions total; 1–5,000 distinct machines per usage day).
+Each billed machine has one row;
 compare `observed` and `missing` for CPU and memory separately, not just row counts.
 CVM uses explicit `AvgValues`, not the default maximum; TKE uses the native daily
 average. Neither is weighted by bill duration. In the existing daily table,
 `sample_minutes = -1` means `percent_sum` is a native daily average, including 0%,
 with no observed-minute count or peak. A missing metric is `(sum=0, minutes=0, peak=NULL)`.
 No migration is required. Stop old machine planners and settle outstanding minute
-tasks before import; do not resume them after replacing a day. A failed scheduled run
-is not retried the next day: inspect the failed Job, then rerun the same `--usage-day`
-with the same BillDays (include any newly discovered late partition). A rerun replaces
-rather than adds. No machine worker or checkpoint reset is needed.
+tasks before import; do not resume them after replacing a day. Once any native point
+exists for the account/day, a legacy minute contribution is rejected for **every** machine
+on that day, even one with no points. A stale task can retry until its deadline.
+A failed D-3 gets a second attempt on the next run as D-4. A failure on either day
+makes the scheduled command exit nonzero without undoing the other day. After the
+second failure, inspect the Job and rerun that explicit `--usage-day` (include any late
+BillDays). Day validation errors include a safe reason; generic SDK/DB errors report the
+exception class only. For those, check registry health/budgets and use the single-day dry run
+in the authorized canary to diagnose billing or Monitor without writing. Replacement does not add to existing values or require a checkpoint reset.
 
 ### Legacy minute checkpoints (not used for native daily backfill)
 
@@ -220,26 +237,10 @@ run starts with a fresh budget.
 Monitor. `outstanding_tasks` and exit 2 flag unfinished checkpoints still present,
 including expired ones. Maintenance deletes expired checkpoints, so zero
 outstanding tasks or exit 0 does not prove coverage: verify the billing plan,
-source horizon gaps and final daily facts separately. Keep the existing
+source coverage and final daily facts separately. Keep the existing
 maintenance/admission requirements; direct mode is not an override.
 
-Complete bounded scans of both billing products and all requested partitions
-precede any task writes. Full pages continue past a cached `Total`; out-of-scope
-same-month partition rows count toward the page budget, not candidate discovery.
-`BillDay` may be a date or the same Beijing date serialized at midnight.
-A CVM full-hour bill of the form `hh:00:00` through `hh:59:59` is treated as
-ending at the next hour (exclusive), including at Beijing midnight. Partial
-CVM intervals and TKE intervals are not extended. Only overlapping or adjacent fee intervals of the
-same canonical machine are merged. The actual interval determines usage dates,
-including across months.
-Machine planner `--dry-run` checks source reachability/contracts and counts
-candidate machine-days; it does **not** exercise enqueue scope, admission, expiry or
-existing-window snapshot/overlap checks. Configure/maintenance dry runs only
-return registry state. Verify enqueue behavior against an enabled, isolated
-canary before production.
-
-The planner groups each machine's eligible billing intervals in one Beijing usage
-day. CVM pulls 60-second data once per metric per API batch, from the
+For previously planned minute tasks only, CVM pulls 60-second data once per metric per API batch, from the
 first eligible interval's start to the last eligible interval's end. TKE splits
 that same bounding span into Monitor requests of at most 30 minutes. Returned
 points in gaps or already-settled minutes are filtered out; no query chunk is a
@@ -280,10 +281,7 @@ both metrics have zero `sample_minutes` and NULL peaks.
 Maintenance never creates empty machine facts; before purging unfinished Pod
 work, it records confirmed missing Pod-minutes for dates still retained.
 Crash replays may repeat messages or an unfinished source read but not its
-committed contribution. A bill extension can add only disjoint, uncovered
-minutes; a cut through a retained interval or a conflicting snapshot is an error.
-New machine planning closes at the usage day's earliest possible task expiry, so
-shifted bounds cannot replace a purged checkpoint. Do not clear done checkpoints.
+committed contribution. No new machine minute tasks are planned. Do not clear done checkpoints.
 
 ## Maintenance and stop
 

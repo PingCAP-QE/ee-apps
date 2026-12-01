@@ -17,7 +17,7 @@ from cost_insight.utilization import policy
 
 ACCOUNT_ID = "946646677266"
 BILLING_TABLE = "pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost"
-MAX_CANDIDATES = 5_000
+MAX_CANDIDATES = policy.MAX_CANDIDATES
 MAX_BILLING_BYTES = 2 * 1024**3
 STATS = ("Average", "Maximum")
 READ_CONFIG = Config(connect_timeout=5, read_timeout=30, retries={"mode": "standard", "max_attempts": 3})

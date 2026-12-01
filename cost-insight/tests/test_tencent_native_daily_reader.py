@@ -58,6 +58,20 @@ def test_daily_values_preserve_identity_calendar_missing_and_zero(profile):  # n
     }
 
 
+def test_next_midnight_is_optional_for_both_sources(profile):  # noqa: F811
+    def only_start(action, _, data):
+        if action == "GetMonitorData":
+            for points in data["DataPoints"]:
+                for field in ("Timestamps", "AvgValues", "Values"):
+                    points[field].pop()
+        elif action == "DescribeStatisticData":
+            for group in data["Data"]:
+                for series in group["Points"]:
+                    series["Values"].pop()
+
+    assert replay(profile, only_start) == replay(profile)
+
+
 def test_tke_can_omit_a_metric_without_observations(profile):  # noqa: F811
     rows = replay(profile, lambda a, _, d: d["Data"].pop() if a == "DescribeStatisticData" else None)
     assert rows[("ap-beijing", profile["cluster_id"], "np-one")] == {"cpu": None, "memory": None}

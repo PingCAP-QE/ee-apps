@@ -455,7 +455,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      help="Additional BillDay for late fees; requires --usage-day. The usage day and "
                                           "its adjacent BillDays are always scanned (eight partitions total max).")
             utilization.add_argument("--usage-day", type=_parse_date,
-                                     help="Import one completed Beijing usage day (default: three days ago)")
+                                     help="Import one completed Beijing usage day (default: D-3 and D-4)")
         else:
             scope = utilization.add_mutually_exclusive_group(required=True)
             scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
@@ -555,11 +555,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         finally:
                             client.close()
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
-            incomplete_days = any(
-                day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
-            )
-            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")
-                         or result.get("deferred") or incomplete_days) else 0
+            failed_day = any("error" in day for day in result.get("days", []))
+            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks") or failed_day) else 0
         finally:
             engine.dispose()
 

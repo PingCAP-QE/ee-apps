@@ -1,4 +1,4 @@
-"""Billing planners and shared utilization workers. Task timers live in the database."""
+"""Tencent machine day imports and shared utilization workers. Task timers live in the database."""
 
 import json
 import logging
@@ -9,7 +9,6 @@ from cost_insight.utilization import aws, policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.tencent import (
-    MACHINE_BILLING_PRODUCTS,
     PodBatchResponseError,
     SourceReplayExpired,
     TencentReader,
@@ -41,16 +40,33 @@ def _ready(engine, profile, now=None):
 
 
 def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_run=False, now=None, reader=None):
-    """Import one completed Beijing usage day directly; no minute reads, tasks or Kafka."""
+    """Import an explicit Beijing day, or run D-3 and retry D-4 independently."""
     state, clock = _ready(engine, profile, now)
     if not dry_run:
         store._admit(state, clock)
     today = policy.usage_date(clock)
     if usage_day is None and bill_days:
         raise ValueError("--bill-day requires an explicit --usage-day")
-    day = today - timedelta(days=3) if usage_day is None else usage_day
-    if not max(today - timedelta(days=364), date.fromisoformat(state["start_date"])) <= day < today:
-        raise ValueError("expected a completed Beijing usage day within the configured history")
+    oldest = max(today - timedelta(days=364), date.fromisoformat(state["start_date"]))
+    reader = reader or TencentReader(profile)  # Share the request/byte budgets across both days.
+    if usage_day is not None:
+        if type(usage_day) is not date or not oldest <= usage_day < today:
+            raise ValueError("expected a completed Beijing usage day within the configured history")
+        return _sync_machine_day(engine, reader, usage_day, today, bill_days, dry_run, now)
+
+    days = []
+    for lag in (3, 4):
+        day = today - timedelta(days=lag)
+        if day >= oldest:
+            try:
+                days.append(_sync_machine_day(engine, reader, day, today, None, dry_run, now))
+            except Exception as exc:  # noqa: BLE001 -- isolate days, including SDK and DB errors.
+                error = str(exc) if isinstance(exc, policy.MachineDayError) else type(exc).__name__
+                days.append({"usage_date": str(day), "error": error})
+    return {"days": days, "dry_run": dry_run}
+
+
+def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
     one_day = timedelta(days=1)
     partitions = {day - one_day, day, day + one_day, *(bill_days or ())}
     if len(partitions) > MAX_BILL_DAYS or any(
@@ -58,7 +74,6 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
     ):
         raise ValueError(f"expected at most {MAX_BILL_DAYS} valid Beijing BillDays through today")
 
-    reader = reader or TencentReader(profile)
     reader.verify_account()
     left, right = policy.day_start(day), policy.day_start(day + one_day)
     billed = {}
@@ -68,160 +83,20 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
             if row["observed_from"] < right and row["observed_until"] > left:
                 key = (row["region"], row["cluster_id"], row["machine_id"])
                 billed[key] = {**row, "kind": "machine", "account_id": policy.ACCOUNT_ID}
-    if not 1 <= len(billed) <= 5000:
-        raise ValueError("empty or over-limit machine inventory; verify BillDay coverage before retrying")
+    if not 1 <= len(billed) <= policy.MAX_CANDIDATES:
+        raise policy.MachineDayError(f"billed machine inventory must contain 1..{policy.MAX_CANDIDATES} identities; got {len(billed)}")
     averages = reader.machine_daily(day, list(billed.values()))
     if averages.keys() != billed.keys():
-        raise ValueError("daily source result does not account for every billed identity")
+        raise policy.MachineDayError("daily source result does not account for every billed identity")
     observed = {metric: sum(row[metric] is not None for row in averages.values()) for metric in policy.METRICS}
     if not any(observed.values()):
-        raise ValueError(f"Tencent Monitor returned no CPU or memory readings for {len(billed)} billed machines on {day}")
+        raise policy.MachineDayError(f"Tencent Monitor returned no CPU or memory readings for {len(billed)} billed machines on {day}")
     if not dry_run:
         store.replace_tencent_machine_day(engine, day, billed, averages, now=now)
     return {"usage_date": str(day), "timezone": "Asia/Shanghai", "account_id": policy.ACCOUNT_ID,
             "bill_days": [str(p) for p in sorted(partitions)], "billed_machines": len(billed),
             "observed": observed, "missing": {m: len(billed) - n for m, n in observed.items()},
             "verified_rows": 0 if dry_run else len(billed), "dry_run": dry_run}
-
-
-def _first_open_machine_day(state, kind, clock, oldest):
-    horizons = []
-    retained_seconds = (clock - policy.day_start(oldest)).total_seconds()
-    for entry in state["contracts"][kind].values():
-        policy.validate_source_window(entry)
-        horizons.append(entry["verified_horizon_seconds"] - entry.get("safety_margin_seconds", 0))
-    horizon = min(horizons)
-    if horizon > retained_seconds:
-        return policy.day_start(oldest)
-    # Match the store fence: once any early checkpoint could have expired,
-    # no new windows can be planned for that whole usage day.
-    last_closed_day = policy.usage_date(clock - timedelta(seconds=horizon))
-    return policy.day_start(last_closed_day + timedelta(days=1))
-
-
-def plan_machines(
-    engine, profile, *, bill_day=None, bill_days=None, usage_day=None,
-    dry_run=False, now=None, reader=None,
-):
-    """Legacy minute-task planner for pre-cutover coordinators; not the daily sync CLI."""
-    state, clock = _ready(engine, profile, now)
-    if not dry_run:
-        store._admit(state, clock)
-    today = policy.usage_date(clock)
-    oldest = today - timedelta(days=364)
-    if usage_day is not None:
-        if type(usage_day) is not date or not oldest <= usage_day <= today:
-            raise ValueError("Usage day outside the last 365 Beijing days")
-        if bill_day is None and bill_days is None:
-            raise ValueError("A usage day requires explicit BillDay partitions")
-        usage_start = policy.day_start(usage_day)
-        usage_end = usage_start + timedelta(days=1)
-    if bill_day is not None and bill_days is not None:
-        raise ValueError("supply bill_day or bill_days, not both")
-    partitions = sorted(set(bill_days if bill_days is not None else (
-        [bill_day] if bill_day else [today - timedelta(days=n) for n in (4, 3)]
-    )))
-    if not 1 <= len(partitions) <= MAX_BILL_DAYS or any(
-        not date(1970, 1, 1) <= part <= today for part in partitions
-    ):
-        raise ValueError(f"scan 1..{MAX_BILL_DAYS} distinct BillDays between 1970-01-01 and today")
-    first_open = {
-        kind: _first_open_machine_day(state, kind, clock, oldest)
-        for kind in MACHINE_BILLING_PRODUCTS
-    }
-    reader = reader or TencentReader(profile)
-    reader.verify_account()
-    # No DB writes until the billing inventory is complete for every requested partition.
-    by_machine = {}
-    for partition in partitions:
-        for row in reader.billing_candidates(partition, merge=False):
-            if row["resource_class"] not in first_open:
-                raise ValueError("Unsupported billing machine source")
-            key = (row["region"], row["cluster_id"], row["machine_id"])
-            rows, source_days = by_machine.setdefault(key, ([], set()))
-            rows.append(row)
-            source_days.add(partition)
-    summaries, machine_days, billed, deferred = {}, {}, {}, []
-    billed_minutes = Counter()
-    cutoff = minute(clock - timedelta(minutes=10))
-    first_billed_day = policy.day_start(max(oldest, date.fromisoformat(state.get("start_date", str(oldest)))))
-
-    def summary(day):
-        return summaries.setdefault(
-            day,
-            {"usage_date": day.isoformat(), "candidates": 0, "planned": 0,
-             "horizon_gaps": 0, "errors": []},
-        )
-
-    merged = ((row, source_days) for rows, source_days in by_machine.values()
-              for row in TencentReader._merge_snapshots(rows))
-    for candidate, source_days in merged:
-        raw_start, raw_end = candidate["observed_from"], candidate["observed_until"]
-        if usage_day is not None:
-            raw_start, raw_end = max(raw_start, usage_start), min(raw_end, usage_end)
-        target = {**candidate, "kind": "machine", "account_id": policy.ACCOUNT_ID}
-        cursor, billed_end = max(raw_start, first_billed_day), min(raw_end, clock)
-        key = (target["region"], target["cluster_id"], target["machine_id"])
-        while cursor < billed_end:
-            day = policy.usage_date(cursor)
-            midnight = policy.day_start(day + timedelta(days=1))
-            billed.setdefault(day, {})[key] = target
-            # Exact denominator for complete one-minute observations, excluding
-            # partial boundary minutes but keeping every positive billed interval.
-            complete = minute(min(billed_end, midnight)) - minute(cursor, ceil=True)
-            billed_minutes[str(day)] += max(0, complete // timedelta(minutes=1))
-            summary(day)
-            cursor = midnight
-        start, fee_end = minute(raw_start, ceil=True), minute(raw_end)
-        tail_start = max(start, cutoff)
-        if tail_start < fee_end:
-            deferred.append({
-                "machine_id": candidate["machine_id"], "region": candidate["region"],
-                "cluster_id": candidate["cluster_id"], "start": tail_start.isoformat(),
-                "end": fee_end.isoformat(), "bill_days": [day.isoformat() for day in sorted(source_days)],
-            })
-        end = min(fee_end, cutoff)
-        if start >= end:
-            continue
-        floor = first_open[candidate["resource_class"]]
-        if start < floor:
-            # Report one gap for the unreplayable prefix instead of iterating
-            # arbitrarily long expired/prepaid billing intervals.
-            expired = summary(policy.usage_date(start))
-            expired["candidates"] += 1
-            expired["horizon_gaps"] += 1
-            start = floor
-        while start < end:
-            day = policy.usage_date(start)
-            day_end = min(end, policy.day_start(day + timedelta(days=1)))
-            key = (day, target["region"], target["cluster_id"], target["machine_id"])
-            _, intervals = machine_days.setdefault(key, (target, []))
-            intervals.append((start, day_end))
-            start = day_end
-    if not dry_run:
-        for day, targets in sorted(billed.items()):
-            store.seed_billed_machines(engine, day, targets.values(), now=now)
-    for (day, *_), (target, intervals) in machine_days.items():
-        result = summary(day)
-        result["candidates"] += 1
-        # A conflicting snapshot rolls back only this machine's usage day.
-        try:
-            outcome = store.enqueue_machine_day(engine, target, intervals, now=now, dry_run=dry_run)
-            result["planned"] += outcome["planned"]
-        except ValueError as exc:
-            result["errors"].append(
-                {"machine_id": target["machine_id"], "region": target["region"], "error": str(exc)}
-            )
-    return {
-        "bill_days": [day.isoformat() for day in partitions],
-        **({"usage_day": usage_day.isoformat()} if usage_day is not None else {}),
-        "days": [summaries[day] for day in sorted(summaries)],
-        "billed_machine_days": {str(day): len(targets) for day, targets in sorted(billed.items())},
-        "billed_complete_minutes": dict(sorted(billed_minutes.items())),
-        "deferred": deferred,
-        "source": reader.stats,
-        "dry_run": dry_run,
-    }
 
 
 def dispatch(engine, profile, producer, *, now=None, limit=100, dry_run=False, account_id=policy.ACCOUNT_ID):
