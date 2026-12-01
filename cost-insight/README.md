@@ -31,6 +31,7 @@ Current design:
 - [Unified cost allocation design](docs/cost-allocation-unification-design.md)
 - [Resource serving materialization design (proposed)](docs/resource-serving-materialization-design.md)
 - [Resource utilization V3 design: Tencent machine and workload CPU/memory](docs/resource-utilization-design-v3.md)
+- [Resource utilization V4 design (draft): one GetMonitorData read path for every billed machine](docs/resource-utilization-design-v4.md)
 - [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 

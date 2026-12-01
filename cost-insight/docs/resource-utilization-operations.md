@@ -188,11 +188,22 @@ adjacent BillDays for overlapping fees from both products. Include known late
 partitions explicitly (eight partitions total; 1–5,000 distinct machines per usage day).
 Each billed machine has one row;
 compare `observed` and `missing` for CPU and memory separately, not just row counts.
-CVM uses explicit `AvgValues`, not the default maximum; TKE uses the native daily
-average. Neither is weighted by bill duration. In the existing daily table,
-`sample_minutes = -1` means `percent_sum` is a native daily average, including 0%,
-with no observed-minute count or peak. A missing metric is `(sum=0, minutes=0, peak=NULL)`.
-No migration is required. Stop old machine planners and settle outstanding minute
+CVM uses explicit `AvgValues` for the daily mean and `MaxValues` for the daily peak
+(`SpecifyStatistics=3`); TKE uses `K8sNodeCpuUsage`/`K8sNodeMemUsage` for the daily
+mean and the parallel `K8sNodeCpuUsageMax`/`K8sNodeMemUsageMax` metrics for the daily
+peak, all in one `DescribeStatisticData` request. In the existing daily table,
+`sample_minutes` is the billed existence minutes of that machine-day and
+`percent_sum` is the daily mean multiplied by those minutes, so the mean is still
+recovered as `percent_sum / sample_minutes`; `peak_percent` is the provider daily
+maximum, which equals the largest one-minute mean of the day. The provider mean is its
+unweighted average of the 24 hourly buckets. A metric with no reading, a day with no whole billed minute,
+or a day point without the provider peak is `(sum=0, minutes=0, peak=NULL)`: the
+unchanged reader needs both a positive minute count and a peak, and the writer never
+fabricates a peak. Rows written before this change still carry
+`sample_minutes = -1` with a mean in `percent_sum` and no peak, so the cutover is a
+**full re-import of the account's days**, one `--usage-day` per invocation with replace
+semantics. A machine with less than one whole billed minute in a day keeps its
+inventory row but is written as `(0, 0, NULL)`, i.e. no data. No migration is required. Stop old machine planners and settle outstanding minute
 tasks before import; do not resume them after replacing a day. Once any native point
 exists for the account/day, a legacy minute contribution is rejected for **every** machine
 on that day, even one with no points. A stale task can retry until its deadline.

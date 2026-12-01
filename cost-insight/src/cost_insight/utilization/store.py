@@ -427,17 +427,25 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
 
 
-def replace_tencent_machine_day(engine, day, billed, averages, *, now=None):
-    """Replace this account/day only. -1 = measured daily mean with unknown minute count."""
+def replace_tencent_machine_day(engine, day, billed, averages, coverage, *, now=None):
+    """Replace this account/day only, with percent-minutes, billed minutes and the daily peak."""
     columns = (*MACHINE_FIELDS, *MACHINE_STATS)
     expected = {}
     for key, target in billed.items():
         row = {k: target[k] for k in MACHINE_FIELDS}
+        minutes = coverage[key]
         for metric in policy.METRICS:
-            value = averages[key][metric]
-            row.update({f"{metric}_percent_sum": 0 if value is None else value,
-                        f"{metric}_sample_minutes": 0 if value is None else -1,
-                        f"{metric}_peak_percent": None})
+            value, peak = averages[key][metric], averages[key][f"{metric}_peak"]
+            if value is None or not minutes or peak is None:
+                # The reader requires a positive minute count and a peak for a measured
+                # machine-day, so a day point missing either one is written as no data.
+                value, peak = None, None
+            elif not value - 1e-9 <= peak <= 100:
+                raise policy.MachineDayError("daily peak is below the daily mean or outside 0..100")
+            # percent_sum stays a sum of one-minute percentages: daily mean x observed minutes.
+            row.update({f"{metric}_percent_sum": 0 if value is None else value * minutes,
+                        f"{metric}_sample_minutes": 0 if value is None else minutes,
+                        f"{metric}_peak_percent": peak})
         expected[key] = row
     scope = (machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day)
     with transaction(engine) as conn:
@@ -473,6 +481,9 @@ def replace_tencent_machine_day(engine, day, billed, averages, *, now=None):
             conn.execute(stmt)
         if read_day() != expected:
             raise policy.MachineDayError("stored machine day differs from billing/monitor")
+        first = (policy.usage_date(clock) - timedelta(days=364)).isoformat()
+        state["imported_days"] = sorted(
+            {value for value in (*state.get("imported_days", ()), day.isoformat()) if value >= first})
         _finish(conn, state, now, delta=delta)
 
 
@@ -778,12 +789,12 @@ def _apply(connection, task, values, clock):
             raise ValueError("machine samples exceed task window")
         if not any(samples):
             return 0
-        # Even a missing machine on an imported day must not acquire legacy minutes.
+        # A provider daily point is not a minute total; never mix the two encodings.
         if connection.execute(select(machines.c.id).where(
             machines.c.account_id == target["account_id"], machines.c.usage_date == day,
             or_(machines.c.cpu_sample_minutes == -1, machines.c.memory_sample_minutes == -1),
-        ).limit(1)).first():
-            raise ValueError("cannot add minutes to a native daily import")
+        ).limit(1)).first() or day.isoformat() in (_state(connection).get("imported_days") or ()):
+            raise ValueError("cannot add minutes to an imported machine day")
         table, fields = machines, MACHINE_STATS
         keys.update({k: target[k] for k in ("region", "cluster_id", "machine_id")})
         extra = {"resource_class": target["resource_class"]}

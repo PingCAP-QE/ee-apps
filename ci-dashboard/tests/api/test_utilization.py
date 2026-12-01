@@ -336,6 +336,24 @@ def test_machine_interval_summary_is_weighted_and_independent_of_page(client, en
     assert client.get("/api/v1/utilization/daily").json().get("interval_summary") is None
 
 
+def test_daily_writer_rows_round_trip_through_the_unchanged_reader(client, engine):
+    # Exactly what cost-insight writes for a Tencent day: percent_sum is the daily mean
+    # times the billed minutes, sample_minutes is those minutes, and peak_percent is the
+    # provider daily maximum. A day point without a peak is written as no data instead.
+    insert(engine, cpu=machine_metric(10 * 30, 30, 55), memory=machine_metric(20 * 30, 30, 20))
+    insert(engine, usage_date="2026-11-23", cpu=machine_metric(0, 0, None), memory=machine_metric(0, 0, None))
+    payload = client.get("/api/v1/utilization/daily?machine_id=ins-example").json()
+    assert payload["available"] is True
+    assert payload["items"][0]["metrics"] == {
+        "cpu": {"avg": 10, "peak": 55, "sample_minutes": 30},
+        "memory": {"avg": 20, "peak": 20, "sample_minutes": 30},
+    }
+    assert payload["items"][1]["metrics"] == {
+        "cpu": {"avg": None, "peak": None, "sample_minutes": 0},
+        "memory": {"avg": None, "peak": None, "sample_minutes": 0},
+    }
+
+
 def test_native_zero_missing_and_legacy_days(client, engine):
     insert(engine, cpu=machine_metric(0, -1, None))
     insert(engine, usage_date="2026-11-23", cpu=machine_metric(120, 4, 60), memory=machine_metric(9, -1, None))

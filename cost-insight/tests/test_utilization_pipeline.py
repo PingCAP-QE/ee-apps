@@ -113,8 +113,9 @@ def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(conf
         extra: [native],
     }.get(part, [])
     source.machine_daily.return_value = {
-        ("ap-beijing", "", "ins-one"): {"cpu": None, "memory": None},
-        ("ap-beijing", profile["cluster_id"], "np-one"): {"cpu": 0.0, "memory": 27.5},
+        ("ap-beijing", "", "ins-one"): {"cpu": None, "cpu_peak": None, "memory": None, "memory_peak": None},
+        ("ap-beijing", profile["cluster_id"], "np-one"): {
+            "cpu": 0.0, "cpu_peak": 0.0, "memory": 27.5, "memory_peak": 31.25},
     }
     for dry_run in (True, False, False):
         result = runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[extra],
@@ -126,7 +127,8 @@ def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(conf
             facts = c.execute(select(machines.c.machine_id, machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
                                      machines.c.memory_percent_sum, machines.c.memory_sample_minutes,
                                      machines.c.cpu_peak_percent, machines.c.memory_peak_percent).order_by(machines.c.machine_id)).all()
-            assert facts == ([] if dry_run else [("ins-one", 0, 0, 0, 0, None, None), ("np-one", 0, -1, 27.5, -1, None, None)])
+            assert facts == ([] if dry_run else [("ins-one", 0, 0, 0, 0, None, None),
+                                                 ("np-one", 0, 0, 0, 0, None, None)])
             assert c.execute(select(tasks.c.id)).first() is None
     assert len(source.machine_daily.call_args.args[1]) == 2
     source.window.assert_not_called()
@@ -135,23 +137,58 @@ def test_native_daily_ignores_minute_horizon_and_reconciles_only_billed_day(conf
     with pytest.raises(ValueError, match="truncated"):
         runner.sync_machine_daily(engine, profile, usage_day=day, bill_days=[extra], reader=source, now=NOW)
     with engine.connect() as c:
-        assert c.execute(select(machines.c.memory_percent_sum).where(machines.c.machine_id == "np-one")).scalar_one() == 27.5
+        # The 1-second overlap has no whole billed minute, so the day is not an observation.
+        assert c.execute(select(machines.c.memory_percent_sum).where(machines.c.machine_id == "np-one")).scalar_one() == 0
+
+
+def test_native_daily_writes_peaks_and_rejects_a_peak_below_the_mean(configured):
+    engine, profile, _ = configured
+    day = NOW.date() - timedelta(days=5)
+    source = Mock(spec=tencent.TencentReader)
+    source.billing_candidates.return_value = [candidate(day)]
+    identity = ("ap-beijing", "", "ins-one")
+    source.machine_daily.return_value = {
+        identity: {"cpu": 10, "cpu_peak": 55, "memory": 20, "memory_peak": 20}}
+    report = runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    assert report["observed"] == {"cpu": 1, "memory": 1}
+    with engine.connect() as c:
+        assert c.execute(select(machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
+                                machines.c.cpu_peak_percent, machines.c.memory_peak_percent)).one() == (
+            300, 30, 55, 20)
+    source.machine_daily.return_value = {
+        identity: {"cpu": 10, "cpu_peak": 9, "memory": 20, "memory_peak": 20}}
+    with pytest.raises(ValueError, match="peak is below"):
+        runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines.c.cpu_peak_percent)).scalar_one() == 55
+    # A day point without its provider peak is not data; it must never reach the reader.
+    source.machine_daily.return_value = {
+        identity: {"cpu": 10, "cpu_peak": None, "memory": 20, "memory_peak": 20}}
+    runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
+                                machines.c.cpu_peak_percent, machines.c.memory_percent_sum,
+                                machines.c.memory_sample_minutes, machines.c.memory_peak_percent)).one() == (
+            0, 0, None, 600, 30, 20)
 
 
 def test_native_day_and_old_minute_tasks_cannot_overwrite_each_other(configured):
     engine, profile, _ = configured
     day = NOW.date() - timedelta(days=2)
-    old = dict(candidate(day), kind="machine")
+    start = policy.day_start(day)
+    old = dict(candidate(day), kind="machine", observed_until=start + timedelta(minutes=30))
     other = dict(old, machine_id="ins-two")
+    billed = [dict(old, observed_until=start + timedelta(days=1)), other]  # other: no readings
     source = Mock(spec=tencent.TencentReader)
-    source.billing_candidates.return_value = [old, other]
-    source.machine_daily.return_value = {("ap-beijing", "", "ins-one"): {"cpu": 30, "memory": 0},
-                                         ("ap-beijing", "", "ins-two"): {"cpu": None, "memory": None}}
+    source.billing_candidates.return_value = billed
+    source.machine_daily.return_value = {
+        ("ap-beijing", "", "ins-one"): {"cpu": 30, "cpu_peak": 44, "memory": 0, "memory_peak": 0},
+        ("ap-beijing", "", "ins-two"): {"cpu": None, "cpu_peak": None, "memory": None, "memory_peak": None}}
     minutes = {f"{m}_{key}": value for m in policy.METRICS for key, value in
                (("percent_sum", 20), ("sample_minutes", 1), ("peak_percent", 20))}
 
     def claim(target):
-        store.enqueue_windows(engine, [(target, old["observed_from"], old["observed_until"])], now=NOW)
+        store.enqueue_windows(engine, [(target, target["observed_from"], target["observed_until"])], now=NOW)
         task, = store.due_tasks(engine, now=NOW)
         return task["id"], store.claim_task(engine, task["id"], now=NOW)["lease_token"]
 
@@ -162,8 +199,15 @@ def test_native_day_and_old_minute_tasks_cannot_overwrite_each_other(configured)
     runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
     with engine.connect() as c:
         before = c.execute(select(machines).order_by(machines.c.id)).all()
-    with pytest.raises(ValueError, match="cannot add minutes"):
-        store.complete_task(engine, *claim(other), minutes, now=NOW)
+    # Any machine or interval of an imported day is closed to legacy minute totals:
+    # a second window of a partially billed machine, a machine without readings,
+    # and a machine that only exists in the minute task.
+    later = dict(old, observed_from=start + timedelta(minutes=30),
+                 observed_until=start + timedelta(minutes=60))
+    unseen = dict(old, machine_id="ins-three")
+    for target in (later, other, unseen):
+        with pytest.raises(ValueError, match="cannot add minutes to an imported machine day"):
+            store.complete_task(engine, *claim(target), minutes, now=NOW)
     with engine.connect() as c:
         assert c.execute(select(machines).order_by(machines.c.id)).all() == before
 
@@ -180,7 +224,7 @@ def test_scheduled_import_retries_failed_day_without_losing_its_neighbor(configu
         assert len(targets) == 1
         if day == fail:
             raise TimeoutError("transient monitor error")
-        return {("ap-beijing", "", "ins-one"): {"cpu": 0, "memory": 25}}
+        return {("ap-beijing", "", "ins-one"): {"cpu": 0, "cpu_peak": 0, "memory": 25, "memory_peak": 40}}
 
     source.machine_daily.side_effect = daily
     monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
@@ -215,7 +259,8 @@ def test_second_day_readback_failure_rolls_back_only_that_day(configured):
     engine, profile, _ = configured
     source = Mock(spec=tencent.TencentReader)
     source.billing_candidates.side_effect = lambda day, *, merge: [candidate(day)]
-    source.machine_daily.return_value = {("ap-beijing", "", "ins-one"): {"cpu": 0, "memory": 25}}
+    source.machine_daily.return_value = {
+        ("ap-beijing", "", "ins-one"): {"cpu": 0, "cpu_peak": 0, "memory": 25, "memory_peak": 40}}
     with engine.begin() as conn:
         conn.exec_driver_sql("""CREATE TRIGGER corrupt_d4 AFTER INSERT ON machine_utilization_daily
             WHEN NEW.usage_date='2026-11-21' BEGIN
@@ -232,7 +277,8 @@ def test_scheduled_import_skips_days_before_registry_start(monkeypatch):
     monkeypatch.setattr(runner, "_ready", lambda *_: ({"start_date": "2026-11-23"}, clock))
     source = Mock(spec=tencent.TencentReader)
     source.billing_candidates.return_value = [candidate(date(2026, 11, 23))]
-    source.machine_daily.return_value = {("ap-beijing", "", "ins-one"): {"cpu": 0, "memory": None}}
+    source.machine_daily.return_value = {
+        ("ap-beijing", "", "ins-one"): {"cpu": 0, "cpu_peak": 0, "memory": None, "memory_peak": None}}
     day, = runner.sync_machine_daily(None, {}, dry_run=True, reader=source)["days"]
     assert day["usage_date"] == "2026-11-23" and day["observed"] == {"cpu": 1, "memory": 0}
     assert day["verified_rows"] == 0
@@ -279,7 +325,8 @@ def test_native_daily_rejects_an_all_missing_day_without_replacing_legacy_facts(
     legacy_fact(engine, day, cvm, cpu_percent_sum=70, cpu_sample_minutes=2, cpu_peak_percent=45)
     source = Mock(spec=tencent.TencentReader)
     source.billing_candidates.return_value = [cvm]
-    source.machine_daily.return_value = {identity: {"cpu": None, "memory": None}}
+    source.machine_daily.return_value = {
+        identity: {"cpu": None, "cpu_peak": None, "memory": None, "memory_peak": None}}
 
     with engine.connect() as c:
         before = c.execute(select(machines)).one()
@@ -306,7 +353,9 @@ def test_daily_import_includes_short_lived_nodes_not_just_four_long_lived_cvm(co
     source = Mock(spec=tencent.TencentReader)
     source.billing_candidates.return_value = [*cvms, *nodes, *nodes]
     source.machine_daily.return_value = {
-        (r["region"], r["cluster_id"], r["machine_id"]): {"cpu": 25 if r["resource_class"] == "cvm" else None, "memory": None}
+        (r["region"], r["cluster_id"], r["machine_id"]): {
+            "cpu": 25 if r["resource_class"] == "cvm" else None, "cpu_peak": None,
+            "memory": None, "memory_peak": None}
         for r in [*cvms, *nodes]
     }
     result = runner.sync_machine_daily(engine, profile, usage_day=day, now=NOW, reader=source)
