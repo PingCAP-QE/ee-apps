@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+
+import { UTILIZATION_PATH } from "../lib/filterUrl";
 
 import {
   formatCompact,
@@ -19,7 +22,7 @@ import {
   StatCard,
 } from "../components/charts";
 
-export default function WeeklySummaryPage() {
+export default function WeeklySummaryPage({ canViewUtilization, utilizationSearch = "" }) {
   const [summaryRange] = useState(() => getPreviousCompleteMondayWeek());
   const [previousRange] = useState(() =>
     getPreviousDateRange(summaryRange.start_date, summaryRange.end_date),
@@ -103,7 +106,12 @@ export default function WeeklySummaryPage() {
         eyebrow="Weekly Summary"
         title="The last complete CI week, ready for review"
         description="This page is fixed to the most recent completed natural week, Monday through Sunday. It has no interactive filters so every reader sees the same reporting window."
-        kicker={formatSummaryRange(summaryRange)}
+        kicker={<>
+          <span>{formatSummaryRange(summaryRange)}</span>
+          {canViewUtilization && (
+            <Link to={`${UTILIZATION_PATH}${utilizationSearch}`} className="ghost-button ghost-button--compact">Resource Utilization</Link>
+          )}
+        </>}
       />
 
       <section className="weekly-summary__section">

@@ -305,6 +305,15 @@ export function formatDateRangeLabel(start, end) {
   return `${longFormatter.format(startDate)} - ${longFormatter.format(endDate)}`;
 }
 
+const sampleHoursFormatter = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
+export function formatSampleDuration(minutes) {
+  return minutes == null ? "N/A" : `${sampleHoursFormatter.format(minutes / 60)} h`;
+}
+
 export function formatSeconds(value) {
   const seconds = Number(value || 0);
   if (seconds >= 3600) {

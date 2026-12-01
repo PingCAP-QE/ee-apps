@@ -49,6 +49,15 @@ explicit client-ID/Workspace-domain configuration; merging code alone is not a
 production fix. See [the authentication and rollout contract](docs/backend-auth.md).
 `make api` / `make api-tidb` opt out only for loopback local development.
 
+**Resource Utilization** additionally requires the verified Google login email
+in the API deployment's `CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS` (comma-separated
+exact company email addresses; case-insensitive). Set it in the deployment's
+existing Helm `env` or `secretEnvFrom` configuration alongside
+`CI_DASHBOARD_UTILIZATION_ENABLED=true`. An unset/empty list or disabled company
+authentication does not grant utilization access. Other dashboard pages retain
+the existing company-only policy. The UI checks `/api/v1/utilization/access`;
+all utilization data endpoints enforce the same allowlist independently.
+
 ## Local Test Run
 
 This scaffold supports local unit tests with sqlite and does not require a remote TiDB instance.

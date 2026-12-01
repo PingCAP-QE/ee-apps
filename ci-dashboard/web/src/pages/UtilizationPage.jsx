@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { EmptyState, PageIntro, Panel } from "../components/charts";
-import { useApiData } from "../lib/api";
+import { EmptyState, ErrorState, LoadingState, PageIntro, Panel, StatCard } from "../components/charts";
+import MachineUtilizationReport from "../components/MachineUtilizationReport";
+import { formatSampleDuration, useApiData } from "../lib/api";
 
 const REASONS = {
   disabled: "Utilization is disabled. An operator must opt in with CI_DASHBOARD_UTILIZATION_ENABLED=true after collection readiness checks.",
@@ -10,6 +11,7 @@ const REASONS = {
   unconfigured: "V3 utilization collection is not configured. No measurements are available yet.",
   pod_collection_disabled: "Pod collection is not enabled and no retained workload statistics are available.",
   query_too_large: "More than 10,000 workload label-set rows match. Narrow the dates or label filter; no partial aggregation is shown.",
+  report_too_large: "Too many machines for this report. Narrow the dates; partial fleet averages are not shown.",
   invalid_data: "Stored measurements are invalid. No partial aggregation is shown.",
 };
 
@@ -21,101 +23,117 @@ function numeric(value) {
   return value == null ? "N/A" : Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
 }
 
-export default function UtilizationPage() {
-  const [source, setSource] = useState("tencent");
-  const aws = source === "aws";
-  return <div className="page-stack">
-    <PageIntro eyebrow="Resource Utilization" title={aws ? "AWS EC2 · 946646677266" : "Tencent CICD · 100050658403"}
-      description={aws
-        ? "Daily CPU for billing-discovered instances on Beijing dates. Billing and collection can lag. Memory and Pod utilization are not collected for this source."
-        : "Beijing dates. Machine-day facts are retained for one year; workload label statistics are retained for the current and previous Beijing week. Missing measurements are not zero."}
-      kicker={<Field label="Source"><select value={source} onChange={(event) => setSource(event.target.value)}>
-        <option value="tencent">Tencent CICD</option><option value="aws">AWS EC2</option>
-      </select></Field>} />
-    {aws ? <AwsEc2Utilization /> : <TencentUtilization />}
-  </div>;
+export function isUtilizationReady(status) {
+  const data = status.data;
+  return data?.version === 3 && Boolean(data.available && data.configured && data.machine_report_window && data.machine_window);
 }
 
-function TencentUtilization() {
-  const status = useApiData("/api/v1/utilization/status");
-  const ready = status.data?.version === 3 && Boolean(status.data.available && status.data.configured);
+function getWorkloadWindow(dates, bounds) {
+  if (!dates.start_date || !dates.end_date || !bounds) return null;
+  const start_date = dates.start_date < bounds.start_date ? bounds.start_date : dates.start_date;
+  const end_date = dates.end_date > bounds.end_date ? bounds.end_date : dates.end_date;
+  return start_date <= end_date ? { start_date, end_date } : null;
+}
+
+function useScopedPage(scope) {
+  const key = JSON.stringify(scope);
+  const [state, setState] = useState({ key, page: 1 });
+  if (state.key !== key) setState({ key, page: 1 });
+  return [state.key === key ? state.page : 1, (page) => setState({ key, page })];
+}
+
+export function UtilizationDetailFilters({ filters, onFilterChange, status }) {
+  const isAws = status.data.vendor === "aws";
+  const labels = status.data.label_keys || [];
+  const workloadWindow = !isAws && getWorkloadWindow(filters, status.data.workload_window);
+  function bind(key) {
+    return { value: filters[key], onChange: (event) => onFilterChange(key, event.target.value) };
+  }
+  return (
+    <details className="filter-bar__note utilization-report__detail-filters">
+      <summary>Detail table filters</summary>
+      <div className="filter-grid">
+        <Field label="Machine ID"><input {...bind("machine_id")} maxLength={512} placeholder="All machines" /></Field>
+        <Field label="Region"><input {...bind("region")} maxLength={512} placeholder="All regions" /></Field>
+        {!isAws && <Field label="Cluster ID"><input {...bind("cluster_id")} maxLength={512} placeholder="All clusters" /></Field>}
+        <Field label="Machine class"><select {...bind("resource_class")}>
+          <option value="">All classes</option>
+          {isAws ? <option value="ec2">EC2</option> : <>
+            <option value="cvm">CVM</option><option value="tke_native">TKE native node</option>
+          </>}
+        </select></Field>
+      </div>
+      {workloadWindow && <div className="filter-grid filter-grid--advanced">
+        <Field label="Label key"><select {...bind("label_key")}>
+          <option value="">No label filter</option>{labels.map((key) => <option key={key} value={key}>{key}</option>)}
+        </select></Field>
+        <Field label="Label value"><input {...bind("label_value")} disabled={!filters.label_key} maxLength={512} placeholder="Exact label value" /></Field>
+        <Field label="Group by label"><select {...bind("group_by")}>
+          <option value="">All matched workloads</option>{labels.map((key) => <option key={key} value={key}>{key}</option>)}
+        </select></Field>
+      </div>}
+    </details>
+  );
+}
+
+export default function UtilizationPage({ account, status, filters }) {
+  const ready = isUtilizationReady(status);
+  const isAws = (status.data?.vendor || account.vendor) === "aws";
   const podEnabled = status.data?.pod_collection_enabled;
   const podStopped = status.data?.pod_collection_stopped;
   const workloadDraining = status.data?.workload_draining;
   const workloadHistory = status.data?.workload_history_available;
-  const workloadReady = ready && Boolean(podEnabled || workloadDraining || workloadHistory);
-  const [machineFilters, setMachineFilters] = useState({ machine_id: "", region: "" });
-  const [machineDates, setMachineDates] = useState({});
-  const [machinePage, setMachinePage] = useState(1);
-  const [workloadFilters, setWorkloadFilters] = useState({ label_key: "", label_value: "", group_by: "" });
-  const [workloadDates, setWorkloadDates] = useState({});
-  const [workloadPage, setWorkloadPage] = useState(1);
-  const machineWindow = { ...status.data?.default_window, ...machineDates };
-  const workloadWindow = { ...status.data?.workload_window, ...workloadDates };
-  const machineParams = { kind: "machine", ...machineWindow, ...machineFilters, page: machinePage, page_size: 50 };
-  const workloadParams = {
-    kind: "workload", ...workloadWindow, group_by: workloadFilters.group_by,
-    ...(workloadFilters.label_key && workloadFilters.label_value
-      ? { label_key: workloadFilters.label_key, label_value: workloadFilters.label_value } : {}),
-    page: workloadPage, page_size: 50,
+  const workloadReady = ready && !isAws && Boolean(podEnabled || workloadDraining || workloadHistory);
+  const { account_id, start_date, end_date, machine_id, region, cluster_id, resource_class, label_key, label_value, group_by } = filters;
+  const dates = { start_date, end_date };
+  const hasDates = Boolean(start_date && end_date);
+  const workloadWindow = workloadReady ? getWorkloadWindow(dates, status.data.workload_window) : null;
+  const machineScope = { kind: "machine", ...dates, account_id, machine_id, region, cluster_id, resource_class };
+  const workloadScope = {
+    kind: "workload", ...workloadWindow, account_id, group_by,
+    ...(label_key && label_value ? { label_key, label_value } : {}),
   };
-  const machine = useApiData("/api/v1/utilization/daily", machineParams, ready);
-  const workload = useApiData("/api/v1/utilization/daily", workloadParams, workloadReady);
-  const machineLoading = machine.loading || machine.responseKey !== JSON.stringify(machineParams);
+  const [machineSort, setMachineSort] = useState(null);
+  const [workloadPage, setWorkloadPage] = useScopedPage(workloadScope);
+  const workloadParams = { ...workloadScope, page: workloadPage, page_size: 50 };
+  const workload = useApiData("/api/v1/utilization/daily", workloadParams, workloadReady && Boolean(workloadWindow));
   const workloadLoading = workload.loading || workload.responseKey !== JSON.stringify(workloadParams);
-  const labels = status.data?.label_keys || [];
 
   return (
-    <>
-      <Panel title="Collection status" loading={status.loading} error={status.error}>
+    <div className="page-stack">
+      <PageIntro eyebrow="Resource Utilization" title={`${account.label} · ${account_id}`}
+        description={isAws ? "Beijing dates. EC2 CPU only: CloudWatch daily mean and maximum. Billing and collection can lag. Memory is not collected; missing CPU measurements are N/A, not zero."
+          : "Beijing dates. Machine-day facts are retained for one year; workload label statistics are retained for the current and previous Beijing week. Missing measurements are not zero."} />
+      {ready && hasDates && <MachineUtilizationReport dates={dates} accountId={account_id} isAws={isAws} reasons={REASONS} />}
+      <Panel title={isAws ? "Observation status" : "Collection status"} loading={status.loading} error={status.error}>
         {!ready ? <EmptyState message={REASONS[status.data?.reason] || "Utilization is not ready."} /> : <>
           <p>Latest saved machine observation (Beijing date): {status.data.latest_machine_usage_date ?? "None saved"}. This is not a measure of data completeness.</p>
-          <p>Collection: {status.data.collection_enabled ? "enabled" : "disabled"} · Maintenance: {status.data.maintenance_stale ? "stale / missing" : "current"} · Health: {status.data.healthy ? "healthy" : "unhealthy"}</p>
-          {!status.data.healthy && <p>Health checks: {status.data.health_reasons?.join(", ") || "unavailable"}</p>}
-          {status.data.paused && <p role="status">Collection paused: {(status.data.pause_reasons || []).join(", ") || "reason unavailable"}</p>}
-          <p>Pod collection: {podEnabled ? "enabled" : podStopped ? "stopped" : "not enabled"}
-            {workloadDraining ? " · Still settling confirmed workload windows" : !podEnabled && workloadHistory && " · Workload results are retained history"}
-          </p>
-          {podEnabled && <p>Active Pod contexts: {numeric(status.data.active_contexts)}</p>}
-          <p>Task backlog: {podEnabled || workloadDraining ? "machines and Pods" : "machines only"} · pending {numeric(status.data.task_backlog?.pending)}, running {numeric(status.data.task_backlog?.running)}, retry {numeric(status.data.task_backlog?.retry)}</p>
+          {!isAws && <>
+            <p>Collection: {status.data.collection_enabled ? "enabled" : "disabled"} · Maintenance: {status.data.maintenance_stale ? "stale / missing" : "current"} · Health: {status.data.healthy ? "healthy" : "unhealthy"}</p>
+            {!status.data.healthy && <p>Health checks: {status.data.health_reasons?.join(", ") || "unavailable"}</p>}
+            {status.data.paused && <p role="status">Collection paused: {(status.data.pause_reasons || []).join(", ") || "reason unavailable"}</p>}
+            <p>Pod collection: {podEnabled ? "enabled" : podStopped ? "stopped" : "not enabled"}
+              {workloadDraining ? " · Still settling confirmed workload windows" : !podEnabled && workloadHistory && " · Workload results are retained history"}
+            </p>
+            {podEnabled && <p>Active Pod contexts: {numeric(status.data.active_contexts)}</p>}
+            <p>Task backlog: {podEnabled || workloadDraining ? "machines and Pods" : "machines only"} · pending {numeric(status.data.task_backlog?.pending)}, running {numeric(status.data.task_backlog?.running)}, retry {numeric(status.data.task_backlog?.retry)}</p>
+          </>}
         </>}
       </Panel>
-      {ready && (
-        <Panel title="Machine daily detail" subtitle="Select dates within the last 365 Beijing days. Enter an exact machine ID for an interval summary. Native daily means have no minute count or peak. A legacy peak is the largest observed one-minute mean. Missing observations do not tell you whether a machine was idle or absent.">
-          <div className="filter-grid">
-            <Dates prefix="Machine" dates={machineWindow} bounds={status.data.machine_window} onChange={(key, value) => { setMachineDates({ ...machineWindow, [key]: value }); setMachinePage(1); }} />
-            <Field label="Machine ID"><input value={machineFilters.machine_id} maxLength={512} placeholder="All machines" onChange={(event) => { setMachineFilters({ ...machineFilters, machine_id: event.target.value }); setMachinePage(1); }} /></Field>
-            <Field label="Region"><input value={machineFilters.region} maxLength={512} placeholder="All regions" onChange={(event) => { setMachineFilters({ ...machineFilters, region: event.target.value }); setMachinePage(1); }} /></Field>
-          </div>
-          <Panel title="Machine CPU / memory" loading={machineLoading} error={machine.error}>
-            <MachineIntervalSummary data={machine.data} />
-            <Measurements data={machine.data} empty={machinePage > 1 ? "No machine facts on this page." : "No machine facts for these dates and filters."}>
-              <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization">
-                <thead><tr>{["Beijing date", "Machine identity", "CPU", "Memory"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
-                <tbody>{(machine.data?.items || []).map((item, index) => <tr key={`${machinePage}:${index}:${item.usage_date}:${item.region}:${item.machine_id}`}>
-                  <td>{item.usage_date}</td><td>{item.machine_id}<br />{item.region}</td>
-                  <td><MachineMetric value={item.metrics?.cpu} /></td><td><MachineMetric value={item.metrics?.memory} /></td>
-                </tr>)}</tbody>
-              </table></div>
-            </Measurements>
-            <Pagination page={machinePage} hasMore={machine.data?.has_more} onChange={setMachinePage} />
-          </Panel>
+      {ready && hasDates && (
+        <Panel title="Machine daily detail" subtitle={`${isAws
+          ? "Low CPU: unrounded daily Max CPU below 1%."
+          : "Low CPU & Memory: unrounded daily CPU mean and peak both below 1%, and memory mean and peak both below 10%."} Missing required metrics are not flagged. A flag is not proof of idle time.`}>
+          <MachineDailyDetail key={JSON.stringify(machineScope)} scope={machineScope} isAws={isAws}
+            sort={machineSort} onSort={setMachineSort} />
         </Panel>
       )}
       {workloadReady && (
         <Panel title="Workload business labels" subtitle="Filter any approved business label and optionally group by one label across the selected dates. Mean utilization divides total usage by total requests for Pod minutes with observations and positive requests.">
-          <div className="filter-grid">
-            <Dates prefix="Workload" dates={workloadWindow} bounds={status.data.workload_window} onChange={(key, value) => { setWorkloadDates({ ...workloadWindow, [key]: value }); setWorkloadPage(1); }} />
-            <Field label="Label key"><select value={workloadFilters.label_key} onChange={(event) => { setWorkloadFilters({ ...workloadFilters, label_key: event.target.value, label_value: "" }); setWorkloadPage(1); }}>
-              <option value="">No label filter</option>{labels.map((key) => <option key={key} value={key}>{key}</option>)}
-            </select></Field>
-            <Field label="Label value"><input value={workloadFilters.label_value} disabled={!workloadFilters.label_key} maxLength={512} placeholder="Exact label value" onChange={(event) => { setWorkloadFilters({ ...workloadFilters, label_value: event.target.value }); setWorkloadPage(1); }} /></Field>
-            <Field label="Group by label"><select value={workloadFilters.group_by} onChange={(event) => { setWorkloadFilters({ ...workloadFilters, group_by: event.target.value }); setWorkloadPage(1); }}>
-              <option value="">All matched workloads</option>{labels.map((key) => <option key={key} value={key}>{key}</option>)}
-            </select></Field>
-          </div>
           <p>Coverage is matched Pod minutes divided by expected Pod minutes. Missing labels appear as an unlabelled group. These statistics do not measure machine utilization or allocate costs.</p>
-          <Panel title="Workload CPU / memory" loading={workloadLoading} error={workload.error}>
+          {!workloadWindow ? <EmptyState message="The selected dates do not overlap retained workload history." /> : <>
+          <p>Workload dates within retention: {workloadWindow.start_date} – {workloadWindow.end_date}.</p>
+          <Panel title="Workload CPU / memory" loading={workloadLoading} error={workloadLoading ? null : workload.error}>
             {workload.data?.partial && <p role="status">Partial data: some workload windows in these dates are not settled. Coverage shown is for settled windows only.</p>}
             <Measurements data={workload.data} empty="No retained workload statistics for these dates and labels.">
               <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Workload utilization">
@@ -128,84 +146,197 @@ function TencentUtilization() {
             </Measurements>
             <Pagination page={workloadPage} hasMore={workload.data?.has_more} onChange={setWorkloadPage} />
           </Panel>
+          </>}
         </Panel>
       )}
-    </>
+    </div>
   );
-}
-
-function AwsEc2Utilization() {
-  const [draft, setDraft] = useState({});
-  const [filters, setFilters] = useState({});
-  const [page, setPage] = useState(1);
-  const params = { ...filters, page };
-  const daily = useApiData("/api/v1/utilization/aws-ec2/daily", params);
-  const data = daily.data;
-  const dates = { start_date: data?.start_date, end_date: data?.end_date, ...filters, ...draft };
-  const reversed = dates.start_date > dates.end_date;
-  const setFilter = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
-  const apply = (event) => {
-    event.preventDefault();
-    if (!dates.start_date || !dates.end_date || reversed) return;
-    setFilters(dates);
-    setPage(1);
-  };
-
-  return <Panel title="EC2 daily CPU" subtitle="Mean and peak are CloudWatch’s native daily Average and Maximum. A billed instance shows N/A until CPU has been measured; a measured zero is 0%.">
-      <form onSubmit={apply}>
-        <div className="filter-grid">
-          <Dates prefix="EC2" dates={dates} bounds={data?.machine_window} onChange={setFilter} />
-          <Field label="Instance ID"><input value={draft.instance_id || ""} maxLength={64} placeholder="All instances" onChange={(event) => setFilter("instance_id", event.target.value)} /></Field>
-          <Field label="Region"><input value={draft.region || ""} maxLength={64} placeholder="All regions" onChange={(event) => setFilter("region", event.target.value)} /></Field>
-        </div>
-        {reversed && <p>Start date must not be after end date.</p>}
-        <button type="submit" disabled={!dates.start_date || !dates.end_date || reversed}>Apply filters</button>
-      </form>
-      <Panel title="Instance-day results" loading={daily.loading || daily.responseKey !== JSON.stringify(params)} error={daily.error}>
-        {data?.reason === "missing_schema" ? <EmptyState message="The shared machine utilization table is not installed." /> :
-          <Measurements data={data} empty={page > 1 ? "No EC2 instance-days on this page." : "No stored EC2 instance-days for these dates and filters."}>
-            <div className="table-scroll"><table className="data-table data-table--compact" aria-label="EC2 daily CPU">
-              <thead><tr>{["Beijing date", "Instance ID", "Region", "Mean CPU", "Observed CPU peak"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
-              <tbody>{data?.items?.map((item) => <tr key={`${item.usage_date}:${item.region}:${item.instance_id}`}>
-                <td>{item.usage_date}</td><td>{item.instance_id}</td><td>{item.region}</td>
-                <td>{utilizationPercent(item.cpu_avg_percent, false, 2)}</td>
-                <td>{utilizationPercent(item.cpu_peak_percent, false, 2)}</td>
-              </tr>)}</tbody>
-            </table></div>
-          </Measurements>}
-        {data?.available && <Pagination page={page} hasMore={data.has_more} onChange={setPage} />}
-      </Panel>
-    </Panel>;
 }
 
 function Field({ label, children }) {
   return <label className="filter-field"><span>{label}</span>{children}</label>;
 }
 
-function Dates({ prefix, dates, bounds, onChange }) {
-  return ["start", "end"].map((key) => <Field key={key} label={`${prefix} ${key}`}><input type="date" min={bounds?.start_date} max={bounds?.end_date} value={dates[`${key}_date`] || ""} onChange={(event) => { if (event.target.value) onChange(`${key}_date`, event.target.value); }} /></Field>);
+function MachineDailyDetail({ scope, isAws, sort, onSort }) {
+  const [previous, setPrevious] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const page = (previous?.page ?? 0) + 1;
+  const params = { ...scope, ...sort, page, page_size: 50, ...(page === 1 && { include_review_summary: true }) };
+  const machine = useApiData("/api/v1/utilization/daily", params);
+  const loading = machine.loading || machine.responseKey !== JSON.stringify(params);
+  const error = loading ? null : machine.error;
+  const current = loading ? null : machine.data;
+  // Keep completed pages while the next request is pending. Only the matching response may append.
+  const data = previous && current && current.available !== false
+    ? { ...previous.data, ...current, items: [...previous.data.items, ...current.items] }
+    : current || previous?.data;
+  const sorting = loading && page === 1 && sort;
+
+  function changeSort(field) {
+    setPrevious(null);
+    onSort({ sort_by: field, sort_direction: sort?.sort_by === field && sort.sort_direction === "desc" ? "asc" : "desc" });
+  }
+
+  return (
+    <Panel title={isAws ? "EC2 CPU" : "Machine CPU / memory"} loading={loading && page === 1 && !sorting} error={page === 1 && error}>
+      {data?.review_summary && <ReviewSummary summary={data.review_summary} isAws={isAws} />}
+      <MachineIntervalSummary data={data} isAws={isAws} />
+      <Measurements data={data} pending={sorting} empty="No machine facts for these dates and filters.">
+        <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization" aria-busy={loading}>
+          <thead><tr>
+            <th>Beijing date</th><th>Machine identity</th><th>Class</th>
+            <th title={isAws ? "Billed runtime when available, not CloudWatch measurement coverage" : "Recorded minutes: billed for daily imports or sampled for legacy data. Not full monitoring coverage."}>Duration</th>
+            <SortableCpuHeader field="cpu_avg" sort={sort} onSort={changeSort} label="Average CPU"
+              title={isAws ? "CloudWatch daily CPU mean" : "Daily CPU mean (source-provided or calculated over observed minutes)"} />
+            <SortableCpuHeader field="cpu_peak" sort={sort} onSort={changeSort} label="Max CPU"
+              title={isAws ? "CloudWatch daily CPU maximum" : "Recorded daily CPU peak"} />
+            <th>Average Memory</th><th title={isAws ? "Memory is not collected" : "Recorded daily memory peak"}>Max Memory</th>
+          </tr></thead>
+          <tbody>{(data?.items || []).map((item) => {
+            const { cpu, memory } = item.metrics || {};
+            const cpuMinutes = cpu?.sample_minutes ?? null;
+            const memoryMinutes = memory?.sample_minutes ?? null;
+            return <tr key={`${item.usage_date}:${item.region}:${item.cluster_id}:${item.machine_id}`}>
+              <td>{item.usage_date}</td><td>
+                <button type="button" className="utilization-machine-id" aria-haspopup="dialog"
+                  aria-label={`View metadata for ${item.machine_id} on ${item.usage_date}`}
+                  onClick={(event) => { event.currentTarget.focus(); setSelected(item); }}>{item.machine_id}</button>
+                <br />{item.region}{!isAws && <>
+                <br />{item.cluster_id || "No cluster (CVM)"}
+                {item.review_candidate && <><br /><ReviewBadge /></>}
+              </>}</td>
+              <td>{item.resource_class}</td>
+              <td>{isAws || cpuMinutes === memoryMinutes ? formatSampleDuration(cpuMinutes)
+                : <>CPU: {formatSampleDuration(cpuMinutes)}<br />Memory: {formatSampleDuration(memoryMinutes)}</>}</td>
+              <td className="weekly-cost__number">{utilizationPercent(cpu?.avg)}</td>
+              <td className="weekly-cost__number">
+                {utilizationPercent(cpu?.peak)}
+                {isAws && item.review_candidate && <><br /><ReviewBadge isAws /></>}
+              </td>
+              <td>{utilizationPercent(memory?.avg)}</td><td>{utilizationPercent(memory?.peak)}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </Measurements>
+      {sorting && <LoadingState />}
+      {page > 1 && error && <ErrorState error={error} />}
+      {data?.has_more && data.available !== false && page < 1000 && !error && (
+        <button type="button" className="donut-card__action" disabled={loading} onClick={() => setPrevious({ page, data })}>
+          {loading ? "Loading…" : "Load more"}
+        </button>
+      )}
+      {selected && <MachineMetadataDialog item={selected} accountId={scope.account_id} isAws={isAws}
+        onClose={() => setSelected(null)} />}
+    </Panel>
+  );
 }
 
-function MachineIntervalSummary({ data }) {
+const METADATA_REASONS = {
+  disabled: "Utilization is disabled.",
+  database_unavailable: "The utilization database is unavailable.",
+  unconfigured: "Utilization collection is not configured for this account.",
+  missing_schema: "The required utilization or billing tables are missing.",
+  machine_not_found: "No matching machine was found for this date and identity.",
+  ambiguous_machine: "More than one machine matched the billing identity.",
+  metadata_too_large: "The billing metadata is too large to display.",
+};
+
+function MachineMetadataDialog({ item, accountId, isAws, onClose }) {
+  const { usage_date, region, cluster_id, machine_id } = item;
+  const dialogRef = useRef(null);
+  const { data, loading, error } = useApiData("/api/v1/utilization/machine-metadata", {
+    account_id: accountId, usage_date, region, cluster_id, machine_id,
+  });
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  return <dialog ref={dialogRef} className="modal-card utilization-machine-dialog" aria-label="Machine metadata" onClose={onClose}>
+    <header className="modal-card__header">
+      <div><h3>Machine metadata</h3><p>{machine_id}</p></div>
+      <form method="dialog"><button type="submit" className="ghost-button ghost-button--compact">Close</button></form>
+    </header>
+    <div className="modal-card__body">
+      <p>Account {accountId} · {usage_date} Beijing · {item.resource_class} · {region}{cluster_id && ` · ${cluster_id}`}</p>
+      <p>CPU: <MachineMetric value={item.metrics?.cpu} /></p>
+      {!isAws && <p>Memory: <MachineMetric value={item.metrics?.memory} /></p>}
+      {loading ? <p role="status">Loading machine metadata…</p>
+        : error ? <p role="alert">Could not load machine metadata: {error}</p>
+        : !data?.available ? <p role="status">Machine metadata unavailable. {METADATA_REASONS[data?.reason]}</p>
+        : <>
+          <p><strong>Name:</strong> {data.name || "Not recorded"}</p>
+          <h4>{data.source === "aws_billing" ? "AWS billing tags" : "Tencent billing tags"}</h4>
+          <p>Billing tags may be incomplete and are not Kubernetes Node labels.</p>
+          {data.tags?.length ? <dl>{data.tags.map(({ key, values }) => <div key={key} className="utilization-machine-tag">
+            <dt>{key}</dt><dd>{values.map((value) => <div key={value}>{value || "(empty)"}</div>)}</dd>
+          </div>)}</dl> : <p>No billing tags recorded.</p>}
+        </>}
+    </div>
+  </dialog>;
+}
+
+function ReviewBadge({ isAws }) {
+  return <span className="status-pill status-pill--low-cpu" title={isAws
+    ? "Unrounded daily Max CPU is below 1%."
+    : "Unrounded daily CPU mean and peak are below 1%, and memory mean and peak are below 10%."}>
+    {isAws ? "Low CPU" : "Low CPU & Memory"}
+  </span>;
+}
+
+function ReviewSummary({ summary, isAws }) {
+  const { machines, machine_days, assessable_days, selected_days, avg_machines_per_day } = summary;
+  return <section aria-label="Machine review summary">
+    <div className="stats-grid">
+      <StatCard label="Machines to review" value={assessable_days ? numeric(machines) : "N/A"}
+        detail={assessable_days ? `${numeric(machine_days)} flagged machine-days · machines counted once in the total` : "No observations with all required metrics"} />
+      <StatCard label="Average flagged machines per day" value={numeric(avg_machines_per_day)}
+        detail={`${numeric(assessable_days)} of ${numeric(selected_days)} selected Beijing days had ${isAws ? "Max CPU" : "paired CPU and memory measurements"}; days without flags are included if measured`} />
+    </div>
+    {machines > 0 && <p>Suggested review window: within 5 business days (not a formal SLA).</p>}
+  </section>;
+}
+
+function SortableCpuHeader({ field, sort, onSort, label, title }) {
+  const direction = sort?.sort_by === field ? sort.sort_direction : null;
+  return (
+    <th scope="col" className="weekly-cost__number weekly-cost__sortable-header" title={title}
+      aria-sort={direction === "desc" ? "descending" : direction === "asc" ? "ascending" : undefined}>
+      <button type="button" className="weekly-cost__sort-button" aria-pressed={Boolean(direction)}
+        aria-label={`Sort ${label} ${direction === "desc" ? "ascending" : "descending"}`} onClick={() => onSort(field)}>
+        <span>{label}</span>
+        <span className="weekly-cost__sort-indicator" aria-hidden="true">{direction === "desc" ? "↓" : direction === "asc" ? "↑" : "↕"}</span>
+      </button>
+    </th>
+  );
+}
+
+function MachineIntervalSummary({ data, isAws }) {
   const summary = data?.interval_summary;
   if (!summary) return null;
   if (summary.reason === "ambiguous_machine") {
-    return <p>More than one machine matches. Narrow by region or dates; an interval summary requires one machine.</p>;
+    return <p>More than one physical machine matches. Narrow by {isAws ? "region" : "region, cluster ID, or class"} to see an interval summary.</p>;
   }
   if (summary.reason) return <p>Interval summary unavailable: stored measurements are invalid.</p>;
+  const usesNativeDaily = !isAws && Object.values(summary.metrics ?? {}).some((metric) => metric.valid_days != null);
   return <section aria-label="Machine interval summary">
     <h4>Machine interval summary</h4>
-    <p>{summary.machine_id} · {summary.region}</p>
-    <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. {summary.metrics?.cpu?.valid_days != null ? "Means weight each observed Beijing day equally." : "Legacy means weight each observed minute equally."}</p>
+    <p>{summary.machine_id} · {summary.region}{!isAws && ` · ${summary.cluster_id || "No cluster (CVM)"}`}</p>
+    <p>{data.start_date} – {data.end_date} Beijing · {isAws
+      ? `Observed CPU days: ${numeric(summary.metrics?.cpu?.observed_days)}. CPU mean weights each observed day equally; peak is the largest daily maximum.`
+      : `Days with facts: ${summary.days_with_facts}. ${usesNativeDaily
+        ? "The interval mean weights each observed day equally per metric. Interval peak and duration are N/A."
+        : "Interval means weight daily values by billed minutes or, for older minute data, observed minutes."}`}</p>
     {[["CPU", "cpu"], ["Memory", "memory"]].map(([label, key]) => <p key={key}>
       {label}: <MachineMetric value={summary.metrics?.[key]} digits={2} />
+      {usesNativeDaily && ` · Observed days: ${numeric(summary.metrics?.[key]?.valid_days)}`}
     </p>)}
   </section>;
 }
 
-function Measurements({ data, empty, children }) {
+function Measurements({ data, empty, children, pending = false }) {
   if (data?.available === false) return <EmptyState message={REASONS[data.reason] || "Measurements unavailable."} />;
-  if (!data?.items?.length) return <EmptyState message={`${empty} Missing measurements are not 0%.`} />;
+  if (!pending && !data?.items?.length) return <EmptyState message={`${empty} Missing measurements are not 0%.`} />;
   return children;
 }
 
@@ -214,9 +345,7 @@ function Pagination({ page, hasMore, onChange }) {
 }
 
 function MachineMetric({ value, digits = 1 }) {
-  if (value?.avg == null) return <>N/A</>;
-  if (value.sample_minutes === null) return <>Daily mean {utilizationPercent(value.avg, false, digits)}{value.valid_days != null && ` · Observed days: ${value.valid_days}`}</>;
-  return <>Mean {utilizationPercent(value?.avg, false, digits)} · Peak {utilizationPercent(value?.peak, false, digits)} · Sample minutes: {numeric(value?.sample_minutes)}</>;
+  return <>Mean {utilizationPercent(value?.avg, false, digits)} · Peak {utilizationPercent(value?.peak, false, digits)} · Duration: {formatSampleDuration(value?.sample_minutes)}</>;
 }
 
 function WorkloadMetric({ value }) {

@@ -402,6 +402,13 @@ select {
   line-height: 1.45;
 }
 
+.weekly-summary .page-intro__kicker a {
+  display: block;
+  margin-top: 0.5rem;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
 .cost-page__toolbar {
   display: flex;
   justify-content: flex-end;
@@ -1769,6 +1776,111 @@ button.chart-legend__item:focus-visible,
   flex: none;
 }
 
+.utilization-report__trend,
+.utilization-report__rules {
+  margin-top: 0.8rem;
+}
+
+.utilization-report__rules,
+.utilization-report__trend > p {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.filter-bar--compact .utilization-report__detail-filters {
+  display: none;
+}
+
+.utilization-report__detail-filters summary,
+.utilization-report__rules summary,
+.utilization-report__dot {
+  cursor: pointer;
+}
+
+.utilization-report__distribution {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.8rem;
+  margin: 0.7rem 0;
+}
+
+.utilization-report__bar {
+  display: flex;
+  height: 1.5rem;
+  overflow: hidden;
+  border-radius: 5px;
+}
+
+.utilization-report__bar span {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.utilization-report__missing {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, #7e8ca04a 3px 4px);
+}
+
+.utilization-report__scatter {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  height: auto;
+  margin: 0 auto;
+  background: #fffdf8;
+  border-radius: 8px;
+}
+
+.utilization-report__scatter text {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.utilization-report__dot:hover {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.utilization-machine-id {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+dialog.utilization-machine-dialog {
+  width: min(38rem, calc(100% - 2.4rem));
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.utilization-machine-dialog::backdrop {
+  background: rgba(26, 42, 51, 0.38);
+}
+
+.utilization-machine-tag {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 0.75rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--surface-border);
+}
+
+.utilization-machine-tag dt {
+  font-weight: 600;
+}
+
+.utilization-machine-tag dd {
+  margin: 0;
+}
+
 .comparison-grid,
 .period-grid {
   display: grid;
@@ -3071,6 +3183,13 @@ button.chart-legend__item:focus-visible,
 .status-pill--closed {
   color: var(--rose);
   background: rgba(200, 79, 93, 0.12);
+}
+
+.status-pill--low-cpu {
+  color: #7a4a10;
+  background: #fff0d2;
+  white-space: nowrap;
+  margin-top: 0.2rem;
 }
 
 @keyframes pulse {

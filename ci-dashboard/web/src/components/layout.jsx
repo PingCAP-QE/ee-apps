@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 
 import CostFilterControls from "./CostFilterControls";
 import { CI_WEEKLY_COST_PATH, COST_PATH, UTILIZATION_PATH, WEEKLY_COST_PATH } from "../lib/filterUrl";
@@ -9,7 +9,9 @@ export function DashboardLayout({
   onFilterChange,
   filterOptions,
   navSearchByPath = {},
+  canViewUtilization,
   showFilters = true,
+  filterDetails,
   costBreakdownGroupBy = "owner",
   onCostBreakdownGroupByChange,
   children,
@@ -60,11 +62,14 @@ export function DashboardLayout({
             label="CI Cost Weekly"
             caption="GCP and Tencent CI budget pace"
           />
-          <NavItem
-            to={UTILIZATION_PATH}
-            label="Resource Utilization"
-            caption="Tencent machine history and workload labels · AWS EC2 CPU"
-          />
+          {canViewUtilization && (
+            <NavItem
+              to={UTILIZATION_PATH}
+              search={navSearchByPath[UTILIZATION_PATH]}
+              label="Resource Utilization"
+              caption="Tencent machine and workload history · AWS EC2 CPU"
+            />
+          )}
           <NavItem
             to="/cost"
             search={navSearchByPath["/cost"]}
@@ -92,7 +97,7 @@ export function DashboardLayout({
             filterOptions={filterOptions}
             costBreakdownGroupBy={costBreakdownGroupBy}
             onCostBreakdownGroupByChange={onCostBreakdownGroupByChange}
-          />
+          >{filterDetails}</FilterBar>
         ) : null}
         <main className="page-content">{children}</main>
       </div>
@@ -129,15 +134,22 @@ function FilterBar({
   filterOptions,
   costBreakdownGroupBy,
   onCostBreakdownGroupByChange,
+  children,
 }) {
   const [isCompact, setIsCompact] = useState(false);
-  const location = useLocation();
-  const isCostPage = location.pathname === COST_PATH;
+  const { isCostPage, utilizationAccounts, dateBounds, dateNote } = filterOptions;
+  const isUtilization = Boolean(utilizationAccounts);
+  const selectedAccount = utilizationAccounts?.find((item) => item.account_id === filters.account_id);
   const selectedCostSource = filterOptions.costSources?.find(
     (item) => item.value === filters.cost_source,
   ) || filterOptions.costSources?.[0];
-  const scopePills = isCostPage
+  const scopePills = isUtilization
     ? [
+        { label: "Account", value: selectedAccount?.label || filters.account_id },
+        ...(filters.start_date && filters.end_date
+          ? [{ label: "Beijing dates", value: `${filters.start_date} – ${filters.end_date}` }] : []),
+      ]
+    : isCostPage ? [
         { label: "Source", value: selectedCostSource?.label || "All sources" },
         { label: "Bucket", value: filters.granularity },
       ]
@@ -151,6 +163,7 @@ function FilterBar({
       ];
 
   useEffect(() => {
+    if (typeof window === "undefined") return undefined;
     let frameId = 0;
 
     function syncCompactState() {
@@ -207,17 +220,27 @@ function FilterBar({
       </div>
 
       <p className="filter-bar__note">
-        {isCostPage
+        {isUtilization ? dateNote : isCostPage
           ? "Each tab keeps its own filter state. Source only changes cost panels."
           : "Each tab keeps its own filter state. Ingestion stays all-repo and all-branch. CI queries require both dates and at most 12 calendar months."}
       </p>
 
       <div className="filter-grid">
+        {isUtilization && <FilterField label="Account" control={
+          <select value={filters.account_id} onChange={(event) => onFilterChange("account_id", event.target.value)}>
+            {!selectedAccount && <option value={filters.account_id}>{filters.account_id}</option>}
+            {utilizationAccounts.map((account) => (
+              <option value={account.account_id} key={account.account_id}>{account.label} · {account.account_id}</option>
+            ))}
+          </select>
+        } />}
         <FilterField
           label="Start"
           control={
             <input
               type="date"
+              min={dateBounds?.start_date}
+              max={dateBounds?.end_date}
               value={filters.start_date}
               onChange={(event) => onFilterChange("start_date", event.target.value)}
             />
@@ -228,12 +251,14 @@ function FilterBar({
           control={
             <input
               type="date"
+              min={dateBounds?.start_date}
+              max={dateBounds?.end_date}
               value={filters.end_date}
               onChange={(event) => onFilterChange("end_date", event.target.value)}
             />
           }
         />
-        {isCostPage ? (
+        {isUtilization ? null : isCostPage ? (
           <>
             <FilterField
               label="Source"
@@ -301,7 +326,7 @@ function FilterBar({
         )}
       </div>
 
-      {!isCostPage && (
+      {!isUtilization && !isCostPage && (
         <div className="filter-grid filter-grid--advanced">
           <FilterField
             label="Job"
@@ -363,6 +388,7 @@ function FilterBar({
           />
         </div>
       )}
+      {children}
     </section>
   );
 }

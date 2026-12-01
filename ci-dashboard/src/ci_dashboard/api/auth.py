@@ -94,7 +94,7 @@ class CompanyIdentityVerifier:
         finally:
             self._lock.release()
 
-    def verify(self, token: str) -> None:
+    def verify(self, token: str) -> str:
         if not token or len(token.encode("utf-8")) > MAX_TOKEN_BYTES:
             raise _unauthorized()
         try:
@@ -138,6 +138,7 @@ class CompanyIdentityVerifier:
             or claims["hd"] not in self.hosted_domains
         ):
             raise HTTPException(status_code=403, detail="company identity required")
+        return claims["email"].strip().lower()
 
 
 @lru_cache(maxsize=3)
@@ -180,11 +181,13 @@ class CompanyIdentityMiddleware:
             return
         try:
             verifier = get_identity_verifier()
+            email = None
             if verifier is not None:
                 tokens = Headers(scope=scope).getlist(ID_TOKEN_HEADER)
                 if len(tokens) != 1:
                     raise _unauthorized()
-                await run_in_threadpool(verifier.verify, tokens[0])
+                email = await run_in_threadpool(verifier.verify, tokens[0])
+            scope.setdefault("state", {})["verified_company_email"] = email
         except HTTPException as exc:
             response = JSONResponse(
                 {"detail": exc.detail},

@@ -7,10 +7,12 @@ import {
   buildNavSearchByPath,
   getCostBucketOptions,
   getLatestCostDate,
+  getUtilizationDateWindows,
   normalizeFiltersForPath,
   readFiltersFromSearch,
   sameFilters,
   MIGRATE_STATUS_PATH,
+  UTILIZATION_PATH,
   WEEKLY_COST_PATH,
 } from "./filterUrl.js";
 
@@ -38,6 +40,60 @@ test("reads shareable filters from the current URL search", () => {
   assert.equal(filters.start_date, "2026-05-25");
   assert.equal(filters.end_date, "2026-06-01");
   assert.equal(filters.granularity, "month");
+});
+
+test("utilization URLs use only supported filters and keep a separate date range", () => {
+  const windows = {
+    machine_report_window: { start_date: "2026-11-01", end_date: "2026-11-30" },
+    machine_window: { start_date: "2025-12-01", end_date: "2026-11-30" },
+    label_keys: ["repo"],
+  };
+  const read = (search) => readFiltersFromSearch(defaultRange, UTILIZATION_PATH, search, windows);
+  const url = (search) => buildFilterSearch(read(search), UTILIZATION_PATH);
+  const tencent = "?account_id=100050658403";
+  assert.equal(url(""), `${tencent}&start_date=2026-11-01&end_date=2026-11-30`);
+  assert.equal(url("?start_date=2026-02-31&end_date=9999-12-31"), `${tencent}&start_date=2026-11-01&end_date=2026-11-30`);
+  assert.equal(url("?start_date=2026-08-01"), `${tencent}&start_date=2026-08-01&end_date=2026-08-31`);
+  assert.equal(url("?start_date=2026-10-01&end_date=2026-11-10&repo=x&granularity=week&resource_class=aws"),
+    `${tencent}&start_date=2026-10-11&end_date=2026-11-10`);
+  const details = "&start_date=2026-11-20&end_date=2026-11-22&resource_class=cvm&label_key=repo&label_value=pingcap%2Ftidb";
+  const selected = read(`${tencent}${details}`);
+  const searches = buildNavSearchByPath({ [UTILIZATION_PATH]: selected }, defaultRange, selected, UTILIZATION_PATH);
+  assert.equal(searches[UTILIZATION_PATH], `${tencent}${details}`);
+  const ciDates = new URLSearchParams(searches["/ci-status"]);
+  assert.equal(ciDates.get("start_date"), defaultRange.start_date);
+  assert.equal(ciDates.get("end_date"), defaultRange.end_date);
+  assert.equal(buildNavSearchByPath({}, defaultRange, defaultRange, "/ci-status")[UTILIZATION_PATH], "");
+});
+
+test("utilization dates initialize before status and follow Beijing midnight", () => {
+  const pending = readFiltersFromSearch(defaultRange, UTILIZATION_PATH, "?account_id=946646677266");
+  assert.equal(pending.start_date, "2031-09-15");
+  assert.equal(pending.end_date, "2031-10-14");
+  const beforeMidnight = getUtilizationDateWindows(new Date("2026-11-23T15:59:59Z"));
+  const afterMidnight = getUtilizationDateWindows(new Date("2026-11-23T16:00:00Z"));
+  assert.equal(beforeMidnight.machine_window.end_date, "2026-11-23");
+  assert.deepEqual(afterMidnight, {
+    machine_window: { start_date: "2025-11-25", end_date: "2026-11-24" },
+    machine_report_window: { start_date: "2026-10-26", end_date: "2026-11-24" },
+  });
+});
+
+test("AWS utilization bookmarks retain EC2 but not Tencent-only details or other tabs' filters", () => {
+  const search = "?account_id=946646677266&start_date=2026-11-20&end_date=2026-11-22&machine_id=i-123&region=us-west-2&resource_class=ec2&cluster_id=cls-abc&label_key=repo&label_value=tidb&group_by=repo";
+  const pending = readFiltersFromSearch(defaultRange, UTILIZATION_PATH, search);
+  assert.equal(pending.account_id, "946646677266");
+  const aws = readFiltersFromSearch(defaultRange, UTILIZATION_PATH, search, {
+    vendor: "aws", label_keys: ["repo"],
+    machine_report_window: { start_date: "2026-11-01", end_date: "2026-11-30" },
+    machine_window: { start_date: "2025-12-01", end_date: "2026-11-30" },
+  });
+  assert.equal(buildFilterSearch(aws, UTILIZATION_PATH), search.split("&cluster_id")[0]);
+  assert.equal(sameFilters(aws, { ...aws, account_id: "100050658403" }), false);
+  for (const path of ["/ci-status", "/cost"]) {
+    assert.equal(readFiltersFromSearch(defaultRange, path, search).account_id, undefined);
+    assert.doesNotMatch(buildFilterSearch(aws, path), /account_id|machine_id|resource_class|region/);
+  }
 });
 
 test("keeps the selected bucket on the CI Status page", () => {
