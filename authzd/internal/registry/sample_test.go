@@ -46,4 +46,16 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 			t.Errorf("sample route %s must not include a resource check: ownership stays in the service", rule.ID)
 		}
 	}
+	// The reviewed file states the intent; the deployment decides how far to
+	// honour it through AUTHZD_DECISION_MODE, which can only weaken a rule. A rule
+	// left in observe here is a second, easy-to-miss switch: the GCP deployment
+	// served observe rules while its global mode said enforce, and rebuilding the
+	// registry from this file would have silently stopped enforcing. If a route
+	// really needs staging, change this test in the same commit so the exception
+	// shows up in review.
+	for _, rule := range r.Rules() {
+		if rule.Mode != "enforce" {
+			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
+		}
+	}
 }
