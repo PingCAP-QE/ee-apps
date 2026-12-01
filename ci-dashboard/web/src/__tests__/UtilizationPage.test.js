@@ -467,6 +467,7 @@ test("switching fleets clears detail scope and stale responses, and AWS renders 
   };
   const awsItems = [awsItem,
     { ...awsItem, machine_id: "i-billed", metrics: { ...awsItem.metrics, cpu: { avg: 12.28, peak: 31.31, sample_minutes: 75 } } },
+    { ...awsItem, machine_id: "i-short", metrics: { ...awsItem.metrics, cpu: { avg: 12.28, peak: 31.31, sample_minutes: 1 } } },
     { ...awsItem, machine_id: "i-missing", metrics: { ...awsItem.metrics, cpu: { avg: null, peak: null, sample_minutes: null } } },
   ];
   const awsStatus = {
@@ -544,6 +545,7 @@ test("switching fleets clears detail scope and stale responses, and AWS renders 
     assert.deepEqual(table.findByType("tbody").findAllByType("tr").map((row) => row.findAllByType("td").slice(3).map(text)), [
       ["N/A", "0.0%", "56.7%", "N/A", "N/A"],
       ["1.3 h", "12.3%", "31.3%", "N/A", "N/A"],
+      ["1 min", "12.3%", "31.3%", "N/A", "N/A"],
       ["N/A", "N/A", "N/A", "N/A", "N/A"],
     ]);
 

@@ -212,17 +212,24 @@ def _workload_metrics(stats):
     return result
 
 
-def _ec2_metrics(total=None, peak=None, days=0) -> dict:
-    return {"cpu": {"avg": total / days if days else None, "peak": peak,
-                    "sample_minutes": None, "observed_days": days},
-            "memory": {"avg": None, "peak": None, "sample_minutes": None}}
+def _ec2_billed_minutes(value):
+    if value is not None and (type(value) is not int or not 0 <= value <= 1440):
+        raise ValueError("invalid billing observation minutes")
+    return value or None
+
+
+def _ec2_metrics(total=None, peak=None, days=0, *, minutes=None) -> dict:
+    cpu = _machine_metric(total / days if days else None, minutes, peak, daily_average=True)
+    return {"cpu": {**cpu, "observed_days": days},
+            "memory": _machine_metric(None, None, None)}
 
 
 def _ec2_daily_cpu(row) -> tuple[float, float | None]:
     avg, cpu_minutes, peak = (row[f"cpu_{field}"] for field in MACHINE_FIELDS)
     mem_total, mem_minutes, mem_peak = (row[f"memory_{field}"] for field in MACHINE_FIELDS)
+    _ec2_billed_minutes(cpu_minutes)
     if (row["resource_class"] != "ec2" or row["cluster_id"] != ""
-            or cpu_minutes != 0 or mem_total != 0 or mem_minutes != 0 or mem_peak is not None
+            or mem_total != 0 or mem_minutes != 0 or mem_peak is not None
             or not (avg == 0 if peak is None else 0 <= avg <= peak + 1e-9 and 0 <= peak <= 100)):
         raise ValueError("invalid EC2 daily statistics")
     return avg, peak
@@ -464,7 +471,8 @@ def get_daily(
                 )}
                 if account_id == AWS_ACCOUNT_ID:
                     avg, peak = _ec2_daily_cpu(row)
-                    metrics = _ec2_metrics(avg, peak, int(peak is not None))
+                    metrics = _ec2_metrics(avg, peak, int(peak is not None),
+                                           minutes=_ec2_billed_minutes(row["cpu_sample_minutes"]))
                 else:
                     metrics = {metric: _machine_metric(*_machine_stats(row, metric)) for metric in METRICS}
                 item.update(account_id=account_id, usage_date=str(row["usage_date"])[:10], metrics=metrics,
@@ -571,10 +579,15 @@ def get_machine_metadata(
             "tags": [{"key": key, "values": sorted(values)} for key, values in sorted(tags.items())]}
 
 
-# Empty machine-day placeholders are not observations. Keep inconsistent rows for validation.
-MACHINE_REPORT_FACTS = """
+EC2_BILLED_MINUTES_VALID = """(cpu_sample_minutes IS NULL OR
+    (cpu_sample_minutes BETWEEN 0 AND 1440 AND ROUND(cpu_sample_minutes, 0)=cpu_sample_minutes))"""
+
+# Billing minutes can be known before CPU is measured; placeholders must not become fleet observations.
+MACHINE_REPORT_FACTS = f"""
     account_id=:account AND usage_date BETWEEN :start AND :end
-    AND NOT COALESCE((cpu_sample_minutes=0 AND cpu_percent_sum=0 AND cpu_peak_percent IS NULL
+    AND NOT COALESCE(((cpu_sample_minutes=0 OR
+        (account_id='{AWS_ACCOUNT_ID}' AND resource_class='ec2' AND cluster_id='' AND {EC2_BILLED_MINUTES_VALID}))
+        AND cpu_percent_sum=0 AND cpu_peak_percent IS NULL
         AND memory_sample_minutes=0 AND memory_percent_sum=0 AND memory_peak_percent IS NULL), FALSE)
 """
 
@@ -586,7 +599,7 @@ def _ec2_report_rows(connection, params):
         SELECT {identity}, 'ec2' AS resource_class,
             SUM(cpu_percent_sum) AS cpu_total, COUNT(cpu_peak_percent) AS observed_days,
             MAX(cpu_peak_percent) AS cpu_peak,
-            MAX(CASE WHEN resource_class='ec2' AND cluster_id='' AND cpu_sample_minutes=0
+            MAX(CASE WHEN resource_class='ec2' AND cluster_id='' AND {EC2_BILLED_MINUTES_VALID}
                 AND memory_percent_sum=0 AND memory_sample_minutes=0 AND memory_peak_percent IS NULL
                 AND cpu_percent_sum>=0 AND cpu_percent_sum<=cpu_peak_percent+1e-9
                 AND cpu_peak_percent BETWEEN 0 AND 100 THEN 0 ELSE 1 END) AS invalid_data
@@ -796,9 +809,7 @@ def get_aws_ec2_daily(
     items = []
     try:
         for row in rows[:page_size]:
-            minutes = row["cpu_sample_minutes"]
-            if minutes is not None and (type(minutes) is not int or not 0 <= minutes <= 1440):
-                raise ValueError("invalid billing observation minutes")
+            minutes = _ec2_billed_minutes(row["cpu_sample_minutes"])
             avg = _valid_number(row["cpu_percent_sum"])
             peak = row["cpu_peak_percent"]
             if peak is None:

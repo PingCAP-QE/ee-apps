@@ -790,9 +790,9 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
             "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-23": "2026-11-24T05:00:00+00:00"}),
         })
     insert(engine, **scope, machine_id="i-a", usage_date="2026-11-22", cpu=machine_metric(10, 0, 60))
-    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-23", cpu=machine_metric(30, 0, 45))
-    insert(engine, **scope, machine_id="i-b", usage_date="2026-11-23", cpu=machine_metric(0, 0, 0))
-    insert(engine, **scope, machine_id="i-placeholder", cpu=MISSING_MACHINE_METRIC)
+    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-23", cpu=machine_metric(30, 75, 45))
+    insert(engine, **scope, machine_id="i-b", usage_date="2026-11-23", cpu=machine_metric(0, 1440, 0))
+    insert(engine, **scope, machine_id="i-placeholder", cpu=machine_metric(0, 1, None))
     insert(engine, machine_id="i-a", usage_date="2026-11-23")
     options = {"account_id": account_id}
     status = client.get("/api/v1/utilization/status", params=options).json()
@@ -813,7 +813,7 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
     daily = client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-a",
                                                           "resource_class": "ec2"}).json()
     assert daily["items"][0]["metrics"] == {
-        "cpu": {"avg": 30, "peak": 45, "sample_minutes": None, "observed_days": 1},
+        "cpu": {"avg": 30, "peak": 45, "sample_minutes": 75, "observed_days": 1},
         "memory": {"avg": None, "peak": None, "sample_minutes": None},
     }
     assert daily["interval_summary"]["metrics"]["cpu"] == {
@@ -832,6 +832,34 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
     insert(engine, **scope, machine_id="i-bad", cpu=machine_metric(80, 0, 50))
     assert client.get(MACHINE_REPORT_PATH, params=options).json()["reason"] == "invalid_data"
     assert client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-bad"}).json()["reason"] == "invalid_data"
+
+
+def test_aws_billed_placeholder_is_visible_in_detail_but_not_a_cpu_observation(client, engine):
+    account = queries.AWS_ACCOUNT_ID
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"),
+                           {"key": queries.AWS_STATE_KEY, "state": '{"configured":true}'})
+    insert(engine, account_id=account, resource_class="ec2", region="us-west-2", machine_id="i-awaiting",
+           cpu=machine_metric(0, 1, None))
+    detail = client.get("/api/v1/utilization/daily", params={"account_id": account}).json()
+    assert detail["available"]
+    assert detail["items"][0]["metrics"]["cpu"] == {
+        "avg": None, "peak": None, "sample_minutes": 1, "observed_days": 0,
+    }
+    report = client.get(MACHINE_REPORT_PATH, params={"account_id": account}).json()
+    assert report["available"] and report["items"] == [] and report["daily_trend"] == []
+
+
+@pytest.mark.parametrize("minutes", [-1, 1.5, 1441, "bad"])
+def test_unified_aws_detail_and_report_reject_invalid_billing_minutes(client, engine, minutes):
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"),
+                           {"key": queries.AWS_STATE_KEY, "state": '{"configured":true}'})
+    insert(engine, account_id=queries.AWS_ACCOUNT_ID, resource_class="ec2", region="us-west-2",
+           machine_id="i-invalid-duration", cpu=machine_metric(12.28, minutes, 31.31))
+    for path in ("/api/v1/utilization/daily", MACHINE_REPORT_PATH):
+        payload = client.get(path, params={"account_id": queries.AWS_ACCOUNT_ID}).json()
+        assert not payload["available"] and payload["reason"] == "invalid_data", (path, payload)
 
 
 def test_machine_report_ignores_empty_machine_days_without_hiding_observed_zero(client, engine):

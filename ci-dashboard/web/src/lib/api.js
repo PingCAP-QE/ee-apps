@@ -311,7 +311,10 @@ const sampleHoursFormatter = new Intl.NumberFormat("en-US", {
 });
 
 export function formatSampleDuration(minutes) {
-  return minutes == null ? "N/A" : `${sampleHoursFormatter.format(minutes / 60)} h`;
+  if (minutes == null) return "N/A";
+  // Keep positive one/two-minute runtimes from rounding down to 0.0 hours.
+  if (minutes > 0 && minutes < 3) return `${formatNumber(minutes)} min`;
+  return `${sampleHoursFormatter.format(minutes / 60)} h`;
 }
 
 export function formatSeconds(value) {
