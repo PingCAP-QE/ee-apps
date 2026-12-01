@@ -309,7 +309,7 @@ class TencentReader:
         for attempt in range(3):
             with self._lock:
                 if self.stats["calls"] >= 2000:
-                    raise ValueError("Collection request budget exhausted")
+                    raise MachineDayError("Collection request budget exhausted")
                 if self._last_attempt is not None:
                     delay = 0.2 - (time.monotonic() - self._last_attempt)
                     if delay > 0:
@@ -331,7 +331,7 @@ class TencentReader:
             with self._lock:
                 self.stats["response_bytes"] += size
                 if size > 16 * 1024**2 or self.stats["response_bytes"] > 1024**3:
-                    raise ValueError("Collection response budget exceeded")
+                    raise MachineDayError("Collection response budget exceeded")
             response = response.get("Response", response)
             if not isinstance(response, dict):
                 raise TypeError("Malformed cloud response")
@@ -340,7 +340,7 @@ class TencentReader:
                 if self._transient(code) and attempt < 2:
                     self._sleep(2**attempt)
                     continue
-                raise ValueError("Cloud returned an error; no source result may be applied")
+                raise MachineDayError("Cloud returned an error; no source result may be applied")
             return response
         raise AssertionError("unreachable")
 
@@ -356,7 +356,7 @@ class TencentReader:
         if not self._account_verified:
             result = self.call("sts", "GetCallerIdentity", self.profile["cluster_region"])
             if str(result.get("AccountId")) != ACCOUNT_ID:
-                raise ValueError("Credential account does not match configured CICD account")
+                raise MachineDayError("Credential account does not match configured CICD account")
             self._account_verified = True
 
     def _verify_contracts(self, kinds):
@@ -651,29 +651,44 @@ class TencentReader:
         self.verify_account()
         for target in targets:
             if target.get("kind") != "machine" or target.get("account_id") != ACCOUNT_ID:
-                raise ValueError("expected billed machines for the configured Tencent account")
-            kind, entity = self._target(target)
-            region, cluster = target["region"], target["cluster_id"]
+                raise MachineDayError("expected billed machines for the configured Tencent account")
+            try:
+                kind, entity = self._target(target)
+                region, cluster = target["region"], target["cluster_id"]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise MachineDayError("invalid billed machine target for daily monitor") from exc
             key = (region, cluster, entity)
             if key in result:
-                raise ValueError("duplicate billed machine")
+                raise MachineDayError("duplicate billed machine")
             result[key] = {"cpu": None, "memory": None}
             groups.setdefault((kind, region, cluster), []).append(entity)
 
         def daily_value(timestamps, values):
             if not isinstance(timestamps, list) or not isinstance(values, list) or len(timestamps) != len(values):
-                raise ValueError("invalid daily timestamps or values")
+                raise MachineDayError("invalid daily timestamps or values")
             daily, seen = None, set()
             for stamp, value in zip(timestamps, values, strict=True):
-                stamp = _number(stamp)
+                try:
+                    stamp = _number(stamp)
+                except (ValueError, OverflowError) as exc:
+                    raise MachineDayError("invalid daily timestamp") from exc
                 if stamp not in (start.timestamp(), end.timestamp()) or stamp in seen:
-                    raise ValueError("duplicate or misaligned Beijing daily timestamp")
+                    raise MachineDayError("duplicate or misaligned Beijing daily timestamp")
                 seen.add(stamp)
                 if stamp == start.timestamp() and value is not None:
-                    daily = _number(value)
+                    try:
+                        daily = _number(value)
+                    except (ValueError, OverflowError) as exc:
+                        raise MachineDayError("invalid daily percentage") from exc
                     if daily > 100:
-                        raise ValueError("daily percentage outside 0..100")
+                        raise MachineDayError("daily percentage outside 0..100")
             return daily
+
+        def daily_dimensions(series):
+            try:
+                return self._dimensions(series)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise MachineDayError("invalid daily monitor dimensions") from exc
 
         for (kind, region, cluster), members in groups.items():
             cvm = kind == "cvm"
@@ -681,11 +696,15 @@ class TencentReader:
             names = ALLOWED_METRICS[kind]
             for name in names.values():
                 response = self.call("monitor", "DescribeBaseMetrics", region, Namespace=namespace, MetricName=name)
-                metric, = (m for m in response["MetricSet"] if m["MetricName"] == name)
-                # CVM advertises MAX by default. Only its explicit AvgValues is accepted below.
-                if metric["Unit"] != "%" or not any(str(p["Period"]) == "86400" and
-                        ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"]):
-                    raise ValueError("unexpected daily source metadata")
+                try:
+                    metric, = (m for m in response["MetricSet"] if m["MetricName"] == name)
+                    # CVM advertises MAX by default. Only its explicit AvgValues is accepted below.
+                    valid = metric["Unit"] == "%" and any(str(p["Period"]) == "86400" and
+                        ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise MachineDayError("invalid daily source metadata") from exc
+                if not valid:
+                    raise MachineDayError("unexpected daily source metadata")
             size = CVM_BATCH_SIZE if cvm else TKE_BATCH_SIZE
             for offset in range(0, len(members), size):
                 ids = members[offset:offset + size]
@@ -696,15 +715,18 @@ class TencentReader:
                                              {"Name": "InstanceId", "Value": i}]} for i in ids])
                         self._check_daily_response(data)
                         if data.get("MetricName", name) != name or not isinstance(data.get("DataPoints"), list):
-                            raise ValueError("unexpected CVM daily metric or series")
+                            raise MachineDayError("unexpected CVM daily metric or series")
                         seen = set()
                         for series in data["DataPoints"]:
-                            dims = self._dimensions(series)
+                            dims = daily_dimensions(series)
                             entity = dims.get("InstanceId")
                             if set(dims) != {"InstanceId"} or entity not in ids or entity in seen:
-                                raise ValueError("unexpected or duplicate CVM daily identity")
+                                raise MachineDayError("unexpected or duplicate CVM daily identity")
                             seen.add(entity)
-                            result[(region, cluster, entity)][field] = daily_value(series["Timestamps"], series["AvgValues"])
+                            values = series.get("AvgValues")
+                            if not isinstance(values, list):
+                                raise MachineDayError("missing or invalid CVM daily AvgValues")
+                            result[(region, cluster, entity)][field] = daily_value(series.get("Timestamps"), values)
                     continue
                 data = self.call("monitor", "DescribeStatisticData", region, **scope, Module="monitor",
                                  Namespace=namespace, MetricNames=list(names.values()), Conditions=[
@@ -713,33 +735,40 @@ class TencentReader:
                                  ])
                 self._check_daily_response(data)
                 if not isinstance(data.get("Data"), list):
-                    raise TypeError("invalid TKE daily series")
-                by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
+                    raise MachineDayError("invalid TKE daily series")
+                try:
+                    by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
+                except (KeyError, TypeError) as exc:
+                    raise MachineDayError("invalid TKE daily metric group") from exc
                 if len(by_name) != len(data["Data"]) or by_name.keys() - names.values():
-                    raise ValueError("unexpected or duplicate TKE daily metric group")
+                    raise MachineDayError("unexpected or duplicate TKE daily metric group")
                 for field, name in names.items():
                     points = by_name.get(name, [])
                     if not isinstance(points, list) or len(points) > len(ids):
-                        raise ValueError("invalid TKE node series")
+                        raise MachineDayError("invalid TKE node series")
                     seen = set()
                     for series in points:
-                        dims = self._dimensions(series)
+                        dims = daily_dimensions(series)
                         entity = dims.get("un_instance_id")
                         if (dims.get("tke_cluster_instance_id", cluster) != cluster or entity not in ids
                                 or {"pod_name", "namespace"} & dims.keys() or entity in seen):
-                            raise ValueError("unexpected or duplicate TKE daily identity")
+                            raise MachineDayError("unexpected or duplicate TKE daily identity")
                         seen.add(entity)
-                        values = series["Values"]
+                        values = series.get("Values")
                         if not isinstance(values, list):
-                            raise TypeError("invalid TKE daily values")
-                        result[(region, cluster, entity)][field] = daily_value(
-                            [v["Timestamp"] for v in values], [v["Value"] for v in values])
+                            raise MachineDayError("invalid TKE daily values")
+                        try:
+                            timestamps = [v["Timestamp"] for v in values]
+                            percentages = [v["Value"] for v in values]
+                        except (KeyError, TypeError) as exc:
+                            raise MachineDayError("invalid TKE daily values") from exc
+                        result[(region, cluster, entity)][field] = daily_value(timestamps, percentages)
         return result
 
     @staticmethod
     def _check_daily_response(data):
         if data.get("Period") != 86400 or any(data.get(k) for k in ("Truncated", "HasMore", "NextToken")):
-            raise ValueError("incorrect period or truncated daily monitor response")
+            raise MachineDayError("incorrect period or truncated daily monitor response")
 
     def window(self, start: datetime, end: datetime, targets: list[dict]) -> list[dict]:
         start, end = _utc(start), _utc(end)

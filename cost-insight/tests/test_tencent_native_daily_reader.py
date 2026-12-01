@@ -80,6 +80,7 @@ def test_tke_can_omit_a_metric_without_observations(profile):  # noqa: F811
 @pytest.mark.parametrize("action,change", [
     ("GetCallerIdentity", lambda d: d.update(AccountId="other")),
     ("DescribeBaseMetrics", lambda d: d["MetricSet"][0].update(Unit="cores")),
+    ("DescribeBaseMetrics", lambda d: d.pop("MetricSet")),
     ("GetMonitorData", lambda d: d.update(Period=60)),
     ("GetMonitorData", lambda d: d.update(HasMore=True)),
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(AvgValues=[])),
@@ -87,12 +88,15 @@ def test_tke_can_omit_a_metric_without_observations(profile):  # noqa: F811
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(Timestamps=[START + 28800, END])),
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(Timestamps=[START, START])),
     ("GetMonitorData", lambda d: d["DataPoints"][0].update(AvgValues=[100.01, 0])),
+    ("GetMonitorData", lambda d: d["DataPoints"][0].update(AvgValues=["invalid", 0])),
+    ("GetMonitorData", lambda d: d["DataPoints"][0].pop("Dimensions")),
     ("DescribeStatisticData", lambda d: d["Data"].append(d["Data"][0])),
+    ("DescribeStatisticData", lambda d: d["Data"][1]["Points"][0]["Values"][0].pop("Timestamp")),
     ("DescribeStatisticData", lambda d: d.update(Truncated=True)),
     ("DescribeStatisticData", lambda d: d["Data"][1]["Points"].extend(d["Data"][1]["Points"])),
     ("DescribeStatisticData", lambda d: d["Data"][1]["Points"][0]["Dimensions"][0].update(Value="np-other")),
     ("DescribeStatisticData", lambda d: d["Data"][1]["Points"][0]["Dimensions"].append({"Name":"pod_name", "Value":"p"})),
 ])
 def test_daily_fails_closed_on_partial_wrong_or_ambiguous_responses(profile, action, change):  # noqa: F811
-    with pytest.raises((KeyError, TypeError, ValueError)):
+    with pytest.raises(policy.MachineDayError):
         replay(profile, lambda a, p, d: change(d) if a == action else None)

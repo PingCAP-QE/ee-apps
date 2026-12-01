@@ -86,7 +86,7 @@ def _save(connection, state):
 def _admit(state, clock, *, delta=0):
     health = policy.health(state, clock, projected_rows=state.get("retained_rows", 0) + delta)
     if not health["allowed"]:
-        raise ValueError("utilization disabled/unhealthy: " + ",".join(health["reasons"]))
+        raise policy.MachineDayError("utilization disabled/unhealthy: " + ",".join(health["reasons"]))
 
 
 def _finish(connection, state, now=None, *, delta=0):

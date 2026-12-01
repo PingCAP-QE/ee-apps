@@ -251,7 +251,7 @@ def test_native_daily_refuses_empty_bills_or_unaccounted_id_for_an_explicit_day(
         date(2026, 11, i) for i in (21, 22, 23)
     ]
     source.machine_daily.assert_not_called()
-    monkeypatch.setattr(policy, "MAX_CANDIDATES", 1)
+    monkeypatch.setattr(runner, "MAX_MACHINE_CANDIDATES", 1)
     source.billing_candidates.return_value = [candidate(day), dict(candidate(day), machine_id="ins-two")]
     with pytest.raises(ValueError, match=r"1\.\.1 identities; got 2"):
         runner.sync_machine_daily(engine, profile, usage_day=day, now=now, reader=source, dry_run=True)
@@ -1053,12 +1053,67 @@ def test_cli_imports_daily_monitor_values_without_minute_planning(configured, mo
     monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
     monkeypatch.setattr(cli, "build_engine", lambda settings: engine)
     monkeypatch.setattr(tencent, "load_profile", lambda path: profile)
-    result = {"observed": {"cpu": 2, "memory": 1}, "verified_rows": 2}
-    sync = Mock(return_value=result)
+    item = {"observed": {"cpu": 2, "memory": 1}, "verified_rows": 2}
+    result = {"days": [item], "dry_run": False}
+    sync = Mock(return_value=item if day else result)
     monkeypatch.setattr(runner, "sync_machine_daily", sync)
     assert cli.main(["sync-tencent-utilization", "--profile", str(path), *extra]) == 0
     sync.assert_called_once_with(engine, profile, dry_run=False, bill_days=parts, usage_day=day)
     assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("failure,expected", [
+    ("missing-average", "missing or invalid CVM daily AvgValues"),
+    ("sdk-private", "ValueError"),
+    ("request-budget", "Collection request budget exhausted"),
+])
+def test_cli_daily_failure_reports_only_safe_reason(configured, monkeypatch, capsys, explicit, failure, expected):
+    engine, profile, path = configured
+    day = date(2026, 11, 22)
+
+    def call(_, action, __, params):
+        if action == "GetCallerIdentity":
+            return {"AccountId": policy.ACCOUNT_ID}
+        if action == "DescribeBaseMetrics":
+            return {"MetricSet": [{"MetricName": params["MetricName"], "Unit": "%",
+                                   "Periods": [{"Period": 86400, "StatType": ["max"]}]}]}
+        assert action == "GetMonitorData"
+        if failure == "sdk-private":
+            raise ValueError("private instance id ins-never-print")
+        return {"Period": 86400, "DataPoints": [{**params["Instances"][0], "Timestamps": [], "Values": []}]}
+
+    source = tencent.TencentReader(profile, call=call, sleep=lambda _: None)
+    if failure == "request-budget":
+        source.stats["calls"] = 2000
+    monkeypatch.setattr(source, "billing_candidates", lambda day, *, merge: [candidate(day)])
+    monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
+    monkeypatch.setattr(cli, "build_engine", lambda _: engine)
+    monkeypatch.setattr(tencent, "load_profile", lambda _: profile)
+    monkeypatch.setattr(runner, "TencentReader", lambda _: source)
+    monkeypatch.setattr(store, "database_now", lambda conn, now=None: NOW)
+    extra = ["--usage-day", str(day)] if explicit else []
+    assert cli.main(["sync-tencent-utilization", "--profile", str(path), *extra]) == 2
+    captured = capsys.readouterr()
+    dates = [day] if explicit else [day, day - timedelta(days=1)]
+    assert json.loads(captured.out) == {"days": [{"usage_date": str(d), "error": expected} for d in dates], "dry_run": False}
+    assert not captured.err
+    with engine.connect() as c:
+        assert c.execute(select(machines)).first() is None
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_daily_setup_failure_uses_only_safe_error(monkeypatch, capsys, explicit):
+    monkeypatch.setattr(cli, "get_settings", Mock(side_effect=ValueError("private DB configuration")))
+    extra = ["--usage-day", "2026-11-22"] if explicit else []
+    assert cli.main(["sync-tencent-utilization", "--profile", "profile.json", "--dry-run", *extra]) == 2
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    if explicit:
+        assert report == {"days": [{"usage_date": "2026-11-22", "error": "ValueError"}], "dry_run": True}
+    else:
+        assert report == {"days": [], "error": "ValueError", "dry_run": True}
+    assert not captured.err
 
 
 def test_machine_backfill_uses_billing_checkpoints_without_a_class_barrier(configured):

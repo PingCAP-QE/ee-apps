@@ -51,8 +51,8 @@ Validate in an isolated canary:
    on or after its `--start-date` with CVMs and multiple billed TKE nodes. Before enabling the
    schedule, run `cost-insight sync-tencent-utilization --profile PROFILE --dry-run --usage-day YYYY-MM-DD`
    with the candidate build and read-only Tencent credentials. Attach the date,
-   build, `billed_machines`, and per-metric `observed`/`missing` to the rollout record (`verified_rows=0`
-   on a dry run). Reconcile the inventory with billing and spot-check source values for both classes:
+   build, `billed_machines`, and per-metric `observed`/`missing` from the sole `days[]` entry
+   to the rollout record (`days[0].verified_rows=0` on a dry run). Reconcile the inventory with billing and spot-check source values for both classes:
    CVM `SpecifyStatistics=1`/`AvgValues`, and a multi-node TKE `in` query with `Period=86400`.
    Confirm the selected timestamp is Beijing midnight and any next-midnight point is excluded.
    A failed request, unexplained coverage difference or default CVM max is not a pass. Offline
@@ -199,9 +199,11 @@ on that day, even one with no points. A stale task can retry until its deadline.
 A failed D-3 gets a second attempt on the next run as D-4. A failure on either day
 makes the scheduled command exit nonzero without undoing the other day. After the
 second failure, inspect the Job and rerun that explicit `--usage-day` (include any late
-BillDays). Day validation errors include a safe reason; generic SDK/DB errors report the
-exception class only. For those, check registry health/budgets and use the single-day dry run
-in the authorized canary to diagnose billing or Monitor without writing. Replacement does not add to existing values or require a checkpoint reset.
+BillDays). Both modes return a `days` array. Failures exit 2 and set `days[].error`, or
+set a top-level `error` if setup failed before selecting any dates. Known validation errors
+include a safe reason; generic SDK/DB errors report the exception class only. For those,
+check registry health/budgets and use the single-day dry run in the authorized canary to
+diagnose billing or Monitor without writing. Replacement does not add to existing values or require a checkpoint reset.
 
 ### Legacy minute checkpoints (not used for native daily backfill)
 

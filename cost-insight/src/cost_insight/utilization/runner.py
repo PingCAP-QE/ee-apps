@@ -16,6 +16,7 @@ from cost_insight.utilization.tencent import (
 
 LOG = logging.getLogger(__name__)
 MAX_BILL_DAYS = 8
+MAX_MACHINE_CANDIDATES = 5_000  # Tencent day inventory, separate from the retention budget.
 
 
 def _ready(engine, profile, now=None):
@@ -27,13 +28,13 @@ def _ready(engine, profile, now=None):
         or state.get("contract_version") != profile.get("contract_version")
         or any(registered.get(kind) != supplied.get(kind) for kind in ("cvm", "tke_native"))
     ):
-        raise ValueError("configure the exact V3 machine profile before collection")
+        raise policy.MachineDayError("configure the exact V3 machine profile before collection")
     if state.get("pod_collection_enabled") and (
         state.get("pod_contract_version") != profile.get("pod_contract_version")
         or not supplied.get("pod")
         or registered.get("pod") != supplied["pod"]
     ):
-        raise ValueError("configure the exact V3 Pod profile before collection")
+        raise policy.MachineDayError("configure the exact V3 Pod profile before collection")
     with engine.connect() as connection:
         clock = store.database_now(connection, now)
     return state, clock
@@ -46,12 +47,12 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
         store._admit(state, clock)
     today = policy.usage_date(clock)
     if usage_day is None and bill_days:
-        raise ValueError("--bill-day requires an explicit --usage-day")
+        raise policy.MachineDayError("--bill-day requires an explicit --usage-day")
     oldest = max(today - timedelta(days=364), date.fromisoformat(state["start_date"]))
     reader = reader or TencentReader(profile)  # Share the request/byte budgets across both days.
     if usage_day is not None:
         if type(usage_day) is not date or not oldest <= usage_day < today:
-            raise ValueError("expected a completed Beijing usage day within the configured history")
+            raise policy.MachineDayError("expected a completed Beijing usage day within the configured history")
         return _sync_machine_day(engine, reader, usage_day, today, bill_days, dry_run, now)
 
     days = []
@@ -61,8 +62,7 @@ def sync_machine_daily(engine, profile, *, usage_day=None, bill_days=None, dry_r
             try:
                 days.append(_sync_machine_day(engine, reader, day, today, None, dry_run, now))
             except Exception as exc:  # noqa: BLE001 -- isolate days, including SDK and DB errors.
-                error = str(exc) if isinstance(exc, policy.MachineDayError) else type(exc).__name__
-                days.append({"usage_date": str(day), "error": error})
+                days.append({"usage_date": str(day), "error": policy.machine_day_error_message(exc)})
     return {"days": days, "dry_run": dry_run}
 
 
@@ -72,7 +72,7 @@ def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
     if len(partitions) > MAX_BILL_DAYS or any(
         type(p) is not date or not date(1970, 1, 1) <= p <= today for p in partitions
     ):
-        raise ValueError(f"expected at most {MAX_BILL_DAYS} valid Beijing BillDays through today")
+        raise policy.MachineDayError(f"expected at most {MAX_BILL_DAYS} valid Beijing BillDays through today")
 
     reader.verify_account()
     left, right = policy.day_start(day), policy.day_start(day + one_day)
@@ -83,8 +83,8 @@ def _sync_machine_day(engine, reader, day, today, bill_days, dry_run, now):
             if row["observed_from"] < right and row["observed_until"] > left:
                 key = (row["region"], row["cluster_id"], row["machine_id"])
                 billed[key] = {**row, "kind": "machine", "account_id": policy.ACCOUNT_ID}
-    if not 1 <= len(billed) <= policy.MAX_CANDIDATES:
-        raise policy.MachineDayError(f"billed machine inventory must contain 1..{policy.MAX_CANDIDATES} identities; got {len(billed)}")
+    if not 1 <= len(billed) <= MAX_MACHINE_CANDIDATES:
+        raise policy.MachineDayError(f"billed machine inventory must contain 1..{MAX_MACHINE_CANDIDATES} identities; got {len(billed)}")
     averages = reader.machine_daily(day, list(billed.values()))
     if averages.keys() != billed.keys():
         raise policy.MachineDayError("daily source result does not account for every billed identity")

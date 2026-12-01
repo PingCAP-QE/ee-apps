@@ -13,7 +13,6 @@ RETRY_INTERVAL = timedelta(minutes=5)
 POD_WINDOW_MINUTES = 10
 POD_WINDOW = timedelta(minutes=POD_WINDOW_MINUTES)
 POD_REPORTING_LAG = timedelta(minutes=10)
-MAX_CANDIDATES = 5_000  # Bounded per-day machine inventory, separate from total retained rows.
 ROW_WARNING, ROW_LIMIT = 1_000_000, 2_000_000
 BYTE_WARNING, BYTE_LIMIT = 4 * 1024**3, 8 * 1024**3
 METRICS = ("cpu", "memory")
@@ -28,6 +27,10 @@ IDENTITY_KEYS = frozenset({
 
 class MachineDayError(ValueError):
     """A day-import failure safe to report without identifiers, SDK responses or DB parameters."""
+
+
+def machine_day_error_message(exc):
+    return str(exc) if isinstance(exc, MachineDayError) else type(exc).__name__
 
 
 def label_keys(keys):
