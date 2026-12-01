@@ -18,7 +18,7 @@ from cost_insight.utilization import policy
 ACCOUNT_ID = "946646677266"
 BILLING_TABLE = "pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost"
 MAX_CANDIDATES = 5_000
-MAX_BILLING_BYTES = 2 * 1024**3
+MAX_BILLING_BYTES = 3 * 1024**3  # Leave headroom for CUR line-identity deduplication.
 STATS = ("Average", "Maximum")
 READ_CONFIG = Config(connect_timeout=5, read_timeout=30, retries={"mode": "standard", "max_attempts": 3})
 
@@ -34,28 +34,34 @@ def validate_day(day: date, *, now: datetime | None = None) -> None:
         raise ValueError("AWS EC2 usage day must be D-2 through D-364 (Beijing dates)")
 
 
-def _inventory(day: date, through: Any, instances: Iterable[tuple[str, str]]) -> dict:
+def _inventory(day: date, through: Any, instances: Iterable[tuple[str, str, Any]]) -> dict:
     if not isinstance(through, datetime) or through.tzinfo is None or through < _utc_window(day)[1]:
         raise ValueError("EC2 billing evidence has not reached the end of this Beijing usage day")
-    identities = set()
-    for region, instance in instances:
+    identities = {}
+    for region, instance, minutes in instances:
         if not isinstance(region, str) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", region):
             raise ValueError("EC2 billing row has no valid region")
         if not isinstance(instance, str) or not re.fullmatch(r"i-(?:[0-9a-f]{8}|[0-9a-f]{17})", instance):
             raise ValueError("EC2 billing row has no valid instance ID")
-        identities.add((region, instance))
+        item = {"region": region, "instance_id": instance}
+        if minutes is not None:
+            if (isinstance(minutes, bool) or not math.isfinite(minutes)
+                    or int(minutes) != minutes or not 0 <= minutes <= 1440):
+                raise ValueError("EC2 billing minutes must be a whole number in 0..1440")
+            item["cpu_sample_minutes"] = int(minutes)
+        identities[region, instance] = item
     if not 1 <= len(identities) <= MAX_CANDIDATES:
         raise ValueError(f"EC2 inventory must contain 1..{MAX_CANDIDATES} distinct instances")
     return {
         "account_id": ACCOUNT_ID,
         "usage_date": day.isoformat(),
         "latest_usage_end": through.astimezone(UTC).isoformat(),
-        "instances": [{"region": r, "instance_id": i} for r, i in sorted(identities)],
+        "instances": [identities[key] for key in sorted(identities)],
     }
 
 
 def fetch_inventory(day: date, *, client=None) -> dict:
-    """Discover overlapping EC2 IDs and independent metered-account progress in one CUR scan."""
+    """Discover EC2 IDs, billed whole minutes and independent progress in one CUR scan."""
     validate_day(day)
     start, end = _utc_window(day)
     query = f"""
@@ -65,6 +71,16 @@ def fetch_inventory(day: date, *, client=None) -> dict:
                      AND REGEXP_CONTAINS(line_item_usage_type,
                              r'(^|[-:])(BoxUsage|SpotUsage|DedicatedUsage|HostBoxUsage):') AS candidate,
                    NULLIF(product_region_code, '') AS region, line_item_resource_id AS instance_id,
+                   NULLIF(identity_line_item_id, '') AS line_id,
+                   line_item_usage_start_date AS usage_start, line_item_usage_end_date AS usage_end,
+                   line_item_usage_amount AS usage_amount, pricing_unit,
+                   line_item_operation, line_item_usage_type, line_item_line_item_type,
+                   CASE WHEN line_item_usage_start_date >= @start AND line_item_usage_end_date <= @end THEN
+                       CASE WHEN LOWER(pricing_unit) IN ('hrs', 'hour', 'hours') THEN line_item_usage_amount * 60
+                            WHEN LOWER(pricing_unit) IN ('min', 'minute', 'minutes') THEN line_item_usage_amount
+                            WHEN LOWER(pricing_unit) IN ('sec', 'second', 'seconds') THEN line_item_usage_amount / 60
+                       END
+                   END AS minutes,
                    IF(line_item_usage_end_date <= CURRENT_TIMESTAMP()
                       AND line_item_usage_end_date <= TIMESTAMP_ADD(line_item_usage_start_date, INTERVAL 1 DAY),
                       line_item_usage_end_date, NULL) AS metered_end
@@ -73,12 +89,19 @@ def fetch_inventory(day: date, *, client=None) -> dict:
               AND line_item_line_item_type IN ('Usage', 'DiscountedUsage', 'SavingsPlanCoveredUsage')
               AND line_item_usage_end_date > @start
               AND line_item_usage_end_date > line_item_usage_start_date
+        ), deduplicated AS (
+            SELECT DISTINCT * FROM metered
+        ), line_versions AS (
+            SELECT line_id, COUNT(*) AS versions FROM deduplicated WHERE candidate GROUP BY line_id
         ), grouped AS (
             SELECT candidate, IF(candidate, region, NULL) AS region, IF(candidate, instance_id, NULL) AS instance_id,
-                   MAX(metered_end) AS latest
-            FROM metered GROUP BY 1, 2, 3
+                   MAX(metered_end) AS latest,
+                   CASE WHEN COUNT(DISTINCT line_id) <> COUNT(*) OR COUNT(minutes) <> COUNT(*)
+                                  OR MAX(versions) > 1 OR SUM(minutes) > 1440 THEN NULL
+                        ELSE FLOOR(SUM(minutes)) END AS cpu_sample_minutes
+            FROM deduplicated LEFT JOIN line_versions USING (line_id) GROUP BY 1, 2, 3
         )
-        SELECT region, instance_id, usage_end
+        SELECT region, instance_id, usage_end, cpu_sample_minutes
         FROM (SELECT *, MAX(latest) OVER () AS usage_end FROM grouped)
         WHERE candidate
         LIMIT {MAX_CANDIDATES + 1}
@@ -94,7 +117,8 @@ def fetch_inventory(day: date, *, client=None) -> dict:
     ))
     rows = list(job.result(timeout=120))
     through = max((row["usage_end"] for row in rows), default=None)
-    return _inventory(day, through, ((row["region"], row["instance_id"]) for row in rows))
+    return _inventory(day, through, ((row["region"], row["instance_id"], row.get("cpu_sample_minutes"))
+                                     for row in rows))
 
 
 def _query(index: int, stat: str, instance: str) -> dict:

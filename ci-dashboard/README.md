@@ -273,6 +273,16 @@ daily `Average` and `Maximum`. Planning records every billed instance-day; until
 the worker obtains both statistics, mean and peak show as N/A. A measured zero remains 0%. An empty result denotes no stored rows, not
 zero utilization or proof that no instance ran.
 
+Each AWS item also exposes the existing `cpu_sample_minutes` field as an
+**Observation duration (billing estimate)**. It uses CUR billed runtime usage,
+rounded down to whole minutes (for example, 82 seconds becomes `~1 min`), not
+billing bucket boundaries or CloudWatch sample counts. Positive integers
+`1..1440` are returned unchanged; historical `0` and `NULL` values return `null`
+and display as N/A. Negative, fractional, or over-1440 values make the response
+unavailable with `invalid_data`. This is not CloudWatch effective coverage and
+is never a denominator or weight for the native AWS daily CPU statistics.
+Tencent observation semantics are unchanged; no new database field or DDL is required.
+
 ## Daily cost source freshness
 
 The existing `check-data-freshness` job can also compare each active cost account's

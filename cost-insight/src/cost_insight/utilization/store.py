@@ -10,7 +10,19 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, date, timedelta
 
-from sqlalchemy import Integer, and_, case, cast, func, literal_column, or_, select, text, tuple_
+from sqlalchemy import (
+    Integer,
+    and_,
+    bindparam,
+    case,
+    cast,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
@@ -373,9 +385,12 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
     """Seed the billed population and its per-instance outbox in the same transaction."""
     if snapshot["account_id"] != aws.ACCOUNT_ID or snapshot["usage_date"] != day.isoformat():
         raise ValueError("EC2 inventory belongs to another account or usage day")
-    instances = {(i["region"], i["instance_id"]) for i in snapshot["instances"]}
-    if not 1 <= len(instances) <= aws.MAX_CANDIDATES:
+    instances = {(i["region"], i["instance_id"]): i.get("cpu_sample_minutes") for i in snapshot["instances"]}
+    if not 1 <= len(instances) <= aws.MAX_CANDIDATES or len(instances) != len(snapshot["instances"]):
         raise ValueError("invalid EC2 inventory size")
+    if any(value is not None and (type(value) is not int or not 0 <= value <= 1440)
+           for value in instances.values()):
+        raise ValueError("invalid EC2 billing minutes")
     start = policy.day_start(day)
     end = start + timedelta(days=1)
     latest = snapshot["latest_usage_end"]
@@ -388,18 +403,20 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         cursors = _state(connection, key=EC2_GUARD)
         if str(day) in cursors and policy.utc_naive(cursors[str(day)]) > policy.utc_naive(latest):
             raise ValueError("AWS EC2 billing progress would regress")
-        existing = set(connection.execute(select(machines.c.region, machines.c.machine_id).where(
-            machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == day,
-            machines.c.resource_class == "ec2", machines.c.cluster_id == "",
-        ).limit(aws.MAX_CANDIDATES + 1)))
-        if existing - instances:
+        previous_minutes = {(region, instance): minutes for region, instance, minutes in connection.execute(
+            select(machines.c.region, machines.c.machine_id, machines.c.cpu_sample_minutes).where(
+                machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == day,
+                machines.c.resource_class == "ec2", machines.c.cluster_id == "",
+            ).limit(aws.MAX_CANDIDATES + 1))}
+        existing = previous_minutes.keys()
+        if existing - instances.keys():
             raise ValueError("AWS EC2 billing would remove known instances")
         deadline_at = _ec2_deadline(day)
-        planned = set(connection.execute(select(tasks.c.id).where(
+        planned = dict(connection.execute(select(tasks.c.id, tasks.c.payload_json).where(
             tasks.c.account_id == aws.ACCOUNT_ID, tasks.c.kind == "machine",
             tasks.c.deadline_at == deadline_at, tasks.c.window_start == start,
-        ).limit(aws.MAX_CANDIDATES + 1)).scalars())
-        fact_rows, task_rows = [], []
+        ).limit(aws.MAX_CANDIDATES + 1)).tuples().all())
+        fact_rows, task_rows, task_durations = [], [], []
         for region, instance in sorted(instances):
             fields = {"region": region, "cluster_id": "", "machine_id": instance, "resource_class": "ec2"}
             key = identity("machine", aws.ACCOUNT_ID, region, "", instance, str(day), EC2_CONTRACT)
@@ -408,12 +425,18 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
                 if key in planned:
                     raise ValueError("missing billed EC2 fact for existing checkpoint; repair before replay")
                 fact_rows.append({**fields, "account_id": aws.ACCOUNT_ID, "usage_date": day,
-                                  **{k: None if k.endswith("_peak_percent") else 0 for k in MACHINE_STATS}})
+                                  **{k: None if k.endswith("_peak_percent") else 0 for k in MACHINE_STATS},
+                                  "cpu_sample_minutes": instances[region, instance] or 0})
             if key in planned:
-                planned.remove(key)
+                payload = planned.pop(key)
+                if (instances[region, instance] is not None
+                        and payload.get("cpu_sample_minutes") != instances[region, instance]):
+                    task_durations.append({"bill_task": key, "bill_payload": {
+                        **payload, "cpu_sample_minutes": instances[region, instance]}})
                 continue
             task_rows.append({"id": key, "account_id": aws.ACCOUNT_ID, "kind": "machine",
-                              "payload_json": {**fields, "contract_version": EC2_CONTRACT},
+                              "payload_json": {**fields, "contract_version": EC2_CONTRACT,
+                                               "cpu_sample_minutes": instances[region, instance] or 0},
                               "window_start": start, "window_end": end, "due_at": clock,
                               "deadline_at": deadline_at, "status": "pending"})
         if planned:
@@ -421,6 +444,25 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         for table, rows in ((machines, fact_rows), (tasks, task_rows)):
             for i in range(0, len(rows), MAX_BATCH):
                 connection.execute(table.insert(), rows[i:i + MAX_BATCH])
+        # Billing-only refresh also reaches completed tasks, without resetting CPU facts or leases.
+        durations = [{"bill_region": region, "bill_machine": instance, "bill_minutes": value}
+                     for (region, instance), value in instances.items()
+                     if (region, instance) in existing and value is not None
+                     and previous_minutes[region, instance] != value]
+        update_duration = machines.update().where(
+            machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == day,
+            machines.c.resource_class == "ec2", machines.c.cluster_id == "",
+            machines.c.region == bindparam("bill_region"), machines.c.machine_id == bindparam("bill_machine"),
+        ).values(cpu_sample_minutes=bindparam("bill_minutes"))
+        for i in range(0, len(durations), MAX_BATCH):
+            connection.execute(update_duration, durations[i:i + MAX_BATCH])
+        # A leased worker reads this payload under the same account guard, so a late
+        # billing refresh cannot be overwritten by the task's earlier estimate.
+        update_task = tasks.update().where(
+            tasks.c.account_id == aws.ACCOUNT_ID, tasks.c.id == bindparam("bill_task"),
+        ).values(payload_json=bindparam("bill_payload"))
+        for i in range(0, len(task_durations), MAX_BATCH):
+            connection.execute(update_task, task_durations[i:i + MAX_BATCH])
         first = (policy.usage_date(clock) - timedelta(days=364)).isoformat()
         cursors = {k: v for k, v in cursors.items() if k >= first}
         checkpoint_job_watermark(connection, EC2_GUARD, {**cursors, str(day): latest})
@@ -842,7 +884,8 @@ def _replace_ec2_cpu(connection, task, values):
         machines.c.account_id == aws.ACCOUNT_ID, machines.c.usage_date == policy.usage_date(task["window_start"]),
         machines.c.region == target["region"], machines.c.machine_id == target["machine_id"],
         machines.c.cluster_id == "", machines.c.resource_class == "ec2",
-    ).values(cpu_percent_sum=avg, cpu_peak_percent=peak, cpu_sample_minutes=0,
+    ).values(cpu_percent_sum=avg, cpu_peak_percent=peak,
+             cpu_sample_minutes=target.get("cpu_sample_minutes", 0),
              memory_percent_sum=0, memory_sample_minutes=0, memory_peak_percent=None))
     if result.rowcount != 1:
         raise ValueError("missing billed EC2 fact for task")
