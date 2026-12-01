@@ -244,8 +244,12 @@ function FleetTrend({ trend, dates, isAws }) {
       <TrendChart series={series} yFormatter={formatPercent} ariaLabel={isAws ? "Fleet daily CPU trend" : "Fleet daily utilization trend"}
         yMax={utilizationAxisMax(series)}
         xLabelFormatter={shortDate}
-        tooltipLabelFormatter={(date) => isAws ? `${date} · ${formatNumber(rows.get(date)?.cpu?.machines)} observed machines`
-          : `${date} · CPU ${formatNumber(rows.get(date)?.cpu.machines)} / Memory ${formatNumber(rows.get(date)?.memory.machines)} machines`} />
+        tooltipLabelFormatter={(date) => {
+          const row = rows.get(date);
+          if (!row) return `${date} · No observation`;
+          return isAws ? `${date} · ${formatNumber(row.cpu.machines)} observed machines`
+            : `${date} · CPU ${formatNumber(row.cpu.machines)} / Memory ${formatNumber(row.memory.machines)} machines`;
+        }} />
     </div>
   );
 }

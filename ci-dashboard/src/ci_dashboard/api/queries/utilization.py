@@ -47,6 +47,7 @@ WORKLOAD_ROW_LIMIT = 10_000
 MACHINE_REPORT_LIMIT = 10_000
 AWS_MACHINE_REPORT_LIMIT = 10_000
 MACHINE_REPORT_DEFAULT_DAYS = 30
+MACHINE_REPORT_MAX_DAYS = 31
 MACHINE_IDENTITY = ("region", "cluster_id", "machine_id")
 
 
@@ -344,6 +345,9 @@ def get_daily(
         raise ValueError("review summary applies only to machines")
     now = (now or utc_now()).astimezone(UTC)
     start, end = date_range(start_date, end_date, kind=kind, now=now)
+    max_days = (end - start).days + 1
+    if include_review_summary and max_days > MACHINE_REPORT_MAX_DAYS:
+        raise ValueError("review summaries can include at most 31 Beijing days")
     if label_key is not None and not _label_key(label_key):
         raise ValueError("unsupported business label key")
     if group_by is not None and not _label_key(group_by):
@@ -403,7 +407,6 @@ def get_daily(
         + (" OFFSET :offset" if kind == "machine" else "")
     )
     interval_rows, partial, review_summary = None, False, None
-    max_days = (end - start).days + 1
     try:
         with engine.connect() as connection:
             state = _state(connection, account_id)
@@ -693,7 +696,7 @@ def get_machine_report(
         start_date = end_date - timedelta(days=MACHINE_REPORT_DEFAULT_DAYS - 1)
     start, end = date_range(start_date, end_date, now=now)
     days = (end - start).days + 1
-    if days > 31:
+    if days > MACHINE_REPORT_MAX_DAYS:
         raise ValueError("machine reports can include at most 31 Beijing days")
     if not is_enabled():
         return unavailable("disabled", account_id)

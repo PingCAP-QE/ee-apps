@@ -346,6 +346,9 @@ test("fleet charts use the full account report and drill down by exact machine i
     assert.match(text(report()), /2 machines plotted across 3 selected Beijing days/);
     const fleetTrend = report().findByProps({ "aria-label": "Fleet daily utilization trend" });
     assert.deepEqual(fleetTrend.findAllByProps({ className: "chart-axis-label chart-axis-label--bottom" }).map(text), ["11-20", "11-21", "11-22"]);
+    const tencentTooltip = report().findByProps({ ariaLabel: "Fleet daily utilization trend" }).props.tooltipLabelFormatter;
+    assert.equal(tencentTooltip("2026-11-20"), "2026-11-20 · CPU 2 / Memory 1 machines");
+    assert.equal(tencentTooltip("2026-11-21"), "2026-11-21 · No observation");
     assert.ok(report().findByProps({ "aria-label": "Fleet daily utilization trend" }));
     assert.equal(report().findAllByType("select").length, 0);
     const lines = report().findAllByType("polyline");
@@ -554,6 +557,9 @@ test("switching fleets clears detail scope and stale responses, and AWS renders 
     const report = renderer.root.findByProps({ "aria-label": "Machine utilization report" });
     assert.deepEqual(report.findAllByProps({ className: "stat-card__value" }).map(text), ["0.0%", "N/A"]);
     const trend = report.findByProps({ "aria-label": "Fleet daily CPU trend" });
+    const awsTooltip = report.findByProps({ ariaLabel: "Fleet daily CPU trend" }).props.tooltipLabelFormatter;
+    assert.equal(awsTooltip("2026-11-20"), "2026-11-20 · 1 observed machines");
+    assert.equal(awsTooltip("2026-11-21"), "2026-11-21 · No observation");
     const yTicks = trend.findAllByProps({ className: "chart-axis-label" }).map(text);
     assert.deepEqual(yTicks, ["0.0%", "2.5%", "5.0%", "7.5%", "10.0%"]);
     assert.equal(trend.findAllByType("polyline").length, 2, "observed zero is plotted and the missing day breaks the line");

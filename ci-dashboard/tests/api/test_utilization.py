@@ -1112,6 +1112,8 @@ def test_status_missing_or_stale_maintenance_is_unhealthy(client, engine, mainte
     ("daily", {"sort_by": "machine_id"}),
     ("daily", {"sort_by": "cpu_avg", "sort_direction": "sideways"}),
     ("daily", {"sort_direction": "asc"}),
+    ("daily", {"kind": "workload", "include_review_summary": True}),
+    ("daily", {"start_date": "2026-10-24", "end_date": "2026-11-24", "include_review_summary": True}),
     ("daily", {"kind": "workload", "sort_by": "cpu_peak"}),
     ("machine-report", {"region": "ap-beijing"}), ("machine-report", {"page": 1}),
     ("machine-report", {"account_id": "different-account"}),
