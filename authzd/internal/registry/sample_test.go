@@ -59,3 +59,61 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 		}
 	}
 }
+
+// TestApprovedCapabilityVocabulary pins the capability names the owners approved
+// on 2026-12-01. The vocabulary is the granularity at which a caller can be
+// granted something, so a rename or a split changes the meaning of every grant;
+// it belongs in review, not in a refactor. Add or rename here only together with
+// the grant matrix and the deployment that updates the relationship tuples.
+func TestApprovedCapabilityVocabulary(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatalf("parse sample registry: %v", err)
+	}
+
+	approved := []string{
+		"capability:tibuild.artifact.read",
+		"capability:tibuild.artifact.sync",
+		"capability:tibuild.devbuild.create",
+		"capability:tibuild.devbuild.read",
+		"capability:tibuild.hotfix",
+		"capability:tibuild.hotfix.read",
+		"capability:tibuild.publish.delivery",
+		"capability:tibuild.publish.images",
+		"capability:tibuild.publish.request",
+		"capability:tibuild.publish.request.read",
+		"capability:tibuild.publish.units",
+		"capability:tibuild.publish.units.read",
+		"capability:tibuild.tidbcloud.cloudconfig",
+		"capability:tibuild.tidbcloud.kernel-image",
+		"capability:tibuild.tidbcloud.tcms",
+	}
+	want := make(map[string]struct{}, len(approved))
+	for _, name := range approved {
+		want[name] = struct{}{}
+	}
+
+	got := map[string]struct{}{}
+	for _, rule := range r.Rules() {
+		for _, check := range rule.Checks {
+			if check.Object != "" {
+				got[check.Object] = struct{}{}
+			}
+		}
+	}
+
+	for name := range want {
+		if _, ok := got[name]; !ok {
+			t.Errorf("approved capability %q is not used by any rule", name)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("rule references capability %q, which is not in the approved vocabulary", name)
+		}
+	}
+}

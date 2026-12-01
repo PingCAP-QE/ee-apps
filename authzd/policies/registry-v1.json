@@ -191,7 +191,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.publish.tiup",
+          "object": "capability:tibuild.publish.delivery",
           "relation": "invoke"
         }
       ]
@@ -206,7 +206,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.publish.tiup",
+          "object": "capability:tibuild.publish.request",
           "relation": "invoke"
         }
       ]
@@ -221,7 +221,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.publish.tiup",
+          "object": "capability:tibuild.publish.request",
           "relation": "invoke"
         }
       ]
@@ -236,7 +236,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.publish.tiup.read",
+          "object": "capability:tibuild.publish.request.read",
           "relation": "read"
         }
       ]
@@ -296,7 +296,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.tidbcloud",
+          "object": "capability:tibuild.tidbcloud.cloudconfig",
           "relation": "invoke"
         }
       ]
@@ -311,7 +311,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.tidbcloud",
+          "object": "capability:tibuild.tidbcloud.kernel-image",
           "relation": "invoke"
         }
       ]
@@ -326,7 +326,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "capability:tibuild.tidbcloud",
+          "object": "capability:tibuild.tidbcloud.tcms",
           "relation": "invoke"
         }
       ]
