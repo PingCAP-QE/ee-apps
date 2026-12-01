@@ -452,9 +452,10 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "sync-tencent-utilization":
             utilization.add_argument("--profile", required=True)
             utilization.add_argument("--bill-day", dest="bill_days", type=_parse_date, action="append",
-                                     help="Beijing BillDay to scan (repeatable; at most eight distinct days)")
+                                     help="Additional BillDay for late fees; requires --usage-day. The usage day and "
+                                          "its adjacent BillDays are always scanned (eight partitions total max).")
             utilization.add_argument("--usage-day", type=_parse_date,
-                                     help="Plan only this Beijing usage day (requires explicit --bill-day)")
+                                     help="Import one completed Beijing usage day (default: D-3 and D-4)")
         else:
             scope = utilization.add_mutually_exclusive_group(required=True)
             scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
@@ -482,6 +483,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         require_database = not args.dry_run
     if args.command == "utilization-worker" and args.account_id and not args.machine_usage_day:
         raise ValueError("--account-id requires --machine-usage-day; shared Kafka workers need --profile")
+    if args.command == "sync-tencent-utilization":
+        from cost_insight.utilization import policy, runner
+        from cost_insight.utilization.tencent import load_profile
+
+        stage = "settings"
+        try:
+            settings = get_settings(require_database=require_database)
+            configure_logging(settings.log_level)
+            stage = "engine"
+            engine = build_engine(settings)
+            try:
+                stage = "profile"
+                profile = load_profile(args.profile)
+                stage = "day"
+                result = runner.sync_machine_daily(
+                    engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
+                    usage_day=args.usage_day,
+                )
+            finally:
+                engine.dispose()
+            if args.usage_day is not None:
+                result = {"days": [result], "dry_run": args.dry_run}
+        except Exception as exc:  # noqa: BLE001 -- do not leak SDK/DB details to job output.
+            error = {"error": policy.machine_day_error_message(exc)}
+            if stage != "day":
+                error["stage"] = stage
+            result = {"days": [], "dry_run": args.dry_run}
+            if args.usage_day is None:
+                result.update(error)
+            else:
+                result["days"].append({"usage_date": str(args.usage_day), **error})
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 2 if "error" in result or any("error" in day for day in result["days"]) else 0
+
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
 
@@ -512,7 +547,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(probe(load_profile(args.profile, probe=True), bill_day=args.bill_day), indent=2, sort_keys=True))
         return 0
 
-    if args.command in {"utilization-configure", "utilization-maintain", "sync-tencent-utilization", "utilization-dispatch", "utilization-worker"}:
+    if args.command in {"utilization-configure", "utilization-maintain", "utilization-dispatch", "utilization-worker"}:
         from cost_insight.utilization import runner, store
         from cost_insight.utilization.tencent import load_profile
 
@@ -529,11 +564,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                         raise ValueError("--enable requires --confirm-source-horizons and recorded canary evidence")
                     result = store.configure(engine, profile, start_date=args.start_date,
                                              enabled=args.enable, dry_run=args.dry_run)
-                elif args.command == "sync-tencent-utilization":
-                    result = runner.plan_machines(
-                        engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
-                        usage_day=args.usage_day,
-                    )
                 elif args.command == "utilization-worker" and args.machine_usage_day:
                     result = runner.collect_machine_backfill(engine, profile, args.machine_usage_day,
                                                              limit=args.limit, dry_run=args.dry_run, **scope)
@@ -554,11 +584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         finally:
                             client.close()
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
-            incomplete_days = any(
-                day.get("horizon_gaps") or day.get("errors") for day in result.get("days", [])
-            )
-            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")
-                         or result.get("deferred") or incomplete_days) else 0
+            return 2 if (result.get("retry") or result.get("fenced") or result.get("outstanding_tasks")) else 0
         finally:
             engine.dispose()
 

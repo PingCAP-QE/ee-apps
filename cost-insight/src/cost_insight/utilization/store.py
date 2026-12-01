@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import UTC, date, timedelta
 
 from sqlalchemy import Integer, and_, case, cast, func, literal_column, or_, select, text, tuple_
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
 
 from cost_insight.jobs.state_store import checkpoint_job_watermark
@@ -84,7 +86,7 @@ def _save(connection, state):
 def _admit(state, clock, *, delta=0):
     health = policy.health(state, clock, projected_rows=state.get("retained_rows", 0) + delta)
     if not health["allowed"]:
-        raise ValueError("utilization disabled/unhealthy: " + ",".join(health["reasons"]))
+        raise policy.MachineDayError("utilization disabled/unhealthy: " + ",".join(health["reasons"]))
 
 
 def _finish(connection, state, now=None, *, delta=0):
@@ -246,49 +248,13 @@ def _machine_checkpoints(connection, payload, start, end):
     )
 
 
-def _uncovered_machine_intervals(connection, payload, requested):
-    sealed, superseded = [], []
-    for task_id, status, start, end, snapshot in _machine_checkpoints(
-        connection, payload, requested[0][0], requested[-1][1]
-    ):
-        stored = snapshot.get("intervals")
-        intervals = [tuple(map(policy.utc_naive, bounds)) for bounds in stored] if stored else [(start, end)]
-        for left, right in intervals:
-            if not any(first < right and left < stop for first, stop in requested):
-                continue
-            if (
-                {key: value for key, value in snapshot.items() if key != "intervals"} != payload
-                or not any(first <= left < right <= stop for first, stop in requested)
-            ):
-                raise ValueError("overlapping task windows require explicit repair, never double-add")
-            if stored is None and status not in TERMINAL:
-                # A legacy worker cannot commit after this checkpoint is removed
-                # under the same guard used to fence writes. Kafka refs become no-ops.
-                superseded.append(task_id)
-            else:
-                sealed.append((left, right))
-    remaining = []
-    sealed.sort()
-    for left, right in requested:
-        cursor = left
-        for first, stop in sealed:
-            if stop <= cursor or first >= right:
-                continue
-            if cursor < first:
-                remaining.append((cursor, first))
-            cursor = stop
-        if cursor < right:
-            remaining.append((cursor, right))
-    return remaining, superseded
-
-
-def _enqueue(connection, state, target, start, end, clock, *, context_id=None, machine_intervals=None):
+def _enqueue(connection, state, target, start, end, clock, *, context_id=None):
     start, end = policy.utc_naive(start), policy.utc_naive(end)
     if (
         start != minute(start)
         or end != minute(end)
         or not start < end
-        or (machine_intervals is None and end - start > timedelta(minutes=30))
+        or end - start > timedelta(minutes=30)
     ):
         raise ValueError("invalid completed task window")
     day = policy.usage_date(start)
@@ -336,40 +302,31 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None, m
         target.get("cluster_id", ""),
         target.get("machine_id") or target.get("pod_uid"),
     )
-    superseded = []
-    if machine_intervals is not None:
-        intervals, superseded = _uncovered_machine_intervals(connection, payload, machine_intervals)
-        if not intervals:
+    key = identity(*selector, start.isoformat(), end.isoformat(), contract)
+    previous = connection.execute(
+        select(tasks.c.payload_json, tasks.c.context_id).where(tasks.c.id == key)
+    ).first()
+    if previous:
+        if previous.payload_json != payload or previous.context_id != context_id:
+            raise ValueError("conflicting snapshot for existing window; explicit repair required")
+        return 0
+    if is_machine:
+        # Legacy windows may reuse retained checkpoints only as an exact prefix.
+        cursor = start
+        for _, _, first, stop, snapshot in _machine_checkpoints(connection, payload, start, end):
+            if (
+                first != cursor
+                or not cursor < stop <= end
+                or stop != minute(stop)
+                or snapshot != payload
+            ):
+                raise ValueError("overlapping task windows require explicit repair, never double-add")
+            cursor = stop
+        if cursor == end:
             return 0
-        start, end = intervals[0][0], intervals[-1][1]
-        payload["intervals"] = [[left.isoformat(), right.isoformat()] for left, right in intervals]
-        key = identity(*selector, payload["intervals"], contract)
-    else:
-        key = identity(*selector, start.isoformat(), end.isoformat(), contract)
-        previous = connection.execute(
-            select(tasks.c.payload_json, tasks.c.context_id).where(tasks.c.id == key)
-        ).first()
-        if previous:
-            if previous.payload_json != payload or previous.context_id != context_id:
-                raise ValueError("conflicting snapshot for existing window; explicit repair required")
-            return 0
-        if is_machine:
-            # Legacy windows may reuse retained checkpoints only as an exact prefix.
-            cursor = start
-            for _, _, first, stop, snapshot in _machine_checkpoints(connection, payload, start, end):
-                if (
-                    first != cursor
-                    or not cursor < stop <= end
-                    or stop != minute(stop)
-                    or snapshot != payload
-                ):
-                    raise ValueError("overlapping task windows require explicit repair, never double-add")
-                cursor = stop
-            if cursor == end:
-                return 0
-            if cursor != start:
-                start = cursor
-                key = identity(*selector, start.isoformat(), end.isoformat(), contract)
+        if cursor != start:
+            start = cursor
+            key = identity(*selector, start.isoformat(), end.isoformat(), contract)
     limit = deadline(state, target, start, end)
     if limit <= clock and context_id is None:
         raise ValueError("source window has expired; never recreate a purged checkpoint")
@@ -380,9 +337,6 @@ def _enqueue(connection, state, target, start, end, clock, *, context_id=None, m
     # The Pod cursor advances atomically with each plan; different context
     # versions are already disjoint by the watcher's interval admission rules.
     due = clock if is_machine else max(clock, end + policy.POD_REPORTING_LAG)
-    if superseded:
-        connection.execute(tasks.delete().where(tasks.c.id.in_(superseded)))
-        state["retained_rows"] = max(0, state["retained_rows"] - len(superseded))
     connection.execute(
         tasks.insert().values(
             id=key,
@@ -473,56 +427,53 @@ def plan_ec2_day(engine, day, snapshot, *, now=None):
         return {"usage_date": str(day), "candidates": len(instances), "planned": len(task_rows)}
 
 
-def seed_billed_machines(engine, day, targets, *, now=None):
-    """Publish the billed inventory even when no measured minutes are available."""
-    with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
+def replace_tencent_machine_day(engine, day, billed, averages, *, now=None):
+    """Replace this account/day only. -1 = measured daily mean with unknown minute count."""
+    columns = (*MACHINE_FIELDS, *MACHINE_STATS)
+    expected = {}
+    for key, target in billed.items():
+        row = {k: target[k] for k in MACHINE_FIELDS}
+        for metric in policy.METRICS:
+            value = averages[key][metric]
+            row.update({f"{metric}_percent_sum": 0 if value is None else value,
+                        f"{metric}_sample_minutes": 0 if value is None else -1,
+                        f"{metric}_peak_percent": None})
+        expected[key] = row
+    scope = (machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day)
+    with transaction(engine) as conn:
+        state, clock = _state(conn, lock=True), database_now(conn, now)
         _admit(state, clock)
-        keys = ("region", "cluster_id", "machine_id")
-        existing = {tuple(row[k] for k in keys): row["resource_class"] for row in connection.execute(
-            select(*(machines.c[k] for k in keys), machines.c.resource_class).where(
-                machines.c.account_id == policy.ACCOUNT_ID, machines.c.usage_date == day,
-            )
-        ).mappings()}
-        pending = []
-        for target in targets:
-            identity = tuple(target[k] for k in keys)
-            cls = target["resource_class"]
-            if identity in existing:
-                if existing[identity] != cls:
-                    raise ValueError("conflicting billed machine identity")
-                continue
-            existing[identity] = cls
-            pending.append({"account_id": policy.ACCOUNT_ID, "usage_date": day,
-                            "resource_class": cls, **dict(zip(keys, identity, strict=True)),
-                            **{field: None if field.endswith("_peak_percent") else 0 for field in MACHINE_STATS}})
-        _admit(state, clock, delta=len(pending))
-        for i in range(0, len(pending), MAX_BATCH):
-            connection.execute(machines.insert(), pending[i:i+MAX_BATCH])
-        _finish(connection, state, now, delta=len(pending))
-        return len(pending)
+        start = policy.day_start(day)
+        if day < policy.usage_date(clock) - timedelta(days=364):
+            raise policy.MachineDayError("machine day expired during import")
+        if conn.execute(select(tasks.c.id).where(
+            tasks.c.account_id == policy.ACCOUNT_ID, tasks.c.kind == "machine", tasks.c.status.not_in(TERMINAL),
+            tasks.c.window_start >= start, tasks.c.window_start < start + timedelta(days=1),
+        ).limit(1)).first():
+            raise policy.MachineDayError("unsettled minute tasks for this machine day; drain old workers first")
+        query = select(*(machines.c[k] for k in columns)).where(*scope)
 
+        def read_day():
+            return {tuple(r[k] for k in MACHINE_FIELDS[:3]): dict(r) for r in conn.execute(query).mappings()}
 
-def enqueue_machine_day(engine, target, intervals, *, now=None, dry_run=False):
-    if target["kind"] != "machine" or not 1 <= len(intervals) <= 720:
-        raise ValueError("bounded machine-day intervals required")
-    previous_end = None
-    for left, right in intervals:
-        if (
-            left != minute(left) or right != minute(right) or left >= right
-            or (previous_end is not None and previous_end >= left)
-        ):
-            raise ValueError("machine-day intervals must be disjoint, ordered and minute-aligned")
-        previous_end = right
-    if dry_run:
-        return {"dry_run": True, "planned": 1}
-    with transaction(engine) as connection:
-        state, clock = _state(connection, lock=True), database_now(connection, now)
-        _admit(state, clock)
-        added = _enqueue(connection, state, target, intervals[0][0], previous_end, clock,
-                         machine_intervals=intervals)
-        _finish(connection, state, now, delta=added)
-        return {"planned": added}
+        before = read_day()
+        if before.keys() - expected.keys() or any(before[k]["resource_class"] != expected[k]["resource_class"] for k in before):
+            raise policy.MachineDayError("billing would remove or reclassify a known machine; check BillDays")
+        delta = len(expected) - len(before)
+        _admit(state, clock, delta=delta)
+        rows = [dict(row, account_id=policy.ACCOUNT_ID, usage_date=day) for k, row in expected.items() if row != before.get(k)]
+        for i in range(0, len(rows), MAX_BATCH):
+            batch = rows[i:i + MAX_BATCH]
+            if conn.dialect.name == "sqlite":
+                stmt = sqlite_insert(machines).values(batch)
+                stmt = stmt.on_conflict_do_update(set_={k: stmt.excluded[k] for k in MACHINE_STATS})
+            else:
+                stmt = mysql_insert(machines).values(batch)
+                stmt = stmt.on_duplicate_key_update(**{k: stmt.inserted[k] for k in MACHINE_STATS})
+            conn.execute(stmt)
+        if read_day() != expected:
+            raise policy.MachineDayError("stored machine day differs from billing/monitor")
+        _finish(conn, state, now, delta=delta)
 
 
 def enqueue_windows(engine, windows, *, now=None, dry_run=False):
@@ -827,6 +778,12 @@ def _apply(connection, task, values, clock):
             raise ValueError("machine samples exceed task window")
         if not any(samples):
             return 0
+        # Even a missing machine on an imported day must not acquire legacy minutes.
+        if connection.execute(select(machines.c.id).where(
+            machines.c.account_id == target["account_id"], machines.c.usage_date == day,
+            or_(machines.c.cpu_sample_minutes == -1, machines.c.memory_sample_minutes == -1),
+        ).limit(1)).first():
+            raise ValueError("cannot add minutes to a native daily import")
         table, fields = machines, MACHINE_STATS
         keys.update({k: target[k] for k in ("region", "cluster_id", "machine_id")})
         extra = {"resource_class": target["resource_class"]}

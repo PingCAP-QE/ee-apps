@@ -19,6 +19,7 @@ from cost_insight.utilization.policy import (
     POD_REPORTING_LAG,
     POD_WINDOW,
     POD_WINDOW_MINUTES,
+    MachineDayError,
     label_keys,
 )
 
@@ -40,6 +41,8 @@ ALLOWED_METRICS = {
 REGION_IDS = {"5": "ap-hongkong", "8": "ap-beijing"}
 MACHINE_BILLING_PRODUCTS = {"cvm": "p_cvm", "tke_native": "p_011691"}
 BILLING_ROW_LIMIT = 30_000  # Per product scan, including non-target rows in a month-wide reply.
+CVM_BATCH_SIZE = 50
+TKE_BATCH_SIZE = 10
 CVM_POINT_LIMIT = 7200  # GetMonitorData response budget, including the right endpoint.
 SHORT_WINDOW = timedelta(minutes=30)
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -306,7 +309,7 @@ class TencentReader:
         for attempt in range(3):
             with self._lock:
                 if self.stats["calls"] >= 2000:
-                    raise ValueError("Collection request budget exhausted")
+                    raise MachineDayError("Collection request budget exhausted")
                 if self._last_attempt is not None:
                     delay = 0.2 - (time.monotonic() - self._last_attempt)
                     if delay > 0:
@@ -328,7 +331,7 @@ class TencentReader:
             with self._lock:
                 self.stats["response_bytes"] += size
                 if size > 16 * 1024**2 or self.stats["response_bytes"] > 1024**3:
-                    raise ValueError("Collection response budget exceeded")
+                    raise MachineDayError("Collection response budget exceeded")
             response = response.get("Response", response)
             if not isinstance(response, dict):
                 raise TypeError("Malformed cloud response")
@@ -337,7 +340,7 @@ class TencentReader:
                 if self._transient(code) and attempt < 2:
                     self._sleep(2**attempt)
                     continue
-                raise ValueError("Cloud returned an error; no source result may be applied")
+                raise MachineDayError("Cloud returned an error; no source result may be applied")
             return response
         raise AssertionError("unreachable")
 
@@ -353,7 +356,7 @@ class TencentReader:
         if not self._account_verified:
             result = self.call("sts", "GetCallerIdentity", self.profile["cluster_region"])
             if str(result.get("AccountId")) != ACCOUNT_ID:
-                raise ValueError("Credential account does not match configured CICD account")
+                raise MachineDayError("Credential account does not match configured CICD account")
             self._account_verified = True
 
     def _verify_contracts(self, kinds):
@@ -392,7 +395,7 @@ class TencentReader:
         self._verified_contract_kinds.update(kinds)
 
     def billing_candidates(self, bill_day: date, *, merge=True) -> list[dict]:
-        """Read the full machine billing inventory; the planner merges across BillDays."""
+        """Read a full BillDay partition; callers may request the unmerged fee intervals."""
         if not isinstance(bill_day, date) or isinstance(bill_day, datetime):
             raise TypeError("Expected a Beijing BillDay")
         self.verify_account()
@@ -424,15 +427,15 @@ class TencentReader:
                     or len(rows) > page_size
                     or offset + len(rows) > BILLING_ROW_LIMIT
                 ):
-                    raise ValueError("Incomplete or over-budget billing pagination")
+                    raise MachineDayError("Incomplete or over-budget billing pagination")
                 if offset == 0:
                     count = page.get("Total")
                     if type(count) is not int or not 0 <= count <= BILLING_ROW_LIMIT:
-                        raise ValueError("Invalid or over-budget billing total")
+                        raise MachineDayError("Invalid or over-budget billing total")
                     expected_total = count
                 page_hash = _hash(rows)
                 if rows and page_hash in pages_seen:
-                    raise ValueError("Repeated billing page; complete scan cannot be established")
+                    raise MachineDayError("Repeated billing page; complete scan cannot be established")
                 pages_seen.add(page_hash)
                 for row in rows:
                     if str(row.get("OwnerUin")) != ACCOUNT_ID:
@@ -484,12 +487,12 @@ class TencentReader:
                 # to the first count is still evidence of possible truncation.
                 if len(rows) < page_size:
                     if offset < expected_total:
-                        raise ValueError(
+                        raise MachineDayError(
                             "Billing pagination incomplete: shortfall against reported total"
                         )
                     break
                 if offset >= BILLING_ROW_LIMIT:
-                    raise ValueError("Billing pagination incomplete or over budget")
+                    raise MachineDayError("Billing pagination incomplete or over budget")
                 context = page.get("Context")
                 if context is not None and (not isinstance(context, str) or len(context) > 65536):
                     raise ValueError("Invalid billing pagination context")
@@ -639,6 +642,134 @@ class TencentReader:
             raise ValueError("Target outside configured cluster scope")
         return kind, entity
 
+    def machine_daily(self, day: date, targets: list[dict]) -> dict:
+        """One provider daily average per billed identity/metric; no minute replay contract."""
+        start = datetime.combine(day, datetime.min.time(), BEIJING)
+        end = start + timedelta(days=1)
+        scope = {"Period": 86400, "StartTime": start.isoformat(), "EndTime": end.isoformat()}
+        groups, result = {}, {}
+        self.verify_account()
+        for target in targets:
+            if target.get("kind") != "machine" or target.get("account_id") != ACCOUNT_ID:
+                raise MachineDayError("expected billed machines for the configured Tencent account")
+            try:
+                kind, entity = self._target(target)
+                region, cluster = target["region"], target["cluster_id"]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise MachineDayError("invalid billed machine target for daily monitor") from exc
+            key = (region, cluster, entity)
+            if key in result:
+                raise MachineDayError("duplicate billed machine")
+            result[key] = {"cpu": None, "memory": None}
+            groups.setdefault((kind, region, cluster), []).append(entity)
+
+        def daily_value(timestamps, values):
+            if not isinstance(timestamps, list) or not isinstance(values, list) or len(timestamps) != len(values):
+                raise MachineDayError("invalid daily timestamps or values")
+            daily, seen = None, set()
+            for stamp, value in zip(timestamps, values, strict=True):
+                try:
+                    stamp = _number(stamp)
+                except (ValueError, OverflowError) as exc:
+                    raise MachineDayError("invalid daily timestamp") from exc
+                if stamp not in (start.timestamp(), end.timestamp()) or stamp in seen:
+                    raise MachineDayError("duplicate or misaligned Beijing daily timestamp")
+                seen.add(stamp)
+                if stamp == start.timestamp() and value is not None:
+                    try:
+                        daily = _number(value)
+                    except (ValueError, OverflowError) as exc:
+                        raise MachineDayError("invalid daily percentage") from exc
+                    if daily > 100:
+                        raise MachineDayError("daily percentage outside 0..100")
+            return daily
+
+        def daily_dimensions(series):
+            try:
+                return self._dimensions(series)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise MachineDayError("invalid daily monitor dimensions") from exc
+
+        for (kind, region, cluster), members in groups.items():
+            cvm = kind == "cvm"
+            namespace = "QCE/CVM" if cvm else "QCE/TKE2"
+            names = ALLOWED_METRICS[kind]
+            for name in names.values():
+                response = self.call("monitor", "DescribeBaseMetrics", region, Namespace=namespace, MetricName=name)
+                try:
+                    metric, = (m for m in response["MetricSet"] if m["MetricName"] == name)
+                    # CVM advertises MAX by default. Only its explicit AvgValues is accepted below.
+                    valid = metric["Unit"] == "%" and any(str(p["Period"]) == "86400" and
+                        ("max" if cvm else "avg") in p["StatType"] for p in metric["Periods"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise MachineDayError("invalid daily source metadata") from exc
+                if not valid:
+                    raise MachineDayError("unexpected daily source metadata")
+            size = CVM_BATCH_SIZE if cvm else TKE_BATCH_SIZE
+            for offset in range(0, len(members), size):
+                ids = members[offset:offset + size]
+                if cvm:
+                    for field, name in names.items():
+                        data = self.call("monitor", "GetMonitorData", region, **scope, Namespace=namespace,
+                                         MetricName=name, SpecifyStatistics=1, Instances=[{"Dimensions": [
+                                             {"Name": "InstanceId", "Value": i}]} for i in ids])
+                        self._check_daily_response(data)
+                        if data.get("MetricName", name) != name or not isinstance(data.get("DataPoints"), list):
+                            raise MachineDayError("unexpected CVM daily metric or series")
+                        seen = set()
+                        for series in data["DataPoints"]:
+                            dims = daily_dimensions(series)
+                            entity = dims.get("InstanceId")
+                            if set(dims) != {"InstanceId"} or entity not in ids or entity in seen:
+                                raise MachineDayError("unexpected or duplicate CVM daily identity")
+                            seen.add(entity)
+                            values = series.get("AvgValues")
+                            if not isinstance(values, list):
+                                raise MachineDayError("missing or invalid CVM daily AvgValues")
+                            result[(region, cluster, entity)][field] = daily_value(series.get("Timestamps"), values)
+                    continue
+                data = self.call("monitor", "DescribeStatisticData", region, **scope, Module="monitor",
+                                 Namespace=namespace, MetricNames=list(names.values()), Conditions=[
+                                     {"Key": "tke_cluster_instance_id", "Operator": "=", "Value": [cluster]},
+                                     {"Key": "un_instance_id", "Operator": "in" if len(ids) > 1 else "=", "Value": ids},
+                                 ])
+                self._check_daily_response(data)
+                if not isinstance(data.get("Data"), list):
+                    raise MachineDayError("invalid TKE daily series")
+                try:
+                    by_name = {entry["MetricName"]: entry["Points"] for entry in data["Data"]}
+                except (KeyError, TypeError) as exc:
+                    raise MachineDayError("invalid TKE daily metric group") from exc
+                if len(by_name) != len(data["Data"]) or by_name.keys() - names.values():
+                    raise MachineDayError("unexpected or duplicate TKE daily metric group")
+                for field, name in names.items():
+                    points = by_name.get(name, [])
+                    if not isinstance(points, list) or len(points) > len(ids):
+                        raise MachineDayError("invalid TKE node series")
+                    seen = set()
+                    for series in points:
+                        dims = daily_dimensions(series)
+                        entity = dims.get("un_instance_id")
+                        if (dims.get("tke_cluster_instance_id", cluster) != cluster or entity not in ids
+                                or {"pod_name", "namespace"} & dims.keys() or entity in seen):
+                            raise MachineDayError("unexpected or duplicate TKE daily identity")
+                        seen.add(entity)
+                        values = series.get("Values")
+                        if not isinstance(values, list):
+                            raise MachineDayError("invalid TKE daily values")
+                        try:
+                            timestamps = [v["Timestamp"] for v in values]
+                            percentages = [v["Value"] for v in values]
+                        except (KeyError, TypeError) as exc:
+                            raise MachineDayError("invalid TKE daily values") from exc
+                        result[(region, cluster, entity)][field] = daily_value(timestamps, percentages)
+        return result
+
+    @staticmethod
+    def _check_daily_response(data):
+        if data.get("Period") != 86400 or any(data.get(k) for k in ("Truncated", "HasMore", "NextToken")):
+            raise MachineDayError("incorrect period or truncated daily monitor response")
+
     def window(self, start: datetime, end: datetime, targets: list[dict]) -> list[dict]:
         start, end = _utc(start), _utc(end)
         if not timedelta(0) < end - start <= timedelta(days=1) or any(
@@ -687,7 +818,7 @@ class TencentReader:
             groups.setdefault(key, []).append((target, entity))
         for (kind, region, cluster, _), group in groups.items():
             points_per_series = (end - start) // timedelta(minutes=1) + 1
-            size = min(50, CVM_POINT_LIMIT // points_per_series) if kind == "cvm" else 10
+            size = min(CVM_BATCH_SIZE, CVM_POINT_LIMIT // points_per_series) if kind == "cvm" else TKE_BATCH_SIZE
             for offset in range(0, len(group), size):
                 batch = {entity: target for target, entity in group[offset:offset+size]}
                 if kind == "cvm":

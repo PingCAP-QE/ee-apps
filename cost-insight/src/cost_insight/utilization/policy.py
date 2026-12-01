@@ -25,6 +25,14 @@ IDENTITY_KEYS = frozenset({
 })
 
 
+class MachineDayError(ValueError):
+    """A utilization failure whose message is safe to report without redaction."""
+
+
+def machine_day_error_message(exc):
+    return str(exc) if isinstance(exc, MachineDayError) else type(exc).__name__
+
+
 def label_keys(keys):
     if (
         not isinstance(keys, list)

@@ -145,8 +145,12 @@ def _valid_number(value):
 
 def _machine_stats(row, metric):
     total = _valid_number(row[f"{metric}_percent_sum"])
-    count = _valid_number(row[f"{metric}_sample_minutes"])
+    count = row[f"{metric}_sample_minutes"]
     peak = row[f"{metric}_peak_percent"]
+    # Tencent day point: percent_sum holds one mean; no minute count or peak is known.
+    if count == -1 and peak is None and total <= 100:
+        return total, None, None
+    count = _valid_number(count)
     if peak is not None:
         _valid_number(peak)
     if (peak is None) != (count == 0) or (not count and total):
@@ -155,6 +159,8 @@ def _machine_stats(row, metric):
 
 
 def _machine_metric(total, count, peak):
+    if count is None:
+        return {"avg": total, "peak": None, "sample_minutes": None}
     return {"avg": total / count if count else None, "peak": peak, "sample_minutes": count}
 
 
@@ -180,8 +186,15 @@ def _machine_interval_summary(rows, max_days: int) -> dict | None:
         return {"reason": "ambiguous_machine"}
     try:
         metrics = {}
+        native = any(row[f"{m}_sample_minutes"] == -1 for row in rows for m in METRICS)
         for metric in METRICS:
-            totals, counts, peaks = zip(*(_machine_stats(row, metric) for row in rows), strict=True)
+            stats = [_machine_stats(row, metric) for row in rows]
+            if native:
+                daily = [value for s in stats if (value := _machine_metric(*s)["avg"]) is not None]
+                metrics[metric] = {"avg": math.fsum(daily) / len(daily) if daily else None,
+                                   "valid_days": len(daily), "peak": None, "sample_minutes": None}
+                continue
+            totals, counts, peaks = zip(*stats, strict=True)
             metrics[metric] = _machine_metric(
                 math.fsum(totals), sum(counts), max((peak for peak in peaks if peak is not None), default=None),
             )

@@ -45,7 +45,7 @@ const machineData = {
     metrics: { cpu: { avg: 0, peak: 0, sample_minutes: 17 }, memory: missingMachineMetric },
   }, {
     usage_date: "2026-11-23", machine_id: "ins-actual", region: "ap-hongkong",
-    metrics: { cpu: missingMachineMetric, memory: missingMachineMetric },
+    metrics: { cpu: { avg: 0, peak: null, sample_minutes: null }, memory: missingMachineMetric },
   }],
 };
 const workloadData = {
@@ -203,7 +203,8 @@ test("V3 machine observations and workload ratios stay separate while filters an
     const machineCells = renderer.root.findByProps({ "aria-label": "Machine utilization" }).findAllByType("td");
     assert.equal(text(machineCells[0]), "2026-11-23");
     assert.equal(text(machineCells[2]), "Mean 0.0% · Peak 0.0% · Sample minutes: 17");
-    assert.equal(text(machineCells[3]), "Mean N/A · Peak N/A · Sample minutes: 0");
+    assert.equal(text(machineCells[3]), "N/A");
+    assert.equal(text(machineCells[6]), "Daily mean 0.0%");
     const workloadCells = renderer.root.findByProps({ "aria-label": "Workload utilization" }).findAllByType("td");
     assert.equal(workloadCells.length, 3);
     assert.equal(text(workloadCells[1]), "Mean 55.5% · Coverage 53.0%");
@@ -242,6 +243,25 @@ test("V3 machine observations and workload ratios stay separate while filters an
   }
 });
 
+test("native interval shows observed Beijing days without minute counts or peaks", async () => {
+  const originalFetch = globalThis.fetch;
+  let renderer;
+  const cpu = { avg: 12.5, peak: null, sample_minutes: null, valid_days: 2 };
+  globalThis.fetch = async (url) => response(url, { ...machineData, interval_summary: {
+    days_with_facts: 3, metrics: { cpu, memory: missingMachineMetric },
+  } });
+  try {
+    await act(async () => { renderer = TestRenderer.create(React.createElement(UtilizationPage)); });
+    const summary = text(renderer.root.findByProps({ "aria-label": "Machine interval summary" }));
+    assert.match(summary, /each observed Beijing day equally/);
+    assert.match(summary, /Daily mean 12\.50% · Observed days: 2/);
+    assert.doesNotMatch(summary, /Peak|Sample minutes/);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("machine interval summary is scoped by region and stays separate from paged day detail", async () => {
   const originalFetch = globalThis.fetch;
   let renderer;
@@ -274,7 +294,7 @@ test("machine interval summary is scoped by region and stays separate from paged
     assert.match(summary, /np-actual-machine.*ap-beijing/);
     assert.match(summary, /2026-11-16.*2026-11-24.*Days with facts: 2.*weight each observed minute equally/);
     assert.match(summary, /CPU: Mean 31\.25% · Peak 81\.12% · Sample minutes: 29/);
-    assert.match(summary, /Memory: Mean N\/A · Peak N\/A · Sample minutes: 0/);
+    assert.match(summary, /Memory: N\/A/);
     assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 1);
 
     const next = renderer.root.findAllByType("button").find((node) => node.children[0] === "Next");

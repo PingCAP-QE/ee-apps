@@ -81,7 +81,7 @@ function TencentUtilization() {
         </>}
       </Panel>
       {ready && (
-        <Panel title="Machine daily detail" subtitle="Select dates within the last 365 Beijing days. Enter an exact machine ID for an interval summary. A machine peak is its largest observed one-minute mean, not an instantaneous or group peak. Missing observations do not tell you whether a machine was idle or absent.">
+        <Panel title="Machine daily detail" subtitle="Select dates within the last 365 Beijing days. Enter an exact machine ID for an interval summary. Native daily means have no minute count or peak. A legacy peak is the largest observed one-minute mean. Missing observations do not tell you whether a machine was idle or absent.">
           <div className="filter-grid">
             <Dates prefix="Machine" dates={machineWindow} bounds={status.data.machine_window} onChange={(key, value) => { setMachineDates({ ...machineWindow, [key]: value }); setMachinePage(1); }} />
             <Field label="Machine ID"><input value={machineFilters.machine_id} maxLength={512} placeholder="All machines" onChange={(event) => { setMachineFilters({ ...machineFilters, machine_id: event.target.value }); setMachinePage(1); }} /></Field>
@@ -196,7 +196,7 @@ function MachineIntervalSummary({ data }) {
   return <section aria-label="Machine interval summary">
     <h4>Machine interval summary</h4>
     <p>{summary.machine_id} · {summary.region}</p>
-    <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. Means weight each observed minute equally, not each day.</p>
+    <p>{data.start_date} – {data.end_date} Beijing · Days with facts: {summary.days_with_facts}. {summary.metrics?.cpu?.valid_days != null ? "Means weight each observed Beijing day equally." : "Legacy means weight each observed minute equally."}</p>
     {[["CPU", "cpu"], ["Memory", "memory"]].map(([label, key]) => <p key={key}>
       {label}: <MachineMetric value={summary.metrics?.[key]} digits={2} />
     </p>)}
@@ -214,6 +214,8 @@ function Pagination({ page, hasMore, onChange }) {
 }
 
 function MachineMetric({ value, digits = 1 }) {
+  if (value?.avg == null) return <>N/A</>;
+  if (value.sample_minutes === null) return <>Daily mean {utilizationPercent(value.avg, false, digits)}{value.valid_days != null && ` · Observed days: ${value.valid_days}`}</>;
   return <>Mean {utilizationPercent(value?.avg, false, digits)} · Peak {utilizationPercent(value?.peak, false, digits)} · Sample minutes: {numeric(value?.sample_minutes)}</>;
 }
 

@@ -336,6 +336,20 @@ def test_machine_interval_summary_is_weighted_and_independent_of_page(client, en
     assert client.get("/api/v1/utilization/daily").json().get("interval_summary") is None
 
 
+def test_native_zero_missing_and_legacy_days(client, engine):
+    insert(engine, cpu=machine_metric(0, -1, None))
+    insert(engine, usage_date="2026-11-23", cpu=machine_metric(120, 4, 60), memory=machine_metric(9, -1, None))
+    response = client.get("/api/v1/utilization/daily?machine_id=ins-example").json()
+    assert response["items"][0]["metrics"] == {
+        "cpu": {"avg": 0, "peak": None, "sample_minutes": None},
+        "memory": {"avg": None, "peak": None, "sample_minutes": 0},
+    }
+    assert response["interval_summary"]["metrics"] == {
+        "cpu": {"avg": 15, "valid_days": 2, "peak": None, "sample_minutes": None},
+        "memory": {"avg": 9, "valid_days": 1, "peak": None, "sample_minutes": None},
+    }
+
+
 def test_duplicate_machine_ids_require_one_internal_identity_for_summary(client, engine):
     insert(engine, cluster_id="cls-a", machine_id="np-example", resource_class="tke_native")
     insert(engine, cluster_id="cls-b", machine_id="np-example", resource_class="tke_native", cpu_peak_percent=100)
