@@ -273,7 +273,10 @@ daily `Average` and `Maximum`. Planning records every billed instance-day; until
 the worker obtains both statistics, mean and peak show as N/A. A measured zero remains 0%. An empty result denotes no stored rows, not
 zero utilization or proof that no instance ran.
 
-Each AWS item also exposes the existing `cpu_sample_minutes` field as an
+Both clouds use the existing database column `cpu_sample_minutes` and expose
+CPU duration through the same API path, **`metrics.cpu.sample_minutes`**, built
+by the shared machine-metric serializer. AWS memory metrics are unknown because
+this collector is CPU-only. The AWS page labels duration as an
 **Observation duration (billing estimate)**. It uses CUR billed runtime usage,
 rounded down to whole minutes (for example, 82 seconds becomes `~1 min`), not
 billing bucket boundaries or CloudWatch sample counts. Positive integers

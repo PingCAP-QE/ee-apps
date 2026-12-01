@@ -172,20 +172,23 @@ def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2)
     measured, missing = payload["items"]
     assert measured == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-short",
                         "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31,
-                        "cpu_sample_minutes": 1}
+                        "metrics": {"cpu": {"avg": pytest.approx(12.28), "peak": 31.31, "sample_minutes": 1},
+                                    "memory": {"avg": None, "peak": None, "sample_minutes": None}}}
     assert missing == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-missing",
-                       "cpu_avg_percent": None, "cpu_peak_percent": None, "cpu_sample_minutes": None}
+                       "cpu_avg_percent": None, "cpu_peak_percent": None,
+                       "metrics": {"cpu": {"avg": None, "peak": None, "sample_minutes": None},
+                                   "memory": {"avg": None, "peak": None, "sample_minutes": None}}}
     assert all(set(row) == {"usage_date", "region", "instance_id", "cpu_avg_percent", "cpu_peak_percent",
-                            "cpu_sample_minutes"}
+                            "metrics"}
                for row in payload["items"])
     second = client.get(AWS_DAILY, params={"page_size": 2, "page": 2}).json()
     assert second["has_more"] is False
     assert [row["instance_id"] for row in second["items"]] == ["i-idle", "i-short"]
     assert second["items"][0]["cpu_avg_percent"] == second["items"][0]["cpu_peak_percent"] == 0
-    assert [row["cpu_sample_minutes"] for row in second["items"]] == [1440, None]
+    assert [row["metrics"]["cpu"]["sample_minutes"] for row in second["items"]] == [1440, None]
     filtered = client.get(AWS_DAILY, params={"region": "us-west-2", "instance_id": "i-short"}).json()
     assert [row["usage_date"] for row in filtered["items"]] == ["2026-11-24", "2026-11-23"]
-    assert [row["cpu_sample_minutes"] for row in filtered["items"]] == [1, None]
+    assert [row["metrics"]["cpu"]["sample_minutes"] for row in filtered["items"]] == [1, None]
     assert client.get(AWS_DAILY, params={"region": "us-east-1", "instance_id": "i-short"}).json()["items"] == []
     assert client.get(AWS_DAILY, params={"instance_id": "' OR 1=1 --"}).json()["items"] == []
 
@@ -223,6 +226,23 @@ def test_aws_ec2_daily_rejects_invalid_statistics(aws_ec2, average, peak):
     assert result["available"] is False and result["reason"] == "invalid_data"
 
 
+@pytest.mark.parametrize("minutes,tencent_total", [(1, 12), (7, 84), (1440, 17280)])
+def test_tencent_and_aws_share_cpu_duration_contract_without_changing_daily_means(
+    client, engine, minutes, tencent_total,
+):
+    insert(engine, machine_id="ins-shared", cpu=machine_metric(tencent_total, minutes, 50))
+    insert(engine, account_id=queries.AWS_ACCOUNT_ID, region="us-west-2", machine_id="i-shared",
+           resource_class="ec2", cpu=machine_metric(12, minutes, 50))
+    tencent = client.get("/api/v1/utilization/daily").json()["items"][0]
+    aws_item = client.get(AWS_DAILY).json()["items"][0]
+    expected = {"avg": 12, "peak": 50, "sample_minutes": minutes}
+    assert tencent["metrics"]["cpu"] == aws_item["metrics"]["cpu"] == expected
+    # Keep the pre-existing AWS percent fields, not a second duration name/path.
+    assert aws_item["cpu_avg_percent"] == 12 and aws_item["cpu_peak_percent"] == 50
+    assert "cpu_sample_minutes" not in aws_item
+    assert aws_item["metrics"]["memory"] == {"avg": None, "peak": None, "sample_minutes": None}
+
+
 @pytest.mark.parametrize("minutes,expected", [(1, 1), (60, 60), (1440, 1440), (0, None), (None, None)])
 def test_aws_ec2_daily_keeps_billing_minutes_separate_from_native_cpu(aws_ec2, minutes, expected):
     client, engine = aws_ec2
@@ -234,9 +254,11 @@ def test_aws_ec2_daily_keeps_billing_minutes_separate_from_native_cpu(aws_ec2, m
             {"minutes": minutes})
     result = client.get(AWS_DAILY).json()
     assert result["available"] is True
-    assert result["items"][0]["cpu_sample_minutes"] == expected
+    assert result["items"][0]["metrics"]["cpu"]["sample_minutes"] == expected
     assert result["items"][0]["cpu_avg_percent"] == pytest.approx(12.28)
     assert result["items"][0]["cpu_peak_percent"] == 31.31
+    assert result["items"][0]["metrics"]["cpu"]["avg"] == result["items"][0]["cpu_avg_percent"]
+    assert result["items"][0]["metrics"]["cpu"]["peak"] == result["items"][0]["cpu_peak_percent"]
 
 
 @pytest.mark.parametrize("minutes", [-1, 1.5, 1441, float("inf"), "bad"])

@@ -183,8 +183,8 @@ def _machine_stats(row, metric):
     return total, count, peak
 
 
-def _machine_metric(total, count, peak):
-    return {"avg": total if count is None else total / count if count else None,
+def _machine_metric(total, count, peak, *, daily_average=False):
+    return {"avg": total if daily_average or count is None else total / count if count else None,
             "peak": peak, "sample_minutes": count}
 
 
@@ -797,7 +797,7 @@ def get_aws_ec2_daily(
     try:
         for row in rows[:page_size]:
             minutes = row["cpu_sample_minutes"]
-            if minutes is not None and (not isinstance(minutes, int) or not 0 <= minutes <= 1440):
+            if minutes is not None and (type(minutes) is not int or not 0 <= minutes <= 1440):
                 raise ValueError("invalid billing observation minutes")
             avg = _valid_number(row["cpu_percent_sum"])
             peak = row["cpu_peak_percent"]
@@ -811,7 +811,8 @@ def get_aws_ec2_daily(
                 "usage_date": str(row["usage_date"])[:10], "region": row["region"],
                 "instance_id": row["instance_id"],
                 "cpu_avg_percent": avg, "cpu_peak_percent": peak,
-                "cpu_sample_minutes": minutes or None,
+                "metrics": {"cpu": _machine_metric(avg, minutes or None, peak, daily_average=True),
+                            "memory": _machine_metric(None, None, None)},
             })
     except (ValueError, TypeError, OverflowError):
         return unavailable_aws("invalid_data")
