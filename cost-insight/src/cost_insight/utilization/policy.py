@@ -26,7 +26,7 @@ IDENTITY_KEYS = frozenset({
 
 
 class MachineDayError(ValueError):
-    """A day-import failure safe to report without identifiers, SDK responses or DB parameters."""
+    """A utilization failure whose message is safe to report without redaction."""
 
 
 def machine_day_error_message(exc):

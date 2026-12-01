@@ -200,8 +200,9 @@ A failed D-3 gets a second attempt on the next run as D-4. A failure on either d
 makes the scheduled command exit nonzero without undoing the other day. After the
 second failure, inspect the Job and rerun that explicit `--usage-day` (include any late
 BillDays). Both modes return a `days` array. Failures exit 2 and set `days[].error`, or
-set a top-level `error` if setup failed before selecting any dates. Known validation errors
-include a safe reason; generic SDK/DB errors report the exception class only. For those,
+set a top-level `error` if setup failed before selecting any dates. Setup errors also report
+`stage` (`settings`, `engine`, or `profile`), without configuration values or paths.
+Known validation errors include a safe reason; generic SDK/DB errors report the exception class only. For those,
 check registry health/budgets and use the single-day dry run in the authorized canary to
 diagnose billing or Monitor without writing. Replacement does not add to existing values or require a checkpoint reset.
 

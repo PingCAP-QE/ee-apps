@@ -1103,16 +1103,24 @@ def test_cli_daily_failure_reports_only_safe_reason(configured, monkeypatch, cap
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_daily_setup_failure_uses_only_safe_error(monkeypatch, capsys, explicit):
-    monkeypatch.setattr(cli, "get_settings", Mock(side_effect=ValueError("private DB configuration")))
+@pytest.mark.parametrize("stage", ["settings", "engine", "profile"])
+def test_daily_setup_failure_reports_stage_without_private_details(monkeypatch, capsys, explicit, stage):
+    monkeypatch.setenv("COST_INSIGHT_DB_URL", "sqlite:///:memory:")
+    engine = Mock()
+    monkeypatch.setattr(cli, "build_engine", Mock(return_value=engine))
+    module, name = {"settings": (cli, "get_settings"), "engine": (cli, "build_engine"),
+                    "profile": (tencent, "load_profile")}[stage]
+    monkeypatch.setattr(module, name, Mock(side_effect=ValueError("private configuration or path")))
     extra = ["--usage-day", "2026-11-22"] if explicit else []
     assert cli.main(["sync-tencent-utilization", "--profile", "profile.json", "--dry-run", *extra]) == 2
     captured = capsys.readouterr()
     report = json.loads(captured.out)
+    error = {"error": "ValueError", "stage": stage}
     if explicit:
-        assert report == {"days": [{"usage_date": "2026-11-22", "error": "ValueError"}], "dry_run": True}
+        assert report == {"days": [{"usage_date": "2026-11-22", **error}], "dry_run": True}
     else:
-        assert report == {"days": [], "error": "ValueError", "dry_run": True}
+        assert report == {"days": [], **error, "dry_run": True}
+    assert engine.dispose.call_count == (1 if stage == "profile" else 0)
     assert not captured.err
 
 

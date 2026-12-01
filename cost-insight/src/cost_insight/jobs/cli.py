@@ -487,13 +487,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         from cost_insight.utilization import policy, runner
         from cost_insight.utilization.tencent import load_profile
 
+        stage = "settings"
         try:
             settings = get_settings(require_database=require_database)
             configure_logging(settings.log_level)
+            stage = "engine"
             engine = build_engine(settings)
             try:
+                stage = "profile"
+                profile = load_profile(args.profile)
+                stage = "day"
                 result = runner.sync_machine_daily(
-                    engine, load_profile(args.profile), dry_run=args.dry_run, bill_days=args.bill_days,
+                    engine, profile, dry_run=args.dry_run, bill_days=args.bill_days,
                     usage_day=args.usage_day,
                 )
             finally:
@@ -502,6 +507,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = {"days": [result], "dry_run": args.dry_run}
         except Exception as exc:  # noqa: BLE001 -- do not leak SDK/DB details to job output.
             error = {"error": policy.machine_day_error_message(exc)}
+            if stage != "day":
+                error["stage"] = stage
             result = {"days": [], "dry_run": args.dry_run}
             if args.usage_day is None:
                 result.update(error)
