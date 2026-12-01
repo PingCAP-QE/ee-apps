@@ -62,6 +62,12 @@ jobs:
       SELECTED: ${{ contains(fromJSON(needs.changes.outputs.projects), matrix.project) }}
       SKAFFOLD_VER: v2.25.0
     steps:
+      - name: Not selected
+        if: env.SELECTED != 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+        run: printf '::notice::%s not selected by %s\n' "$IMAGE" "$PROJECTS"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: env.SELECTED == 'true'
         with:
@@ -94,6 +100,7 @@ jobs:
             --file-output "$RUNNER_TEMP/dashboard-tags.json"
           tag=$(jq -er --arg image "$IMAGE" \
             '.builds[] | select(.imageName == $image) | .tag' "$RUNNER_TEMP/dashboard-tags.json")
+          echo "Resolved image tag: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Build and optionally publish
         if: env.SELECTED == 'true'
@@ -102,7 +109,7 @@ jobs:
           context: ${{ matrix.project }}
           file: ${{ matrix.project }}/${{ matrix.dockerfile }}
           platforms: linux/amd64
-          provenance: false
+          provenance: mode=min
           push: ${{ inputs.publish }}
           tags: ${{ steps.tag.outputs.tag }}
           cache-from: type=gha,scope=${{ matrix.image }}-amd64

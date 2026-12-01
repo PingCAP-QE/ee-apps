@@ -59,7 +59,15 @@ ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev ser
 
 Local build definitions use **Skaffold v4beta6** with their existing `linux/amd64,linux/arm64` platforms. Dashboard Actions publish only `linux/amd64` for their verified GCP/Tencent application runtimes; this does not restrict local Skaffold builds or other services.
 
-Dashboard Actions call `.github/workflows/build-dashboards.yaml`: coarse project-path filters select a fixed, explicit Buildx image matrix; Skaffold dry-run preserves existing release tags. CI app/jobs share a release tag, so deploy only after both succeed. PR jobs inherit read-only permissions and only restore caches; release jobs export per-image caches (`max` for the multi-stage app, `min` for single-stage jobs). Provenance is disabled to avoid adding attestation manifests. Dependencies come from `pyproject.toml` before source COPY; project installation keeps PEP 517 build isolation so `build-system.requires` is honored. Cached runtime dependencies refresh when layer inputs change or the cache is deliberately bypassed.
+Dashboard Actions call `.github/workflows/build-dashboards.yaml`: coarse project-path filters select a fixed, explicit Buildx image matrix; Skaffold dry-run preserves existing release tags. CI app/jobs share a release tag, so deploy only after both succeed. Unselected rows emit an explicit notice and skip checkout/build.
+
+Every caller must explicitly declare its token permissions: PR CI grants only `contents: read` and `pull-requests: read`; release additionally grants `packages: write`. The called build job inherits that exact set. Do not add a fixed write grant to the callee: it cannot request more than the read-only PR caller allows. New callers must follow this contract rather than rely on repository defaults.
+
+PR jobs only restore caches; release jobs export per-image caches (`max` for the multi-stage app, `min` for single-stage jobs). PRs can reuse matching main-branch layers but do not save their changed layers: dependency changes or missing main caches can therefore be cold on every push/rerun. The former PR-ref cache-backed warm timings are not a guaranteed baseline for this policy.
+
+Provenance is retained with `mode=min`, consistent with #916. Buildx pushes directly, so Skaffold's former manifest-assembly bug does not apply. New release tags contain only an AMD64 runnable image, potentially wrapped in an OCI index with attestations; older release tags may also contain ARM64. For rollback, use the recorded tag/digest and verify its AMD64 runnable child; do not assume a plain top-level manifest, treat attestation entries as runnable platforms, or expect an older/newer tag to have the same platform set.
+
+Dependencies come from `pyproject.toml` before source COPY; project installation keeps PEP 517 build isolation so `build-system.requires` is honored. Cached runtime dependencies refresh when layer inputs change or the cache is deliberately bypassed. Dockerignore exclusions reduce transferred context only; they do not suppress project-triggered builds.
 
 ```bash
 # Local build without push
