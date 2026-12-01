@@ -161,6 +161,15 @@ def test_native_daily_writes_peaks_and_rejects_a_peak_below_the_mean(configured)
         runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
     with engine.connect() as c:
         assert c.execute(select(machines.c.cpu_peak_percent)).scalar_one() == 55
+    # A day point without its provider peak is not data; it must never reach the reader.
+    source.machine_daily.return_value = {
+        identity: {"cpu": 10, "cpu_peak": None, "memory": 20, "memory_peak": 20}}
+    runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
+    with engine.connect() as c:
+        assert c.execute(select(machines.c.cpu_percent_sum, machines.c.cpu_sample_minutes,
+                                machines.c.cpu_peak_percent, machines.c.memory_percent_sum,
+                                machines.c.memory_sample_minutes, machines.c.memory_peak_percent)).one() == (
+            0, 0, None, 600, 30, 20)
 
 
 def test_native_day_and_old_minute_tasks_cannot_overwrite_each_other(configured):
@@ -190,11 +199,15 @@ def test_native_day_and_old_minute_tasks_cannot_overwrite_each_other(configured)
     runner.sync_machine_daily(engine, profile, usage_day=day, reader=source, now=NOW)
     with engine.connect() as c:
         before = c.execute(select(machines).order_by(machines.c.id)).all()
-    # A day imported with its full billed coverage cannot absorb another minute total.
+    # Any machine or interval of an imported day is closed to legacy minute totals:
+    # a second window of a partially billed machine, a machine without readings,
+    # and a machine that only exists in the minute task.
     later = dict(old, observed_from=start + timedelta(minutes=30),
                  observed_until=start + timedelta(minutes=60))
-    with pytest.raises(ValueError, match="exceed one Beijing day"):
-        store.complete_task(engine, *claim(later), minutes, now=NOW)
+    unseen = dict(old, machine_id="ins-three")
+    for target in (later, other, unseen):
+        with pytest.raises(ValueError, match="cannot add minutes to an imported machine day"):
+            store.complete_task(engine, *claim(target), minutes, now=NOW)
     with engine.connect() as c:
         assert c.execute(select(machines).order_by(machines.c.id)).all() == before
 

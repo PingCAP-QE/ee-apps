@@ -196,9 +196,10 @@ peak, all in one `DescribeStatisticData` request. In the existing daily table,
 `percent_sum` is the daily mean multiplied by those minutes, so the mean is still
 recovered as `percent_sum / sample_minutes`; `peak_percent` is the provider daily
 maximum, which equals the largest one-minute mean of the day. The provider mean is its
-unweighted average of the 24 hourly buckets. A metric with no reading, or a day with no
-whole billed minute, is `(sum=0, minutes=0, peak=NULL)`; a missing peak keeps
-`peak_percent=NULL`. Rows written before this change still carry
+unweighted average of the 24 hourly buckets. A metric with no reading, a day with no whole billed minute,
+or a day point without the provider peak is `(sum=0, minutes=0, peak=NULL)`: the
+unchanged reader needs both a positive minute count and a peak, and the writer never
+fabricates a peak. Rows written before this change still carry
 `sample_minutes = -1` with a mean in `percent_sum` and no peak, so the cutover is a
 **full re-import of the account's days**, one `--usage-day` per invocation with replace
 semantics. A machine with less than one whole billed minute in a day keeps its

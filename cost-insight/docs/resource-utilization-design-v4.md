@@ -2,7 +2,7 @@
 
 状态：**草案**。本文只记录设计结论与待验证项，未实现、未验收、未迁移、未部署，不改变 V3 的现行行为，也不授权任何生产操作。落地顺序与启用条件仍以[操作手册](resource-utilization-operations.md)为准。
 
-> **2026-12-01 更新：§3 的核心前提已被只读 canary 证伪。** `GetMonitorData` 无法读取 `QCE/TKE2` 的原生节点指标（对任意维度值都返回同一条无关序列，且 `Msg: Success`）；`K8sNode*Metric` 只经 `DescribeStatisticData` 可读。同时发现 `K8sNodeCpuUsageMax` / `K8sNodeMemUsageMax` 可在 `Period=86400` 直接取到日峰值。修正后的方案见 [§10](#10-canary-结论2026-12-01)。证据：`~/workspace/worktrees/ee-apps/_artifacts/tencent-gmd-canary/`。
+> **2026-12-01 更新：§3 的核心前提已被只读 canary 证伪。** `GetMonitorData` 无法读取 `QCE/TKE2` 的原生节点指标（对任意维度值都返回同一条无关序列，且 `Msg: Success`）；`K8sNode*Metric` 只经 `DescribeStatisticData` 可读。同时发现 `K8sNodeCpuUsageMax` / `K8sNodeMemUsageMax` 可在 `Period=86400` 直接取到日峰值。修正后的方案见 [§10](#10-canary-结论2026-12-01)。证据是 2026-12-01 的只读探测（账号 `100050658403`，集群 `cls-9zpon9y1`），请求与返回值摘要已记在 §10，探测脚本未入库。
 
 范围：腾讯云 CICD 账号 `100050658403` 的**机器粒度** CPU / 内存。Pod 粒度、账单、分摊、个人归因、普通成本页面均不变。
 
