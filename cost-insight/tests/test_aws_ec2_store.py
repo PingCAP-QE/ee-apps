@@ -30,10 +30,11 @@ def db(tmp_path):
     engine.dispose()
 
 
-def plan(db, *ids, through=END):
+def plan(db, *ids, through=END, minutes=None):
     return store.plan_ec2_day(db, DAY, {
         **AWS, "usage_date": str(DAY), "latest_usage_end": through.replace(tzinfo=UTC).isoformat(),
-        "instances": [{"region": "us-east-1", "instance_id": i} for i in ids],
+        "instances": [{"region": "us-east-1", "instance_id": i,
+                       **({"cpu_sample_minutes": minutes[i]} if minutes is not None else {})} for i in ids],
     }, now=NOW)
 
 
@@ -90,6 +91,40 @@ def test_plan_preserves_legacy_population_and_watermark_before_each_successful_r
     for selection in ([DAY - timedelta(days=1)], [DAY, DAY - timedelta(days=1)]):
         with pytest.raises(ValueError, match="no planned EC2 tasks"):
             store.machine_backfill_tasks(db, selection, now=later, **AWS)
+
+
+def test_billed_minutes_survive_measurement_and_refresh_completed_facts_without_cpu_weighting(db):
+    assert plan(db, A, minutes={A: 1})["planned"] == 1
+    assert facts(db) == [(A, 0, 1, None)]
+    (task,) = store.due_tasks(db, now=NOW, **AWS)
+    claim = store.claim_task(db, task["id"], now=NOW, **AWS)
+    assert store.complete_task(db, task["id"], claim["lease_token"],
+                               {"cpu_avg_percent": 12.28, "cpu_peak_percent": 31.31}, now=NOW, **AWS)
+    assert facts(db) == [(A, 12.28, 1, 31.31)]
+    assert plan(db, A, minutes={A: 2})["planned"] == 0
+    assert facts(db) == [(A, 12.28, 2, 31.31)]
+    assert store.machine_backfill_tasks(db, [DAY], now=NOW, **AWS) == ([], {"done": 1})
+    # An old/incomplete inventory must not erase a known billing estimate.
+    plan(db, A)
+    assert facts(db) == [(A, 12.28, 2, 31.31)]
+
+
+def test_billing_refresh_during_a_lease_uses_latest_minutes_at_completion(db):
+    plan(db, A)
+    (task,) = store.due_tasks(db, now=NOW, **AWS)
+    claim = store.claim_task(db, task["id"], now=NOW, **AWS)
+    assert plan(db, A, minutes={A: 3})["planned"] == 0
+    assert store.complete_task(db, task["id"], claim["lease_token"],
+                               {"cpu_avg_percent": 4, "cpu_peak_percent": 8}, now=NOW, **AWS)
+    assert facts(db) == [(A, 4, 3, 8)]
+
+
+@pytest.mark.parametrize("minutes", [-1, 1.5, 1441, float("nan"), True])
+def test_invalid_billed_minutes_cannot_modify_facts_or_checkpoints(db, minutes):
+    with pytest.raises(ValueError, match="billing minutes"):
+        plan(db, A, minutes={A: minutes})
+    assert facts(db) == []
+    assert store.due_tasks(db, now=NOW, **AWS) == []
 
 
 def test_first_plan_serializes_and_rolls_back_incomplete_transactions(db):

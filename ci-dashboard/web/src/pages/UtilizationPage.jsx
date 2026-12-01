@@ -185,7 +185,7 @@ function MachineDailyDetail({ scope, isAws, sort, onSort }) {
         <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization" aria-busy={loading}>
           <thead><tr>
             <th>Beijing date</th><th>Machine identity</th><th>Class</th>
-            <th title={isAws ? "Billed runtime when available, not CloudWatch measurement coverage" : "Recorded minutes: billed for daily imports or sampled for legacy data. Not full monitoring coverage."}>Duration</th>
+            <th title={isAws ? "Billed runtime estimate in whole minutes when available, not CloudWatch measurement coverage" : "Recorded minutes: billed for daily imports or sampled for legacy data. Not full monitoring coverage."}>Duration</th>
             <SortableCpuHeader field="cpu_avg" sort={sort} onSort={changeSort} label="Average CPU"
               title={isAws ? "CloudWatch daily CPU mean" : "Daily CPU mean (source-provided or calculated over observed minutes)"} />
             <SortableCpuHeader field="cpu_peak" sort={sort} onSort={changeSort} label="Max CPU"

@@ -264,7 +264,9 @@ read billing-discovered instance-days for account `946646677266` from the
 shared `machine_utilization_daily` table (`resource_class='ec2'`, empty `cluster_id`). AWS has CPU only; there is no
 memory or Pod view.
 
-`GET /api/v1/utilization/aws-ec2/daily` accepts paired `start_date` and
+The account-aware page reads `GET /api/v1/utilization/daily?account_id=946646677266`
+for AWS daily detail, with the same `metrics.cpu.sample_minutes` contract as Tencent.
+The compatibility endpoint `GET /api/v1/utilization/aws-ec2/daily` accepts paired `start_date` and
 `end_date` within the last 365 Beijing dates, including today. When omitted,
 the default is the previous Beijing week plus the current week to date.
 Optional exact `instance_id` and `region` filters and bounded `page`/`page_size`
@@ -272,6 +274,20 @@ parameters apply to the returned rows. Mean and peak CPU are CloudWatch's native
 daily `Average` and `Maximum`. Planning records every billed instance-day; until
 the worker obtains both statistics, mean and peak show as N/A. A measured zero remains 0%. An empty result denotes no stored rows, not
 zero utilization or proof that no instance ran.
+
+Both clouds use the existing database column `cpu_sample_minutes` and expose
+CPU duration through the same API path, **`metrics.cpu.sample_minutes`**, built
+by the shared machine-metric serializer. AWS memory metrics are unknown because
+this collector is CPU-only. The shared **Duration** column identifies AWS time as a
+billed runtime estimate in its tooltip. It uses CUR billed runtime usage,
+rounded down to whole minutes (for example, 82 seconds becomes `1 min`, not `0.0 h`), not
+billing bucket boundaries or CloudWatch sample counts. Positive integers
+`1..1440` are returned unchanged; historical `0` and `NULL` values return `null`
+and display as N/A. Negative, fractional, or over-1440 values in returned rows make the response
+unavailable with `invalid_data`. Billed rows awaiting CPU measurement remain in daily detail
+but are excluded from fleet observations; range summaries do not infer monitoring coverage. This is not CloudWatch effective coverage and
+is never a denominator or weight for the native AWS daily CPU statistics.
+Tencent observation semantics are unchanged; no new database field or DDL is required.
 
 ## Daily cost source freshness
 

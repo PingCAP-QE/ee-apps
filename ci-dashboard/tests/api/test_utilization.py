@@ -155,12 +155,12 @@ def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2)
         connection.execute(text("""INSERT INTO machine_utilization_daily
             (account_id,usage_date,region,cluster_id,machine_id,resource_class,
              cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent) VALUES
-            ('946646677266', '2026-11-24', 'us-west-2', '', 'i-short', 'ec2', 12.28, 0, 31.31),
+            ('946646677266', '2026-11-24', 'us-west-2', '', 'i-short', 'ec2', 12.28, 1, 31.31),
             ('946646677266', '2026-11-24', 'us-west-2', '', 'i-missing', 'ec2', 0, 0, NULL),
-            ('946646677266', '2026-11-24', 'us-east-1', '', 'i-idle', 'ec2', 0, 0, 0),
-            ('946646677266', '2026-11-23', 'us-west-2', '', 'i-short', 'ec2', 4, 0, 6),
-            ('946646677266', '2026-11-15', 'us-west-2', '', 'i-outside-default', 'ec2', 2, 0, 2),
-            ('999999999999', '2026-11-24', 'us-west-2', '', 'i-other-account', 'ec2', 15, 0, 15),
+            ('946646677266', '2026-11-24', 'us-east-1', '', 'i-idle', 'ec2', 0, 1440, 0),
+            ('946646677266', '2026-11-23', 'us-west-2', '', 'i-short', 'ec2', 4, NULL, 6),
+            ('946646677266', '2026-11-15', 'us-west-2', '', 'i-outside-default', 'ec2', 2, -1, 2),
+            ('999999999999', '2026-11-24', 'us-west-2', '', 'i-other-account', 'ec2', 15, -1, 15),
             ('946646677266', '2026-11-24', 'us-west-2', '', 'not-ec2', 'other', 20, 0, 20),
             ('946646677266', '2026-11-24', 'us-west-2', 'cluster', 'belongs-to-cluster', 'ec2', 20, 0, 20)"""))
 
@@ -171,17 +171,24 @@ def test_aws_ec2_daily_uses_native_cpu_stats_and_preserves_missing_rows(aws_ec2)
     assert payload["has_more"] is True
     measured, missing = payload["items"]
     assert measured == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-short",
-                        "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31}
+                        "cpu_avg_percent": pytest.approx(12.28), "cpu_peak_percent": 31.31,
+                        "metrics": {"cpu": {"avg": pytest.approx(12.28), "peak": 31.31, "sample_minutes": 1},
+                                    "memory": {"avg": None, "peak": None, "sample_minutes": None}}}
     assert missing == {"usage_date": "2026-11-24", "region": "us-west-2", "instance_id": "i-missing",
-                       "cpu_avg_percent": None, "cpu_peak_percent": None}
-    assert all(set(row) == {"usage_date", "region", "instance_id", "cpu_avg_percent", "cpu_peak_percent"}
+                       "cpu_avg_percent": None, "cpu_peak_percent": None,
+                       "metrics": {"cpu": {"avg": None, "peak": None, "sample_minutes": None},
+                                   "memory": {"avg": None, "peak": None, "sample_minutes": None}}}
+    assert all(set(row) == {"usage_date", "region", "instance_id", "cpu_avg_percent", "cpu_peak_percent",
+                            "metrics"}
                for row in payload["items"])
     second = client.get(AWS_DAILY, params={"page_size": 2, "page": 2}).json()
     assert second["has_more"] is False
     assert [row["instance_id"] for row in second["items"]] == ["i-idle", "i-short"]
     assert second["items"][0]["cpu_avg_percent"] == second["items"][0]["cpu_peak_percent"] == 0
+    assert [row["metrics"]["cpu"]["sample_minutes"] for row in second["items"]] == [1440, None]
     filtered = client.get(AWS_DAILY, params={"region": "us-west-2", "instance_id": "i-short"}).json()
     assert [row["usage_date"] for row in filtered["items"]] == ["2026-11-24", "2026-11-23"]
+    assert [row["metrics"]["cpu"]["sample_minutes"] for row in filtered["items"]] == [1, None]
     assert client.get(AWS_DAILY, params={"region": "us-east-1", "instance_id": "i-short"}).json()["items"] == []
     assert client.get(AWS_DAILY, params={"instance_id": "' OR 1=1 --"}).json()["items"] == []
 
@@ -217,6 +224,55 @@ def test_aws_ec2_daily_rejects_invalid_statistics(aws_ec2, average, peak):
             {"average": average, "peak": peak})
     result = client.get(AWS_DAILY).json()
     assert result["available"] is False and result["reason"] == "invalid_data"
+
+
+@pytest.mark.parametrize("minutes,tencent_total", [(1, 12), (7, 84), (1440, 17280)])
+def test_tencent_and_aws_share_cpu_duration_contract_without_changing_daily_means(
+    client, engine, minutes, tencent_total,
+):
+    insert(engine, machine_id="ins-shared", cpu=machine_metric(tencent_total, minutes, 50))
+    insert(engine, account_id=queries.AWS_ACCOUNT_ID, region="us-west-2", machine_id="i-shared",
+           resource_class="ec2", cpu=machine_metric(12, minutes, 50))
+    tencent = client.get("/api/v1/utilization/daily").json()["items"][0]
+    aws_item = client.get(AWS_DAILY).json()["items"][0]
+    expected = {"avg": 12, "peak": 50, "sample_minutes": minutes}
+    assert tencent["metrics"]["cpu"] == aws_item["metrics"]["cpu"] == expected
+    # Keep the pre-existing AWS percent fields, not a second duration name/path.
+    assert aws_item["cpu_avg_percent"] == 12 and aws_item["cpu_peak_percent"] == 50
+    assert "cpu_sample_minutes" not in aws_item
+    assert aws_item["metrics"]["memory"] == {"avg": None, "peak": None, "sample_minutes": None}
+
+
+@pytest.mark.parametrize("minutes,expected", [(1, 1), (60, 60), (1440, 1440), (0, None), (None, None)])
+def test_aws_ec2_daily_keeps_billing_minutes_separate_from_native_cpu(aws_ec2, minutes, expected):
+    client, engine = aws_ec2
+    with engine.begin() as connection:
+        connection.execute(text("""INSERT INTO machine_utilization_daily
+            (account_id,usage_date,region,cluster_id,machine_id,resource_class,
+             cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent)
+            VALUES ('946646677266','2026-11-24','us-west-2','','i-short','ec2',12.28,:minutes,31.31)"""),
+            {"minutes": minutes})
+    result = client.get(AWS_DAILY).json()
+    assert result["available"] is True
+    assert result["items"][0]["metrics"]["cpu"]["sample_minutes"] == expected
+    assert result["items"][0]["cpu_avg_percent"] == pytest.approx(12.28)
+    assert result["items"][0]["cpu_peak_percent"] == 31.31
+    assert result["items"][0]["metrics"]["cpu"]["avg"] == result["items"][0]["cpu_avg_percent"]
+    assert result["items"][0]["metrics"]["cpu"]["peak"] == result["items"][0]["cpu_peak_percent"]
+
+
+@pytest.mark.parametrize("minutes", [-1, 1.5, 1441, float("inf"), "bad"])
+def test_aws_ec2_daily_rejects_invalid_billing_minutes(aws_ec2, minutes):
+    client, engine = aws_ec2
+    with engine.begin() as connection:
+        connection.execute(text("""INSERT INTO machine_utilization_daily
+            (account_id,usage_date,region,cluster_id,machine_id,resource_class,
+             cpu_percent_sum,cpu_sample_minutes,cpu_peak_percent)
+            VALUES ('946646677266','2026-11-24','us-west-2','','i-bad','ec2',12.28,:minutes,31.31)"""),
+            {"minutes": minutes})
+    result = client.get(AWS_DAILY).json()
+    assert result["available"] is False and result["reason"] == "invalid_data"
+    assert result["items"] == []
 
 
 def test_base_machine_schema_is_valid_for_aws_and_missing_table_is_informative(client, engine):
@@ -734,9 +790,9 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
             "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-23": "2026-11-24T05:00:00+00:00"}),
         })
     insert(engine, **scope, machine_id="i-a", usage_date="2026-11-22", cpu=machine_metric(10, 0, 60))
-    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-23", cpu=machine_metric(30, 0, 45))
-    insert(engine, **scope, machine_id="i-b", usage_date="2026-11-23", cpu=machine_metric(0, 0, 0))
-    insert(engine, **scope, machine_id="i-placeholder", cpu=MISSING_MACHINE_METRIC)
+    insert(engine, **scope, machine_id="i-a", usage_date="2026-11-23", cpu=machine_metric(30, 75, 45))
+    insert(engine, **scope, machine_id="i-b", usage_date="2026-11-23", cpu=machine_metric(0, 1440, 0))
+    insert(engine, **scope, machine_id="i-placeholder", cpu=machine_metric(0, 1, None))
     insert(engine, machine_id="i-a", usage_date="2026-11-23")
     options = {"account_id": account_id}
     status = client.get("/api/v1/utilization/status", params=options).json()
@@ -757,7 +813,7 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
     daily = client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-a",
                                                           "resource_class": "ec2"}).json()
     assert daily["items"][0]["metrics"] == {
-        "cpu": {"avg": 30, "peak": 45, "sample_minutes": None, "observed_days": 1},
+        "cpu": {"avg": 30, "peak": 45, "sample_minutes": 75, "observed_days": 1},
         "memory": {"avg": None, "peak": None, "sample_minutes": None},
     }
     assert daily["interval_summary"]["metrics"]["cpu"] == {
@@ -776,6 +832,34 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
     insert(engine, **scope, machine_id="i-bad", cpu=machine_metric(80, 0, 50))
     assert client.get(MACHINE_REPORT_PATH, params=options).json()["reason"] == "invalid_data"
     assert client.get("/api/v1/utilization/daily", params={**options, "machine_id": "i-bad"}).json()["reason"] == "invalid_data"
+
+
+def test_aws_billed_placeholder_is_visible_in_detail_but_not_a_cpu_observation(client, engine):
+    account = queries.AWS_ACCOUNT_ID
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"),
+                           {"key": queries.AWS_STATE_KEY, "state": '{"configured":true}'})
+    insert(engine, account_id=account, resource_class="ec2", region="us-west-2", machine_id="i-awaiting",
+           cpu=machine_metric(0, 1, None))
+    detail = client.get("/api/v1/utilization/daily", params={"account_id": account}).json()
+    assert detail["available"]
+    assert detail["items"][0]["metrics"]["cpu"] == {
+        "avg": None, "peak": None, "sample_minutes": 1, "observed_days": 0,
+    }
+    report = client.get(MACHINE_REPORT_PATH, params={"account_id": account}).json()
+    assert report["available"] and report["items"] == [] and report["daily_trend"] == []
+
+
+@pytest.mark.parametrize("minutes", [-1, 1.5, 1441, "bad"])
+def test_unified_aws_detail_and_report_reject_invalid_billing_minutes(client, engine, minutes):
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"),
+                           {"key": queries.AWS_STATE_KEY, "state": '{"configured":true}'})
+    insert(engine, account_id=queries.AWS_ACCOUNT_ID, resource_class="ec2", region="us-west-2",
+           machine_id="i-invalid-duration", cpu=machine_metric(12.28, minutes, 31.31))
+    for path in ("/api/v1/utilization/daily", MACHINE_REPORT_PATH):
+        payload = client.get(path, params={"account_id": queries.AWS_ACCOUNT_ID}).json()
+        assert not payload["available"] and payload["reason"] == "invalid_data", (path, payload)
 
 
 def test_machine_report_ignores_empty_machine_days_without_hiding_observed_zero(client, engine):

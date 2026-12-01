@@ -10,10 +10,12 @@ import {
   getStableCostSummaryWeek,
 } from "./api.js";
 
-test("sample duration is always shown in hours with one decimal", () => {
+test("sample duration keeps tiny positive runtimes visible and otherwise shows hours", () => {
   assert.equal(formatSampleDuration(1440), "24.0 h");
   assert.equal(formatSampleDuration(95), "1.6 h");
   assert.equal(formatSampleDuration(30), "0.5 h");
+  assert.equal(formatSampleDuration(1), "1 min");
+  assert.equal(formatSampleDuration(2), "2 min");
   assert.equal(formatSampleDuration(0), "0.0 h");
   assert.equal(formatSampleDuration(null), "N/A");
 });

@@ -27,6 +27,8 @@ _MYSQL_OPTIONS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_bin"}
 # Tencent: sample_minutes is billed existence minutes and percent_sum is the provider
 # daily mean times those minutes; peak_percent is that day's largest one-minute mean.
 # Legacy rows kept sample_minutes == -1 with the mean in percent_sum and no peak.
+# AWS: cpu_percent_sum is the native daily mean, never multiplied/divided by minutes.
+# cpu_sample_minutes holds whole CUR billed runtime minutes; 0 also covers unknown legacy rows.
 _machine_stats = (
     Column("cpu_percent_sum", Double, nullable=False),
     Column("cpu_sample_minutes", Integer, nullable=False),
