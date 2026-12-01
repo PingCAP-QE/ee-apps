@@ -199,8 +199,10 @@ maximum, which equals the largest one-minute mean of the day. The provider mean 
 unweighted average of the 24 hourly buckets. A metric with no reading, or a day with no
 whole billed minute, is `(sum=0, minutes=0, peak=NULL)`; a missing peak keeps
 `peak_percent=NULL`. Rows written before this change still carry
-`sample_minutes = -1` with a mean in `percent_sum` and no peak; they are replaced when
-their day is re-imported. No migration is required. Stop old machine planners and settle outstanding minute
+`sample_minutes = -1` with a mean in `percent_sum` and no peak, so the cutover is a
+**full re-import of the account's days**, one `--usage-day` per invocation with replace
+semantics. A machine with less than one whole billed minute in a day keeps its
+inventory row but is written as `(0, 0, NULL)`, i.e. no data. No migration is required. Stop old machine planners and settle outstanding minute
 tasks before import; do not resume them after replacing a day. Once any native point
 exists for the account/day, a legacy minute contribution is rejected for **every** machine
 on that day, even one with no points. A stale task can retry until its deadline.
