@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Build dashboard images
+on:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        required: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      images: ${{ steps.changes.outputs.changes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test dashboard build selection
+        run: python3 -m unittest discover -s .github/tests -v
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: changes
+        with:
+          filters: .github/dashboard-image-paths.json
+
+  build:
+    name: Build ${{ matrix.image }}
+    needs: changes
+    if: needs.changes.outputs.images != '' && needs.changes.outputs.images != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+    env:
+      PROJECT: ${{ matrix.image == 'cost-insight-jobs' && 'cost-insight' || 'ci-dashboard' }}
+      IMAGE: ${{ matrix.image }}
+      SKAFFOLD_VER: v2.25.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+      - name: Log in to GHCR
+        if: inputs.publish
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the existing Skaffold image tag
+        id: tag
+        working-directory: ${{ env.PROJECT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/skaffold" \
+            "https://storage.googleapis.com/skaffold/releases/$SKAFFOLD_VER/skaffold-linux-amd64"
+          chmod +x "$RUNNER_TEMP/skaffold"
+          "$RUNNER_TEMP/skaffold" build --dry-run \
+            --default-repo ghcr.io/pingcap-qe/ee-apps \
+            --file-output "$RUNNER_TEMP/dashboard-tags.json"
+          tag=$(jq -er --arg image "$IMAGE" \
+            '.builds[] | select(.imageName == $image) | .tag' "$RUNNER_TEMP/dashboard-tags.json")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build and optionally publish
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ env.PROJECT }}
+          file: ${{ env.PROJECT }}/Dockerfile.${{ matrix.image == 'ci-dashboard' && 'app' || 'jobs' }}
+          platforms: linux/amd64
+          push: ${{ inputs.publish }}
+          tags: ${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.image }}-amd64
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-amd64

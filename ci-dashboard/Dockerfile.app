@@ -34,11 +34,18 @@ RUN apt-get update \
 
 RUN python -m pip install --upgrade pip setuptools wheel
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml ./
+
+# Keep third-party dependencies cached when only application code changes.
+RUN python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' > /tmp/requirements.txt \
+    && python -m pip install --retries 5 -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
+COPY README.md ./
 COPY src ./src
 COPY sql ./sql
 
-RUN pip install --retries 5 .
+RUN python -m pip install --no-deps --no-build-isolation .
 
 COPY --from=web-build /app/web/dist ./web/dist
 

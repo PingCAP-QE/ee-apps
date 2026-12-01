@@ -57,7 +57,9 @@ ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev ser
 
 ## Container Builds
 
-All services use **Skaffold v4beta6** with multi-arch (`linux/amd64,linux/arm64`).
+Build definitions use **Skaffold v4beta6**. CI Dashboard and cost-insight publish `linux/amd64` images for their GCP and Tencent application runtimes; other services retain their configured platforms, generally `linux/amd64,linux/arm64`.
+
+Dashboard Actions call `.github/workflows/build-dashboards.yaml`: changed images build in parallel with Buildx and per-image GitHub Actions layer caches; Skaffold dry-run preserves existing release tags. `.github/dashboard-image-paths.json` selects actual image inputs, excluding tests and design docs. CI app/jobs are selected together with the same tag because deployment shares it; only deploy after both builds succeed. Cached dependency versions refresh when their layer inputs change or the build cache is deliberately bypassed. Check these contracts with `python3 -m unittest discover -s .github/tests -v` (Python 3.11+).
 
 ```bash
 # Build without push (CI)
@@ -80,7 +82,8 @@ Charts: `chatops-lark`, `ci-dashboard`, `cloudevents-server`, `dl`, `delivery-ap
 |------|---------|-------|
 | `ci.yaml` | PR to main | Skaffold build (no push) for changed services |
 | `ci-tibuild-v2.yaml` | PR to main (tibuild-v2 changes) | `go test` + `go build` |
-| `release.yaml` | Push to main/tags | Skaffold build + push |
+| `release.yaml` | Push to main/tags | Build + push (dashboard Buildx jobs; other services Skaffold) |
+| `build-dashboards.yaml` | Called by CI/release | Parallel AMD64 builds, existing Skaffold tags, per-image layer cache |
 | `charts-release.yaml` | Push to main (chart changes) | Helm package + push to OCI |
 | `weekly-release.yaml` | Weekly cron (Sunday UTC) | Creates `vYYYY.M.D` tag + release |
 

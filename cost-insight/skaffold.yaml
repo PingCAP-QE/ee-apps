@@ -4,7 +4,7 @@ metadata:
   name: cost-insight
 
 build:
-  platforms: ["linux/amd64", "linux/arm64"]
+  platforms: ["linux/amd64"]
   artifacts:
     - image: cost-insight-jobs
       docker:
