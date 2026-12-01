@@ -8,6 +8,9 @@ stringData:
     store:
       driver: sqlite3
       dsn: file:ent?mode=memory&cache=shared&_fk=1
+    # Local dev only: no sender signs here yet.
+    events:
+      allow_unauthenticated: true
 ---
 apiVersion: v1
 kind: Service

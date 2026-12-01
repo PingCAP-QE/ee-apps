@@ -30,6 +30,29 @@ link built from `tekton.dashboard_base_url`, and the rerun command; read the
 logs on the Dashboard. The `tekton.failed_step_tail_lines` setting is gone from
 the config schema.
 
+## Authenticating `POST /events`
+
+`POST /events` is reachable from every pod in the cluster and an accepted event
+writes to the database, publishes to Kafka and sends Lark cards. It therefore
+requires a body signature:
+
+```yaml
+events:
+  signature_key: "<shared secret>"   # required
+  max_body_bytes: 1048576            # optional cap, default 1 MiB
+```
+
+The sender signs the exact request body with HMAC-SHA256 and sends the
+GitHub-compatible header `X-Hub-Signature-256: sha256=<lowercase hex>` — the
+same scheme tibuild already uses towards the Tekton EventListener, so one shared
+secret covers both hops. Unsigned, wrongly signed and oversized requests are
+refused before the CloudEvents handler runs.
+
+The server refuses to start when `signature_key` is empty unless
+`events.allow_unauthenticated: true` is set. That flag exists only to switch the
+sender over first; it logs a warning on every startup and should be removed once
+the sender signs.
+
 ## How to release
 
 - manualy build the container images with docker

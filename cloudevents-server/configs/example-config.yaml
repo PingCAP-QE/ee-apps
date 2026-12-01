@@ -37,3 +37,20 @@ kafka:
     topic_mapping:
       "*": test-topic
     dead_letter_topic: test-topic-dead-letter
+
+# Authenticate and bound the CloudEvents write endpoint (`POST /events`).
+# Any pod in the cluster can reach this endpoint, and an accepted event writes
+# to TiDB, publishes to Kafka and sends Lark notifications.
+events:
+  # Shared secret the sender signs the request body with: HMAC-SHA256 in the
+  # GitHub-compatible `X-Hub-Signature-256: sha256=<hex>` header (the same
+  # scheme tibuild already uses for the Tekton EventListener). Populate it from
+  # a Kubernetes Secret; never commit a real value.
+  #
+  # When it is empty every event is refused, so the server fails closed.
+  signature_key: ""
+  # Rollout escape hatch: accept unsigned events and log a warning. Set it only
+  # while the sender is being switched over, then remove it.
+  allow_unauthenticated: false
+  # Request body cap in bytes (0 means 1 MiB).
+  max_body_bytes: 1048576
