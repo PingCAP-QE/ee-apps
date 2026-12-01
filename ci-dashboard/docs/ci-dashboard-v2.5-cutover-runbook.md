@@ -484,8 +484,12 @@ Safe reruns:
 These checks do not authorize a rollout or override the schema restrictions above:
 after the V2.5 migration, do not resume old V1/V2 images; fix forward instead.
 
-- Use the exact recorded app/jobs tags or digests from a successful release. Check
-  both images before an image/manifest rollback; do not infer tags from dates.
+- Use the exact recorded app/jobs tags from a successful release; do not infer
+  tags from dates. The app chart renders `repository:tag`: deploy the app by tag,
+  and use its recorded digest for inspection/integrity checks, not as a bare
+  `sha256:...` value in `image.tag`. Jobs with an explicitly specified full image
+  reference (for example, kubectl `--image`) can use `repository@sha256:...`.
+  Check both images before an image/manifest rollback.
 - New dashboard Actions publish only a runnable `linux/amd64` image with
   `provenance: false`, producing a single image manifest. Older released tags may
   be multi-architecture lists/indexes containing both AMD64 and ARM64 images.
@@ -512,6 +516,13 @@ docker buildx imagetools inspect "ghcr.io/pingcap-qe/ee-apps/ci-dashboard:${APP_
   --format '{{json .Image}}' | \
   jq -e '(.["linux/amd64"] // .) | {os, architecture} | select(.os == "linux" and .architecture == "amd64")'
 ```
+
+Pass means output equivalent to `{"os":"linux","architecture":"amd64"}`
+and exit 0. If inspection succeeds but jq emits nothing and exits 4, no runnable
+`linux/amd64` config was found; do not use that image for rollback. First check
+for registry/network/authentication errors from `imagetools`: a failed inspection
+can also leave jq with empty input. Any inspection/jq error or missing output
+means stop, not permission to proceed with rollback.
 
 ## 15. Completion Criteria
 
