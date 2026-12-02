@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/identity"
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/registry"
@@ -72,6 +73,10 @@ type AuditEvent struct {
 	RegistryVersion string `json:"registry_version,omitempty"`
 	ResolverVersion string `json:"resolver_version,omitempty"`
 	CorrelationID   string `json:"correlation_id,omitempty"`
+	// StartedAt is when the decision began. It is not part of the audit record;
+	// the metrics recorder turns it into a duration so the added latency of the
+	// authorization hop can be measured instead of assumed.
+	StartedAt time.Time `json:"-"`
 }
 
 type AuditSink interface {
@@ -136,7 +141,7 @@ func NewAuthorizer(r *registry.Registry, credentials map[string]Credential, reso
 }
 
 func (a *Authorizer) Authorize(ctx context.Context, attrs *authv3.AttributeContext) (*authv3.CheckResponse, error) {
-	event := AuditEvent{DecisionID: decisionID()}
+	event := AuditEvent{DecisionID: decisionID(), StartedAt: time.Now()}
 	if attrs == nil || attrs.GetRequest() == nil || attrs.GetRequest().GetHttp() == nil || a.registry == nil {
 		return a.finish(ctx, event, false, "invalid_request"), nil
 	}
