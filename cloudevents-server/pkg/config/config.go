@@ -68,12 +68,57 @@ type TestCaseRun struct {
 	Store Store `yaml:"store" json:"store"`
 }
 
+// EventsIngress bounds and authenticates the CloudEvents write endpoint
+// (`POST /events`), which is reachable from every pod in the cluster.
+type EventsIngress struct {
+	// SignatureKey is the shared secret the sender signs the request body with:
+	// HMAC-SHA256 in the GitHub-compatible `X-Hub-Signature-256: sha256=<hex>`
+	// header, the same scheme tibuild already uses for the Tekton EventListener.
+	//
+	// An empty value refuses every event unless AllowUnauthenticated is set,
+	// because an unsigned receiver lets any in-cluster caller (including a
+	// build pod running untrusted pull-request code) forge pipeline outcomes,
+	// Kafka messages and Lark notifications.
+	SignatureKey string `yaml:"signature_key,omitempty" json:"signature_key,omitempty"`
+	// AllowUnauthenticated accepts unsigned events and logs a one-time warning.
+	// It exists only to roll the sender out before the receiver; do not leave
+	// it on.
+	AllowUnauthenticated bool `yaml:"allow_unauthenticated,omitempty" json:"allow_unauthenticated,omitempty"`
+	// MaxBodyBytes caps the request body; 0 means DefaultMaxBodyBytes.
+	MaxBodyBytes int64 `yaml:"max_body_bytes,omitempty" json:"max_body_bytes,omitempty"`
+}
+
+// DefaultMaxBodyBytes is the event body cap used when MaxBodyBytes is unset.
+// CloudEvents are small JSON documents; the cap keeps a single anonymous
+// request from exhausting memory or the Kafka producer.
+const DefaultMaxBodyBytes int64 = 1 << 20
+
+// EffectiveMaxBodyBytes returns the configured cap or the default.
+func (e EventsIngress) EffectiveMaxBodyBytes() int64 {
+	if e.MaxBodyBytes > 0 {
+		return e.MaxBodyBytes
+	}
+	return DefaultMaxBodyBytes
+}
+
+// Validate refuses a configuration that would leave the write endpoint open
+// without saying so.
+func (e EventsIngress) Validate() error {
+	if e.SignatureKey == "" && !e.AllowUnauthenticated {
+		return fmt.Errorf(
+			"events.signature_key is required: set it to the shared secret the sender signs with, " +
+				"or set events.allow_unauthenticated: true for a deliberate rollout window")
+	}
+	return nil
+}
+
 type Config struct {
 	Kafka Kafka `yaml:"kafka" json:"kafka"`
 
 	// service config fields.
-	TestCaseRun *TestCaseRun `yaml:"test_case_run,omitempty" json:"test_case_run,omitempty"`
-	Tekton      *Tekton      `yaml:"tekton,omitempty" json:"tekton,omitempty"`
+	TestCaseRun *TestCaseRun  `yaml:"test_case_run,omitempty" json:"test_case_run,omitempty"`
+	Tekton      *Tekton       `yaml:"tekton,omitempty" json:"tekton,omitempty"`
+	Events      EventsIngress `yaml:"events,omitempty" json:"events,omitempty"`
 }
 
 func (c *Config) LoadFromFile(file string) error {

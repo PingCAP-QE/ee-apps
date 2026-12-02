@@ -36,3 +36,8 @@ kafka:
     topic_mapping:
       "*": test-topic
     dead_letter_topic: test-topic-dead-letter
+
+# Local runs only: accept unsigned events so `go run` works without a Secret.
+# Production must set `signature_key` instead.
+events:
+  allow_unauthenticated: true

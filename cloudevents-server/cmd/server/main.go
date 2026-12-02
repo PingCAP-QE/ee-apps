@@ -35,6 +35,10 @@ func main() {
 	if err := cfg.LoadFromFile(configFile); err != nil {
 		log.Fatal().Err(err).Msg("load config failed!")
 	}
+	// Refuse to start an events endpoint that is open without saying so.
+	if err := cfg.Events.Validate(); err != nil {
+		log.Fatal().Err(err).Msg("invalid events ingress config")
+	}
 
 	gin.SetMode(ginMode)
 	switch ginMode {
@@ -111,5 +115,5 @@ func startServices(srv *http.Server, cg handler.EventConsumerGroup) {
 func setRouters(r gin.IRoutes, cfg *config.Config) {
 	r.GET("/", indexHandler)
 	r.GET("/healthz", healthzHandler)
-	r.POST("/events", newEventsHandlerFunc(cfg))
+	r.POST("/events", newEventsIngressGuard(cfg.Events), newEventsHandlerFunc(cfg))
 }
