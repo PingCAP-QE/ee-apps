@@ -16,7 +16,10 @@ import (
 
 const (
 	nextgenCalendarTagThreshold = "v26.0.0"
-	v263FixedVersion            = "v26.3.99"
+
+	// Calendar-semver trains use the train placeholder version from v26.3
+	// (the 202603 train) onwards; earlier trains keep their patch version.
+	nextgenComponentVersionThreshold = "v26.3.0"
 
 	updateComponentVersionAPIPath = "/devops/cloudconfig/versions/component/"
 )
@@ -24,7 +27,7 @@ const (
 var (
 	legacyNextgenImageTagRegexp         = regexp.MustCompile(`^v\d+\.\d+\.\d+-nextgen\.\d{6}\.\d+$`)
 	calendarSemverNextgenImageTagRegexp = regexp.MustCompile(`^v2[6-9]\.\d+\.\d+(-nextgen)?$`)
-	v263VersionRegexp                   = regexp.MustCompile(`^v26\.3\.\d+$`)
+	calendarSemverBaseRegexp            = regexp.MustCompile(`^v2[6-9]\.\d+\.\d+$`)
 )
 
 // UpdateComponentVersionInCloudconfig updates every TiDB Cloud component whose
@@ -81,7 +84,7 @@ func (s *tidbcloudsrvc) UpdateComponentVersionInCloudconfig(ctx context.Context,
 	}
 	slices.Sort(components)
 
-	componentVersion := normalizeComponentVersion(strings.SplitN(imageTag, "-", 2)[0])
+	componentVersion := normalizeComponentVersion(imageTag)
 	res := &tidbcloud.UpdateComponentVersionInCloudconfigResult{Stage: p.Stage}
 
 	for _, component := range components {
@@ -228,9 +231,22 @@ func isSupportedNextgenImageTag(tag string) bool {
 	return false
 }
 
-func normalizeComponentVersion(version string) string {
-	if v263VersionRegexp.MatchString(version) {
-		return v263FixedVersion
+// normalizeComponentVersion maps a delivered image tag to the version the
+// TiDB Cloud ops platform expects for that component.
+//
+// From the 202603 train (v26.3) onwards, a calendar-semver component carries
+// the release train placeholder vX.Y.99 rather than the concrete patch: the
+// exact build stays in the request's `tag` field, so the component does not
+// pretend a patch release was shipped. This extends the one-off v26.3 rule
+// added in #527 to every later train.
+//
+// Earlier calendar trains (v26.0 - v26.2) and the legacy
+// vX.Y.Z-nextgen.YYYYMM.N scheme keep their base version.
+func normalizeComponentVersion(imageTag string) string {
+	base := strings.SplitN(imageTag, "-", 2)[0]
+	if !calendarSemverBaseRegexp.MatchString(base) ||
+		semver.Compare(base, nextgenComponentVersionThreshold) < 0 {
+		return base
 	}
-	return version
+	return base[:strings.LastIndex(base, ".")] + ".99"
 }
