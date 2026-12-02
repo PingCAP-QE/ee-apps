@@ -723,6 +723,7 @@ test("AWS machine metadata omits the empty cluster and distinguishes recorded na
       account_id: awsAccount.account_id, usage_date: item.usage_date, region: item.region, machine_id: item.machine_id,
     }]);
     assert.match(text(dialog()), /Name: qa-runner.*AWS billing tags/);
+    assert.equal(dialog().findAllByProps({ "aria-label": "Tencent monitoring" }).length, 0);
     await close();
 
     metadata = { available: false, reason: "machine_not_found" };
@@ -734,6 +735,99 @@ test("AWS machine metadata omits the empty cluster and distinguishes recorded na
     metadata = new Error("Network is offline");
     await open();
     assert.match(text(dialog().findByProps({ role: "alert" })), /Could not load machine metadata: Network is offline/);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CVM monitoring uses the clicked row's day and is available while metadata is loading", async () => {
+  const originalFetch = globalThis.fetch;
+  const item = { ...machineData.items[0], machine_id: "ins-example", resource_class: "cvm", cluster_id: "" };
+  let renderer;
+  globalThis.fetch = async (url) => new URL(url, "http://localhost").pathname.endsWith("/machine-metadata")
+    ? new Promise(() => {}) : response(url, { ...machineData, items: [item] });
+  try {
+    await act(async () => { renderer = mountUtilization(); });
+    await act(async () => machineMetadataButtons(renderer)[0].props.onClick({ currentTarget: { focus() {} } }));
+    const dialog = renderer.root.findByType("dialog");
+    assert.match(text(dialog), /Loading machine metadata/);
+    const link = dialog.findByType("a");
+    const url = new URL(link.props.href);
+    assert.equal(text(link), "View this day's monitoring");
+    assert.equal(link.props.target, "_blank");
+    assert.equal(link.props.rel, "noopener noreferrer");
+    assert.equal(link.props.onClick, undefined, "CVM navigation does not write the clipboard");
+    assert.equal(url.searchParams.get("instanceId"), item.machine_id);
+    assert.equal(url.searchParams.get("from"), `${item.usage_date}T00:00:00+08:00`);
+    assert.equal(url.searchParams.get("to"), `${item.usage_date}T23:59:59+08:00`);
+    assert.match(text(dialog), /Use Tencent Cloud account 100050658403/);
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+for (const clipboard of ["success", "rejected", "missing", "throws"]) {
+  test(`TKE monitoring copies only on click and keeps the entry link when clipboard is ${clipboard}`, async () => {
+    const originalFetch = globalThis.fetch;
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const writes = [];
+    let renderer;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+      clipboard: clipboard === "missing" ? undefined : { writeText(value) {
+        writes.push(value);
+        if (clipboard === "throws") throw new Error("Clipboard unavailable");
+        return clipboard === "rejected" ? Promise.reject(new Error("Permission denied")) : Promise.resolve();
+      } },
+    } });
+    globalThis.fetch = async (url) => new URL(url, "http://localhost").pathname.endsWith("/machine-metadata")
+      ? jsonResponse({ available: false, reason: "machine_not_found" }) : response(url);
+    try {
+      await act(async () => { renderer = mountUtilization(); });
+      await act(async () => machineMetadataButtons(renderer)[0].props.onClick({ currentTarget: { focus() {} } }));
+      const dialog = renderer.root.findByType("dialog");
+      const link = dialog.findByType("a");
+      const href = link.props.href;
+      assert.match(text(dialog), /Machine metadata unavailable/);
+      assert.equal(text(link), "Copy node ID and open TKE monitoring");
+      assert.equal(link.props.target, "_blank");
+      assert.equal(link.props.rel, "noopener noreferrer");
+      assert.deepEqual(Object.fromEntries(new URL(href).searchParams), { rid: "8", clusterId: "cls-example" });
+      assert.match(text(dialog), /Paste the node ID.*2026-11-23 \(Beijing\) manually.*Nodes no longer in the list cannot be selected here/);
+      assert.deepEqual(writes, [], "opening metadata does not access the clipboard");
+      let prevented = false;
+      await act(async () => { await link.props.onClick({ preventDefault() { prevented = true; } }); });
+      assert.equal(prevented, false, "navigation does not wait for or depend on clipboard permission");
+      assert.equal(dialog.findByType("a").props.href, href);
+      assert.deepEqual(writes, clipboard === "missing" ? [] : [machineData.items[0].machine_id]);
+      if (clipboard === "success") assert.match(dialog.findAllByProps({ role: "status" }).map(text).join(" "), /Node ID copied/);
+      else assert.match(text(dialog.findByProps({ role: "alert" })), /Could not copy the node ID\. Copy np-actual-machine manually/);
+      await act(async () => link.props.onAuxClick({ button: 2 }));
+      assert.deepEqual(writes, clipboard === "missing" ? [] : [machineData.items[0].machine_id], "context menu alone must not copy");
+      await act(async () => link.props.onAuxClick({ button: 1 }));
+      assert.deepEqual(writes, clipboard === "missing" ? [] : [machineData.items[0].machine_id, machineData.items[0].machine_id], "middle-click copies too");
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+      if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+      else delete globalThis.navigator;
+    }
+  });
+}
+
+test("unsupported Tencent regions do not produce a misleading monitoring link", async () => {
+  const originalFetch = globalThis.fetch;
+  let renderer;
+  globalThis.fetch = async (url) => response(url, {
+    ...machineData, items: [{ ...machineData.items[0], region: "ap-unknown" }],
+  });
+  try {
+    await act(async () => { renderer = mountUtilization(); });
+    await act(async () => machineMetadataButtons(renderer)[0].props.onClick({ currentTarget: { focus() {} } }));
+    const dialog = renderer.root.findByType("dialog");
+    assert.equal(dialog.findAllByType("a").length, 0);
+    assert.match(text(dialog), /Monitoring link unavailable for this machine identity or region/);
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
