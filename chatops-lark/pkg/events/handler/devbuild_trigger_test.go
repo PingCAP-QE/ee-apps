@@ -21,6 +21,35 @@ func TestDevbuildHelpOmitsRemovedOptions(t *testing.T) {
 	if strings.Contains(devBuildHelpText, "pushGCR") {
 		t.Error("devbuild help should not mention pushGCR")
 	}
+	if strings.Contains(strings.ToLower(devBuildHelpText), "jenkins") {
+		t.Error("devbuild help should not offer the retired Jenkins engine")
+	}
+}
+
+func TestRunCommandDevbuildTriggerRejectsJenkinsBeforeRequest(t *testing.T) {
+	for _, product := range []string{"tidb", "tikv", "pd", "tiflash", "tidb-cse", "pd-cse", "tidb-operator-cse", "cassandra-on-mysql", "qdrant-on-tidb"} {
+		t.Run(product, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":123}`))
+			}))
+			defer server.Close()
+			ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/api/v2/devbuilds")
+			ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
+			for _, engineArgs := range [][]string{{"--engine", "jenkins"}, {"--engine=jenkins", "--dryrun"}} {
+				args := append([]string{"--product", product, "--version", "v8.5.0", "--gitRef", "branch/master"}, engineArgs...)
+				message, err := runCommandDevbuildTrigger(ctx, args)
+				if err == nil || err.Error() != "Jenkins engine has been retired; use --engine tekton or omit --engine" {
+					t.Errorf("expected a local retirement error for %v, got message=%q err=%v", engineArgs, message, err)
+				}
+			}
+			if calls != 0 {
+				t.Errorf("retired engine reached the API: %d requests", calls)
+			}
+		})
+	}
 }
 
 func TestRunCommandDevbuildTriggerUsesV2RequestAndIgnoresPushGCR(t *testing.T) {
@@ -223,7 +252,7 @@ func TestParseCommandDevbuildTrigger(t *testing.T) {
 				"--productBaseImg", "alpine:3.15",
 				"--builderImg", "golang:1.17-alpine",
 				"--targetImg", "pingcap/tidb:latest",
-				"--engine", "jenkins",
+				"--engine", "tekton",
 			},
 			expected: &triggerParams{
 				product:           "tidb",
@@ -235,7 +264,7 @@ func TestParseCommandDevbuildTrigger(t *testing.T) {
 				productBaseImg:    "alpine:3.15",
 				builderImg:        "golang:1.17-alpine",
 				targetImg:         "pingcap/tidb:latest",
-				engine:            "jenkins",
+				engine:            "tekton",
 				buildEnvs:         []string{},
 				pushGCR:           false,
 				hotfix:            false,

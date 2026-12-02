@@ -44,6 +44,12 @@ You can run it by following steps:
   go run ./cmd/server [-config=config.yaml] [-debug] [-http-addr=:8080]
   ```
 
+## DevBuild commands
+
+`/devbuild trigger` uses Tekton by default. You can omit `--engine` or set
+`--engine tekton`. Jenkins has been retired: `--engine jenkins` returns a local
+error before any request is sent to TiBuild, including with `--dryrun`.
+
 ## Deployment
 
 We are deploying the bot with GitOps using FluxCD, the manifest is in the [`chatops-lark` directory in `ee-ops`](https://github.com/PingCAP-QE/ee-ops/tree/main/apps/gcp/chatops-lark).

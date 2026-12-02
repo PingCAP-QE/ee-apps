@@ -43,7 +43,7 @@ Optional options for trigger:
   --productBaseImg string   Product base image
   --builderImg string       Docker image for builder
   --targetImg string        Target image
-  --engine string           Pipeline engine (tekton or jenkins(deprecated), default: tekton)
+  --engine string           Pipeline engine (tekton, default: tekton)
 
 Use '/devbuild --help' or '/devbuild -h' to see this message.
 `
