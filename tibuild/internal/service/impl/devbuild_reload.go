@@ -33,6 +33,11 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 		s.repoAllowlist.Store(&allowlist)
 	}
 
+	// Update the authorization mode. Like the HTTP policy, this is read from the
+	// reloaded configuration so observe -> enforce (and the rollback) does not
+	// need a restart.
+	s.setAuthorizationMode(cfg.Authorization.Mode)
+
 	// Update Tekton dashboard URLs used for server-side API calls and user-facing links.
 	s.dashboardAPIURL = cfg.Tekton.APIBaseURL()
 	s.dashboardViewURL = cfg.Tekton.ViewBaseURL()

@@ -46,3 +46,22 @@ than opens.
 
 Rollout: deploy with `observe`, check the `authorization would deny` log lines
 for a full publish/rerun cycle, then set `enforce`.
+
+## Build ownership
+
+A mutation on an existing build (`rerun`) is also checked against the build
+itself, after the principal is established:
+
+- automation (a service-account principal) may act on any build, because that is
+  how CI reruns one;
+- a person may act only on a build recorded under their own address;
+- without a principal the answer follows `authorization.mode`: `enforce`
+  refuses with `401`, every other mode records the decision and allows it.
+
+The rule reads the authenticated principal only, never a payload `createdBy`.
+That is deliberate: the value stored on the build used to be caller-supplied, so
+a check that compared the two could be satisfied by naming the right creator.
+`create` now prefers the authenticated person over a payload `createdBy` and
+logs the disagreement; automation keeps the `createdBy` it supplied because it
+carries no person, and that value is display/paging data rather than an
+authorization input.

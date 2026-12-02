@@ -21,6 +21,7 @@ import (
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/predicate"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
@@ -43,9 +44,14 @@ type devbuildsrvc struct {
 	dashboardViewURL       string
 	ociFileDownloadURL     string
 	reconcilerSince        time.Duration
-	httpClient             *http.Client
-	larkNotifier           *LarkNotifier
-	jenkins                struct {
+	// authorizationMode holds config.Authorization.Mode so a build mutation
+	// without a principal is refused only once enforcement is on. Reload
+	// replaces it, so flipping the mode takes effect without a restart — the
+	// same contract authz.LiveMiddleware gives the HTTP layer.
+	authorizationMode atomic.Pointer[string]
+	httpClient        *http.Client
+	larkNotifier      *LarkNotifier
+	jenkins           struct {
 		client  *gojenkins.Jenkins
 		jobName string
 	}
@@ -98,6 +104,7 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 		allowlist = config.RepoAllowlist{}
 	}
 	srvc.repoAllowlist.Store(&allowlist)
+	srvc.setAuthorizationMode(cfg.Authorization.Mode)
 
 	srvc.jenkins.client = gojenkins.CreateJenkins(http.DefaultClient, cfg.Jenkins.URL)
 	srvc.jenkins.jobName = cfg.Jenkins.JobName
@@ -236,10 +243,19 @@ var supportedPlatforms = []string{"linux", "linux/amd64", "linux/arm64", "darwin
 // Create and trigger devbuild
 func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.create")
-	if p.CreatedBy == nil {
-		if user, ok := identity.FromContext(ctx); ok {
-			p.CreatedBy = &user.Email
+	// A principal that represents a person is authoritative: a caller may not
+	// record a colleague as the creator. Automation carries no person, so it
+	// keeps the createdBy the caller supplied (the human the CI request was for);
+	// that value is display and paging data — the ownership rules read the
+	// authenticated principal, never the payload.
+	if user, ok := identity.FromContext(ctx); ok && !user.Service && user.Email != "" {
+		if p.CreatedBy != nil && !strings.EqualFold(*p.CreatedBy, user.Email) {
+			s.logger.Warn().
+				Str("claimed_created_by", *p.CreatedBy).
+				Str("principal", user.Email).
+				Msg("ignoring a createdBy that differs from the authenticated principal")
 		}
+		p.CreatedBy = &user.Email
 	}
 	if p.CreatedBy == nil || strings.TrimSpace(*p.CreatedBy) == "" {
 		return nil, &devbuild.DevBuildUnauthorizedError{Code: http.StatusUnauthorized, Message: "createdBy or authenticated identity is required"}
@@ -320,13 +336,11 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		s.logger.Err(err).Int("build_id", p.ID).Msg("failed to get build for rerun")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
-	// The creator rule exists so one colleague cannot act as another. A service
-	// principal is not a colleague: it is authorized by the capability check on
-	// the route, and its token address will never equal the human recorded on the
-	// build. Applying the rule to automation would deny every machine rerun the
-	// moment callers started carrying a verified identity.
-	if user, ok := identity.FromContext(ctx); ok && !user.Service && !strings.EqualFold(user.Email, existingBuild.CreatedBy) {
-		return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "only the build creator can rerun this build"}
+	// Only the creator (or automation) may re-enter the pipeline with this
+	// build's stored spec; the rule lives in authorizeBuildMutation so a missing
+	// identity can never skip it.
+	if err := s.authorizeBuildMutation(ctx, existingBuild, "rerun"); err != nil {
+		return nil, err
 	}
 	if !isTerminalStatus(existingBuild.Status) {
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
@@ -403,10 +417,78 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 func (s *devbuildsrvc) applyPermissions(ctx context.Context, build *devbuild.DevBuild) {
 	canRerun := false
 	if user, ok := identity.FromContext(ctx); ok {
+		// Mirrors authorizeBuildMutation: automation may act on any build, a
+		// person only on their own. The affordance must not disagree with what
+		// the API would actually allow.
 		owner := user.Service || strings.EqualFold(user.Email, build.Meta.CreatedBy)
 		canRerun = owner && isTerminalStatus(string(build.Status.Status))
 	}
 	build.Permissions = &devbuild.DevBuildPermissions{CanRerun: canRerun}
+}
+
+// setAuthorizationMode records the current authorization.mode. It is called at
+// construction and on every configuration reload, so a mode change (or its
+// rollback) applies to the next request instead of the next restart.
+func (s *devbuildsrvc) setAuthorizationMode(mode string) {
+	s.authorizationMode.Store(&mode)
+}
+
+// mutationEnforced reports whether a build mutation without a principal must be
+// refused. Anything other than "enforce" — including an unset value — keeps the
+// pre-enforcement behaviour and only records the decision.
+func (s *devbuildsrvc) mutationEnforced() bool {
+	mode := s.authorizationMode.Load()
+	return mode != nil && *mode == string(authz.ModeEnforce)
+}
+
+// authorizeBuildMutation decides whether the caller may change this build.
+//
+// The Gateway authenticates the request; this decides whether the caller may
+// act on this particular build. Two rules, in order:
+//
+//   - a principal that represents automation may act on any build, because that
+//     is how CI reruns one;
+//   - a person may act only on a build recorded under their own address.
+//
+// Without a principal the answer depends on authorization.mode: "enforce"
+// refuses and everything else records the decision and allows the request. That
+// is the rollout: observe in the cluster until the logs are clean, then enforce.
+// The check never reads a caller-supplied creator, which is what made the old
+// `ok && !EqualFold(...)` condition fail open.
+func (s *devbuildsrvc) authorizeBuildMutation(ctx context.Context, build *ent.DevBuild, op string) error {
+	principal, ok := identity.FromContext(ctx)
+	logger := s.logger.With().
+		Str("op", op).
+		Int("build_id", build.ID).
+		Str("created_by", build.CreatedBy).
+		Bool("enforced", s.mutationEnforced()).
+		Logger()
+
+	if !ok || (principal.Email == "" && principal.ID == "") {
+		if s.mutationEnforced() {
+			logger.Warn().Msg("build mutation without a principal")
+			return &devbuild.DevBuildUnauthorizedError{
+				Code:    http.StatusUnauthorized,
+				Message: "authenticated identity required to modify a build",
+			}
+		}
+		logger.Info().Msg("build mutation without a principal is allowed while authorization is not enforced")
+		return nil
+	}
+
+	if principal.Service {
+		logger.Info().Str("principal", principal.Email).Msg("automation mutating a build")
+		return nil
+	}
+
+	if !strings.EqualFold(principal.Email, build.CreatedBy) {
+		logger.Warn().Str("principal", principal.Email).Msg("build mutation by a non-owner")
+		return &devbuild.DevBuildForbiddenError{
+			Code:    http.StatusForbidden,
+			Message: "only the build creator can " + op + " this build",
+		}
+	}
+	return nil
 }
 
 func productLabel(product string) string {
