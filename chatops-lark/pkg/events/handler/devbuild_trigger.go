@@ -134,13 +134,17 @@ func runCommandDevbuildTrigger(ctx context.Context, args []string) (string, erro
 		},
 	}
 
-	client := resty.New()
-	resp, err := client.R().
+	// Present this pod's own service account token. TiBuild verifies it with a
+	// TokenReview, which is how an in-cluster caller proves who it is without
+	// sharing a secret with the service it calls.
+	request := resty.New().R().
 		SetResult(triggerResult{}).
 		SetBody(triggerRequest).
-		SetQueryParam("dryrun", fmt.Sprint(params.dryRun)).
-		// TODO: add auth in header.
-		Post(apiURL)
+		SetQueryParam("dryrun", fmt.Sprint(params.dryRun))
+	if header, ok := serviceAccountAuthorization(ctx); ok {
+		request.SetHeader("Authorization", header)
+	}
+	resp, err := request.Post(apiURL)
 	if err != nil {
 		return "", err
 	}

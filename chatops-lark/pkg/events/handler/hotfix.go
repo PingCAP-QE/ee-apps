@@ -49,6 +49,7 @@ func setupCtxHotfix(ctx context.Context, cfg config.Config, actor *CommandActor)
 		ActorEmail:  actor.Email,
 		ActorGitHub: actor.GitHubID,
 	}
+	ctx = withServiceAccountToken(ctx)
 	return context.WithValue(ctx, hotfixCfgKey, &runtime)
 }
 
@@ -150,12 +151,14 @@ func runCommandHotfixBumpTidbxTag(ctx context.Context, args []string) (string, e
 
 	var res hotfixBumpTagResponse
 	var apiErr hotfixAPIError
-	client := resty.New().SetTimeout(20 * time.Second)
-	r, err := client.R().
+	request := resty.New().SetTimeout(20 * time.Second).R().
 		SetBody(reqBody).
 		SetResult(&res).
-		SetError(&apiErr).
-		Post(url)
+		SetError(&apiErr)
+	if header, ok := serviceAccountAuthorization(ctx); ok {
+		request.SetHeader("Authorization", header)
+	}
+	r, err := request.Post(url)
 	if err != nil {
 		log.Err(err).Msg("hotfix API request failed")
 		return "", fmt.Errorf("hotfix API request failed: %w", err)

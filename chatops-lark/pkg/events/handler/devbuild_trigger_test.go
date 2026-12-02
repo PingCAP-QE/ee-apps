@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	tokenpkg "github.com/PingCAP-QE/ee-apps/chatops-lark/pkg/token"
 )
 
 func TestDevbuildHelpOmitsRemovedOptions(t *testing.T) {
@@ -492,5 +496,64 @@ func TestArrayFlags(t *testing.T) {
 	expected := arrayFlags{"value1", "value2"}
 	if !slices.Equal(flags, expected) {
 		t.Errorf("Expected %v, got %v", expected, flags)
+	}
+}
+
+// TestRunCommandDevbuildTriggerPresentsItsServiceAccountToken pins that an
+// in-cluster caller proves who it is. TiBuild verifies the token with a
+// TokenReview; without it, the request reaches TiBuild with no principal.
+func TestRunCommandDevbuildTriggerPresentsItsServiceAccountToken(t *testing.T) {
+	const token = "eyJhbGciOiJSUzI1NiJ9.payload.signature"
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int{"id": 7})
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("write token: %v", err)
+	}
+
+	ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/api/v2/devbuilds")
+	ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
+	ctx = context.WithValue(ctx, ctxKeyServiceAccountToken, tokenpkg.NewSource(path))
+
+	if _, err := runCommandDevbuildTrigger(ctx, []string{
+		"--product", "tidb", "--version", "v8.5.0", "--gitRef", "branch/master",
+	}); err != nil {
+		t.Fatalf("runCommandDevbuildTrigger() error = %v", err)
+	}
+	if want := "Bearer " + token; gotAuth != want {
+		t.Fatalf("Authorization = %q, want %q", gotAuth, want)
+	}
+}
+
+// TestRunCommandDevbuildTriggerStillWorksWithoutAToken keeps local runs and
+// older deployments working: no token means no header, not a failed request.
+func TestRunCommandDevbuildTriggerStillWorksWithoutAToken(t *testing.T) {
+	var gotAuth string
+	var present bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, present = r.Header["Authorization"]
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int{"id": 8})
+	}))
+	defer server.Close()
+
+	ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/api/v2/devbuilds")
+	ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
+	ctx = context.WithValue(ctx, ctxKeyServiceAccountToken, tokenpkg.NewSource(filepath.Join(t.TempDir(), "absent")))
+
+	if _, err := runCommandDevbuildTrigger(ctx, []string{
+		"--product", "tidb", "--version", "v8.5.0", "--gitRef", "branch/master",
+	}); err != nil {
+		t.Fatalf("runCommandDevbuildTrigger() error = %v", err)
+	}
+	if present {
+		t.Fatalf("Authorization was sent without a token: %q", gotAuth)
 	}
 }
