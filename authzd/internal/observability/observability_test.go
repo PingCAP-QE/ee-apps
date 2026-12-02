@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/decision"
 )
@@ -55,4 +56,46 @@ func TestRecorderLogsOnlyStructuredDecisionFieldsAndExposesPrivateProbes(t *test
 	if ready.Code != http.StatusOK {
 		t.Fatalf("ready status = %d, want OK", ready.Code)
 	}
+}
+
+func TestRecorderMeasuresDecisionDurationPerOutcome(t *testing.T) {
+	var output strings.Builder
+	recorder := NewRecorder(slog.New(slog.NewJSONHandler(&output, nil)))
+
+	// 10ms lands in the 0.025 bucket but not in 0.01.
+	recorder.Record(context.Background(), decision.AuditEvent{
+		Outcome: "allow", Reason: "authorized", StartedAt: time.Now().Add(-10 * time.Millisecond),
+	})
+	// 2s lands in 2.5 but not in 1: a slow dependency must not be averaged into
+	// the fast allows.
+	recorder.Record(context.Background(), decision.AuditEvent{
+		Outcome: "error", Reason: "openfga_error", StartedAt: time.Now().Add(-2 * time.Second),
+	})
+	// No start time: nothing to measure, and the count must not move.
+	recorder.Record(context.Background(), decision.AuditEvent{Outcome: "deny", Reason: "identity_missing"})
+
+	body := metricBody(t, recorder)
+
+	for _, want := range []string{
+		`# TYPE authzd_decision_duration_seconds histogram`,
+		`authzd_decision_duration_seconds_bucket{outcome="allow",le="0.01"} 0`,
+		`authzd_decision_duration_seconds_bucket{outcome="allow",le="0.025"} 1`,
+		`authzd_decision_duration_seconds_bucket{outcome="allow",le="+Inf"} 1`,
+		`authzd_decision_duration_seconds_count{outcome="allow"} 1`,
+		`authzd_decision_duration_seconds_bucket{outcome="error",le="1"} 0`,
+		`authzd_decision_duration_seconds_bucket{outcome="error",le="2.5"} 1`,
+		`authzd_decision_duration_seconds_count{outcome="error"} 1`,
+		`authzd_decision_duration_seconds_count{outcome="deny"} 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func metricBody(t *testing.T, recorder *Recorder) string {
+	t.Helper()
+	recorderResponse := httptest.NewRecorder()
+	recorder.Handler(nil).ServeHTTP(recorderResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return recorderResponse.Body.String()
 }
