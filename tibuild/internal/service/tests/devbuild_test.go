@@ -25,7 +25,6 @@ type testEnv struct {
 	cfg              *config.Service
 	cloudEventServer *httptest.Server
 	cloudEvents      *cloudEventSink
-	jenkinsServer    *httptest.Server
 	github           *fakeGithub
 	service          devbuild.Service
 }
@@ -49,11 +48,6 @@ func setupTestEnv(t *testing.T, configure ...func(*config.Service)) *testEnv {
 	cloudEvents := &cloudEventSink{}
 	cloudEventServer := httptest.NewServer(http.HandlerFunc(cloudEvents.handle))
 
-	// Setup fake jenkins server
-	jenkinsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-
 	// Setup fake GitHub API so tests never reach api.github.com.
 	github := newFakeGithub(t)
 
@@ -69,12 +63,6 @@ func setupTestEnv(t *testing.T, configure ...func(*config.Service)) *testEnv {
 		Github: config.Github{
 			Token:  "fake-token",
 			APIURL: github.server.URL,
-		},
-		Jenkins: config.Jenkins{
-			URL:      jenkinsServer.URL,
-			Username: "username",
-			Password: "password",
-			JobName:  "test-build",
 		},
 		ProductRepoMap: map[string]string{
 			"pd": "pingcap/pd",
@@ -98,7 +86,6 @@ func setupTestEnv(t *testing.T, configure ...func(*config.Service)) *testEnv {
 		cfg:              cfg,
 		cloudEventServer: cloudEventServer,
 		cloudEvents:      cloudEvents,
-		jenkinsServer:    jenkinsServer,
 		github:           github,
 		service:          service,
 	}
@@ -106,7 +93,6 @@ func setupTestEnv(t *testing.T, configure ...func(*config.Service)) *testEnv {
 
 func teardownTestEnv(t *testEnv) {
 	t.cloudEventServer.Close()
-	t.jenkinsServer.Close()
 }
 
 func TestDevBuildCRUD(t *testing.T) {
@@ -232,59 +218,15 @@ func TestTriggerBuild(t *testing.T) {
 		assert.Equal(t, engine, *build.Spec.PipelineEngine)
 	})
 
-	t.Run("Jenkins Engine", func(t *testing.T) {
-		env := setupTestEnv(t)
-		defer teardownTestEnv(env)
-
-		// Modify the Jenkins server to verify it receives the correct request
-		receivedRequest := false
-		env.jenkinsServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			receivedRequest = true
-			// The Jenkins API path should include "build" for triggering a job
-			// assert.Contains(t, r.URL.Path, env.cfg.Jenkins.JobName)
-			w.Header().Set("Location", "/queue/item/1234/")
-			w.WriteHeader(http.StatusCreated)
-		})
-
-		ctx := context.Background()
-		engine := "jenkins"
-		createPayload := &devbuild.CreatePayload{
-			CreatedBy: stringPtr("test-user"),
-			Request: &devbuild.DevBuildSpec{
-				Product:        "pd",
-				Edition:        "community",
-				Version:        stringPtr("v6.1.0"),
-				GitRef:         "branch/master",
-				PipelineEngine: &engine, // Explicitly use jenkins engine
-			},
-			Dryrun: false, // Important: Not dry run to actually trigger the build
-		}
-
-		build, err := env.service.Create(ctx, createPayload)
-		require.NoError(t, err)
-		assert.NotNil(t, build)
-		assert.True(t, receivedRequest, "Jenkins API request should have been sent")
-		assert.Equal(t, devbuild.BuildStatus("PROCESSING"), build.Status.Status)
-		assert.Equal(t, engine, *build.Spec.PipelineEngine)
-	})
-
 	t.Run("Default Engine Selection", func(t *testing.T) {
 		env := setupTestEnv(t)
 		defer teardownTestEnv(env)
 
-		// Both servers should track if they received a request
 		tektonReceived := false
-		jenkinsReceived := false
 
 		env.cloudEventServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tektonReceived = true
 			w.WriteHeader(http.StatusOK)
-		})
-
-		env.jenkinsServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			jenkinsReceived = true
-			w.Header().Set("Location", "/queue/item/1234/")
-			w.WriteHeader(http.StatusCreated)
 		})
 
 		ctx := context.Background()
@@ -308,13 +250,36 @@ func TestTriggerBuild(t *testing.T) {
 		assert.Equal(t, "tekton", *build.Spec.PipelineEngine)
 		assert.Equal(t, devbuild.BuildStatus("PENDING"), build.Status.Status)
 
-		// Based on the symbol list, it appears tekton is the default engine
-		// Only one of these should be true based on the default engine implementation
-		if tektonReceived {
-			assert.False(t, jenkinsReceived, "Only Tekton should have been triggered for default engine")
-		} else {
-			assert.True(t, jenkinsReceived, "When not using Tekton, Jenkins should have been triggered")
+		assert.True(t, tektonReceived, "the default engine must trigger Tekton")
+	})
+
+	t.Run("Jenkins engine is retired", func(t *testing.T) {
+		env := setupTestEnv(t)
+		defer teardownTestEnv(env)
+
+		ctx := context.Background()
+		engine := "jenkins"
+		createPayload := &devbuild.CreatePayload{
+			CreatedBy: stringPtr("test-user"),
+			Request: &devbuild.DevBuildSpec{
+				Product:        "pd",
+				Edition:        "community",
+				Version:        stringPtr("v6.1.0"),
+				GitRef:         "branch/master",
+				PipelineEngine: &engine,
+			},
+			Dryrun: false,
 		}
+
+		// The generated HTTP layer rejects "jenkins" as an invalid enum value
+		// before this point. A direct caller must get the same refusal before a
+		// record is written, instead of a PENDING row behind a failed trigger.
+		build, err := env.service.Create(ctx, createPayload)
+		require.Error(t, err)
+		assert.Nil(t, build)
+		var badRequest *devbuild.DevBuildBadRequestError
+		require.ErrorAs(t, err, &badRequest)
+		assert.Contains(t, badRequest.Message, `pipeline engine "jenkins" is not supported`)
 	})
 
 	t.Run("Error Handling", func(t *testing.T) {
@@ -323,10 +288,6 @@ func TestTriggerBuild(t *testing.T) {
 
 		// Make the servers return errors
 		env.cloudEventServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		})
-
-		env.jenkinsServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 		})
 
@@ -347,7 +308,7 @@ func TestTriggerBuild(t *testing.T) {
 		// The build should be created but with an error status
 		_, err := env.service.Create(ctx, createPayload)
 
-		// We expect an error because the cloud event/Jenkins server returns 500
+		// We expect an error because the cloud event server returns 500
 		assert.Error(t, err)
 
 		// Even with a trigger error, we should be able to list the build
@@ -360,6 +321,58 @@ func TestTriggerBuild(t *testing.T) {
 		require.NoError(t, err)
 		assert.GreaterOrEqual(t, len(builds), 1)
 	})
+}
+
+// setPipelineEngine rewrites the stored engine, the way rows written before
+// the Jenkins retirement still carry it.
+func setPipelineEngine(t *testing.T, env *testEnv, id int, engine string) {
+	t.Helper()
+	db, err := ent.Open(env.cfg.Store.Driver, env.cfg.Store.DSN)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.DevBuild.UpdateOneID(id).SetPipelineEngine(engine).SetUpdatedAt(time.Now()).Save(context.Background())
+	require.NoError(t, err)
+}
+
+// Legacy rows keep pipelineEngine=jenkins. Reads must still return them: the
+// enum is a request-side check, so relaxing it must not break get/list.
+func TestLegacyJenkinsRecordStaysReadable(t *testing.T) {
+	env := setupTestEnv(t)
+	defer teardownTestEnv(env)
+
+	ctx := context.Background()
+	engine := "tekton"
+	created, err := env.service.Create(ctx, &devbuild.CreatePayload{
+		CreatedBy: stringPtr("test-user"),
+		Request: &devbuild.DevBuildSpec{
+			Product:        "pd",
+			Edition:        "community",
+			Version:        stringPtr("v6.1.0"),
+			GitRef:         "branch/master",
+			PipelineEngine: &engine,
+		},
+		Dryrun: true,
+	})
+	require.NoError(t, err)
+	setPipelineEngine(t, env, created.ID, "jenkins")
+
+	got, err := env.service.Get(ctx, &devbuild.GetPayload{ID: created.ID})
+	require.NoError(t, err)
+	require.NotNil(t, got.Spec.PipelineEngine)
+	assert.Equal(t, "jenkins", *got.Spec.PipelineEngine)
+
+	// The store is shared across tests, so find this row instead of trusting
+	// its position in the page.
+	list, err := env.service.List(ctx, &devbuild.ListPayload{Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	var listed *devbuild.DevBuild
+	for _, b := range list {
+		if b.ID == got.ID {
+			listed = b
+		}
+	}
+	require.NotNil(t, listed, "legacy row missing from list")
+	assert.Equal(t, "jenkins", *listed.Spec.PipelineEngine)
 }
 
 func TestDevBuildRerun(t *testing.T) {
@@ -400,47 +413,4 @@ func TestDevBuildRerun(t *testing.T) {
 		assert.Equal(t, created.Spec.Version, rerun.Spec.Version)
 	})
 
-	t.Run("Jenkins engine", func(t *testing.T) {
-		engine := "jenkins"
-		env := setupTestEnv(t)
-		defer teardownTestEnv(env)
-
-		// Set up Jenkins handler to simulate real Jenkins response
-		env.jenkinsServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Location", "/queue/item/5678/")
-			w.WriteHeader(http.StatusCreated)
-		})
-
-		ctx := context.Background()
-
-		// First create a build
-		createPayload := &devbuild.CreatePayload{
-			CreatedBy: stringPtr("test-user"),
-			Request: &devbuild.DevBuildSpec{
-				Product:        "pd",
-				Edition:        "community",
-				Version:        stringPtr("v6.1.0"),
-				GitRef:         "branch/master",
-				PipelineEngine: &engine,
-			},
-			Dryrun: false,
-		}
-
-		created, err := env.service.Create(ctx, createPayload)
-		require.NoError(t, err)
-		setBuildStatus(t, env, created.ID, "SUCCESS")
-
-		// Then rerun it
-		rerunPayload := &devbuild.RerunPayload{
-			ID: created.ID,
-		}
-
-		rerun, err := env.service.Rerun(ctx, rerunPayload)
-		require.NoError(t, err)
-		assert.NotEqual(t, created.ID, rerun.ID)
-		assert.Equal(t, created.Spec.Product, rerun.Spec.Product)
-		assert.Equal(t, created.Spec.Edition, rerun.Spec.Edition)
-		assert.Equal(t, created.Spec.Version, rerun.Spec.Version)
-		assert.Equal(t, "tekton", *rerun.Spec.PipelineEngine)
-	})
 }

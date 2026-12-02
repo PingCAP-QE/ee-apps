@@ -50,12 +50,6 @@ authorization:
   allow_principals:
     - "*@pingcap.com"
 
-jenkins:
-  url: "https://<jenkins-url>"
-  username: "your-jenkins-account"
-  password: "your-jenkins-password"
-  job_name: "<jenkins-job-name>"
-
 tekton:
   cloudevent_endpoint: "http://localhost:8000"
   # Shared secret for authenticating the CloudEvents sent to the Tekton

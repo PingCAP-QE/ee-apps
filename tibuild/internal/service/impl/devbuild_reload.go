@@ -1,13 +1,10 @@
 package impl
 
 import (
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-
-	"github.com/bndr/gojenkins"
 )
 
 // Reload updates the service configuration at runtime. It is called by the
@@ -64,10 +61,6 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 			s.logger.Err(err).Msg("failed to recreate cloud events client on reload, keeping previous")
 		}
 	}
-
-	// Update Jenkins client and job name.
-	s.jenkins.client = gojenkins.CreateJenkins(http.DefaultClient, cfg.Jenkins.URL)
-	s.jenkins.jobName = cfg.Jenkins.JobName
 
 	// Update Lark notifier client if a notifier is registered.
 	if s.larkNotifier != nil {
