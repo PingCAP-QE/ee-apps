@@ -65,4 +65,3 @@ a check that compared the two could be satisfied by naming the right creator.
 logs the disagreement; automation keeps the `createdBy` it supplied because it
 carries no person, and that value is display/paging data rather than an
 authorization input.
-
