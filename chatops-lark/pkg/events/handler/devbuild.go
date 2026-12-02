@@ -67,6 +67,7 @@ func runCommandDevbuild(ctx context.Context, args []string) (string, error) {
 func setupCtxDevbuild(ctx context.Context, config config.Config, sender *CommandActor) context.Context {
 	newCtx := context.WithValue(ctx, ctxKeyLarkSenderEmail, sender.Email)
 	newCtx = context.WithValue(newCtx, cfgKeyDevBuildURL, config.DevBuild.ApiURL)
+	newCtx = withServiceAccountToken(newCtx)
 
 	return newCtx
 }
