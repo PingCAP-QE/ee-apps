@@ -320,7 +320,12 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		s.logger.Err(err).Int("build_id", p.ID).Msg("failed to get build for rerun")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
-	if user, ok := identity.FromContext(ctx); ok && !strings.EqualFold(user.Email, existingBuild.CreatedBy) {
+	// The creator rule exists so one colleague cannot act as another. A service
+	// principal is not a colleague: it is authorized by the capability check on
+	// the route, and its token address will never equal the human recorded on the
+	// build. Applying the rule to automation would deny every machine rerun the
+	// moment callers started carrying a verified identity.
+	if user, ok := identity.FromContext(ctx); ok && !user.Service && !strings.EqualFold(user.Email, existingBuild.CreatedBy) {
 		return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "only the build creator can rerun this build"}
 	}
 	if !isTerminalStatus(existingBuild.Status) {
@@ -398,7 +403,8 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 func (s *devbuildsrvc) applyPermissions(ctx context.Context, build *devbuild.DevBuild) {
 	canRerun := false
 	if user, ok := identity.FromContext(ctx); ok {
-		canRerun = strings.EqualFold(user.Email, build.Meta.CreatedBy) && isTerminalStatus(string(build.Status.Status))
+		owner := user.Service || strings.EqualFold(user.Email, build.Meta.CreatedBy)
+		canRerun = owner && isTerminalStatus(string(build.Status.Status))
 	}
 	build.Permissions = &devbuild.DevBuildPermissions{CanRerun: canRerun}
 }

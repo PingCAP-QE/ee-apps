@@ -64,6 +64,44 @@ type Identity struct {
 	ServiceIdentity string `yaml:"service_identity,omitempty" json:"service_identity,omitempty"`
 	// ServiceName is the display name recorded alongside ServiceIdentity.
 	ServiceName string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
+	// Credentials authenticates a bearer token on its own, without trusting any
+	// header. When configured, a request that carries neither a valid token nor
+	// (optionally) trusted headers has no principal, and mutations are denied.
+	Credentials Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+}
+
+// Credentials configures the two ways a caller can prove who it is.
+//
+// Both are verified against material this service can check on its own: the
+// identity provider's public keys, and the Kubernetes TokenReview API. Nothing
+// here is shared with the Gateway or the authorization service, so rotating or
+// redeploying those cannot break this one.
+type Credentials struct {
+	// OIDC verifies the ID token the Gateway forwards unchanged.
+	OIDC OIDCCredential `yaml:"oidc,omitempty" json:"oidc,omitempty"`
+	// ServiceAccount verifies a pod's own token, which is how an in-cluster
+	// caller proves itself when it never passes through the Gateway.
+	ServiceAccount ServiceAccountCredential `yaml:"service_account,omitempty" json:"service_account,omitempty"`
+}
+
+// OIDCCredential configures ID token verification.
+type OIDCCredential struct {
+	// Issuer is the "iss" claim to expect, and the discovery document to read
+	// the keys from. Example: https://accounts.google.com.
+	Issuer string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
+	// Audiences are the accepted "aud" values. The Gateway validates the same
+	// ones, so a token accepted there is accepted here.
+	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
+}
+
+// ServiceAccountCredential configures TokenReview.
+type ServiceAccountCredential struct {
+	// Enabled turns on TokenReview. Requires the pod's service account to be
+	// allowed to create tokenreviews.authentication.k8s.io.
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// Audiences are the audiences to request, for bound tokens. Empty accepts
+	// the token's own audience, which is what an unbound token needs.
+	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
 }
 
 // Authorization configures whether mutations are authorized.

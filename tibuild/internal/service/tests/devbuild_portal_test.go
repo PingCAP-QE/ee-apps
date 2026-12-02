@@ -87,3 +87,32 @@ func TestPortalDevBuildRejectsInvalidGitRef(t *testing.T) {
 	require.ErrorAs(t, err, &badRequest)
 	assert.Equal(t, "BadRequest", badRequest.GoaErrorName())
 }
+
+// TestServicePrincipalRerunsRegardlessOfCreator pins the rule that the
+// creator-only check protects people, not automation. A machine caller carries a
+// service account address while the build records the human it was built for, so
+// comparing the two would deny every rerun the moment callers started presenting
+// a verified identity. Automation is authorized by the capability check on the
+// route instead.
+func TestServicePrincipalRerunsRegardlessOfCreator(t *testing.T) {
+	env := setupTestEnv(t)
+	defer teardownTestEnv(env)
+
+	aliceCtx := identity.WithUser(context.Background(), identity.User{Email: "alice@pingcap.com"})
+	created, err := env.service.Create(aliceCtx, &devbuild.CreatePayload{
+		Request: &devbuild.DevBuildSpec{
+			Product: "pd", Edition: "community", GitRef: "tag/v8.5.0", Platform: "linux",
+		},
+		Dryrun: true,
+	})
+	require.NoError(t, err)
+	setBuildStatus(t, env, created.ID, "SUCCESS")
+
+	serviceCtx := identity.WithUser(context.Background(), identity.User{
+		Email:   "tcms@pingcap-testing-account.iam.gserviceaccount.com",
+		Service: true,
+	})
+	rerun, err := env.service.Rerun(serviceCtx, &devbuild.RerunPayload{ID: created.ID})
+	require.NoError(t, err)
+	assert.Equal(t, "alice@pingcap.com", rerun.Meta.CreatedBy)
+}
