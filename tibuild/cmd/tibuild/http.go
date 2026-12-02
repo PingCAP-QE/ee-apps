@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,8 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/rs/zerolog"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // handleHTTPServer starts configures and starts a HTTP server on the given
@@ -99,15 +102,11 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		AllowPrincipals: authorizationCfg.AllowPrincipals,
 		Logger:          &authzLogger,
 	}.Middleware(handler)
-	handler = identity.NewMiddleware(identity.Headers{
-		UserID:    identityHeaders.UserID,
-		UserEmail: identityHeaders.UserEmail,
-		UserName:  identityHeaders.UserName,
-	}, identity.Policy{
-		TrustHeaders:    identityCfg.TrustedHeaders,
-		ServiceIdentity: identityCfg.ServiceIdentity,
-		ServiceName:     identityCfg.ServiceName,
-	})(handler)
+	identityHandler, err := callerIdentity(ctx, identityHeaders, identityCfg)
+	if err != nil {
+		log.Fatalf(ctx, err, "cannot configure caller authentication")
+	}
+	handler = identityHandler(handler)
 	if dbg {
 		// Log query and response bodies if debug logs are enabled.
 		handler = debug.HTTP()(handler)
@@ -161,4 +160,51 @@ func errorHandler(logCtx context.Context) func(context.Context, http.ResponseWri
 	return func(ctx context.Context, w http.ResponseWriter, err error) {
 		log.Printf(logCtx, "ERROR: %s", err.Error())
 	}
+}
+
+// callerIdentity builds the middleware that resolves a principal.
+//
+// With credentials configured it verifies a bearer token first: a token from the
+// configured OIDC issuer is checked against that issuer's public keys, anything
+// else is offered to TokenReview, which is what tells a pod's service account
+// token apart from a string someone typed. Headers are only consulted when an
+// operator set TrustHeaders, and the service identity remains the last resort so
+// automation keeps working while credentials are being rolled out.
+func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
+	headerNames := identity.Headers{
+		UserID:    headers.UserID,
+		UserEmail: headers.UserEmail,
+		UserName:  headers.UserName,
+	}
+	policy := identity.Policy{
+		TrustHeaders:    cfg.TrustedHeaders,
+		ServiceIdentity: cfg.ServiceIdentity,
+		ServiceName:     cfg.ServiceName,
+	}
+
+	credentials := identity.Credentials{}
+	if cfg.Credentials.OIDC.Issuer != "" {
+		verifier, err := identity.NewOIDCVerifier(ctx, cfg.Credentials.OIDC.Issuer, cfg.Credentials.OIDC.Audiences, nil)
+		if err != nil {
+			return nil, fmt.Errorf("configure OIDC credential verification: %w", err)
+		}
+		credentials.OIDC = verifier
+		credentials.OIDCIssuer = cfg.Credentials.OIDC.Issuer
+	}
+	if cfg.Credentials.ServiceAccount.Enabled {
+		restConfig, err := rest.InClusterConfig()
+		if err != nil {
+			return nil, fmt.Errorf("token review requires in-cluster configuration: %w", err)
+		}
+		client, err := kubernetes.NewForConfig(restConfig)
+		if err != nil {
+			return nil, fmt.Errorf("build kubernetes client for token review: %w", err)
+		}
+		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client, cfg.Credentials.ServiceAccount.Audiences)
+	}
+
+	if credentials.OIDC == nil && credentials.ServiceAccount == nil {
+		return identity.NewMiddleware(headerNames, policy), nil
+	}
+	return identity.NewCredentialMiddleware(headerNames, policy, credentials), nil
 }
