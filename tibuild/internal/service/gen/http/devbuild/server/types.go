@@ -733,8 +733,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		}
 	}
 	if body.PipelineEngine != nil {
-		if !(*body.PipelineEngine == "tekton") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.pipelineEngine", *body.PipelineEngine, []any{"tekton"}))
+		if !(*body.PipelineEngine == "jenkins" || *body.PipelineEngine == "tekton") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.pipelineEngine", *body.PipelineEngine, []any{"jenkins", "tekton"}))
 		}
 	}
 	if body.Product != nil {

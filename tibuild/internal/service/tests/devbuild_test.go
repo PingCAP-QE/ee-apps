@@ -323,6 +323,58 @@ func TestTriggerBuild(t *testing.T) {
 	})
 }
 
+// setPipelineEngine rewrites the stored engine, the way rows written before
+// the Jenkins retirement still carry it.
+func setPipelineEngine(t *testing.T, env *testEnv, id int, engine string) {
+	t.Helper()
+	db, err := ent.Open(env.cfg.Store.Driver, env.cfg.Store.DSN)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.DevBuild.UpdateOneID(id).SetPipelineEngine(engine).SetUpdatedAt(time.Now()).Save(context.Background())
+	require.NoError(t, err)
+}
+
+// Legacy rows keep pipelineEngine=jenkins. Reads must still return them: the
+// enum is a request-side check, so relaxing it must not break get/list.
+func TestLegacyJenkinsRecordStaysReadable(t *testing.T) {
+	env := setupTestEnv(t)
+	defer teardownTestEnv(env)
+
+	ctx := context.Background()
+	engine := "tekton"
+	created, err := env.service.Create(ctx, &devbuild.CreatePayload{
+		CreatedBy: stringPtr("test-user"),
+		Request: &devbuild.DevBuildSpec{
+			Product:        "pd",
+			Edition:        "community",
+			Version:        stringPtr("v6.1.0"),
+			GitRef:         "branch/master",
+			PipelineEngine: &engine,
+		},
+		Dryrun: true,
+	})
+	require.NoError(t, err)
+	setPipelineEngine(t, env, created.ID, "jenkins")
+
+	got, err := env.service.Get(ctx, &devbuild.GetPayload{ID: created.ID})
+	require.NoError(t, err)
+	require.NotNil(t, got.Spec.PipelineEngine)
+	assert.Equal(t, "jenkins", *got.Spec.PipelineEngine)
+
+	// The store is shared across tests, so find this row instead of trusting
+	// its position in the page.
+	list, err := env.service.List(ctx, &devbuild.ListPayload{Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	var listed *devbuild.DevBuild
+	for _, b := range list {
+		if b.ID == got.ID {
+			listed = b
+		}
+	}
+	require.NotNil(t, listed, "legacy row missing from list")
+	assert.Equal(t, "jenkins", *listed.Spec.PipelineEngine)
+}
+
 func TestDevBuildRerun(t *testing.T) {
 	t.Run("Tekton engine", func(t *testing.T) {
 		engine := "tekton"

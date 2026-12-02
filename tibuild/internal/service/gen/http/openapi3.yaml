@@ -1260,7 +1260,7 @@ paths:
                                     githubRepo: Debitis adipisci hic totam officia recusandae vitae.
                                     isHotfix: true
                                     isPushGCR: true
-                                    pipelineEngine: tekton
+                                    pipelineEngine: jenkins
                                     platform: darwin/amd64
                                     pluginGitRef: Quo nulla.
                                     product: tici
@@ -1516,7 +1516,7 @@ paths:
                                     githubRepo: Debitis adipisci hic totam officia recusandae vitae.
                                     isHotfix: true
                                     isPushGCR: true
-                                    pipelineEngine: tekton
+                                    pipelineEngine: jenkins
                                     platform: darwin/amd64
                                     pluginGitRef: Quo nulla.
                                     product: tici
@@ -1764,7 +1764,7 @@ paths:
                                     githubRepo: Debitis adipisci hic totam officia recusandae vitae.
                                     isHotfix: true
                                     isPushGCR: true
-                                    pipelineEngine: tekton
+                                    pipelineEngine: jenkins
                                     platform: darwin/amd64
                                     pluginGitRef: Quo nulla.
                                     product: tici
@@ -3628,7 +3628,7 @@ components:
                 source:
                     type: string
                     description: Identifies the context in which an event happened
-                    example: /tekton/build
+                    example: /jenkins/build
                 specversion:
                     type: string
                     description: The version of the CloudEvents specification which the event uses
@@ -3655,7 +3655,7 @@ components:
                 datacontenttype: Aut ex quibusdam placeat pariatur itaque.
                 dataschema: https://example.com/registry/schemas/build-event.json
                 id: f81d4fae-7dec-11d0-a765-00a0c91e6bf6
-                source: /tekton/build
+                source: /jenkins/build
                 specversion: "1.0"
                 subject: tidb-build-123
                 time: "2022-10-01T12:00:00Z"
@@ -3736,7 +3736,7 @@ components:
                     githubRepo: Voluptatum est similique cupiditate enim aut non.
                     isHotfix: false
                     isPushGCR: false
-                    pipelineEngine: tekton
+                    pipelineEngine: jenkins
                     platform: darwin/arm64
                     pluginGitRef: Quidem doloribus nam sed consequatur voluptatum.
                     product: tidb-operator
@@ -4185,6 +4185,7 @@ components:
                     type: string
                     example: tekton
                     enum:
+                        - jenkins
                         - tekton
                 platform:
                     type: string
