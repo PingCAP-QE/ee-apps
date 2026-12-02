@@ -272,11 +272,14 @@ func TestTriggerBuild(t *testing.T) {
 		}
 
 		// The generated HTTP layer rejects "jenkins" as an invalid enum value
-		// before this point. At the service level a retired engine must still
-		// fail the trigger instead of quietly falling back to Tekton.
+		// before this point. A direct caller must get the same refusal before a
+		// record is written, instead of a PENDING row behind a failed trigger.
 		build, err := env.service.Create(ctx, createPayload)
 		require.Error(t, err)
 		assert.Nil(t, build)
+		var badRequest *devbuild.DevBuildBadRequestError
+		require.ErrorAs(t, err, &badRequest)
+		assert.Contains(t, badRequest.Message, `pipeline engine "jenkins" is not supported`)
 	})
 
 	t.Run("Error Handling", func(t *testing.T) {

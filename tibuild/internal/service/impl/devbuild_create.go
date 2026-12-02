@@ -18,7 +18,24 @@ const (
 	tektonEngine = "tekton"
 )
 
+// validatePipelineEngine refuses engines this service no longer runs. The
+// generated HTTP layer already rejects an unknown enum value, so this is the
+// backstop for direct callers — and it fails before a build record is written,
+// instead of leaving a PENDING row behind a failed trigger.
+func validatePipelineEngine(engine *string) error {
+	if e := derefString(engine); e != "" && e != tektonEngine {
+		return &devbuild.DevBuildBadRequestError{
+			Code:    http.StatusBadRequest,
+			Message: fmt.Sprintf("pipeline engine %q is not supported; only %q is available", e, tektonEngine),
+		}
+	}
+	return nil
+}
+
 func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload) (*ent.DevBuild, gitRefInfo, error) {
+	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
+		return nil, gitRefInfo{}, err
+	}
 	if err := validateProductRequest(p.Request); err != nil {
 		return nil, gitRefInfo{}, err
 	}
