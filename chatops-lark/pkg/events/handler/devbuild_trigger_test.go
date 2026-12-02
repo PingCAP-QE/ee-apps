@@ -26,7 +26,7 @@ func TestDevbuildHelpOmitsRemovedOptions(t *testing.T) {
 	}
 }
 
-func TestRunCommandDevbuildTriggerRejectsJenkinsBeforeRequest(t *testing.T) {
+func TestRunCommandDevbuildTriggerRejectsUnsupportedEngineBeforeRequest(t *testing.T) {
 	for _, product := range []string{"tidb", "tikv", "pd", "tiflash", "tidb-cse", "pd-cse", "tidb-operator-cse", "cassandra-on-mysql", "qdrant-on-tidb"} {
 		t.Run(product, func(t *testing.T) {
 			calls := 0
@@ -38,15 +38,20 @@ func TestRunCommandDevbuildTriggerRejectsJenkinsBeforeRequest(t *testing.T) {
 			defer server.Close()
 			ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/api/v2/devbuilds")
 			ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
-			for _, engineArgs := range [][]string{{"--engine", "jenkins"}, {"--engine=jenkins", "--dryrun"}} {
-				args := append([]string{"--product", product, "--version", "v8.5.0", "--gitRef", "branch/master"}, engineArgs...)
-				message, err := runCommandDevbuildTrigger(ctx, args)
-				if err == nil || err.Error() != "Jenkins engine has been retired; use --engine tekton or omit --engine" {
-					t.Errorf("expected a local retirement error for %v, got message=%q err=%v", engineArgs, message, err)
+			for _, engine := range []string{"jenkins", "JENKINS", "jenkin", "unknown", "TEKTON"} {
+				for _, engineArgs := range [][]string{{"--engine", engine}, {"--engine=" + engine, "--dryrun"}} {
+					args := append([]string{"--product", product, "--version", "v8.5.0", "--gitRef", "branch/master"}, engineArgs...)
+					message, err := runCommandDevbuildTrigger(ctx, args)
+					if err == nil || !strings.Contains(err.Error(), "use --engine tekton or omit --engine") {
+						t.Errorf("expected a local engine error for %v, got message=%q err=%v", engineArgs, message, err)
+					}
+					if strings.EqualFold(engine, "jenkins") && (err == nil || !strings.Contains(err.Error(), "Jenkins engine has been retired")) {
+						t.Errorf("expected a retirement message for %v, got %v", engineArgs, err)
+					}
 				}
 			}
 			if calls != 0 {
-				t.Errorf("retired engine reached the API: %d requests", calls)
+				t.Errorf("unsupported engine reached the API: %d requests", calls)
 			}
 		})
 	}

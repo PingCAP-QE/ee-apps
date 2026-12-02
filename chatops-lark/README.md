@@ -49,6 +49,7 @@ You can run it by following steps:
 `/devbuild trigger` uses Tekton by default. You can omit `--engine` or set
 `--engine tekton`. Jenkins has been retired: `--engine jenkins` returns a local
 error before any request is sent to TiBuild, including with `--dryrun`.
+Other engine values are also rejected locally; use the lowercase `tekton` value.
 
 ## Deployment
 
