@@ -33,6 +33,7 @@
 | 12 | `cost_unmatched_resource_daily` | GCP/AWS Unmatched Detection（weekly） | `MAX(usage_date)` vs UTC 当日 | **10 个日历日** | LOW |
 | 13 | `sync-gcs-cache-last-seen` | BigQuery GCS Audit Logs → BigQuery last-seen 表 | `cost_job_state` 中 `sync-gcs-cache-last-seen` 的 `last_succeeded_at` | **30 小时** | LOW |
 | 14 | `roster_employees` | Lark 飞书通讯录 API（daily） | `MAX(updated_at)` vs NOW | **30 小时** | MEDIUM |
+| 15 | AWS F04 账单导入 | `cost_job_state.sync_aws_f04_warehouse_daily` | 最新 `last_status` 是否为 `failed` | **发现失败即在当次检查告警** | MEDIUM |
 
 ## 详细检查逻辑
 
@@ -198,6 +199,20 @@ FROM roster_employees;
 如果 `latest_update < NOW() - INTERVAL 30 HOUR` → 告警。
 
 > `roster-sync` 每天 03:00 运行，30 小时容忍下一旦失败可以再等一天。
+
+### 15. AWS F04 — 导入失败状态
+
+```sql
+SELECT COUNT(*)
+FROM cost_job_state
+WHERE job_name = 'sync_aws_f04_warehouse_daily' AND last_status = 'failed';
+```
+
+结果大于 0 就发送 MEDIUM 告警，即使本地汇总和归因水位仍然新鲜，也不等待超过 7 天。
+沿用每日 09:10 Asia/Shanghai 检查；23:30 的 F04 导入失败会在次日上午检查时报告，
+不是失败时实时推送。此项不依赖可选 BigQuery 水位对比，不改写失败状态或触发重试。
+只报告已记录的失败；没有状态行或非 `failed` 状态不由此项告警，也不代表数据完整。
+保留原有的本地水位陈旧、缺失及归因差距检查。完整错误原因仍查导入任务日志。
 
 ## 告警输出格式
 

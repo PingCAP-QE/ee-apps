@@ -122,7 +122,7 @@ def test_f04_uses_exact_nested_scope_full_products_and_independent_month_reads()
         assert bound["account_id"] == "380838443567" and bound["usedby"] == "prod-us-west-2-f04"
         assert bound["export_partition_start"] == bound["export_partition_end"]
         assert bound["export_partition_start"] == date(2026, 10 if index % 4 < 2 else 11, 1)
-        assert config.maximum_bytes_billed == source.F04_MAX_BYTES == 32 * 1024**3
+        assert config.maximum_bytes_billed == source.F04_MAX_BYTES == 64 * 1024**3
         assert config.use_query_cache is False and bool(config.dry_run) == (index % 2 == 0)
         assert "resource_tags.key_value" in sql and "@usedby" in sql
         assert "line_item_usage_account_id = @account_id" in sql
@@ -135,6 +135,20 @@ def test_f04_uses_exact_nested_scope_full_products_and_independent_month_reads()
     assert "line_item_currency_code = 'USD'" in summary
     assert all(row["currency"] == "USD" for row in window.rows)
     assert "source_schema_version" not in summary
+
+
+@pytest.mark.parametrize("estimated_bytes", [43_127_998_095, 64 * 1024**3])
+def test_f04_accepts_observed_november_scan_and_exact_64_gib_budget(estimated_bytes):
+    control = {"usage_date": END, "export_partition_date": END.replace(day=1), "n": 1}
+    client, jobs = f04_client([[control], [{"full_scope": True}]])
+    for job in jobs[2:]:
+        job.total_bytes_processed = estimated_bytes
+    window = fetch(client, account_id=source.F04_ACCOUNT_ID, f04=True,
+                   start_date=END, end_date=END)
+    assert window.rows == [{"currency": "USD", "full_scope": True}]
+    assert client.query.call_count == 4
+    for call in client.query.call_args_list:
+        assert call.kwargs["job_config"].maximum_bytes_billed == 64 * 1024**3
 
 
 @pytest.mark.parametrize("days", [1, 3, 5])

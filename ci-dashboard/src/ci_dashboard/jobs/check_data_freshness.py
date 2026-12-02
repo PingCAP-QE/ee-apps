@@ -143,6 +143,19 @@ CHECKS: list[Check] = [
     ),
     # --- Cost-Insight tables ---
     Check(
+        name="sync_aws_f04_warehouse_daily",
+        level="MEDIUM",
+        description="Latest AWS F04 (380838443567) warehouse import must not be failed",
+        threshold_description="0 pending",
+        sql=(
+            "SELECT COUNT(*) FROM cost_job_state"
+            " WHERE job_name = 'sync_aws_f04_warehouse_daily' AND last_status = 'failed'"
+        ),
+        db="cost",
+        is_count_check=True,
+        format_failure=lambda _: "F04 账单导入任务失败，请检查导入任务日志",
+    ),
+    Check(
         name="cost_bq_export_summary_daily",
         level="MEDIUM",
         description="Latest GCP usage_date in cost_bq_export_summary_daily",
@@ -326,7 +339,10 @@ def run_check(connection: Connection, check: Check) -> CheckResult:
             check=check,
             passed=passed,
             value=count,
-            lag_description=f"{count} pending",
+            lag_description=(
+                check.format_failure(count)
+                if check.format_failure and not passed else f"{count} pending"
+            ),
             error=None if passed else f"{count} pending (max allowed: {max_allowed})",
             excess_description=None if passed else str(count - max_allowed),
         )

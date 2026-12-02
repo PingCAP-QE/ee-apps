@@ -26,7 +26,7 @@ from cost_insight.sources.azure_billing_export import (
 LOG = logging.getLogger(__name__)
 MAX_BYTES = 2 * 1024**3
 # Complete F04 SKU detail is larger than ordinary account reads; never raise their cap.
-F04_MAX_BYTES = 32 * 1024**3
+F04_MAX_BYTES = 64 * 1024**3
 F04_ACCOUNT_ID = "380838443567"
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 Snapshot = tuple[str, int, str]
