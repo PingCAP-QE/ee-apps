@@ -34,7 +34,7 @@ import (
 
 // handleHTTPServer starts configures and starts a HTTP server on the given
 // URL. It shuts down the server if any error is received in the error channel.
-func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorizationCfg config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
+func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -97,11 +97,17 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	// authentication layer: this pair decides what a request may do here, not
 	// who it is.
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	handler = authz.Policy{
-		Mode:            authz.Mode(authorizationCfg.Mode),
-		AllowPrincipals: authorizationCfg.AllowPrincipals,
-		Logger:          &authzLogger,
-	}.Middleware(handler)
+	handler = authz.LiveMiddleware(func() authz.Policy {
+		// Read on every request: mode and allow_principals are the values an
+		// operator changes while watching the log, and the configuration is
+		// hot-reloaded. A captured copy would keep the old list until a restart.
+		current := authorization()
+		return authz.Policy{
+			Mode:            authz.Mode(current.Mode),
+			AllowPrincipals: current.AllowPrincipals,
+			Logger:          &authzLogger,
+		}
+	}, handler)
 	identityHandler, err := callerIdentity(ctx, identityHeaders, identityCfg)
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")

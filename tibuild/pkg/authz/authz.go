@@ -144,16 +144,27 @@ func ActionForMethod(method string) Action {
 	}
 }
 
-// Middleware applies the policy to every request.
+// Middleware applies a fixed policy to every request.
 //
 // It is meant to sit directly behind identity.NewMiddleware, which is what
 // puts the principal in the context. A denied mutation answers 401 when no
 // principal was established and 403 when one was but may not mutate.
 func (p Policy) Middleware(next http.Handler) http.Handler {
-	if p.Mode == "" {
-		p.Mode = ModeOff
-	}
+	return LiveMiddleware(func() Policy { return p }, next)
+}
+
+// LiveMiddleware applies a policy that is read on every request.
+//
+// The service hot-reloads its configuration, and mode and allow_principals are
+// exactly the values an operator changes while watching the log. Reading them
+// per request makes such a change take effect without a restart; a captured
+// policy would keep enforcing the old list until the pod happened to roll.
+func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := policy()
+		if p.Mode == "" {
+			p.Mode = ModeOff
+		}
 		principal, has := identity.FromContext(r.Context())
 		action := ActionForMethod(r.Method)
 		decision := p.Decide(principal, has, action)

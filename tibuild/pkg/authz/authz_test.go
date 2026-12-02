@@ -119,3 +119,26 @@ func TestActionForMethod(t *testing.T) {
 	assert.Equal(t, ActionMutate, ActionForMethod(http.MethodPut))
 	assert.Equal(t, ActionMutate, ActionForMethod(http.MethodDelete))
 }
+
+// TestLiveMiddlewareReadsThePolicyPerRequest pins the rollout requirement: a
+// configuration reload must change the decision without restarting the process.
+// Otherwise an operator fills allow_principals from the observe log, and the
+// running pods keep enforcing the empty list until something makes them roll.
+func TestLiveMiddlewareReadsThePolicyPerRequest(t *testing.T) {
+	current := Policy{Mode: ModeEnforce, AllowPrincipals: nil}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	handler := identity.NewMiddleware(identity.Headers{}, identity.Policy{
+		ServiceIdentity: "serviceaccount:chatops-lark:chatops-lark",
+	})(LiveMiddleware(func() Policy { return current }, next))
+
+	request := func() int {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil))
+		return res.Code
+	}
+
+	assert.Equal(t, http.StatusForbidden, request(), "an empty allowlist denies the mutation")
+
+	current = Policy{Mode: ModeEnforce, AllowPrincipals: []string{"serviceaccount:chatops-lark:chatops-lark"}}
+	assert.Equal(t, http.StatusNoContent, request(), "the new allowlist applies without rebuilding the handler")
+}
