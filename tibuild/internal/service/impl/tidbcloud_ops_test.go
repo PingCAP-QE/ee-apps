@@ -133,6 +133,43 @@ func TestUpdateComponentVersionInCloudconfigOmitsMissingOpsIDs(t *testing.T) {
 	require.NotContains(t, updates[0], "execution_id")
 }
 
+// A pre-GA calendar-semver build must reach the ops platform with the train
+// placeholder version, while the exact build stays in the tag field.
+func TestUpdateComponentVersionInCloudconfigUsesTrainPlaceholderVersion(t *testing.T) {
+	const repo = "us.gcr.io/pingcap-public/tidbx/pd"
+
+	var updates []map[string]any
+	ops := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		updates = append(updates, body)
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"instance_id": 62976}))
+	}))
+	t.Cleanup(ops.Close)
+
+	svc := newTidbcloudTestService(t, &OpsConfig{
+		Stages: map[string]OpsStageConfig{
+			"prod": {
+				APIBaseURL: ops.URL,
+				Components: map[string]OpsComponent{
+					"pd": {BaseImage: repo, ClusterType: "SHARED_POOL", GitHubRepo: "tikv/pd"},
+				},
+			},
+		},
+	}, nil)
+
+	res, err := svc.UpdateComponentVersionInCloudconfig(context.Background(), &tidbcloud.UpdateComponentVersionInCloudconfigPayload{
+		Stage: "prod",
+		Image: repo + ":v26.9.0-nextgen",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Tickets, 1)
+	require.Equal(t, "v26.9.99", res.Tickets[0].ComponentVersion)
+	require.Len(t, updates, 1)
+	require.Equal(t, "v26.9.99", updates[0]["version"])
+	require.Equal(t, "v26.9.0-nextgen", updates[0]["tag"])
+}
+
 func TestUpdateComponentVersionInCloudconfigSkipsNonNextgenTag(t *testing.T) {
 	called := false
 	ops := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

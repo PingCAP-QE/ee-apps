@@ -126,9 +126,23 @@ func TestIsSupportedNextgenImageTag(t *testing.T) {
 }
 
 func TestNormalizeComponentVersion(t *testing.T) {
+	// Every train from v26.3 onwards uses the train placeholder version,
+	// with or without the -nextgen suffix and regardless of the patch.
+	require.Equal(t, "v26.3.99", normalizeComponentVersion("v26.3.0"))
 	require.Equal(t, "v26.3.99", normalizeComponentVersion("v26.3.1"))
 	require.Equal(t, "v26.3.99", normalizeComponentVersion("v26.3.42"))
-	require.Equal(t, "v26.4.1", normalizeComponentVersion("v26.4.1"))
+	require.Equal(t, "v26.3.99", normalizeComponentVersion("v26.3.1-nextgen"))
+	require.Equal(t, "v26.3.99", normalizeComponentVersion("v26.3.100"))
+	require.Equal(t, "v26.9.99", normalizeComponentVersion("v26.9.0"))
+	require.Equal(t, "v26.9.99", normalizeComponentVersion("v26.9.0-nextgen"))
+	require.Equal(t, "v26.10.99", normalizeComponentVersion("v26.10.3-nextgen"))
+	require.Equal(t, "v27.0.99", normalizeComponentVersion("v27.0.0-nextgen"))
+	// Trains before v26.3 keep their version.
+	require.Equal(t, "v26.2.0", normalizeComponentVersion("v26.2.0"))
+	// Legacy next-gen tags keep their base version.
+	require.Equal(t, "v8.5.4", normalizeComponentVersion("v8.5.4-nextgen.202510.31"))
+	require.Equal(t, "v7.5.0", normalizeComponentVersion("v7.5.0-nextgen.240101.1"))
+	require.Equal(t, "v25.12.9", normalizeComponentVersion("v25.12.9"))
 }
 
 func TestClassifyKernelImageRef(t *testing.T) {
