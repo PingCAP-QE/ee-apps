@@ -46,12 +46,12 @@ func TestServerlessCapabilitiesAndValidation(t *testing.T) {
 		for _, platform := range []string{"darwin", "all", DarwinAmd64} {
 			require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Platform: platform}))
 		}
-		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PipelineEngine: new("jenkins")}))
+		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PipelineEngine: new("unknown-engine")}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Edition: "enterprise"}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, IsHotfix: new(true)}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PluginGitRef: new("branch/main")}))
 	}
-	require.NoError(t, validateProductRequest(&devbuild.DevBuildSpec{Product: "tidb", Platform: "darwin", Edition: "enterprise", PipelineEngine: new("jenkins"), IsHotfix: new(true), PluginGitRef: new("branch/main")}))
+	require.NoError(t, validateProductRequest(&devbuild.DevBuildSpec{Product: "tidb", Platform: "darwin", Edition: "enterprise", PipelineEngine: new("tekton"), IsHotfix: new(true), PluginGitRef: new("branch/main")}))
 }
 
 func TestServerlessEventsPinRevisionAndKeepCompatibilityVersion(t *testing.T) {

@@ -1692,9 +1692,8 @@ definitions:
                 example: false
             pipelineEngine:
                 type: string
-                example: jenkins
+                example: tekton
                 enum:
-                    - jenkins
                     - tekton
             platform:
                 type: string
@@ -1762,7 +1761,7 @@ definitions:
             githubRepo: Saepe saepe in.
             isHotfix: false
             isPushGCR: false
-            pipelineEngine: jenkins
+            pipelineEngine: tekton
             platform: all
             pluginGitRef: Quidem voluptatem rerum molestiae deserunt.
             product: dumpling

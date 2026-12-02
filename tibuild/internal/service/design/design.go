@@ -384,7 +384,7 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("isHotfix", Boolean)
 	Attribute("isPushGCR", Boolean)
 	Attribute("pipelineEngine", String, func() {
-		Enum("jenkins", "tekton")
+		Enum("tekton")
 	})
 	Attribute("pluginGitRef", String)
 	Attribute("product", String, func() {
@@ -554,7 +554,7 @@ var CloudEvent = Type("CloudEvent", func() {
 		Example("f81d4fae-7dec-11d0-a765-00a0c91e6bf6")
 	})
 	Attribute("source", String, "Identifies the context in which an event happened", func() {
-		Example("/jenkins/build")
+		Example("/tekton/build")
 	})
 	Attribute("type", String, "Describes the type of event related to the originating occurrence", func() {
 		Example("com.pingcap.build.complete")

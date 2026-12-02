@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bndr/gojenkins"
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/google/go-github/v93/github"
 	"github.com/prometheus/client_golang/prometheus"
@@ -51,10 +50,6 @@ type devbuildsrvc struct {
 	authorizationMode atomic.Pointer[string]
 	httpClient        *http.Client
 	larkNotifier      *LarkNotifier
-	jenkins           struct {
-		client  *gojenkins.Jenkins
-		jobName string
-	}
 }
 
 func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometheus.Registerer) devbuild.Service {
@@ -105,9 +100,6 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	}
 	srvc.repoAllowlist.Store(&allowlist)
 	srvc.setAuthorizationMode(cfg.Authorization.Mode)
-
-	srvc.jenkins.client = gojenkins.CreateJenkins(http.DefaultClient, cfg.Jenkins.URL)
-	srvc.jenkins.jobName = cfg.Jenkins.JobName
 
 	// Register Lark notification hook if enabled
 	if cfg.Lark.Enabled && cfg.Lark.AppID != "" && cfg.Lark.AppSecret != "" {

@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	tektonEngine  = "tekton"
-	jenkinsEngine = "jenkins"
+	tektonEngine = "tekton"
 )
 
 func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload) (*ent.DevBuild, gitRefInfo, error) {
@@ -165,8 +164,6 @@ func (s *devbuildsrvc) triggerBuild(ctx context.Context, record *ent.DevBuild, r
 	switch record.PipelineEngine {
 	case tektonEngine:
 		return s.triggerTknBuild(ctx, record, refInfo)
-	case jenkinsEngine:
-		return s.triggerJenkinsBuild(ctx, record)
 	default:
 		return nil, fmt.Errorf("unsupported pipeline engine: %s", record.PipelineEngine)
 	}
