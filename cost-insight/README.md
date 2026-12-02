@@ -303,7 +303,7 @@ The dedicated F04 profile (`aws_tidb_cloud_f04_v1`, account `380838443567`)
 can also use this command **after** the guarded source-route migration. It runs
 separately, retaining the exact `prod-us-west-2-f04` tag boundary and its own
 failure latch; it is never an account-wide ordinary AWS import. Complete F04
-queries use a separately reviewed fixed **32 GiB/query** cap and billing-month
+queries use a separately reviewed fixed **64 GiB/query** cap and billing-month
 splitting, while ordinary routes remain at 2 GiB. F04-only historical repairs
 accept `--start-date` and `--end-date` for 1..5 inclusive days, with both bounds
 required and no skipped backlog. See the [F04 recovery runbook](docs/f04-warehouse-recovery.md)
