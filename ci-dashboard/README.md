@@ -289,6 +289,18 @@ but are excluded from fleet observations; range summaries do not infer monitorin
 is never a denominator or weight for the native AWS daily CPU statistics.
 Tencent observation semantics are unchanged; no new database field or DDL is required.
 
+Machine metadata dialogs also offer Tencent monitoring links for the supported
+Beijing and Hong Kong regions. CVM links open the selected instance's Beijing
+calendar day in Tencent's preset dashboard. Native-node links copy the `np-*`
+ID on click and open the cluster's TKE node list; users paste/search the ID,
+select the matching row, click **Monitor**, and choose the report date manually.
+Nodes no longer present in the list cannot be selected through this entry.
+Clipboard failure is shown in the original dialog with a manual-copy hint and
+does not block navigation. Browser context-menu navigation does not activate
+copying; copy the node ID manually when using that instead of clicking the link.
+Use the Tencent Cloud account shown in the dialog; links do not switch accounts.
+AWS behavior, collection and database schemas are unchanged.
+
 ## Daily cost source freshness
 
 The existing `check-data-freshness` job can also compare each active cost account's
