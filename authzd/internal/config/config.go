@@ -10,7 +10,11 @@ import (
 )
 
 type Credential struct {
-	Header          string `json:"header"`
+	Header string `json:"header"`
+	// Kind selects how the token is verified: "jwt" (default) uses the issuer's
+	// published keys; "kubernetes" asks the API server with a TokenReview, which
+	// is what a ServiceAccount token needs.
+	Kind            string `json:"kind,omitempty"`
 	JWKSURL         string `json:"jwks_url"`
 	Issuer          string `json:"issuer"`
 	Audience        string `json:"audience"`
@@ -29,19 +33,26 @@ type Config struct {
 	OpenFGAAPIToken string
 	DecisionMode    string
 	Credentials     map[string]Credential
+	// TokenReview client for the "kubernetes" credential mode.
+	KubernetesAPIURL    string
+	KubernetesTokenFile string
+	KubernetesCAFile    string
 }
 
 func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		GRPCAddress:     defaultValue(getenv("AUTHZD_GRPC_ADDR"), ":9002"),
-		PrivateAddress:  defaultValue(getenv("AUTHZD_PRIVATE_ADDR"), "127.0.0.1:9003"),
-		RegistryPath:    getenv("AUTHZD_REGISTRY_PATH"),
-		ResourceCatalog: getenv("AUTHZD_RESOURCE_CATALOG"),
-		OpenFGAURL:      getenv("AUTHZD_OPENFGA_URL"),
-		OpenFGAStoreID:  getenv("AUTHZD_OPENFGA_STORE_ID"),
-		OpenFGAModelID:  getenv("AUTHZD_OPENFGA_MODEL_ID"),
-		OpenFGAAPIToken: getenv("AUTHZD_OPENFGA_API_TOKEN"),
-		DecisionMode:    defaultValue(getenv("AUTHZD_DECISION_MODE"), "enforce"),
+		GRPCAddress:         defaultValue(getenv("AUTHZD_GRPC_ADDR"), ":9002"),
+		PrivateAddress:      defaultValue(getenv("AUTHZD_PRIVATE_ADDR"), "127.0.0.1:9003"),
+		RegistryPath:        getenv("AUTHZD_REGISTRY_PATH"),
+		ResourceCatalog:     getenv("AUTHZD_RESOURCE_CATALOG"),
+		OpenFGAURL:          getenv("AUTHZD_OPENFGA_URL"),
+		OpenFGAStoreID:      getenv("AUTHZD_OPENFGA_STORE_ID"),
+		OpenFGAModelID:      getenv("AUTHZD_OPENFGA_MODEL_ID"),
+		OpenFGAAPIToken:     getenv("AUTHZD_OPENFGA_API_TOKEN"),
+		DecisionMode:        defaultValue(getenv("AUTHZD_DECISION_MODE"), "enforce"),
+		KubernetesAPIURL:    defaultValue(getenv("AUTHZD_KUBERNETES_API_URL"), "https://kubernetes.default.svc"),
+		KubernetesTokenFile: defaultValue(getenv("AUTHZD_KUBERNETES_TOKEN_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+		KubernetesCAFile:    defaultValue(getenv("AUTHZD_KUBERNETES_CA_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
 	}
 	credentialsJSON := getenv("AUTHZD_CREDENTIAL_MODES")
 	if strings.TrimSpace(credentialsJSON) != "" {
@@ -63,8 +74,20 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("registry, OpenFGA endpoint/store/model, and credential modes are required")
 	}
 	for mode, credential := range cfg.Credentials {
-		if strings.TrimSpace(mode) == "" || !validCredentialHeader(credential.Header) || credential.JWKSURL == "" || credential.Issuer == "" || credential.Audience == "" || credential.PrincipalPrefix == "" {
+		if strings.TrimSpace(mode) == "" || !validCredentialHeader(credential.Header) || credential.PrincipalPrefix == "" {
 			return Config{}, fmt.Errorf("credential mode %q is incomplete", mode)
+		}
+		switch credential.Kind {
+		case "", "jwt":
+			if credential.JWKSURL == "" || credential.Issuer == "" || credential.Audience == "" {
+				return Config{}, fmt.Errorf("credential mode %q is incomplete", mode)
+			}
+		case "kubernetes":
+			if !strings.HasPrefix(credential.PrincipalPrefix, "serviceaccount:") {
+				return Config{}, fmt.Errorf("credential mode %q: kubernetes mode requires a serviceaccount: principal", mode)
+			}
+		default:
+			return Config{}, fmt.Errorf("credential mode %q has unknown kind %q", mode, credential.Kind)
 		}
 	}
 	browser, hasBrowser := cfg.Credentials["browser"]

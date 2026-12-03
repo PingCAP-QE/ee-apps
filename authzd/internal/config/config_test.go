@@ -130,3 +130,35 @@ func TestLoadDecisionMode(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAcceptsAKubernetesCredentialMode(t *testing.T) {
+	base := map[string]string{
+		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
+		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
+		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"AUTHZD_CREDENTIAL_MODES": `{"kubernetes":{"kind":"kubernetes","header":"authorization","principal_prefix":"serviceaccount:"}}`,
+	}
+	load := func() (Config, error) { return Load(func(name string) string { return base[name] }) }
+
+	cfg, err := load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.KubernetesAPIURL != "https://kubernetes.default.svc" {
+		t.Fatalf("KubernetesAPIURL = %q", cfg.KubernetesAPIURL)
+	}
+	if cfg.Credentials["kubernetes"].Kind != "kubernetes" {
+		t.Fatalf("kind = %q", cfg.Credentials["kubernetes"].Kind)
+	}
+
+	base["AUTHZD_CREDENTIAL_MODES"] = `{"kubernetes":{"kind":"kubernetes","header":"authorization","principal_prefix":"workload:"}}`
+	if _, err := load(); err == nil {
+		t.Fatal("Load() accepted a non-serviceaccount principal for kubernetes mode")
+	}
+
+	base["AUTHZD_CREDENTIAL_MODES"] = `{"x":{"kind":"bogus","header":"authorization","principal_prefix":"serviceaccount:"}}`
+	if _, err := load(); err == nil {
+		t.Fatal("Load() accepted an unknown credential kind")
+	}
+}

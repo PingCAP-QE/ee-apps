@@ -72,6 +72,17 @@ func runContext(ctx context.Context, logger *slog.Logger, getenv func(string) st
 		}
 	}()
 	for mode, credential := range cfg.Credentials {
+		if credential.Kind == "kubernetes" {
+			verifier, err := identity.NewKubernetesVerifier(identity.KubernetesConfig{
+				APIURL: cfg.KubernetesAPIURL, TokenFile: cfg.KubernetesTokenFile,
+				CAFile: cfg.KubernetesCAFile, PrincipalPrefix: credential.PrincipalPrefix,
+			})
+			if err != nil {
+				return fmt.Errorf("credential mode %q could not initialize its TokenReview verifier: %w", mode, err)
+			}
+			verifiers[mode] = decision.Credential{Header: credential.Header, Verifier: verifier}
+			continue
+		}
 		var excludedAudience string
 		opposite := map[string]string{"machine": "browser", "browser": "machine"}[mode]
 		if peer, ok := cfg.Credentials[opposite]; ok && peer.Issuer == credential.Issuer {
