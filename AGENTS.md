@@ -16,6 +16,7 @@ Monorepo for PingCAP Engineering Effectiveness (EE) tools. Each subdirectory is 
 | `ci-dashboard/` | Python | FastAPI + React | uvicorn + npm |
 | `cost-insight/` | Python | BigQuery/GCS | jobs only |
 | `roster/` | Python | Lark API sync | jobs only |
+| `prow-clonerefs-broker/` | Shell + Dockerfile | Prow clonerefs with a broker credential helper | image only (no Go code) |
 
 **Archive convention:** retired subprojects live under `archived/` and are not built, published, or deployed. See [`archived/README.md`](archived/README.md).
 
@@ -44,6 +45,13 @@ make test     # pytest
 make lint     # ruff check
 ```
 ci-dashboard also: `make test-cov` (90% coverage threshold), `make api` (dev server).
+
+### prow-clonerefs-broker (shell + Dockerfile)
+```bash
+cd prow-clonerefs-broker
+./test/shell-logic.sh   # control flow with stubs, no docker
+./test/smoke.sh         # builds the image and drives the helper against a fake broker
+```
 
 ## Code Generation
 
@@ -85,6 +93,7 @@ Charts: `chatops-lark`, `ci-dashboard`, `cloudevents-server`, `dl`, `delivery-ap
 |------|---------|-------|
 | `ci.yaml` | PR to main | Build without push (dashboard Buildx jobs; other services Skaffold) |
 | `ci-tibuild-v2.yaml` | PR to main (tibuild-v2 changes) | `go test` + `go build` |
+| `ci-prow-clonerefs-broker.yaml` | PR to main (image changes) | shell control-flow test + docker round-trip against a fake broker |
 | `release.yaml` | Push to main/tags | Build + push (dashboard Buildx jobs; other services Skaffold) |
 | `build-dashboards.yaml` | Called by CI/release | Parallel AMD64 builds, existing Skaffold tags, per-image layer cache |
 | `charts-release.yaml` | Push to main (chart changes) | Helm package + push to OCI |

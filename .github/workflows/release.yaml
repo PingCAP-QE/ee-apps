@@ -12,6 +12,7 @@ on:
       - .github/workflows/release.yaml
       - .github/workflows/build-dashboards.yaml
       - "ci-dashboard/**"
+      - "prow-clonerefs-broker/**"
       - "cost-insight/**"
       - "experiments/portal/**"
       - "**/Dockerfile*"
@@ -84,6 +85,8 @@ jobs:
               - 'experiments/portal/**'
             github-token-broker:
               - 'github-token-broker/**'
+            prow-clonerefs-broker:
+              - 'prow-clonerefs-broker/**'
             delivery-approval:
               - 'delivery-approval/**'
             authzd:
@@ -152,6 +155,11 @@ jobs:
       - name: Publish image - github-token-broker
         if: steps.changes.outputs.github-token-broker == 'true'
         working-directory: github-token-broker
+        run: |
+          skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
+      - name: Publish image - prow-clonerefs-broker
+        if: steps.changes.outputs.prow-clonerefs-broker == 'true'
+        working-directory: prow-clonerefs-broker
         run: |
           skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
       - name: Publish image - delivery-approval

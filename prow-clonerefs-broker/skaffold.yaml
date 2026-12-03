@@ -1,0 +1,15 @@
+apiVersion: skaffold/v4beta6
+kind: Config
+metadata:
+  name: prow-clonerefs-broker
+
+build:
+  # The upstream clonerefs image is amd64-only, so this artifact is too. Widen
+  # only after the base image publishes an arm64 manifest.
+  platforms: ["linux/amd64"]
+  artifacts:
+    - image: prow-clonerefs-broker
+      # A Dockerfile rather than ko: the result is clonerefs plus one static
+      # helper binary and a CA, not a Go program from this repository.
+      docker:
+        dockerfile: Dockerfile

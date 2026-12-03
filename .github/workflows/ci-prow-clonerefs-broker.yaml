@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Test - prow-clonerefs-broker
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ci-prow-clonerefs-broker.yaml
+      - "prow-clonerefs-broker/**"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test prow-clonerefs-broker
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Control flow with stub binaries: no docker, no network.
+      - name: Run shell logic tests
+        working-directory: prow-clonerefs-broker
+        run: |
+          ./test/shell-logic.sh
+
+      # Builds the image for the platform Prow runs and drives the credential
+      # helper against a fake broker, asserting both the broker request shape and
+      # that git receives the minted token.
+      - name: Run broker round-trip smoke test
+        working-directory: prow-clonerefs-broker
+        run: |
+          ./test/smoke.sh

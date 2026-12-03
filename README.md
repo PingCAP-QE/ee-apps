@@ -14,6 +14,7 @@ Internal tooling and services for PingCAP Engineering Effectiveness.
 | [`ci-dashboard/`](ci-dashboard/) | CI metrics dashboard — FastAPI backend, React frontend | Python | [README](ci-dashboard/README.md) |
 | [`cost-insight/`](cost-insight/) | Cloud cost collection and attribution (GCP BigQuery, AWS) | Python | [README](cost-insight/README.md) |
 | [`roster/`](roster/) | Team roster sync from Lark for cost attribution | Python | [README](roster/README.md) |
+| [`prow-clonerefs-broker/`](prow-clonerefs-broker/) | clonerefs image that mints clone credentials from `github-token-broker`, so Prow pull-request pods hold no standing credential | Dockerfile | [README](prow-clonerefs-broker/README.md) |
 | [`charts/`](charts/) | Helm charts for all deployable services | Helm | — |
 
 Retired subprojects live in [`archived/`](archived/) and are not built or deployed.
