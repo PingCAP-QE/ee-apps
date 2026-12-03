@@ -741,6 +741,51 @@ test("AWS machine metadata omits the empty cluster and distinguishes recorded na
   }
 });
 
+for (const metadataState of ["loading", "unavailable", "failed"]) {
+  test(`AWS monitoring uses the clicked machine-day even when metadata is ${metadataState}`, async () => {
+    const originalFetch = globalThis.fetch;
+    const item = {
+      ...machineData.items[0], machine_id: "i-00ffd835ba318421f", region: "ap-southeast-2",
+      resource_class: "ec2", cluster_id: "",
+    };
+    let renderer;
+    globalThis.fetch = async (url) => {
+      if (new URL(url, "http://localhost").pathname.endsWith("/machine-metadata")) {
+        if (metadataState === "loading") return new Promise(() => {});
+        if (metadataState === "failed") throw new Error("Network is offline");
+        return jsonResponse({ available: false, reason: "machine_not_found" });
+      }
+      return response(url, { ...machineData, items: [{ ...item, usage_date: "2026-11-22" }, item] },
+        workloadData, { ...readyStatus, ...awsAccount });
+    };
+    try {
+      await act(async () => { renderer = mountUtilization(`/utilization?account_id=${awsAccount.account_id}`); });
+      await act(async () => machineMetadataButtons(renderer)[1].props.onClick({ currentTarget: { focus() {} } }));
+      const dialog = renderer.root.findByType("dialog");
+      const section = dialog.findByProps({ "aria-label": "AWS monitoring" });
+      const link = section.findByType("a");
+      const url = new URL(link.props.href);
+      const graph = JSON.parse(new URLSearchParams(url.hash.slice("#metricsV2:".length)).get("graph"));
+      assert.equal(text(link), "View this day's monitoring");
+      assert.equal(link.props.target, "_blank");
+      assert.equal(link.props.rel, "noopener noreferrer");
+      assert.equal(link.props.onClick, undefined, "AWS navigation does not write the clipboard");
+      assert.equal(url.origin, "https://ap-southeast-2.console.aws.amazon.com");
+      assert.equal(graph.metrics[0][3], item.machine_id);
+      assert.equal(graph.start, "2026-11-22T16:00:00.000Z");
+      assert.equal(graph.end, "2026-11-23T16:00:00.000Z");
+      assert.match(text(section), /Use AWS account 946646677266/);
+      assert.match(text(section), /Beijing day.*UTC/);
+      assert.equal(dialog.findAllByProps({ "aria-label": "Tencent monitoring" }).length, 0);
+      assert.match(text(dialog), metadataState === "loading" ? /Loading machine metadata/
+        : metadataState === "failed" ? /Could not load machine metadata/ : /Machine metadata unavailable/);
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
 test("CVM monitoring uses the clicked row's day and is available while metadata is loading", async () => {
   const originalFetch = globalThis.fetch;
   const item = { ...machineData.items[0], machine_id: "ins-example", resource_class: "cvm", cluster_id: "" };
