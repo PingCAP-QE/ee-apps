@@ -11,9 +11,13 @@ import (
 // Config represents the overall application configuration, including all subcommands.
 type Config struct {
 	// Bot configuration
-	AppID             string `yaml:"app_id" json:"app_id"`
-	AppSecret         string `yaml:"app_secret" json:"app_secret"`
-	UserCustomAttrIDs *struct {
+	AppID     string `yaml:"app_id" json:"app_id"`
+	AppSecret string `yaml:"app_secret" json:"app_secret"`
+	// ServiceAccountTokenFile points at a projected service account token with
+	// the audience TiBuild requires. Empty means the kubelet's default mount,
+	// which carries no audience binding.
+	ServiceAccountTokenFile string `yaml:"service_account_token_file" json:"service_account_token_file"`
+	UserCustomAttrIDs       *struct {
 		GitHubID string `yaml:"github_id" json:"github_id"`
 	} `yaml:"user_custom_attr_ids,omitempty" json:"user_custom_attr_ids,omitempty"`
 

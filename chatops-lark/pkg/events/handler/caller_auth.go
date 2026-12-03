@@ -13,8 +13,9 @@ import (
 // token source. It is set once during context setup, next to the API URLs.
 const ctxKeyServiceAccountToken = "serviceaccount.token"
 
-// tokenPathFromEnv lets a deployment point at a projected token with a bound
-// audience instead of the default kubelet mount. Empty means the standard path.
+// tokenPathFromEnv is a fallback for contexts not built by a command setup
+// (tests, local runs). Deployments set the path in config.yaml, which reaches
+// withServiceAccountToken through the command's context.
 func tokenPathFromEnv() string {
 	return os.Getenv("SERVICE_ACCOUNT_TOKEN_FILE")
 }
@@ -22,8 +23,8 @@ func tokenPathFromEnv() string {
 // withServiceAccountToken stores this pod's token source in the context, so that
 // commands calling TiBuild can authenticate themselves. TiBuild verifies the
 // token with a TokenReview, so this service holds nothing shared with it.
-func withServiceAccountToken(ctx context.Context) context.Context {
-	return context.WithValue(ctx, ctxKeyServiceAccountToken, token.NewSource(tokenPathFromEnv()))
+func withServiceAccountToken(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, ctxKeyServiceAccountToken, token.NewSource(path))
 }
 
 // serviceAccountAuthorization returns the Authorization header value for an

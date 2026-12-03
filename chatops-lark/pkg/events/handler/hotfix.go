@@ -49,7 +49,7 @@ func setupCtxHotfix(ctx context.Context, cfg config.Config, actor *CommandActor)
 		ActorEmail:  actor.Email,
 		ActorGitHub: actor.GitHubID,
 	}
-	ctx = withServiceAccountToken(ctx)
+	ctx = withServiceAccountToken(ctx, cfg.ServiceAccountTokenFile)
 	return context.WithValue(ctx, hotfixCfgKey, &runtime)
 }
 
