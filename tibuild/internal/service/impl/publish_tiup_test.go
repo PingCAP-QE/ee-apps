@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/delivery"
@@ -472,4 +473,42 @@ curl -sS -X PUT --data-binary @"$file" "%s/$name-$version-$os-$arch.tar.gz" > /d
 	first, ok := packages[0].(map[string]any)
 	require.True(t, ok, "step result package is %T", packages[0])
 	require.Equal(t, tiupActionOverwrittenNightly, first[tiupResultAction])
+}
+
+// A worker that is stopping must leave the step claimed instead of recording a
+// success whose aggregate can never follow. Stranding the unit would also strand
+// the nightly desired row that points at it: ClaimDue skips rows whose
+// running_unit_id is still set.
+func TestFinishTiUPStepRefusesToWriteWhileStopping(t *testing.T) {
+	svc, _ := newFlowTestService(t)
+	ctx := context.Background()
+	unit, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
+		Mirror:      delivery.TiUPMirrorStaging,
+		MirrorURL:   "http://tiup.invalid:8988",
+		ArtifactURL: "example.com/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
+		Packages:    []delivery.TiUPPackage{tiupTestPackage},
+	})
+	_, err := svc.db.PublishStep.UpdateOneID(step.ID).
+		SetState(PublishStepStateClaimed).
+		SetClaimedBy("worker-1").
+		SetAttempts(1).
+		Save(ctx)
+	require.NoError(t, err)
+
+	stopping, cancel := context.WithCancel(ctx)
+	cancel()
+
+	logger := zerolog.Nop()
+	ok := svc.finishTiUPStep(stopping, stepByID(t, svc, step.ID),
+		map[string]any{tiupResultPackages: []map[string]any{}}, &logger)
+	require.False(t, ok)
+
+	stored := stepByID(t, svc, step.ID)
+	require.Equal(t, PublishStepStateClaimed, stored.State, "the claim must survive for the retry")
+	require.Nil(t, stored.FinishedAt)
+
+	storedUnit, err := svc.db.PublishUnit.Get(ctx, unit.ID)
+	require.NoError(t, err)
+	require.Equal(t, PublishStateQueued, storedUnit.State)
+	require.Nil(t, storedUnit.FinishedAt)
 }

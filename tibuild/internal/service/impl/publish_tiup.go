@@ -18,6 +18,7 @@ import (
 	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/rs/zerolog"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
@@ -592,7 +593,9 @@ func (s *publishsrvc) runTiUPStep(ctx context.Context, step *ent.PublishStep) {
 	// same unit's lane after this step finishes. Release here so the next step
 	// (or another unit) does not wait for the lease to expire.
 	defer func() {
-		if err := s.lane.Release(ctx, step.UnitID); err != nil {
+		releaseCtx, cancel := detachedContext(ctx)
+		defer cancel()
+		if err := s.lane.Release(releaseCtx, step.UnitID); err != nil {
 			log.Err(err).Msg("failed to release the publish lane after the step")
 		}
 	}()
@@ -624,21 +627,9 @@ func (s *publishsrvc) runTiUPStep(ctx context.Context, step *ent.PublishStep) {
 		return
 	}
 
-	stored, err := payloadMap(result)
-	if err != nil {
-		log.Err(err).Msg("failed to encode the step result")
+	if !s.finishTiUPStep(ctx, step, result, &log) {
 		return
 	}
-	ok, err := s.markStepSucceeded(ctx, step, stored)
-	if err != nil {
-		log.Err(err).Msg("failed to record the step result")
-		return
-	}
-	if !ok {
-		log.Warn().Msg("step lease lost, success not recorded")
-		return
-	}
-	s.refreshUnit(ctx, step.UnitID)
 
 	packages, _ := result[tiupResultPackages].([]map[string]any)
 	published, skipped, overwritten := 0, 0, 0
@@ -658,6 +649,40 @@ func (s *publishsrvc) runTiUPStep(ctx context.Context, step *ent.PublishStep) {
 		Int("skipped", skipped).
 		Int("overwritten", overwritten).
 		Msg("tiup step finished")
+}
+
+// finishTiUPStep records a successful step and folds it into the unit.
+//
+// It refuses to write once the worker is stopping. A step write is a promise
+// that the unit aggregate and the nightly schedule follow; a process that exits
+// in between leaves the unit in running, and ClaimDue never takes a desired row
+// whose running_unit_id is set. The lease then expires, the reaper requeues the
+// step, and the retry finds the mirror already updated (skipped_existing).
+func (s *publishsrvc) finishTiUPStep(ctx context.Context, step *ent.PublishStep, result map[string]any, log *zerolog.Logger) bool {
+	if ctx.Err() != nil {
+		log.Info().Msg("worker stopping, discarding the step result")
+		return false
+	}
+
+	stored, err := payloadMap(result)
+	if err != nil {
+		log.Err(err).Msg("failed to encode the step result")
+		return false
+	}
+	ok, err := s.markStepSucceeded(ctx, step, stored)
+	if err != nil {
+		log.Err(err).Msg("failed to record the step result")
+		return false
+	}
+	if !ok {
+		log.Warn().Msg("step lease lost, success not recorded")
+		return false
+	}
+
+	settleCtx, cancel := detachedContext(ctx)
+	defer cancel()
+	s.refreshUnit(settleCtx, step.UnitID)
+	return true
 }
 
 // deferStep puts a claimed step back into the queue with a backoff, fenced on

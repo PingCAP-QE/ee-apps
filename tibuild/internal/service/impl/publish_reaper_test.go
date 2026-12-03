@@ -242,3 +242,77 @@ func TestReapIsCalledByTheWorkerLoop(t *testing.T) {
 }
 
 var _ = entpublishstep.FieldState
+
+// A worker killed between the step write and the unit aggregate leaves a unit in
+// running whose steps are all terminal. Every nightly desired row holds one
+// running unit id, and ClaimDue refuses rows that still hold one, so without
+// this pass the row would never be scheduled again.
+func TestReapStrandedUnitsFoldsTheAggregateAndSettlesTheRow(t *testing.T) {
+	svc, clock := newFlowTestService(t)
+	ctx := context.Background()
+	svc.publishCfg.Nightly = nightlyTestConfig(true, delivery.TiUPTargetStaging)
+	svc.workerCfg.Targets = []string{delivery.TiUPTargetStaging}
+	svc.desired = newDesiredStore(svc.db, svc.publishCfg.Nightly)
+	svc.desired.nowFn = func() time.Time { return *clock }
+
+	unit, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
+		Mirror:         delivery.TiUPMirrorStaging,
+		MirrorURL:      "http://tiup.invalid:8988",
+		ArtifactURL:    "example.com/hub/pingcap/ticdc/package:master_darwin_amd64",
+		Nightly:        true,
+		NightlyVersion: "v8.5.4-nextgen.202510.5-nightly",
+		Packages:       []delivery.TiUPPackage{tiupTestPackage},
+	})
+	// The step finished hours ago; the process died before folding the unit.
+	_, err := svc.db.PublishUnit.UpdateOneID(unit.ID).
+		SetState(PublishStateRunning).
+		SetCreatedAt(clock.Add(-3 * time.Hour)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = svc.db.PublishStep.UpdateOneID(step.ID).
+		SetState(PublishStepStateSucceeded).
+		SetFinishedAt(clock.Add(-3 * time.Hour)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	key := desiredKeyForTest(delivery.TiUPTargetStaging, "cdc", "darwin", "amd64")
+	createDesiredRow(t, svc.db, key, "v8.5.4-nextgen.202510.5-nightly", clock.Add(-time.Hour), unit.ID)
+
+	repaired, err := svc.reapStrandedUnits(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, repaired)
+
+	folded := unitByID(t, svc, unit.ID)
+	require.Equal(t, PublishStateSucceeded, folded.State)
+	require.NotNil(t, folded.FinishedAt)
+
+	row, err := svc.desired.Get(ctx, key)
+	require.NoError(t, err)
+	require.Empty(t, row.RunningUnitID, "the desired row must become claimable again")
+	require.True(t, row.NextRunAt.After(*clock), "the row moves to the next window")
+}
+
+// A unit that is still executing must not be folded early, even when it is old.
+func TestReapStrandedUnitsLeavesRunningUnitsAlone(t *testing.T) {
+	svc, clock := newFlowTestService(t)
+	ctx := context.Background()
+
+	unit, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
+		Mirror:    delivery.TiUPMirrorStaging,
+		MirrorURL: "http://tiup.invalid:8988",
+	})
+	_, err := svc.db.PublishUnit.UpdateOneID(unit.ID).
+		SetState(PublishStateRunning).
+		SetCreatedAt(clock.Add(-3 * time.Hour)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = svc.db.PublishStep.UpdateOneID(step.ID).
+		SetState(PublishStepStateClaimed).
+		Save(ctx)
+	require.NoError(t, err)
+
+	repaired, err := svc.reapStrandedUnits(ctx)
+	require.NoError(t, err)
+	require.Zero(t, repaired)
+	require.Equal(t, PublishStateRunning, unitByID(t, svc, unit.ID).State)
+}
