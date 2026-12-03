@@ -299,7 +299,19 @@ Clipboard failure is shown in the original dialog with a manual-copy hint and
 does not block navigation. Browser context-menu navigation does not activate
 copying; copy the node ID manually when using that instead of clicking the link.
 Use the Tencent Cloud account shown in the dialog; links do not switch accounts.
-AWS behavior, collection and database schemas are unchanged.
+AWS EC2 dialogs offer the same **View this day's monitoring** entry, opening
+CloudWatch `AWS/EC2:CPUUtilization` Average and Maximum curves for that row's
+instance and region. The full Beijing calendar day is passed as an absolute UTC
+window (midnight Beijing is 16:00 UTC on the preceding date); the console's display
+timezone is not overridden. Curves use five-minute periods, or hourly periods
+when the window starts more than 63 days ago, following CloudWatch retention.
+Use the AWS account shown in the dialog; the link does not switch accounts and
+AWS may ask you to select an existing session. No memory metrics are added.
+Commercial AWS regions are supported; China/GovCloud endpoints are not.
+Links remain available independently of billing metadata loading or failure.
+An empty CloudWatch graph is not evidence of zero CPU; access, retained data and
+instance history can limit what the console displays. Collection and database
+schemas are unchanged.
 
 ## Daily cost source freshness
 

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { EmptyState, ErrorState, LoadingState, PageIntro, Panel, StatCard } from "../components/charts";
 import MachineUtilizationReport from "../components/MachineUtilizationReport";
 import { formatSampleDuration, useApiData } from "../lib/api";
+import { awsMonitoringLink } from "../lib/awsMonitoring";
 import { tencentMonitoringLink } from "../lib/tencentMonitoring";
 
 const REASONS = {
@@ -246,7 +247,7 @@ function MachineMetadataDialog({ item, accountId, isAws, onClose }) {
   const { usage_date, region, cluster_id, machine_id } = item;
   const dialogRef = useRef(null);
   const [copyState, setCopyState] = useState(null);
-  const monitor = !isAws && tencentMonitoringLink(item);
+  const monitor = isAws ? awsMonitoringLink(item) : tencentMonitoringLink(item);
   const { data, loading, error } = useApiData("/api/v1/utilization/machine-metadata", {
     account_id: accountId, usage_date, region, cluster_id, machine_id,
   });
@@ -274,14 +275,15 @@ function MachineMetadataDialog({ item, accountId, isAws, onClose }) {
       <p>Account {accountId} · {usage_date} Beijing · {item.resource_class} · {region}{cluster_id && ` · ${cluster_id}`}</p>
       <p>CPU: <MachineMetric value={item.metrics?.cpu} /></p>
       {!isAws && <p>Memory: <MachineMetric value={item.metrics?.memory} /></p>}
-      {!isAws && <section aria-label="Tencent monitoring">
+      <section aria-label={isAws ? "AWS monitoring" : "Tencent monitoring"}>
         {monitor ? <>
           <a href={monitor.href} target="_blank" rel="noopener noreferrer"
             onClick={monitor.kind === "tke_native" ? copyNodeId : undefined}
             onAuxClick={monitor.kind === "tke_native" ? (event) => { if (event.button === 1) copyNodeId(); } : undefined}>
-            {monitor.kind === "cvm" ? "View this day's monitoring" : "Copy node ID and open TKE monitoring"}
+            {monitor.kind === "tke_native" ? "Copy node ID and open TKE monitoring" : "View this day's monitoring"}
           </a>
-          <p>Use Tencent Cloud account {accountId}.</p>
+          <p>Use {isAws ? "AWS" : "Tencent Cloud"} account {accountId}.</p>
+          {isAws && <p>The selected Beijing day is passed as a UTC time range to CloudWatch.</p>}
           {monitor.kind === "tke_native" && <>
             <p>Paste the node ID into the node-list search, press Enter, select the matching row, then click Monitor.
               Choose {usage_date} (Beijing) manually. Nodes no longer in the list cannot be selected here.</p>
@@ -289,7 +291,7 @@ function MachineMetadataDialog({ item, accountId, isAws, onClose }) {
             <div role="alert">{copyState === "failed" ? `Could not copy the node ID. Copy ${machine_id} manually.` : ""}</div>
           </>}
         </> : <p>Monitoring link unavailable for this machine identity or region.</p>}
-      </section>}
+      </section>
       {loading ? <p role="status">Loading machine metadata…</p>
         : error ? <p role="alert">Could not load machine metadata: {error}</p>
         : !data?.available ? <p role="status">Machine metadata unavailable. {METADATA_REASONS[data?.reason]}</p>
