@@ -5231,6 +5231,7 @@ def test_cost_sources_and_qa_weekly_prefer_category(
             "last_week_cost": 10.0,
             "previous_week_cost": 0.0,
             "previous_month_cost": 0.0,
+            "current_month_cost": 10.0,
             "week_wow_pct": None,
             "last_week_share_pct": 100.0,
         }
@@ -5300,11 +5301,13 @@ def test_weekly_cost_report_uses_fixed_periods_list_cost_and_qa_share(
     assert body["last_week"] == {"start_date": "2026-07-12", "end_date": "2026-07-18"}
     assert body["previous_week"] == {"start_date": "2026-07-05", "end_date": "2026-07-11"}
     assert body["previous_month"] == {"start_date": "2026-06-01", "end_date": "2026-06-30"}
+    assert body["current_month"] == {"start_date": "2026-07-01", "end_date": "2026-07-20"}
     assert body["summary"] == {
         "last_week_cost": 3180.0,
         "previous_week_cost": 2140.0,
         "week_wow_pct": 48.6,
         "previous_month_cost": 2500.0,
+        "current_month_cost": 7020.0,
     }
     assert body["items"] == [
         {
@@ -5316,6 +5319,7 @@ def test_weekly_cost_report_uses_fixed_periods_list_cost_and_qa_share(
             "last_week_cost": 1120.0,
             "previous_week_cost": 1080.0,
             "previous_month_cost": 1400.0,
+            "current_month_cost": 3900.0,
             "week_wow_pct": 3.7,
             "last_week_share_pct": 35.22,
         },
@@ -5328,6 +5332,7 @@ def test_weekly_cost_report_uses_fixed_periods_list_cost_and_qa_share(
             "last_week_cost": 0.0,
             "previous_week_cost": 0.0,
             "previous_month_cost": 0.0,
+            "current_month_cost": 0.0,
             "week_wow_pct": None,
             "last_week_share_pct": 0.0,
         },
@@ -5340,6 +5345,7 @@ def test_weekly_cost_report_uses_fixed_periods_list_cost_and_qa_share(
             "last_week_cost": 2060.0,
             "previous_week_cost": 1060.0,
             "previous_month_cost": 1100.0,
+            "current_month_cost": 3120.0,
             "week_wow_pct": 94.34,
             "last_week_share_pct": 64.78,
         },
@@ -5415,6 +5421,83 @@ def test_weekly_cost_report_uses_fixed_periods_list_cost_and_qa_share(
             },
         ],
     }
+
+
+@pytest.mark.parametrize("today", [date(2026, 7, 20), date(2026, 1, 1), date(2028, 2, 29)])
+@pytest.mark.parametrize("include_trend", [True, False])
+def test_weekly_cost_report_month_to_date_uses_inclusive_utc_dates_and_list_cost(
+    sqlite_engine,
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    today: date,
+    include_trend: bool,
+) -> None:
+    monkeypatch.setattr(cost_queries, "_today", lambda: today)
+    month_start = today.replace(day=1)
+    for vendor, account_id in [("aws", "qa"), ("gcp", "qa"), ("azure", "no-facts")]:
+        _insert_cost_source(
+            sqlite_engine, vendor=vendor, account_id=account_id,
+            display_name=account_id, purpose="QA",
+        )
+    for index, (usage_date, vendor, list_cost, sku_name) in enumerate([
+        (month_start - timedelta(days=1), "aws", 1000, "runner"),
+        (month_start, "aws", 100, "runner"),
+        (today, "aws", 20, "runner"),
+        (today + timedelta(days=1), "aws", 4000, "runner"),
+        (today, "aws", -5, "credit"),
+        (today, "aws", 7, "Compute Flexible Committed Use Discounts v1"),
+        (today, "gcp", 500, "Compute Flexible Committed Use Discounts v1"),
+        (today, "gcp", 10, "runner"),
+        (today, "gcp", 3, "Compute Flexible Committed Use Discount v1"),
+        (today, "gcp", 900, "null-list-cost"),
+    ]):
+        _insert_cost_attribution(
+            sqlite_engine, usage_date=usage_date.isoformat(), vendor=vendor, account_id="qa",
+            repo="tidb", group_id=None, net_cost=900, list_cost=list_cost,
+            sku_name=sku_name, dimension_hash=f"mtd-{index}",
+        )
+    with sqlite_engine.begin() as connection:
+        connection.execute(text(
+            "UPDATE cost_attribution_daily SET list_cost = NULL WHERE sku_name = 'null-list-cost'"
+        ))
+
+    response = api_client.get(
+        "/api/v1/pages/weekly-cost", params={"include_trend": str(include_trend).lower()},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["current_month"] == {
+        "start_date": month_start.isoformat(), "end_date": today.isoformat(),
+    }
+    assert body["summary"]["current_month_cost"] == 135.0
+    assert {item["cost_source"]: item["current_month_cost"] for item in body["items"]} == {
+        "aws:qa": 122.0, "gcp:qa": 13.0, "azure:no-facts": 0.0,
+    }
+
+
+def test_weekly_cost_report_month_to_date_rounds_summary_after_aggregation(
+    sqlite_engine,
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 7, 20))
+    for account_id in ["qa-a", "qa-b"]:
+        _insert_cost_source(
+            sqlite_engine, vendor="aws", account_id=account_id,
+            display_name=account_id, purpose="QA",
+        )
+        _insert_cost_attribution(
+            sqlite_engine, usage_date="2026-07-20", vendor="aws", account_id=account_id,
+            repo="tidb", group_id=None, net_cost=900, list_cost=0.004,
+            dimension_hash=account_id,
+        )
+
+    response = api_client.get("/api/v1/pages/weekly-cost", params={"include_trend": "false"})
+
+    assert response.status_code == 200
+    assert response.json()["summary"]["current_month_cost"] == 0.01
+    assert [item["current_month_cost"] for item in response.json()["items"]] == [0.0, 0.0]
 
 
 def test_weekly_cost_report_adds_list_cost_budget_pace_and_team_share(
@@ -6980,11 +7063,13 @@ def test_weekly_cost_report_returns_null_rates_for_zero_denominators(
         "last_week": {"start_date": "2025-12-28", "end_date": "2026-01-03"},
         "previous_week": {"start_date": "2025-12-21", "end_date": "2025-12-27"},
         "previous_month": {"start_date": "2025-12-01", "end_date": "2025-12-31"},
+        "current_month": {"start_date": "2026-01-01", "end_date": "2026-01-05"},
         "summary": {
             "last_week_cost": 0.0,
             "previous_week_cost": 0.0,
             "week_wow_pct": None,
             "previous_month_cost": 0.0,
+            "current_month_cost": 0.0,
         },
         "items": [
             {
@@ -6996,6 +7081,7 @@ def test_weekly_cost_report_returns_null_rates_for_zero_denominators(
                 "last_week_cost": 0.0,
                 "previous_week_cost": 0.0,
                 "previous_month_cost": 0.0,
+                "current_month_cost": 0.0,
                 "week_wow_pct": None,
                 "last_week_share_pct": None,
             }
@@ -7085,6 +7171,10 @@ def test_weekly_cost_report_returns_empty_when_no_qa_sources_are_configured(
         "previous_week_cost": 0.0,
         "week_wow_pct": None,
         "previous_month_cost": 0.0,
+        "current_month_cost": 0.0,
+    }
+    assert response.json()["current_month"] == {
+        "start_date": "2026-07-01", "end_date": "2026-07-20",
     }
     assert response.json()["items"] == []
     assert response.json()["list_cost_history"]["series"] == []
@@ -7112,11 +7202,13 @@ def test_weekly_cost_report_handles_old_purpose_schema(
         "last_week": {"start_date": "2025-12-28", "end_date": "2026-01-03"},
         "previous_week": {"start_date": "2025-12-21", "end_date": "2025-12-27"},
         "previous_month": {"start_date": "2025-12-01", "end_date": "2025-12-31"},
+        "current_month": {"start_date": "2026-01-01", "end_date": "2026-01-05"},
         "summary": {
             "last_week_cost": 0.0,
             "previous_week_cost": 0.0,
             "week_wow_pct": None,
             "previous_month_cost": 0.0,
+            "current_month_cost": 0.0,
         },
         "items": [],
         "list_cost_history": {
