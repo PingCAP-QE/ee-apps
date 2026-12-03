@@ -127,24 +127,6 @@ func TestStoreGC(t *testing.T) {
 	}
 }
 
-func TestStoreReset(t *testing.T) {
-	t.Parallel()
-
-	store := NewStore(t.TempDir())
-	if _, err := store.Append("ee-cd", "macbuild-abc", 0, []byte("hello")); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-	if err := store.Reset("ee-cd", "macbuild-abc"); err != nil {
-		t.Fatalf("reset: %v", err)
-	}
-	if _, err := store.Meta("ee-cd", "macbuild-abc"); !os.IsNotExist(err) {
-		t.Fatalf("expected the log to be removed, got %v", err)
-	}
-	if err := store.Reset("ee-cd", "macbuild-abc"); err != nil {
-		t.Fatalf("reset missing log: %v", err)
-	}
-}
-
 func TestStoreGCMaxBytes(t *testing.T) {
 	t.Parallel()
 

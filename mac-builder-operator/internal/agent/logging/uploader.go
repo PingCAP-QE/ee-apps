@@ -78,7 +78,9 @@ func (u *Uploader) Run(ctx context.Context) error {
 	if u.Log == nil {
 		return fmt.Errorf("log is nil")
 	}
-	_ = u.Reset(ctx)
+	// A previous attempt may have left bytes behind. The upload compares the
+	// offset it sends with the size the server reports, so a retry continues
+	// where the last attempt stopped instead of needing to delete the log.
 	offset := int64(0)
 	delay := u.interval()
 	for {
@@ -96,26 +98,6 @@ func (u *Uploader) Run(ctx context.Context) error {
 		if max := u.maxBackoff(); delay > max {
 			delay = max
 		}
-	}
-}
-
-// Reset removes a previous attempt's log for this build.
-func (u *Uploader) Reset(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.URL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := u.client().Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
-		return nil
-	default:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
-		return fmt.Errorf("reset log: status %d: %s", resp.StatusCode, body)
 	}
 }
 

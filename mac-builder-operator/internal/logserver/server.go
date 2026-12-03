@@ -163,13 +163,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			s.handlePut(w, r, namespace, name)
 		case http.MethodGet:
 			s.handleGet(w, r, namespace, name)
-		case http.MethodDelete:
-			if err := s.config.Store.Reset(namespace, name); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
 		default:
+			// There is deliberately no DELETE here. Removing a log is a
+			// destructive operation, and this endpoint is reachable by any peer
+			// that can reach the service proxy, without authentication or an
+			// audit record. Retention already removes old logs (gcLoop), and an
+			// interrupted attempt's log is simply continued by the retry, so no
+			// caller needs it.
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	default:
