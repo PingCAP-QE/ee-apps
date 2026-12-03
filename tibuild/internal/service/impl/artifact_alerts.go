@@ -141,6 +141,16 @@ func (a *alertTracker) evaluate(
 		}
 	}
 
+	// A target with nothing pending or processing is absent from stats, so the
+	// loop above never clears its entry. Keeping it would make the next backlog
+	// of that target inherit an old timestamp: a queue that emptied hours ago
+	// would alert immediately, reporting a pending_for it never had.
+	for target := range a.backlogSince {
+		if _, busy := stats[target]; !busy {
+			delete(a.backlogSince, target)
+		}
+	}
+
 	if settings.leaseReclaimWindow > 0 && !a.lastLeaseReclaim.IsZero() && now.Sub(a.lastLeaseReclaim) <= settings.leaseReclaimWindow {
 		bucket := a.lastLeaseReclaim.Unix() / int64(settings.leaseReclaimWindow/time.Second)
 		send(
