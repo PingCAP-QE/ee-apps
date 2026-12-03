@@ -161,8 +161,10 @@ function Field({ label, children }) {
 function MachineDailyDetail({ scope, isAws, sort, onSort }) {
   const [previous, setPrevious] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [focusOnly, setFocusOnly] = useState(false);
+  const [scopeSummary, setScopeSummary] = useState(null);
   const page = (previous?.page ?? 0) + 1;
-  const params = { ...scope, ...sort, page, page_size: 50, ...(page === 1 && { include_review_summary: true }) };
+  const params = { ...scope, ...sort, focus_only: focusOnly, page, page_size: 50, ...(page === 1 && { include_review_summary: true }) };
   const machine = useApiData("/api/v1/utilization/daily", params);
   const loading = machine.loading || machine.responseKey !== JSON.stringify(params);
   const error = loading ? null : machine.error;
@@ -171,18 +173,36 @@ function MachineDailyDetail({ scope, isAws, sort, onSort }) {
   const data = previous && current && current.available !== false
     ? { ...previous.data, ...current, items: [...previous.data.items, ...current.items] }
     : current || previous?.data;
-  const sorting = loading && page === 1 && sort;
+  const refreshing = loading && page === 1 && (sort || scopeSummary);
+  const summaryData = {
+    start_date: data?.start_date ?? scopeSummary?.start_date,
+    end_date: data?.end_date ?? scopeSummary?.end_date,
+    review_summary: data?.review_summary || scopeSummary?.review_summary,
+    interval_summary: data?.interval_summary || scopeSummary?.interval_summary,
+  };
 
   function changeSort(field) {
+    setScopeSummary(summaryData);
     setPrevious(null);
     onSort({ sort_by: field, sort_direction: sort?.sort_by === field && sort.sort_direction === "desc" ? "asc" : "desc" });
   }
 
+  function changeFocus() {
+    setScopeSummary(summaryData);
+    setPrevious(null);
+    setSelected(null);
+    setFocusOnly(!focusOnly);
+  }
+
   return (
-    <Panel title={isAws ? "EC2 CPU" : "Machine CPU / memory"} loading={loading && page === 1 && !sorting} error={page === 1 && error}>
-      {data?.review_summary && <ReviewSummary summary={data.review_summary} isAws={isAws} />}
-      <MachineIntervalSummary data={data} isAws={isAws} />
-      <Measurements data={data} pending={sorting} empty="No machine facts for these dates and filters.">
+    <Panel title={isAws ? "EC2 CPU" : "Machine CPU / memory"} loading={loading && page === 1 && !refreshing} error={page === 1 && error}>
+      {summaryData?.review_summary && <ReviewSummary summary={summaryData.review_summary} isAws={isAws} />}
+      <MachineIntervalSummary data={summaryData} isAws={isAws} />
+      <button type="button" className="ghost-button ghost-button--compact" aria-label="Focus only" aria-pressed={focusOnly} onClick={changeFocus}>Focus only: {focusOnly ? "on" : "off"}</button>
+      <p>Focus only applies the existing low-utilization thresholds plus more than 120 recorded minutes per Beijing day
+        {isAws ? " (billed runtime estimate)" : " for both CPU and memory (billed or legacy observed minutes)"}; not continuous idle time.
+        Missing required metrics or duration never qualify. Cards and interval summary keep the original scope, before focus filtering.</p>
+      <Measurements data={data} pending={refreshing} empty={focusOnly ? "No machines match the focus rule for these dates and filters." : "No machine facts for these dates and filters."}>
         <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization" aria-busy={loading}>
           <thead><tr>
             <th>Beijing date</th><th>Machine identity</th><th>Class</th>
@@ -219,7 +239,7 @@ function MachineDailyDetail({ scope, isAws, sort, onSort }) {
           })}</tbody>
         </table></div>
       </Measurements>
-      {sorting && <LoadingState />}
+      {refreshing && <LoadingState />}
       {page > 1 && error && <ErrorState error={error} />}
       {data?.has_more && data.available !== false && page < 1000 && !error && (
         <button type="button" className="donut-card__action" disabled={loading} onClick={() => setPrevious({ page, data })}>
@@ -314,14 +334,28 @@ function ReviewBadge({ isAws }) {
 }
 
 function ReviewSummary({ summary, isAws }) {
-  const { machines, machine_days, assessable_days, selected_days, avg_machines_per_day } = summary;
+  const { machines, machine_days, selected_days, avg_machines_per_day, total_machines,
+    total_machine_days, assessable_machine_days, recorded_days, avg_total_machines_per_day, daily_counts } = summary;
+  const assessable = assessable_machine_days > 0;
   return <section aria-label="Machine review summary">
     <div className="stats-grid">
-      <StatCard label="Machines to review" value={assessable_days ? numeric(machines) : "N/A"}
-        detail={assessable_days ? `${numeric(machine_days)} flagged machine-days · machines counted once in the total` : "No observations with all required metrics"} />
-      <StatCard label="Average flagged machines per day" value={numeric(avg_machines_per_day)}
-        detail={`${numeric(assessable_days)} of ${numeric(selected_days)} selected Beijing days had ${isAws ? "Max CPU" : "paired CPU and memory measurements"}; days without flags are included if measured`} />
+      <StatCard label="Machines to review" value={`${assessable ? numeric(machines) : "N/A"} / ${numeric(total_machines)}`}
+        detail={`${assessable ? numeric(machine_days) : "N/A"} flagged machine-days · distinct machines counted once per account, region, cluster and machine identity`} />
+      <StatCard label="Average flagged machines per day" value={`${assessable ? numeric(avg_machines_per_day) : "N/A"} / ${numeric(avg_total_machines_per_day)}`}
+        detail="Flagged / total machines per day, averaged over the same recorded dates" />
     </div>
+    <p>{numeric(assessable_machine_days)} of {numeric(total_machine_days)} recorded machine-days had {isAws ? "Max CPU" : "paired CPU and memory measurements"}.
+      {!assessable && " No observations with all required metrics; flagged counts are N/A."}</p>
+    <p>{numeric(recorded_days)} of {numeric(selected_days)} selected Beijing days had stored rows. Unrecorded dates are not zero machines or proof that no machines were running.</p>
+    <details className="filter-bar__note">
+      <summary>Daily flagged / total machines</summary>
+      <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Daily machine review counts">
+        <thead><tr><th>Beijing date</th><th>Flagged / total machines</th></tr></thead>
+        <tbody>{(daily_counts || []).map((day) => <tr key={day.usage_date}>
+          <td>{day.usage_date}</td><td>{day.assessable_machines > 0 ? numeric(day.flagged_machines) : "N/A"} / {numeric(day.total_machines)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
     {machines > 0 && <p>Suggested review window: within 5 business days (not a formal SLA).</p>}
   </section>;
 }

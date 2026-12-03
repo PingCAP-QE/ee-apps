@@ -289,6 +289,23 @@ but are excluded from fleet observations; range summaries do not infer monitorin
 is never a denominator or weight for the native AWS daily CPU statistics.
 Tencent observation semantics are unchanged; no new database field or DDL is required.
 
+Machine daily detail shows flagged / total distinct machines and average daily
+flagged / total machines for the current detail scope. Both daily averages use
+the same dates with stored machine rows; days without stored facts are not treated
+as zero. Expand the daily counts for each recorded date. Totals include machines
+with missing required measurements, whose separate assessment count prevents
+interpreting missing data as healthy utilization.
+
+**Focus only** filters the full detail result before sorting and pagination:
+AWS requires a CPU daily peak below 1% and more than 120 recorded CPU minutes;
+Tencent additionally requires CPU mean below 1%, Memory mean and peak below 10%,
+and more than 120 recorded minutes for both metrics. Existing low-utilization
+badges do not require the duration threshold. The review cards retain the original
+scope when focus filtering is on. Duration is per Beijing day, not machine age or
+continuous idle time; Tencent legacy durations may be observed rather than billed
+minutes. Missing metrics or duration never qualify. No collector or schema change
+is needed.
+
 Machine metadata dialogs also offer Tencent monitoring links for the supported
 Beijing and Hong Kong regions. CVM links open the selected instance's Beijing
 calendar day in Tencent's preset dashboard. Native-node links copy the `np-*`

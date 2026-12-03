@@ -342,8 +342,9 @@ def test_machine_identity_observed_peak_and_derived_metrics(client, engine):
         "memory": {"avg": None, "peak": None, "sample_minutes": 0},
     }
     assert set(row) == {"account_id", "usage_date", "region", "cluster_id", "machine_id", "resource_class", "metrics",
-                        "review_candidate"}
+                        "review_candidate", "focus_candidate"}
     assert row["review_candidate"] is False
+    assert row["focus_candidate"] is False
     assert client.get("/api/v1/utilization/daily", params={"machine_id": "' OR 1=1 --"}).json()["items"] == []
 
 
@@ -442,15 +443,97 @@ def test_daily_review_badges_and_summary_use_account_rule_over_all_scoped_rows(c
     payload = client.get(endpoint, params={**params, "page_size": 1}).json()
     assert len(payload["items"]) == 1 and payload["has_more"]
     days = 5 if is_aws else 3
-    assert payload["review_summary"] == {"machines": 4 if is_aws else 2, "assessable_days": 3,
-                                         "machine_days": days, "selected_days": 4, "avg_machines_per_day": days / 3}
+    assert payload["review_summary"] == {
+        "machines": 4 if is_aws else 2, "assessable_days": 3, "machine_days": days,
+        "selected_days": 4, "avg_machines_per_day": 1.25 if is_aws else 0.75,
+        "total_machines": 6, "total_machine_days": 7, "assessable_machine_days": 6 if is_aws else 5,
+        "recorded_days": 4, "avg_total_machines_per_day": 1.75,
+        "daily_counts": [
+            {"usage_date": "2026-11-21", "total_machines": 2, "flagged_machines": 2, "assessable_machines": 2},
+            {"usage_date": "2026-11-22", "total_machines": 1, "flagged_machines": 1, "assessable_machines": 1},
+            {"usage_date": "2026-11-23", "total_machines": 3, "flagged_machines": 2 if is_aws else 0,
+             "assessable_machines": 3 if is_aws else 2},
+            {"usage_date": "2026-11-24", "total_machines": 1, "flagged_machines": 0, "assessable_machines": 0},
+        ],
+    }
     assert "review_summary" not in client.get(endpoint, params={**params, "page_size": 1, "page": 2}).json()
     items = client.get(endpoint, params=params).json()["items"]
     assert {row["machine_id"] for row in items if row["review_candidate"]} == (
         {"repeat", "another", "at-memory-threshold", "missing-memory-peak"} if is_aws else {"repeat", "another"}
     )
     missing = client.get(endpoint, params={**params, "start_date": "2026-11-24"}).json()["review_summary"]
-    assert missing["assessable_days"] == 0 and missing["avg_machines_per_day"] is None
+    assert missing["assessable_days"] == 0 and missing["avg_machines_per_day"] == 0
+    assert missing["total_machines"] == missing["total_machine_days"] == 1
+    assert missing["avg_total_machines_per_day"] == 1
+    empty = client.get(endpoint, params={**params, "machine_id": "not-found"}).json()["review_summary"]
+    assert empty["recorded_days"] == empty["total_machines"] == empty["machines"] == 0
+    assert empty["avg_machines_per_day"] is empty["avg_total_machines_per_day"] is None
+    assert empty["daily_counts"] == []
+
+
+@pytest.mark.parametrize("is_aws", [False, True])
+def test_focus_only_filters_before_sort_and_pagination_without_shrinking_summaries(client, engine, is_aws):
+    account_id = queries.AWS_ACCOUNT_ID if is_aws else queries.ACCOUNT_ID
+    resource_class = "ec2" if is_aws else "cvm"
+    if is_aws:
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+                "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-24": "checkpoint"}),
+            })
+    for name, minutes, peak, memory in [
+        ("long-a", 121, 0.5, machine_metric(121, 121, 5)),
+        ("long-b", 480, 0.2, machine_metric(480, 480, 5)),
+        ("two-hours", 120, 0.1, machine_metric(120, 120, 5)),
+        ("short", 119, 0.1, machine_metric(119, 119, 5)),
+        ("unknown-duration", 0 if is_aws else -1, 0.1 if is_aws else None, MISSING_MACHINE_METRIC),
+        ("cpu-busy", 121, 1, machine_metric(121, 121, 5)),
+        ("memory-busy", 121, 0.1, machine_metric(121, 121, 10)),
+        ("memory-short", 121, 0.1, machine_metric(120, 120, 5)),
+        ("memory-missing", 121, 0.1, MISSING_MACHINE_METRIC),
+        ("cpu-missing", 0, None, machine_metric(121, 121, 5)),
+    ]:
+        cpu = machine_metric(0, minutes, peak)
+        insert(engine, account_id=account_id, resource_class=resource_class, machine_id=name,
+               cpu=cpu, memory=MISSING_MACHINE_METRIC if is_aws else memory)
+    insert(engine, account_id=account_id, resource_class=resource_class, machine_id="long-a",
+           usage_date="2026-11-23", cpu=machine_metric(0, 60, 0.1),
+           memory=MISSING_MACHINE_METRIC if is_aws else machine_metric(60, 60, 5))
+    insert(engine, account_id=account_id, resource_class=resource_class, machine_id="other-region",
+           region="other", cpu=machine_metric(0, 1440, 0),
+           memory=MISSING_MACHINE_METRIC if is_aws else machine_metric(0, 1440, 0))
+    endpoint = "/api/v1/utilization/daily"
+    params = {"account_id": account_id, "region": "ap-beijing", "start_date": "2026-11-22",
+              "end_date": "2026-11-24", "include_review_summary": True, "sort_by": "cpu_peak",
+              "sort_direction": "desc"}
+    original = client.get(endpoint, params=params).json()
+    focused = client.get(endpoint, params={**params, "focus_only": True, "page_size": 1})
+    assert focused.status_code == 200
+    first = focused.json()
+    assert first["review_summary"] == original["review_summary"]
+    assert first["review_summary"]["total_machines"] == 10
+    assert first["review_summary"]["total_machine_days"] == 11
+    assert first["review_summary"]["recorded_days"] == 2  # No fabricated zero for Nov 22.
+    assert first["items"][0]["machine_id"] == "long-a"
+    assert first["has_more"] is True
+    expected = ["long-a", "long-b"] + (["memory-busy", "memory-missing", "memory-short"] if is_aws else [])
+    rows = []
+    for page in range(1, len(expected) + 1):
+        payload = client.get(endpoint, params={**params, "focus_only": True, "page_size": 1, "page": page}).json()
+        rows.extend(payload["items"])
+        assert payload["has_more"] is (page < len(expected))
+        if page > 1:
+            assert "review_summary" not in payload
+    assert [row["machine_id"] for row in rows] == expected
+    assert all(row["review_candidate"] and row["focus_candidate"] for row in rows)
+    assert {row["machine_id"] for row in original["items"] if row["focus_candidate"]} == set(expected)
+    interval = client.get(endpoint, params={**params, "focus_only": True, "machine_id": "long-a"}).json()
+    assert len(interval["items"]) == 1
+    assert interval["interval_summary"]["days_with_facts"] == 2
+    assert interval["review_summary"]["total_machine_days"] == 2
+    short = client.get(endpoint, params={**params, "focus_only": True, "machine_id": "two-hours"}).json()
+    assert short["items"] == [] and short["review_summary"]["total_machines"] == 1
+    assert client.get(endpoint, params={"kind": "workload", "focus_only": True}).status_code == 422
+    assert client.get(endpoint, params={"focus_only": "nonsense"}).status_code == 422
 
 
 @pytest.mark.parametrize("is_aws", [False, True])
