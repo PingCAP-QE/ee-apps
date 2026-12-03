@@ -913,15 +913,34 @@ test("machine Load more keeps prior rows visible and appends the next API page",
       return new Promise((resolve) => { finishPage = resolve; });
     }
     return response(url, { ...machineData, review_summary: {
-      machines: 38, machine_days: 48, assessable_days: 5, selected_days: 30, avg_machines_per_day: 9.6,
+      machines: 38, machine_days: 48, assessable_days: 5, selected_days: 30, avg_machines_per_day: 8,
+      total_machines: 60, total_machine_days: 120, assessable_machine_days: 100, recorded_days: 6,
+      avg_total_machines_per_day: 20,
+      daily_counts: [
+        { usage_date: "2026-11-18", total_machines: 10, flagged_machines: 0, assessable_machines: 0 },
+        { usage_date: "2026-11-19", total_machines: 22, flagged_machines: 10, assessable_machines: 20 },
+        { usage_date: "2026-11-20", total_machines: 22, flagged_machines: 10, assessable_machines: 20 },
+        { usage_date: "2026-11-21", total_machines: 22, flagged_machines: 10, assessable_machines: 20 },
+        { usage_date: "2026-11-22", total_machines: 22, flagged_machines: 10, assessable_machines: 20 },
+        { usage_date: "2026-11-23", total_machines: 22, flagged_machines: 8, assessable_machines: 20 },
+      ],
     } });
   };
   try {
     await act(async () => { renderer = mountUtilization(); });
     const reviewSummary = () => renderer.root.findByProps({ "aria-label": "Machine review summary" });
-    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38", "9.6"]);
-    assert.doesNotMatch(text(reviewSummary()), /Days with flags/);
-    assert.match(text(reviewSummary()), /within 5 business days/);
+    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38 / 60", "8 / 20"]);
+    assert.match(text(reviewSummary()), /100 of 120 recorded machine-days had paired CPU and memory measurements/);
+    assert.match(text(reviewSummary()), /6 of 30 selected Beijing days had stored rows/);
+    assert.match(text(reviewSummary()), /same recorded dates/);
+    assert.match(text(reviewSummary()), /Unrecorded dates are not zero machines/);
+    const daily = reviewSummary().findByType("details");
+    assert.equal(text(daily.findByType("summary")), "Daily flagged / total machines");
+    assert.deepEqual(daily.findByType("tbody").findAllByType("tr").map((row) => row.findAllByType("td").map(text)), [
+      ["2026-11-18", "N/A / 10"], ["2026-11-19", "10 / 22"], ["2026-11-20", "10 / 22"],
+      ["2026-11-21", "10 / 22"], ["2026-11-22", "10 / 22"], ["2026-11-23", "8 / 22"],
+    ]);
+    assert.doesNotMatch(text(reviewSummary()), /Suggested review window|business days|formal SLA/);
     assert.equal(requests.find((url) => url.searchParams.get("kind") === "machine").searchParams.get("include_review_summary"), "true");
     assert.deepEqual(machineIds(renderer), ["np-actual-machine"]);
     assert.equal(text(loadMore(renderer)), "Load more");
@@ -931,7 +950,7 @@ test("machine Load more keeps prior rows visible and appends the next API page",
     await act(async () => loadMore(renderer).props.onClick());
     assert.equal(requests.length, requestCount + 1, "load more does not refetch the fleet or workload");
     assert.deepEqual(Object.fromEntries(requests.at(-1).searchParams), {
-      kind: "machine", start_date: "2026-10-26", end_date: "2026-11-24", account_id: tencentAccount.account_id, page: "2", page_size: "50",
+      kind: "machine", start_date: "2026-10-26", end_date: "2026-11-24", account_id: tencentAccount.account_id, focus_only: "false", page: "2", page_size: "50",
     });
     assert.equal(loadMore(renderer).props.disabled, true);
     assert.equal(machineTable(renderer).props["aria-busy"], true);
@@ -940,13 +959,131 @@ test("machine Load more keeps prior rows visible and appends the next API page",
       ...machineData, has_more: false, items: [{ ...machineData.items[0], machine_id: "second-machine" }],
     })));
     assert.deepEqual(machineIds(renderer), ["np-actual-machine", "second-machine"]);
-    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38", "9.6"], "summary is not page-local");
+    assert.deepEqual(reviewSummary().findAllByProps({ className: "stat-card__value" }).map(text), ["38 / 60", "8 / 20"], "summary is not page-local");
     assert.equal(renderer.root.findAllByProps({ className: "donut-card__action" }).length, 0);
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
   }
 });
+
+for (const account of accounts) {
+  test(`${account.vendor} focus filter resets accumulated pages, ignores stale responses, and preserves all-scope summaries`, async () => {
+    const originalFetch = globalThis.fetch;
+    const requests = [];
+    const summary = {
+      machines: 1, machine_days: 1, assessable_days: 2, selected_days: 30, avg_machines_per_day: 0.5,
+      total_machines: 3, total_machine_days: 4, assessable_machine_days: 3, recorded_days: 2,
+      avg_total_machines_per_day: 2,
+      daily_counts: [
+        { usage_date: "2026-11-22", total_machines: 2, flagged_machines: 0, assessable_machines: 1 },
+        { usage_date: "2026-11-23", total_machines: 2, flagged_machines: 1, assessable_machines: 2 },
+      ],
+    };
+    let renderer;
+    let finishPage;
+    let finishFocus;
+    globalThis.fetch = async (url) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      if (params.get("kind") !== "machine") return response(url, machineData, workloadData, { ...readyStatus, ...account });
+      requests.push(params);
+      const details = { ...machineData, start_date: "2026-10-26", end_date: "2026-11-24", review_summary: summary,
+        interval_summary: { ...machineData.items[0], days_with_facts: 2 },
+      };
+      if (params.get("page") === "2") return new Promise((resolve) => { finishPage = () => resolve(response(url, {
+        ...details, has_more: false, items: [{ ...machineData.items[0], machine_id: "stale-second-page" }],
+      })); });
+      if (params.get("focus_only") === "true" && !params.has("sort_by")) {
+        return new Promise((resolve) => { finishFocus = () => resolve(response(url, { ...details, has_more: false, items: [] })); });
+      }
+      return response(url, details);
+    };
+    const toggle = () => renderer.root.findByProps({ "aria-label": "Focus only" });
+    const cards = () => renderer.root.findByProps({ "aria-label": "Machine review summary" })
+      .findAllByProps({ className: "stat-card__value" }).map(text);
+    const interval = () => text(renderer.root.findByProps({ "aria-label": "Machine interval summary" }));
+    try {
+      await act(async () => { renderer = mountUtilization(`/utilization?account_id=${account.account_id}&machine_id=np-actual-machine`); });
+      const originalInterval = interval();
+      assert.equal(toggle().props["aria-pressed"], false);
+      assert.equal(text(toggle()), "Focus only: off");
+      assert.equal(requests.at(-1).get("focus_only"), "false");
+      assert.deepEqual(cards(), ["1 / 3", "0.5 / 2"]);
+      const focusRule = account.vendor === "aws"
+        ? "Duration > 2 hours and Max CPU < 1%."
+        : "Duration > 2 hours, Max CPU < 1%, and Max Memory < 10%.";
+      assert.ok(renderer.root.findByType("main").findAllByType("p").map(text).includes(focusRule));
+      await act(async () => loadMore(renderer).props.onClick());
+      const stalePage = finishPage;
+      await act(async () => toggle().props.onClick());
+      assert.equal(toggle().props["aria-pressed"], true);
+      assert.equal(text(toggle()), "Focus only: on");
+      assert.deepEqual(["focus_only", "page", "include_review_summary"].map((key) => requests.at(-1).get(key)), ["true", "1", "true"]);
+      assert.deepEqual(machineIds(renderer), [], "unfocused rows clear immediately");
+      assert.deepEqual(cards(), ["1 / 3", "0.5 / 2"], "cards remain visible while focus loads");
+      assert.equal(interval(), originalInterval, "interval summary stays in the original scope while focus loads");
+      await act(async () => stalePage());
+      assert.deepEqual(machineIds(renderer), []);
+      await act(async () => finishFocus());
+      assert.equal(renderer.root.findAllByProps({ "aria-label": "Machine utilization" }).length, 0);
+      assert.match(text(renderer.root.findByType("main")), /No machines match the focus rule for these dates and filters\./);
+      assert.doesNotMatch(text(renderer.root.findByType("main")), /No machine facts for these dates and filters/);
+      assert.deepEqual(cards(), ["1 / 3", "0.5 / 2"], "an empty focused result does not shrink the denominator");
+      assert.equal(interval(), originalInterval, "interval summary remains visible without focused rows");
+      await act(async () => toggle().props.onClick());
+      assert.equal(toggle().props["aria-pressed"], false);
+      assert.equal(text(toggle()), "Focus only: off");
+      assert.deepEqual(machineIds(renderer), ["np-actual-machine"]);
+      await act(async () => loadMore(renderer).props.onClick());
+      await act(async () => finishPage());
+      assert.deepEqual(machineIds(renderer), ["np-actual-machine", "stale-second-page"]);
+      await act(async () => toggle().props.onClick());
+      assert.equal(requests.at(-1).get("page"), "1");
+      const staleFocus = finishFocus;
+      await act(async () => toggle().props.onClick());
+      await act(async () => staleFocus());
+      assert.deepEqual(machineIds(renderer), ["np-actual-machine"], "a late focused response cannot replace the unfiltered rows");
+      await act(async () => machineTable(renderer).findByProps({ "aria-label": "Sort Max CPU descending" }).props.onClick());
+      await act(async () => toggle().props.onClick());
+      assert.deepEqual(["focus_only", "page", "sort_by"].map((key) => requests.at(-1).get(key)), ["true", "1", "cpu_peak"]);
+      await act(async () => loadMore(renderer).props.onClick());
+      assert.deepEqual(["focus_only", "page", "sort_by"].map((key) => requests.at(-1).get(key)), ["true", "2", "cpu_peak"]);
+      const staleFocusedPage = finishPage;
+      await act(async () => field(renderer, "Start").props.onChange({ target: { value: "2026-11-20" } }));
+      assert.equal(requests.at(-1).get("page"), "1");
+      await act(async () => staleFocusedPage());
+      assert.deepEqual(machineIds(renderer), ["np-actual-machine"], "date scope cannot append the prior focused page");
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+for (const recorded of [true, false]) {
+  test(`missing required measurements keeps total counts visible (${recorded ? "recorded" : "empty"} scope)`, async () => {
+    const originalFetch = globalThis.fetch;
+    let renderer;
+    const summary = {
+      machines: 0, machine_days: 0, assessable_days: 0, selected_days: 30,
+      avg_machines_per_day: recorded ? 0 : null, total_machines: recorded ? 2 : 0,
+      total_machine_days: recorded ? 2 : 0, assessable_machine_days: 0, recorded_days: recorded ? 1 : 0,
+      avg_total_machines_per_day: recorded ? 2 : null,
+      daily_counts: recorded ? [{ usage_date: "2026-11-23", total_machines: 2, flagged_machines: 0, assessable_machines: 0 }] : [],
+    };
+    globalThis.fetch = async (url) => response(url, { ...machineData, items: [], review_summary: summary });
+    try {
+      await act(async () => { renderer = mountUtilization(); });
+      const section = renderer.root.findByProps({ "aria-label": "Machine review summary" });
+      assert.deepEqual(section.findAllByProps({ className: "stat-card__value" }).map(text), recorded ? ["N/A / 2", "N/A / 2"] : ["N/A / 0", "N/A / N/A"]);
+      assert.match(text(section), /No observations with all required metrics/);
+      assert.deepEqual(section.findByType("tbody").findAllByType("tr").map((row) => row.findAllByType("td").map(text)), recorded ? [["2026-11-23", "N/A / 2"]] : []);
+    } finally {
+      await act(async () => renderer?.unmount());
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
 
 test("machine CPU sort and filter scopes restart at page one and ignore late pages", async () => {
   const originalFetch = globalThis.fetch;

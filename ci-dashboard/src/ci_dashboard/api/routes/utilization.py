@@ -72,6 +72,7 @@ def daily(
     sort_by: Literal["cpu_avg", "cpu_peak"] | None = None,
     sort_direction: Literal["asc", "desc"] | None = None,
     include_review_summary: bool = False,
+    focus_only: bool = False,
     engine: Engine | None = Depends(utilization_engine),
 ) -> dict:
     return _call(
@@ -80,7 +81,7 @@ def daily(
         cluster_id=cluster_id, resource_class=resource_class,
         label_key=label_key, label_value=label_value, group_by=group_by,
         page=page, page_size=page_size, sort_by=sort_by, sort_direction=sort_direction,
-        include_review_summary=include_review_summary,
+        include_review_summary=include_review_summary, focus_only=focus_only,
     )
 
 

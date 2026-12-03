@@ -317,19 +317,32 @@ def _review_predicates(account_id: str) -> tuple[str, str]:
 
 
 def _review_summary(connection, where: str, params: dict, selected_days: int, measured: str, low: str) -> dict:
-    # Use the same scoped facts and predicate as the table, before sorting or pagination.
-    scoped = f"FROM machine_utilization_daily WHERE {where} AND {measured}"
+    # Count the original scope, including unmeasured machines, before focus filtering or pagination.
+    scoped = f"FROM machine_utilization_daily WHERE {where}"
+    flagged = f"CASE WHEN {measured} AND {low} THEN 1 ELSE 0 END"
     result = connection.execute(text(f"""
-        SELECT (SELECT COUNT(*) FROM (
-            SELECT 1 {scoped} AND {low} GROUP BY {','.join(MACHINE_IDENTITY)}
-        ) AS low_machines) AS machines,
-        COUNT(DISTINCT usage_date) AS assessable_days,
-        COUNT(CASE WHEN {low} THEN 1 END) AS machine_days
-        {scoped}
+        SELECT COUNT(*) AS total_machines, COUNT(CASE WHEN flagged=1 THEN 1 END) AS machines FROM (
+            SELECT MAX({flagged}) AS flagged {scoped} GROUP BY {','.join(MACHINE_IDENTITY)}
+        ) AS identities
     """), params).mappings().one()
-    measured_days = result["assessable_days"]
-    return {**result, "selected_days": selected_days,
-            "avg_machines_per_day": result["machine_days"] / measured_days if measured_days else None}
+    daily = [dict(row, usage_date=str(row["usage_date"])[:10]) for row in connection.execute(text(f"""
+        SELECT usage_date, COUNT(*) AS total_machines,
+            COUNT(CASE WHEN {measured} AND {low} THEN 1 END) AS flagged_machines,
+            COUNT(CASE WHEN {measured} THEN 1 END) AS assessable_machines
+        {scoped} GROUP BY usage_date ORDER BY usage_date
+    """), params).mappings()]
+    recorded_days = len(daily)
+    machine_days = sum(row["flagged_machines"] for row in daily)
+    total_machine_days = sum(row["total_machines"] for row in daily)
+    return {
+        **result, "selected_days": selected_days, "recorded_days": recorded_days,
+        "assessable_days": sum(row["assessable_machines"] > 0 for row in daily),
+        "assessable_machine_days": sum(row["assessable_machines"] for row in daily),
+        "machine_days": machine_days, "total_machine_days": total_machine_days,
+        "avg_machines_per_day": machine_days / recorded_days if recorded_days else None,
+        "avg_total_machines_per_day": total_machine_days / recorded_days if recorded_days else None,
+        "daily_counts": daily,
+    }
 
 
 def get_daily(
@@ -339,7 +352,7 @@ def get_daily(
     label_value: str | None = None, group_by: str | None = None,
     page: int = 1, page_size: int = 50, now: datetime | None = None, account_id: str = ACCOUNT_ID,
     sort_by: str | None = None, sort_direction: str | None = None,
-    include_review_summary: bool = False,
+    include_review_summary: bool = False, focus_only: bool = False,
 ) -> dict:
     account = _account(account_id)
     if kind not in {"machine", "workload"} or not 1 <= page <= 1000 or not 1 <= page_size <= 100:
@@ -348,8 +361,8 @@ def get_daily(
         raise ValueError("only machine CPU averages or peaks can be sorted")
     if sort_direction is not None and (sort_by is None or sort_direction not in {"asc", "desc"}):
         raise ValueError("sort_direction requires a sort_by and must be asc or desc")
-    if include_review_summary and kind != "machine":
-        raise ValueError("review summary applies only to machines")
+    if (include_review_summary or focus_only) and kind != "machine":
+        raise ValueError("review summary and focus filtering apply only to machines")
     now = (now or utc_now()).astimezone(UTC)
     start, end = date_range(start_date, end_date, kind=kind, now=now)
     max_days = (end - start).days + 1
@@ -399,7 +412,11 @@ def get_daily(
             f"{metric}_{field}" for metric in METRICS for field in MACHINE_FIELDS
         )
         measured, low = _review_predicates(account_id)
-        columns += f", CASE WHEN {measured} AND {low} THEN 1 ELSE 0 END AS review_candidate"
+        focus = f"{measured} AND {low} AND cpu_sample_minutes > 120"
+        if account_id != AWS_ACCOUNT_ID:
+            focus += " AND memory_sample_minutes > 120"
+        columns += (f", CASE WHEN {measured} AND {low} THEN 1 ELSE 0 END AS review_candidate"
+                    f", CASE WHEN {focus} THEN 1 ELSE 0 END AS focus_candidate")
         table, order = "machine_utilization_daily", "usage_date DESC,region,cluster_id,machine_id"
         if sort_by is not None:
             cpu_avg = ("CASE WHEN cpu_peak_percent IS NOT NULL THEN cpu_percent_sum END"
@@ -413,6 +430,9 @@ def get_daily(
         f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order} LIMIT :limit"
         + (" OFFSET :offset" if kind == "machine" else "")
     )
+    detail_select = text(
+        f"SELECT {columns} FROM {table} WHERE {where} AND {focus} ORDER BY {order} LIMIT :limit OFFSET :offset"
+    ) if focus_only else select
     interval_rows, partial, review_summary = None, False, None
     try:
         with engine.connect() as connection:
@@ -453,9 +473,10 @@ def get_daily(
                 ).mappings().all()
             if interval_rows is not None and len(interval_rows) <= max_days:
                 offset = params["offset"]
-                rows = interval_rows[offset:offset + params["limit"]]
+                matching = [row for row in interval_rows if not focus_only or row["focus_candidate"]]
+                rows = matching[offset:offset + params["limit"]]
             else:
-                rows = connection.execute(select, params).mappings().all()
+                rows = connection.execute(detail_select, params).mappings().all()
             if kind == "machine" and include_review_summary and page == 1:
                 review_summary = _review_summary(connection, where, params, max_days, measured, low)
     except SQLAlchemyError as error:
@@ -476,7 +497,8 @@ def get_daily(
                 else:
                     metrics = {metric: _machine_metric(*_machine_stats(row, metric)) for metric in METRICS}
                 item.update(account_id=account_id, usage_date=str(row["usage_date"])[:10], metrics=metrics,
-                            review_candidate=bool(row["review_candidate"]))
+                            review_candidate=bool(row["review_candidate"]),
+                            focus_candidate=bool(row["focus_candidate"]))
                 items.append(item)
             has_more = len(rows) > page_size
         else:
