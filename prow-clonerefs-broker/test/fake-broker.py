@@ -5,6 +5,7 @@ Records the last request body to /tmp/fake-broker-last.json so a test can
 assert what the credential helper actually asked for.
 """
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -37,4 +38,9 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18080
-    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    # Bind all interfaces: the image reaches the host through
+    # host.docker.internal / host-gateway, which is not 127.0.0.1 inside the
+    # container's network namespace (this is how CI runs it on Linux).
+    # Test-only listener, never exposed outside the CI job.
+    bind = os.environ.get("FAKE_BROKER_BIND", "0.0.0.0")
+    HTTPServer((bind, port), Handler).serve_forever()
