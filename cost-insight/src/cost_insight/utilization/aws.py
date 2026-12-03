@@ -75,12 +75,16 @@ def fetch_inventory(day: date, *, client=None) -> dict:
                    line_item_usage_start_date AS usage_start, line_item_usage_end_date AS usage_end,
                    line_item_usage_amount AS usage_amount, pricing_unit,
                    line_item_operation, line_item_usage_type, line_item_line_item_type,
-                   CASE WHEN line_item_usage_start_date >= @start AND line_item_usage_end_date <= @end THEN
-                       CASE WHEN LOWER(pricing_unit) IN ('hrs', 'hour', 'hours') THEN line_item_usage_amount * 60
-                            WHEN LOWER(pricing_unit) IN ('min', 'minute', 'minutes') THEN line_item_usage_amount
-                            WHEN LOWER(pricing_unit) IN ('sec', 'second', 'seconds') THEN line_item_usage_amount / 60
-                       END
-                   END AS minutes,
+                   DATE(line_item_usage_start_date) AS source_day,
+                   CASE WHEN LOWER(pricing_unit) IN ('hrs', 'hour', 'hours') THEN line_item_usage_amount * 60
+                        WHEN LOWER(pricing_unit) IN ('min', 'minute', 'minutes') THEN line_item_usage_amount
+                        WHEN LOWER(pricing_unit) IN ('sec', 'second', 'seconds') THEN line_item_usage_amount / 60
+                   END AS billed_minutes,
+                   CAST(line_item_usage_amount AS BIGNUMERIC) *
+                       CASE WHEN LOWER(pricing_unit) IN ('hrs', 'hour', 'hours') THEN 3600000000
+                            WHEN LOWER(pricing_unit) IN ('min', 'minute', 'minutes') THEN 60000000
+                            WHEN LOWER(pricing_unit) IN ('sec', 'second', 'seconds') THEN 1000000
+                       END AS billed_microseconds,
                    IF(line_item_usage_end_date <= CURRENT_TIMESTAMP()
                       AND line_item_usage_end_date <= TIMESTAMP_ADD(line_item_usage_start_date, INTERVAL 1 DAY),
                       line_item_usage_end_date, NULL) AS metered_end
@@ -91,15 +95,34 @@ def fetch_inventory(day: date, *, client=None) -> dict:
               AND line_item_usage_end_date > line_item_usage_start_date
         ), deduplicated AS (
             SELECT DISTINCT * FROM metered
+        ), line_metadata AS (
+            -- Count source-day versions before collapsing stable metadata across days.
+            SELECT DISTINCT line_id, region, instance_id, pricing_unit,
+                            line_item_operation, line_item_usage_type, line_item_line_item_type,
+                            COUNT(*) OVER (PARTITION BY line_id, source_day) AS versions
+            FROM deduplicated WHERE candidate
         ), line_versions AS (
-            SELECT line_id, COUNT(*) AS versions FROM deduplicated WHERE candidate GROUP BY line_id
+            SELECT line_id, MAX(versions) AS versions, COUNT(*) AS metadata_count
+            FROM line_metadata GROUP BY line_id
+        ), intervals AS (
+            SELECT *, usage_start < @start OR usage_end > @end AS cross_day,
+                   MAX(usage_end) OVER (PARTITION BY candidate, region, instance_id
+                       ORDER BY usage_start, usage_end ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end,
+                   CASE WHEN usage_start >= @start AND usage_end <= @end THEN billed_minutes
+                        WHEN metered_end IS NOT NULL
+                             AND billed_microseconds = TIMESTAMP_DIFF(usage_end, usage_start, MICROSECOND)
+                        THEN TIMESTAMP_DIFF(LEAST(usage_end, @end), GREATEST(usage_start, @start), MICROSECOND)
+                             / 60000000.0
+                   END AS minutes
+            FROM deduplicated
         ), grouped AS (
             SELECT candidate, IF(candidate, region, NULL) AS region, IF(candidate, instance_id, NULL) AS instance_id,
                    MAX(metered_end) AS latest,
-                   CASE WHEN COUNT(DISTINCT line_id) <> COUNT(*) OR COUNT(minutes) <> COUNT(*)
-                                  OR MAX(versions) > 1 OR SUM(minutes) > 1440 THEN NULL
+                   CASE WHEN COUNT(line_id) <> COUNT(*) OR COUNT(minutes) <> COUNT(*)
+                                  OR MAX(versions) > 1 OR MAX(metadata_count) > 1 OR SUM(minutes) > 1440
+                                  OR (COUNTIF(cross_day) > 0 AND COUNTIF(usage_start < prior_end) > 0) THEN NULL
                         ELSE FLOOR(SUM(minutes)) END AS cpu_sample_minutes
-            FROM deduplicated LEFT JOIN line_versions USING (line_id) GROUP BY 1, 2, 3
+            FROM intervals LEFT JOIN line_versions USING (line_id) GROUP BY 1, 2, 3
         )
         SELECT region, instance_id, usage_end, cpu_sample_minutes
         FROM (SELECT *, MAX(latest) OVER () AS usage_end FROM grouped)
