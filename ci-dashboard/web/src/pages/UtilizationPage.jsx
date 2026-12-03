@@ -199,9 +199,7 @@ function MachineDailyDetail({ scope, isAws, sort, onSort }) {
       {summaryData?.review_summary && <ReviewSummary summary={summaryData.review_summary} isAws={isAws} />}
       <MachineIntervalSummary data={summaryData} isAws={isAws} />
       <button type="button" className="ghost-button ghost-button--compact" aria-label="Focus only" aria-pressed={focusOnly} onClick={changeFocus}>Focus only: {focusOnly ? "on" : "off"}</button>
-      <p>Focus only applies the existing low-utilization thresholds plus more than 120 recorded minutes per Beijing day
-        {isAws ? " (billed runtime estimate)" : " for both CPU and memory (billed or legacy observed minutes)"}; not continuous idle time.
-        Missing required metrics or duration never qualify. Cards and interval summary keep the original scope, before focus filtering.</p>
+      <p>{isAws ? "Duration > 2 hours and Max CPU < 1%." : "Duration > 2 hours, Max CPU < 1%, and Max Memory < 10%."}</p>
       <Measurements data={data} pending={refreshing} empty={focusOnly ? "No machines match the focus rule for these dates and filters." : "No machine facts for these dates and filters."}>
         <div className="table-scroll"><table className="data-table data-table--compact" aria-label="Machine utilization" aria-busy={loading}>
           <thead><tr>

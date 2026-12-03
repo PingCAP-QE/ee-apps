@@ -964,8 +964,10 @@ for (const account of accounts) {
       assert.equal(text(toggle()), "Focus only: off");
       assert.equal(requests.at(-1).get("focus_only"), "false");
       assert.deepEqual(cards(), ["1 / 3", "0.5 / 2"]);
-      assert.match(text(renderer.root.findByType("main")), /more than 120 recorded minutes per Beijing day/);
-      assert.match(text(renderer.root.findByType("main")), /not continuous idle time/);
+      const focusRule = account.vendor === "aws"
+        ? "Duration > 2 hours and Max CPU < 1%."
+        : "Duration > 2 hours, Max CPU < 1%, and Max Memory < 10%.";
+      assert.ok(renderer.root.findByType("main").findAllByType("p").map(text).includes(focusRule));
       await act(async () => loadMore(renderer).props.onClick());
       const stalePage = finishPage;
       await act(async () => toggle().props.onClick());
