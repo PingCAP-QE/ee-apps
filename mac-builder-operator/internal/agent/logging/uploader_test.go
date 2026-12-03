@@ -75,7 +75,7 @@ func TestNewUploaderBuildsServiceProxyURL(t *testing.T) {
 	}
 }
 
-func TestUploaderRunUploadsAndReset(t *testing.T) {
+func TestUploaderRunUploads(t *testing.T) {
 	t.Parallel()
 
 	log, err := NewBuildLog(t.TempDir(), "ee-cd", "macbuild-abc", 1024*1024)
@@ -128,16 +128,15 @@ func TestUploaderRunUploadsAndReset(t *testing.T) {
 		t.Fatal("uploader did not stop after cancellation")
 	}
 
-	if err := uploader.Reset(context.Background()); err != nil {
-		t.Fatalf("reset: %v", err)
-	}
+	// The log survives: a retry continues from the reported size instead of
+	// deleting the previous attempt.
 	resp, err := http.Get(ts.URL + "/v1/logs/ee-cd/macbuild-abc")
 	if err != nil {
-		t.Fatalf("get after reset: %v", err)
+		t.Fatalf("get after run: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 after reset, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected the uploaded log to exist, got %d", resp.StatusCode)
 	}
 }
 
@@ -163,8 +162,5 @@ func TestUploaderReportsServerErrors(t *testing.T) {
 	uploader := &Uploader{Log: log, Client: ts.Client(), URL: ts.URL + "/v1/logs/ee-cd/macbuild-abc"}
 	if _, err := uploader.Finalize(context.Background()); err == nil {
 		t.Fatal("expected finalize to fail when the server returns 500")
-	}
-	if err := uploader.Reset(context.Background()); err == nil {
-		t.Fatal("expected reset to fail when the server returns 500")
 	}
 }

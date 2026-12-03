@@ -244,16 +244,16 @@ func TestServerMissingLogAndMethodErrors(t *testing.T) {
 		t.Fatalf("delete log: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("expected 204 for delete, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for delete, got %d", resp.StatusCode)
 	}
 	resp, err = http.Get(ts.URL + "/v1/logs/ee-cd/macbuild-abc")
 	if err != nil {
 		t.Fatalf("get after delete: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 after delete, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected the log to survive an unsupported delete, got %d", resp.StatusCode)
 	}
 }
 

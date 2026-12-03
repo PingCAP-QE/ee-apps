@@ -141,23 +141,6 @@ func (s *Store) Append(namespace, name string, offset int64, data []byte) (int64
 	return offset + int64(len(data)), nil
 }
 
-// Reset removes any previous attempt's log for this build.
-func (s *Store) Reset(namespace, name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	path, err := s.logPath(namespace, name)
-	if err != nil {
-		return err
-	}
-	for _, file := range []string{path, path + ".done"} {
-		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
 // Meta returns the log metadata, or os.ErrNotExist when there is no log.
 func (s *Store) Meta(namespace, name string) (Meta, error) {
 	s.mu.Lock()
