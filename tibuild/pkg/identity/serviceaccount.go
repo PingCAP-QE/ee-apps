@@ -41,8 +41,12 @@ func (v *ServiceAccountVerifier) Verify(ctx context.Context, rawToken string) (U
 	if !response.Status.Authenticated {
 		return User{}, ErrNotAuthenticated
 	}
-	if len(v.audiences) > 0 && !hasAudience(response.Status.Audiences, v.audiences[0]) {
-		return User{}, fmt.Errorf("%w: token is not valid for audience %q", ErrNotAuthenticated, v.audiences[0])
+	if len(v.audiences) > 0 && !hasAnyAudience(response.Status.Audiences, v.audiences) {
+		// Any one of the configured audiences is enough. That lets an operator
+		// accept a purpose-bound audience and the apiserver's own audience at
+		// the same time while callers migrate, instead of alternating between
+		// two values and breaking one set of callers each time.
+		return User{}, fmt.Errorf("%w: token is not valid for any of the audiences %v", ErrNotAuthenticated, v.audiences)
 	}
 	namespace, serviceAccount, ok := parseServiceAccount(response.Status.User.Username)
 	if !ok {
@@ -72,10 +76,14 @@ func parseServiceAccount(username string) (string, string, bool) {
 	return namespace, name, true
 }
 
-func hasAudience(audiences []string, want string) bool {
-	for _, audience := range audiences {
-		if audience == want {
-			return true
+// hasAnyAudience reports whether the token is valid for at least one of the
+// configured audiences.
+func hasAnyAudience(got, want []string) bool {
+	for _, audience := range got {
+		for _, configured := range want {
+			if audience == configured {
+				return true
+			}
 		}
 	}
 	return false
