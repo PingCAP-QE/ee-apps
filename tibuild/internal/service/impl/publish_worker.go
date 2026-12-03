@@ -31,7 +31,26 @@ const (
 	// publishFairnessCap keeps an aged nightly step below release priority:
 	// 10 + 19 = 29 < 30.
 	publishFairnessCap = 19
+
+	// publishStrandedUnitGrace is the youngest age at which a unit whose steps
+	// all finished is considered stranded. A step may legitimately spend a hard
+	// timeout running, so the unit aggregate is only reconciled well after that.
+	publishStrandedUnitGrace = 15 * time.Minute
+	// publishStrandedUnitBatch bounds one reconciliation pass. Stranded units
+	// accumulate one per killed worker at most, so a small batch is enough.
+	publishStrandedUnitBatch = 100
+	// terminalBookkeepingTimeout bounds the writes that follow a terminal step
+	// state: the aggregate, the lane release and the nightly settle.
+	terminalBookkeepingTimeout = 10 * time.Second
 )
+
+// detachedContext returns a context for the bookkeeping that has to outlive the
+// worker's shutdown. The step's terminal state is already recorded at that
+// point, so dropping the aggregate would leave the unit (and any nightly row
+// pointing at it) in running forever.
+func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), terminalBookkeepingTimeout)
+}
 
 // imageCopyResult is the outcome recorded on a succeeded step.
 type imageCopyResult struct {
@@ -347,7 +366,9 @@ func (s *publishsrvc) executeStep(ctx context.Context, step *ent.PublishStep) {
 		log.Warn().Msg("step lease lost, success not recorded")
 		return
 	}
-	s.refreshUnit(ctx, step.UnitID)
+	settleCtx, cancel := detachedContext(ctx)
+	defer cancel()
+	s.refreshUnit(settleCtx, step.UnitID)
 	log.Info().
 		Int("copied", len(result.Copied)).
 		Int("skipped", len(result.Skipped)).
@@ -673,6 +694,12 @@ func (s *publishsrvc) runPublishReaper(ctx context.Context) {
 			} else if n > 0 {
 				s.logger.Warn().Int("count", n).Msg("reclaimed expired publish step leases")
 			}
+			repaired, err := s.reapStrandedUnits(ctx)
+			if err != nil {
+				s.logger.Err(err).Msg("failed to reconcile stranded publish units")
+			} else if repaired > 0 {
+				s.logger.Warn().Int("count", repaired).Msg("reconciled stranded publish units")
+			}
 		}
 		// A reload may change the reaper interval; the next tick follows it.
 		timer.Reset(s.workerConfig().ReapEvery())
@@ -732,6 +759,55 @@ func (s *publishsrvc) reapExpiredSteps(ctx context.Context) (int, error) {
 		s.refreshUnit(ctx, unitID)
 	}
 	return updated, nil
+}
+
+// reapStrandedUnits folds the steps of units that a dead worker left behind.
+//
+// The step write and the unit aggregate are separate statements. A worker that
+// is killed between them (SIGKILL, OOM, node drain, or a shutdown that lands
+// after the step write) leaves the unit in running even though every step
+// reached a terminal state. A nightly desired row holds that unit id, and
+// ClaimDue only takes rows with running_unit_id cleared, so the row is never
+// scheduled again and its lag grows without bound.
+//
+// Only units whose steps are all terminal are touched: anything still in flight
+// keeps its state, and refreshUnit is a no-op for it. Reconcile order is oldest
+// first, so a batch limit cannot hide a unit forever.
+func (s *publishsrvc) reapStrandedUnits(ctx context.Context) (int, error) {
+	grace := s.workerConfig().HardTimeoutDuration()
+	if grace < publishStrandedUnitGrace {
+		grace = publishStrandedUnitGrace
+	}
+	units, err := s.db.PublishUnit.Query().
+		Where(
+			entpublishunit.StateIn(PublishStateQueued, PublishStateRunning),
+			entpublishunit.CreatedAtLT(s.now().Add(-grace)),
+		).
+		Order(ent.Asc(entpublishunit.FieldCreatedAt), ent.Asc(entpublishunit.FieldID)).
+		Limit(publishStrandedUnitBatch).
+		All(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	repaired := 0
+	for _, unit := range units {
+		steps, err := s.loadSteps(ctx, unit.ID)
+		if err != nil {
+			s.logger.Err(err).Str("unit_id", unit.ID).Msg("failed to load the steps of a publish unit")
+			continue
+		}
+		if len(steps) == 0 || !isTerminalUnitState(aggregateStepStates(steps)) {
+			continue
+		}
+		s.logger.Warn().
+			Str("unit_id", unit.ID).
+			Str("from", unit.State).
+			Msg("publish unit outlived its steps, folding the aggregate")
+		s.refreshUnit(ctx, unit.ID)
+		repaired++
+	}
+	return repaired, nil
 }
 
 func containsString(values []string, want string) bool {
