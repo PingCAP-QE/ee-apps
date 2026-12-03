@@ -227,3 +227,62 @@ func unsignedTokenWithIssuer(t *testing.T, issuer string) string {
 	}
 	return "header." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
 }
+
+// TestServiceAccountVerifierAcceptsAnyConfiguredAudience pins the migration
+// shape: a configured list may contain both a purpose-bound audience and the
+// apiserver's own audience, and a token for either one authenticates. Without
+// this, moving callers to a new audience forces them to change in lockstep with
+// the verifier or break.
+func TestServiceAccountVerifierAcceptsAnyConfiguredAudience(t *testing.T) {
+	const apiserverAudience = "https://kubernetes.default.svc"
+	for _, tc := range []struct {
+		name          string
+		tokenAudience string
+		configured    []string
+		wantErr       bool
+	}{
+		{
+			name:          "a purpose-bound token while the apiserver audience is also allowed",
+			tokenAudience: "tibuild",
+			configured:    []string{"tibuild", apiserverAudience},
+		},
+		{
+			name:          "a default token while the apiserver audience is also allowed",
+			tokenAudience: apiserverAudience,
+			configured:    []string{"tibuild", apiserverAudience},
+		},
+		{
+			name:          "a token for an audience that is not configured",
+			tokenAudience: "something-else",
+			configured:    []string{"tibuild"},
+			wantErr:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			client.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, &authv1.TokenReview{
+					Status: authv1.TokenReviewStatus{
+						Authenticated: true,
+						User:          authv1.UserInfo{Username: "system:serviceaccount:ee-cd:tibuild-publisher"},
+						Audiences:     []string{tc.tokenAudience},
+					},
+				}, nil
+			})
+
+			user, err := NewServiceAccountVerifier(client, tc.configured).Verify(context.Background(), "token")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("got principal %+v, want an error", user)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("verify: %v", err)
+			}
+			if user.Email != "serviceaccount:ee-cd:tibuild-publisher" {
+				t.Fatalf("principal = %+v", user)
+			}
+		})
+	}
+}
