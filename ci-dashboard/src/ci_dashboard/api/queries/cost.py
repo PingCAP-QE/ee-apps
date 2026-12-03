@@ -743,8 +743,9 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
     previous_week_start = previous_week_end - timedelta(days=6)
     previous_month_end = today.replace(day=1) - timedelta(days=1)
     previous_month_start = previous_month_end.replace(day=1)
-    data_start = min(previous_week_start, previous_month_start)
-    data_end = max(last_week_end, previous_month_end)
+    current_month_start = today.replace(day=1)
+    data_start = min(previous_week_start, previous_month_start, current_month_start)
+    data_end = today
     history_start = last_week_start - timedelta(days=49)
     history_weeks = [
         {
@@ -771,11 +772,16 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
             "start_date": previous_month_start.isoformat(),
             "end_date": previous_month_end.isoformat(),
         },
+        "current_month": {
+            "start_date": current_month_start.isoformat(),
+            "end_date": today.isoformat(),
+        },
         "summary": {
             "last_week_cost": 0.0,
             "previous_week_cost": 0.0,
             "week_wow_pct": None,
             "previous_month_cost": 0.0,
+            "current_month_cost": 0.0,
         },
         "items": [],
     }
@@ -813,7 +819,11 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
                   SUM(
                     CASE WHEN c.usage_date BETWEEN :previous_month_start AND :previous_month_end
                       THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
-                  ) AS previous_month_cost
+                  ) AS previous_month_cost,
+                  SUM(
+                    CASE WHEN c.usage_date BETWEEN :current_month_start AND :today
+                      THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
+                  ) AS current_month_cost
                 FROM cost_sources s
                 LEFT JOIN cost_attribution_daily c
                   ON c.vendor = s.vendor
@@ -838,11 +848,13 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
                 "previous_week_end": previous_week_end,
                 "previous_month_start": previous_month_start,
                 "previous_month_end": previous_month_end,
+                "current_month_start": current_month_start,
+                "today": today,
                 "data_start": data_start,
                 "data_end": data_end,
                 "is_active": 1,
             },
-        ).mappings()
+        ).mappings().all()
         items = [
             {
                 "cost_source": _cost_source_value(str(row["vendor"]), str(row["account_id"])),
@@ -853,6 +865,7 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
                 "last_week_cost": _money(row["last_week_cost"]),
                 "previous_week_cost": _money(row["previous_week_cost"]),
                 "previous_month_cost": _money(row["previous_month_cost"]),
+                "current_month_cost": _money(row["current_month_cost"]),
             }
             for row in rows
         ]
@@ -891,6 +904,9 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
             total_previous_week_cost,
         ),
         "previous_month_cost": total_previous_month_cost,
+        "current_month_cost": _money(
+            sum((Decimal(str(row["current_month_cost"] or 0)) for row in rows), Decimal(0))
+        ),
     }
     report["items"] = items
     if list_cost_history is not None:

@@ -7,16 +7,20 @@ It is a fixed weekly-review report for QA cloud accounts:
 
 - summary cards show the previous complete Sunday-through-Saturday UTC week's total,
   its week-over-week change against the preceding report week, and the previous complete
-  natural month's total;
+  natural month's total, plus the current month-to-date total;
 - an account table shows cloud/account identity, configured purpose, last-week
-  list cost, week-over-week change, QA share, and last-natural-month list cost;
+  list cost, week-over-week change, QA share, last-natural-month list cost, and
+  current month-to-date list cost;
 - a fixed eight-week historical **list-cost** stacked chart appears below that
   table; and
 - account identity is `(vendor, account_id)`; `display_name` is presentation only.
 
 Summary cards are labeled **Previous reporting week**, **Week before last** (the
-WoW comparison baseline), and **Previous calendar month**, each with its date
-range. The summary and account table remain fixed when allocation periods switch.
+WoW comparison baseline), **Previous calendar month**, and **Month to date**, each
+with its date range. The summary and account table remain fixed when allocation
+periods switch. Month to date covers the first day of the current UTC month through
+today, inclusive, using imported billing facts only; billing delays mean it is
+incomplete, not a forecast or a T+3-shifted reporting window.
 
 The tab has no date, granularity, vendor, account, repository, branch, or other
 filter that can change these report windows. It does not pass global dashboard
@@ -39,11 +43,13 @@ For `D = datetime.now(UTC).date()` and Monday numbered `0`:
 - last complete week: `start = S - 7 days`, `end = start + 6 days` (Saturday);
 - preceding complete week: the seven days ending the day before last-week start;
 - last complete natural month: the first through last day of the calendar month
-  immediately before `D`'s month.
+  immediately before `D`'s month;
+- current month to date: the first day of `D`'s month through `D`, inclusive.
 
 For example, when `D` is Monday `2026-07-20`, the periods are `2026-07-12` through
 `2026-07-18`, `2026-07-05` through `2026-07-11`, and `2026-06-01` through
-`2026-06-30`. On Sunday the report advances to the week ending the day before;
+`2026-06-30`, and month to date is `2026-07-01` through `2026-07-20`.
+On Sunday the report advances to the week ending the day before;
 on Saturday the current week is still in progress and is excluded.
 
 The one-day shift leaves an extra billing-arrival buffer for Tuesday Beijing-time
@@ -151,11 +157,13 @@ For `D = 2026-07-20`, the response shape (shown with one source) is:
   "last_week": {"start_date": "2026-07-12", "end_date": "2026-07-18"},
   "previous_week": {"start_date": "2026-07-05", "end_date": "2026-07-11"},
   "previous_month": {"start_date": "2026-06-01", "end_date": "2026-06-30"},
+  "current_month": {"start_date": "2026-07-01", "end_date": "2026-07-20"},
   "summary": {
     "last_week_cost": 1200.0,
     "previous_week_cost": 0.0,
     "week_wow_pct": null,
-    "previous_month_cost": 1400.0
+    "previous_month_cost": 1400.0,
+    "current_month_cost": 1200.0
   },
   "items": [
     {
@@ -168,7 +176,8 @@ For `D = 2026-07-20`, the response shape (shown with one source) is:
       "previous_week_cost": 0.0,
       "week_wow_pct": null,
       "last_week_share_pct": 100.0,
-      "previous_month_cost": 1400.0
+      "previous_month_cost": 1400.0,
+      "current_month_cost": 1200.0
     }
   ],
   "list_cost_history": {
@@ -246,7 +255,7 @@ returned order with the first (largest) series at the bottom of each stack.
 A qualifying source with no matching cost rows remains in `items` with `0.0`
 amounts, so configuration is visible; its WoW and QA-share percentages are
 `null` when their denominators are zero. With no qualifying sources, `items` and
-`list_cost_history.series` are `[]`, the three summary amounts are `0.0`, and
+`list_cost_history.series` are `[]`, the four summary amounts are `0.0`, and
 `summary.week_wow_pct` is `null`. Zero denominators always use `null`, never a
 fabricated `0%`.
 
@@ -351,22 +360,24 @@ Owner share.
 ## Table and chart presentation
 
 The account table displays list-cost fields: **Account**, **Purpose**, **Previous
-reporting week**, **WoW**, **QA share**, and **Previous calendar month**. The
-compatible `previous_week_cost` and `week_wow_pct` response fields supply the
-comparison.
+reporting week**, **WoW**, **QA share**, **Previous calendar month**, and
+**Month to date**. The compatible `previous_week_cost` and `week_wow_pct`
+response fields supply the comparison.
 
-- The **Previous reporting week** and **Previous calendar month** headers each
-  use two lines: the metric title first, then its inclusive fixed UTC range
-  (`YYYY-MM-DD – YYYY-MM-DD`) from `last_week` or `previous_month` directly beneath it.
+- The **Previous reporting week**, **Previous calendar month**, and **Month to date**
+  headers each use two lines: the metric title first, then its inclusive fixed UTC
+  range (`YYYY-MM-DD – YYYY-MM-DD`) from `last_week`, `previous_month`, or
+  `current_month` directly beneath it.
 - Account and Purpose are left-aligned. Every money or percentage header and
-  cell is right-aligned, including Previous reporting week, WoW, QA share, and
-  Previous calendar month.
+  cell is right-aligned, including Previous reporting week, WoW, QA share,
+  Previous calendar month, and Month to date.
 - Three fixed vendor-summary rows (`AWS total`, `GCP total`, and `AZURE total`)
   appear above the account rows. They sum every qualifying QA account for their vendor
   and are not moved by account-column sorting.
-- Each of the four numeric columns (Previous reporting week, WoW, QA share, and
-  Previous calendar month) is sortable by its header. The first selection sorts
-  descending; a second selection of the same column switches to ascending. Missing values
+- Each of the five numeric columns (Previous reporting week, WoW, QA share,
+  Previous calendar month, and Month to date) is sortable by its header. The first
+  selection sorts descending; a second selection of the same column switches to
+  ascending. Missing values
   remain last.
 - A row's WoW contains only the existing percent formatter's percentage text,
   with no `WoW` prefix. Only a strictly positive value greater than `30%` is
@@ -399,6 +410,10 @@ exclusion.
 
 Backend acceptance:
 
+- freeze the UTC clock and verify month-to-date inclusive boundaries (including
+  today and excluding tomorrow), month/year rollover, leap day, both full and
+  deferred-trend responses, list-cost exclusions/credits/nulls, and empty/old-schema
+  behavior; summary month-to-date cost is rounded after aggregating all accounts;
 - freeze the UTC clock and verify Sunday-through-Saturday, preceding-week,
   previous-month, and all eight history boundaries, including Saturday/Sunday
   rollover, Monday/Tuesday reviews, and month/year transitions; the eighth history
@@ -420,6 +435,9 @@ Backend acceptance:
 
 Frontend acceptance:
 
+- `QA Cost Weekly` renders Month to date in the summary and sortable account table,
+  including fixed vendor totals and the inclusive UTC range; allocation-period
+  changes do not change these values, and delayed-billing disclosure stays visible;
 - `QA Cost Weekly` is reachable from navigation and renders billing-report
   list-cost summary and table values; the Previous reporting week and Previous
   calendar month table headers have the title over the fixed UTC range,

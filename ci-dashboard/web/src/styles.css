@@ -785,7 +785,7 @@ select {
 .weekly-cost__table {
   --weekly-cost-account-width: 14rem;
   --weekly-cost-purpose-width: 21rem;
-  min-width: 1080px;
+  min-width: 1260px;
   table-layout: fixed;
 }
 

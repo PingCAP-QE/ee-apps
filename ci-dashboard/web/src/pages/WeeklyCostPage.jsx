@@ -55,6 +55,7 @@ export default function WeeklyCostPage() {
   const lastWeek = report.data?.last_week || {};
   const previousWeek = report.data?.previous_week || {};
   const previousMonth = report.data?.previous_month || {};
+  const currentMonth = report.data?.current_month || {};
   const historySeries = trendReport.data?.list_cost_history?.series || [];
   const budgetPeriodCost = trendReport.data?.budget_period_cost;
   const [selectedCostSource, setSelectedCostSource] = useState("");
@@ -112,7 +113,7 @@ export default function WeeklyCostPage() {
       <PageIntro
         eyebrow="QA Cost Weekly"
         title="QA cloud spend, ready for the weekly review"
-        description="Summary and account breakdown cover the last complete Sunday–Saturday UTC week (inclusive dates). Budget utilization and team share can also show the previous calendar month. QA accounts have a configured purpose. Billing typically arrives T+3 or later, so completed weeks may still be incomplete."
+        description="Summary and account breakdown cover the last complete Sunday–Saturday UTC week (inclusive dates), the previous calendar month, and Month to date (UTC month first through today, inclusive). Budget utilization and team share can also show the previous calendar month. QA accounts have a configured purpose. Billing typically arrives T+3 or later, so completed weeks and Month to date may still be incomplete."
         kicker={formatDateRangeLabel(lastWeek.start_date, lastWeek.end_date)}
       />
 
@@ -133,6 +134,11 @@ export default function WeeklyCostPage() {
           label={<PeriodLabel title="Previous calendar month" period={previousMonth} />}
           value={formatCurrency(summary.previous_month_cost)}
           tone="amber"
+        />
+        <StatCard
+          label={<PeriodLabel title="Month to date" period={currentMonth} />}
+          value={formatCurrency(summary.current_month_cost)}
+          detail="May be incomplete due to billing delay (T+3 or later)."
         />
       </section>
 
@@ -265,6 +271,13 @@ export default function WeeklyCostPage() {
                     sort={accountSort}
                     onSort={handleAccountSort}
                   />
+                  <SortableCostHeader
+                    field="current_month_cost"
+                    label={<PeriodLabel title="Month to date" period={currentMonth} />}
+                    sortLabel="Month to date"
+                    sort={accountSort}
+                    onSort={handleAccountSort}
+                  />
                 </tr>
               </thead>
               <tbody>
@@ -282,6 +295,7 @@ export default function WeeklyCostPage() {
                     </td>
                     <td className="weekly-cost__number">{formatNullablePercent(item.last_week_share_pct)}</td>
                     <td className="weekly-cost__number">{formatCurrency(item.previous_month_cost)}</td>
+                    <td className="weekly-cost__number">{formatCurrency(item.current_month_cost)}</td>
                   </tr>
                 ))}
                 {accountItems.map((item) => (
@@ -299,6 +313,7 @@ export default function WeeklyCostPage() {
                     </td>
                     <td className="weekly-cost__number">{formatNullablePercent(item.last_week_share_pct)}</td>
                     <td className="weekly-cost__number">{formatCurrency(item.previous_month_cost)}</td>
+                    <td className="weekly-cost__number">{formatCurrency(item.current_month_cost)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -577,12 +592,17 @@ function weeklyCostVendorTotals(items) {
       (total, item) => total + Number(item.previous_month_cost || 0),
       0,
     );
+    const currentMonthCost = vendorItems.reduce(
+      (total, item) => total + Number(item.current_month_cost || 0),
+      0,
+    );
 
     return {
       vendor,
       last_week_cost: lastWeekCost,
       previous_week_cost: previousWeekCost,
       previous_month_cost: previousMonthCost,
+      current_month_cost: currentMonthCost,
       week_wow_pct: previousWeekCost ? ((lastWeekCost - previousWeekCost) / previousWeekCost) * 100 : null,
       last_week_share_pct: totalLastWeekCost ? (lastWeekCost / totalLastWeekCost) * 100 : null,
     };

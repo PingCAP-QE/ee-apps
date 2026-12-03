@@ -54,11 +54,13 @@ function weeklyCostReport({ items = [], listCostHistory, budgetPace, teamShare, 
     last_week: { start_date: "2026-07-12", end_date: "2026-07-18" },
     previous_week: { start_date: "2026-07-05", end_date: "2026-07-11" },
     previous_month: { start_date: "2026-06-01", end_date: "2026-06-30" },
+    current_month: { start_date: "2026-07-01", end_date: "2026-07-21" },
     summary: {
       last_week_cost: 0,
       previous_week_cost: 0,
       week_wow_pct: null,
       previous_month_cost: 0,
+      current_month_cost: 0,
     },
     items,
     ...(listCostHistory ? { list_cost_history: listCostHistory } : {}),
@@ -869,7 +871,7 @@ test("QA Cost Weekly direct route uses its fixed API URL and explains an old sou
     const rendered = JSON.stringify(renderer.toJSON());
     assert.match(rendered, /QA Cost Weekly/);
     assert.match(rendered, /Sunday–Saturday UTC week \(inclusive dates\)/);
-    assert.match(rendered, /Billing typically arrives T\+3 or later, so completed weeks may still be incomplete/);
+    assert.match(rendered, /Billing typically arrives T\+3 or later, so completed weeks and Month to date may still be incomplete/);
     assert.doesNotMatch(rendered, /Monday–Sunday/);
     assert.match(rendered, /QA source metadata is not deployed yet/);
   } finally {
@@ -1174,6 +1176,52 @@ test("CI Cost Weekly distinguishes a zero weekly budget from an unavailable budg
   }
 });
 
+test("weekly cost displays month-to-date QA list cost, inclusive UTC dates and fixed vendor totals", async () => {
+  const originalFetch = globalThis.fetch;
+  let renderer;
+  const report = weeklyCostReport({
+    items: [
+      { cost_source: "aws:first", vendor: "aws", account_id: "first", purpose: "QA", current_month_cost: 30.5 },
+      { cost_source: "aws:second", vendor: "aws", account_id: "second", purpose: "QA", current_month_cost: 19.5 },
+      { cost_source: "gcp:third", vendor: "gcp", account_id: "third", purpose: "QA", current_month_cost: 100 },
+    ],
+  });
+  report.summary.current_month_cost = 150;
+  globalThis.fetch = async () => ({ ok: true, json: async () => report });
+
+  try {
+    await act(async () => {
+      renderer = TestRenderer.create(React.createElement(WeeklyCostPage));
+      await Promise.resolve();
+    });
+    const cards = renderer.root.findByProps({ className: "stats-grid weekly-cost__summary" })
+      .findAllByType("article");
+    assert.equal(cards.length, 4);
+    const card = cards[3];
+    assert.deepEqual(card.findByProps({ className: "weekly-cost__period-label" }).children
+      .map((part) => part.children.join("")), ["Month to date", "2026-07-01 – 2026-07-21"]);
+    assert.equal(card.findByProps({ className: "stat-card__value" }).children.join(""), "$150.00");
+    assert.match(JSON.stringify(renderer.toJSON()), /Month to date.*UTC.*inclusive/);
+    assert.match(card.findByProps({ className: "stat-card__meta" }).findByType("span").children.join(""), /incomplete.*billing delay/i);
+
+    const header = renderer.root.findByProps({ "aria-label": "Sort Month to date descending" });
+    assert.match(header.parent.props.className, /weekly-cost__number/);
+    assert.deepEqual(header.findByProps({ className: "weekly-cost__period-label" }).children
+      .map((part) => part.children.join("")), ["Month to date", "2026-07-01 – 2026-07-21"]);
+    const rows = renderer.root.findByType("tbody").findAllByType("tr");
+    assert.deepEqual(rows.map((row) => row.findByType("strong").children.join("")), [
+      "AWS total", "GCP total", "AZURE total", "AWS · first", "AWS · second", "GCP · third",
+    ]);
+    assert.deepEqual(rows.map((row) => row.findAllByType("td").at(-1).children.join("")), [
+      "$50.00", "$100.00", "$0.00", "$30.50", "$19.50", "$100.00",
+    ]);
+    assert.ok(rows.every((row) => row.findAllByType("td").at(-1).props.className === "weekly-cost__number"));
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("weekly cost distinguishes no QA sources from configured zero-cost sources", async () => {
   const originalFetch = globalThis.fetch;
   let report = weeklyCostReport();
@@ -1217,8 +1265,10 @@ test("weekly cost distinguishes no QA sources from configured zero-cost sources"
     assert.deepEqual(periodLabels, [
       ["Previous reporting week", "2026-07-12 – 2026-07-18"],
       ["Previous calendar month", "2026-06-01 – 2026-06-30"],
+      ["Month to date", "2026-07-01 – 2026-07-21"],
       ["Previous reporting week", "2026-07-12 – 2026-07-18"],
       ["Previous calendar month", "2026-06-01 – 2026-06-30"],
+      ["Month to date", "2026-07-01 – 2026-07-21"],
     ]);
     assert.match(rendered, /Week before last/);
     assert.doesNotMatch(rendered, /Previous week cost|Last natural/);
@@ -1534,7 +1584,12 @@ test("weekly cost keeps budget titles, chart titles and empty states aligned whe
     projects: { items: [] },
     owners: { items: [] },
   };
-  const report = weeklyCostReport({ budgetPace: weekBudgetPace, teamShare });
+  const report = weeklyCostReport({
+    budgetPace: weekBudgetPace,
+    teamShare,
+    items: [{ cost_source: "aws:qa", vendor: "aws", account_id: "qa", purpose: "QA", current_month_cost: 150 }],
+  });
+  report.summary.current_month_cost = 150;
   const monthlyAllocation = {
     period: { start_date: "2026-06-01", end_date: "2026-06-30" },
     meta: { purpose_schema_available: true },
@@ -1574,6 +1629,17 @@ test("weekly cost keeps budget titles, chart titles and empty states aligned whe
       "/api/v1/pages/weekly-cost/trend",
       "/api/v1/pages/weekly-cost/allocation?period=current_month",
     ]);
+    const fixedSummaryAndAccounts = () => ({
+      summary: renderer.root.findByProps({ className: "stats-grid weekly-cost__summary" })
+        .findAllByProps({ className: "stat-card__value" }).map((value) => value.children.join("")),
+      ranges: renderer.root.findAllByProps({ className: "weekly-cost__period-range" })
+        .map((range) => range.children.join("")),
+      accountCosts: renderer.root.findByType("tbody").findAllByType("td")
+        .map((cell) => cell.children.join("")),
+    });
+    const initialFixedReport = fixedSummaryAndAccounts();
+    assert.equal(initialFixedReport.summary.at(-1), "$150.00");
+    assert.ok(initialFixedReport.ranges.includes("2026-07-01 – 2026-07-21"));
 
     await act(async () => {
       renderer.root
@@ -1597,6 +1663,7 @@ test("weekly cost keeps budget titles, chart titles and empty states aligned whe
     });
 
     const rendered = JSON.stringify(renderer.toJSON());
+    assert.deepEqual(fixedSummaryAndAccounts(), initialFixedReport);
     assert.match(rendered, /2026-06-01 – 2026-06-30/);
     assert.match(rendered, /2026-07-12 – 2026-07-18/);
     assert.match(rendered, /Jul 5 - Jul 11, 2026/);
@@ -1640,6 +1707,7 @@ test("weekly cost keeps budget titles, chart titles and empty states aligned whe
       await Promise.resolve();
     });
     const weekRendered = JSON.stringify(renderer.toJSON());
+    assert.deepEqual(fixedSummaryAndAccounts(), initialFixedReport);
     assert.equal(dailyCostTitle(), "Daily cumulative cost for the previous week");
     assert.match(weekRendered, /Last week's budget utilization/);
     assert.match(weekRendered, /Current month's budget utilization/);
@@ -1671,6 +1739,7 @@ test("weekly cost sorts account breakdown numeric columns on demand", async () =
             week_wow_pct: -50,
             last_week_share_pct: 25,
             previous_month_cost: 300,
+            current_month_cost: 450,
           },
           {
             cost_source: "aws:high",
@@ -1683,6 +1752,7 @@ test("weekly cost sorts account breakdown numeric columns on demand", async () =
             week_wow_pct: 200,
             last_week_share_pct: 75,
             previous_month_cost: 200,
+            current_month_cost: 75,
           },
         ],
       }),
@@ -1720,6 +1790,21 @@ test("weekly cost sorts account breakdown numeric columns on demand", async () =
         .props.onClick();
     });
     assert.deepEqual(accountNames(), ["GCP · low", "AWS · high"]);
+
+    await act(async () => {
+      renderer.root.findByProps({ "aria-label": "Sort Month to date descending" }).props.onClick();
+    });
+    assert.deepEqual(accountNames(), ["GCP · low", "AWS · high"]);
+    await act(async () => {
+      renderer.root.findByProps({ "aria-label": "Sort Month to date ascending" }).props.onClick();
+    });
+    assert.deepEqual(accountNames(), ["AWS · high", "GCP · low"]);
+    assert.deepEqual(
+      rowsByClassName("weekly-cost__vendor-total").map((row) => [
+        row.findByType("strong").children.join(""), row.findAllByType("td").at(-1).children.join(""),
+      ]),
+      [["AWS total", "$75.00"], ["GCP total", "$450.00"], ["AZURE total", "$0.00"]],
+    );
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;
