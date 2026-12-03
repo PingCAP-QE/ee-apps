@@ -895,7 +895,7 @@ test("machine Load more keeps prior rows visible and appends the next API page",
       ["2026-11-18", "N/A / 10"], ["2026-11-19", "10 / 22"], ["2026-11-20", "10 / 22"],
       ["2026-11-21", "10 / 22"], ["2026-11-22", "10 / 22"], ["2026-11-23", "8 / 22"],
     ]);
-    assert.match(text(reviewSummary()), /within 5 business days/);
+    assert.doesNotMatch(text(reviewSummary()), /Suggested review window|business days|formal SLA/);
     assert.equal(requests.find((url) => url.searchParams.get("kind") === "machine").searchParams.get("include_review_summary"), "true");
     assert.deepEqual(machineIds(renderer), ["np-actual-machine"]);
     assert.equal(text(loadMore(renderer)), "Load more");

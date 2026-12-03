@@ -354,7 +354,6 @@ function ReviewSummary({ summary, isAws }) {
         </tr>)}</tbody>
       </table></div>
     </details>
-    {machines > 0 && <p>Suggested review window: within 5 business days (not a formal SLA).</p>}
   </section>;
 }
 
