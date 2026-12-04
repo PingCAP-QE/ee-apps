@@ -171,6 +171,14 @@ func (s *desiredStore) jitterFor(pkg string, limit time.Duration) time.Duration 
 // update-then-insert with a duplicate-key retry. Both statements protect the
 // same invariant: the row's desired fields are replaced, its schedule is not.
 func (s *desiredStore) Upsert(ctx context.Context, key desiredKey, version string, payload map[string]any, now time.Time) (*ent.PublishDesired, error) {
+	// The upsert is idempotent (same key, version, payload and timestamp), so
+	// it is safe to retry when a stale pooled connection fails mid-request.
+	return retryOnBadConn(ctx, func(ctx context.Context) (*ent.PublishDesired, error) {
+		return s.upsertOnce(ctx, key, version, payload, now)
+	})
+}
+
+func (s *desiredStore) upsertOnce(ctx context.Context, key desiredKey, version string, payload map[string]any, now time.Time) (*ent.PublishDesired, error) {
 	if _, err := s.db.PublishDesired.Update().
 		Where(key.predicates()...).
 		SetDesiredVersion(version).

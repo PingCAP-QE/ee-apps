@@ -3,6 +3,7 @@ package impl
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/google/go-github/v93/github"
 	"github.com/prometheus/client_golang/prometheus"
@@ -580,19 +583,43 @@ func derefString(s *string) string {
 }
 
 func newStoreClient(cfg config.Store) (*ent.Client, error) {
-	db, err := ent.Open(cfg.Driver, cfg.DSN)
+	// entsql.Open is the same code path generated ent.Open uses, but its
+	// Driver exposes the underlying *sql.DB through DB(). ent.Open's Option
+	// type has no connection-pool knobs, so the pool is configured here.
+	drv, err := entsql.Open(cfg.Driver, cfg.DSN)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open store: %w", err)
 	}
+
+	// database/sql defaults (MaxIdleConns=2, ConnMaxLifetime=0) keep idle
+	// connections forever; the TiDB Cloud gateway closes them on its own and
+	// the next use fails with ErrInvalidConn / "unexpected EOF". Rotate
+	// connections before the gateway does. SQLite (tests only) keeps the
+	// original behaviour because recycling in-memory connections drops state.
+	if cfg.Driver == dialect.MySQL {
+		pool, err := cfg.PoolSettings()
+		if err != nil {
+			drv.DB().Close()
+			return nil, err
+		}
+		db := drv.DB()
+		db.SetMaxOpenConns(pool.MaxOpenConns)
+		db.SetMaxIdleConns(pool.MaxIdleConns)
+		db.SetConnMaxLifetime(pool.ConnMaxLifetime)
+		db.SetConnMaxIdleTime(pool.ConnMaxIdleTime)
+	}
+
+	client := ent.NewClient(ent.Driver(drv))
 
 	// Run the auto migration tool. The API and the worker roll together, so the
 	// migration can lose a race against the other replica; createSchema retries
 	// that case instead of failing the process.
-	if err := createSchema(context.Background(), db); err != nil {
+	if err := createSchema(context.Background(), client); err != nil {
+		drv.DB().Close()
 		return nil, err
 	}
 
-	return db, nil
+	return client, nil
 }
 
 // registerNotificationHook registers an Ent hook that sends Lark notifications
