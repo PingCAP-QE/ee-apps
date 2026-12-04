@@ -74,7 +74,7 @@ func TestKubernetesVerifierAcceptsAServiceAccount(t *testing.T) {
 		APIURL:          server.URL,
 		TokenFile:       writeFile(t, "own-token", "own-token"),
 		CAFile:          caFor(t, server),
-		PrincipalPrefix: "serviceaccount:",
+		PrincipalPrefix: "workload:kubernetes/",
 	})
 	if err != nil {
 		t.Fatalf("build verifier: %v", err)
@@ -83,7 +83,7 @@ func TestKubernetesVerifierAcceptsAServiceAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if principal.Subject != "serviceaccount:ee-cd:jenkins-tidb" {
+	if principal.Subject != "workload:kubernetes/ee-cd/jenkins-tidb" {
 		t.Fatalf("subject = %q", principal.Subject)
 	}
 	if *seenAuthorization != "Bearer own-token" {
@@ -99,7 +99,7 @@ func TestKubernetesVerifierRejectsAnUnauthenticatedToken(t *testing.T) {
 		APIURL:          server.URL,
 		TokenFile:       writeFile(t, "own-token", "own-token"),
 		CAFile:          caFor(t, server),
-		PrincipalPrefix: "serviceaccount:",
+		PrincipalPrefix: "workload:kubernetes/",
 	})
 	if err != nil {
 		t.Fatalf("build verifier: %v", err)
@@ -120,7 +120,7 @@ func TestKubernetesVerifierRejectsNonServiceAccountIdentities(t *testing.T) {
 		APIURL:          server.URL,
 		TokenFile:       writeFile(t, "own-token", "own-token"),
 		CAFile:          caFor(t, server),
-		PrincipalPrefix: "serviceaccount:",
+		PrincipalPrefix: "workload:kubernetes/",
 	})
 	if err != nil {
 		t.Fatalf("build verifier: %v", err)
@@ -131,14 +131,14 @@ func TestKubernetesVerifierRejectsNonServiceAccountIdentities(t *testing.T) {
 	}
 }
 
-func TestKubernetesVerifierRequiresAServiceAccountPrefix(t *testing.T) {
+func TestKubernetesVerifierRequiresAWorkloadPrefix(t *testing.T) {
 	_, err := NewKubernetesVerifier(KubernetesConfig{
 		APIURL:          "https://kubernetes.default.svc",
 		TokenFile:       "/nonexistent",
 		CAFile:          "/nonexistent",
-		PrincipalPrefix: "workload:",
+		PrincipalPrefix: "user:",
 	})
 	if err == nil {
-		t.Fatal("a non-serviceaccount prefix was accepted")
+		t.Fatal("a non-workload prefix was accepted")
 	}
 }

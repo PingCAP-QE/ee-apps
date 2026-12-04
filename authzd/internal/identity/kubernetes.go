@@ -27,8 +27,8 @@ type KubernetesConfig struct {
 	TokenFile string
 	// CAFile is the cluster CA that signed the API server's certificate.
 	CAFile string
-	// PrincipalPrefix is prepended to "<namespace>:<name>", for example
-	// "serviceaccount:".
+	// PrincipalPrefix is prepended to "<namespace>/<name>", for example
+	// "workload:kubernetes/".
 	PrincipalPrefix string
 	// Timeout bounds one TokenReview. Zero means two seconds, matching the
 	// ext_authz timeout.
@@ -51,8 +51,11 @@ func NewKubernetesVerifier(cfg KubernetesConfig) (*KubernetesVerifier, error) {
 	if cfg.APIURL == "" || cfg.TokenFile == "" || cfg.PrincipalPrefix == "" {
 		return nil, errors.New("api url, token file, and principal prefix are required")
 	}
-	if !strings.HasPrefix(cfg.PrincipalPrefix, "serviceaccount:") {
-		return nil, errors.New("principal prefix must start with serviceaccount:")
+	// The canonical subject is a workload, like the Google machine callers:
+	// workload:kubernetes/<namespace>/<name>. OpenFGA's caller relation accepts
+	// user, workload and team members, not an ad-hoc serviceaccount type.
+	if !strings.HasPrefix(cfg.PrincipalPrefix, "workload:") {
+		return nil, errors.New("principal prefix must start with workload:")
 	}
 	caPEM, err := os.ReadFile(cfg.CAFile)
 	if err != nil {
@@ -126,7 +129,7 @@ func (v *KubernetesVerifier) Verify(ctx context.Context, raw string) (Principal,
 	if !ok {
 		return Principal{}, fmt.Errorf("%w: %q is not a service account", ErrNotAuthenticated, review.Status.User.Username)
 	}
-	return Principal{Subject: v.config.PrincipalPrefix + namespace + ":" + name}, nil
+	return Principal{Subject: v.config.PrincipalPrefix + namespace + "/" + name}, nil
 }
 
 // parseServiceAccount accepts exactly "system:serviceaccount:<namespace>:<name>".

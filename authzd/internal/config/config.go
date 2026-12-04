@@ -83,8 +83,8 @@ func Load(getenv func(string) string) (Config, error) {
 				return Config{}, fmt.Errorf("credential mode %q is incomplete", mode)
 			}
 		case "kubernetes":
-			if !strings.HasPrefix(credential.PrincipalPrefix, "serviceaccount:") {
-				return Config{}, fmt.Errorf("credential mode %q: kubernetes mode requires a serviceaccount: principal", mode)
+			if !strings.HasPrefix(credential.PrincipalPrefix, "workload:") {
+				return Config{}, fmt.Errorf("credential mode %q: kubernetes mode requires a workload: principal", mode)
 			}
 		default:
 			return Config{}, fmt.Errorf("credential mode %q has unknown kind %q", mode, credential.Kind)
