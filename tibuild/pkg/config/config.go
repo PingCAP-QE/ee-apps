@@ -1,6 +1,10 @@
 package config
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 type Service struct {
 	Store           Store           `yaml:"store" json:"store"`
@@ -309,6 +313,72 @@ type Github struct {
 type Store struct {
 	Driver string `yaml:"driver,omitempty" json:"driver,omitempty"`
 	DSN    string `yaml:"dsn,omitempty" json:"dsn,omitempty"`
+
+	// Connection-pool tuning. database/sql defaults keep idle connections
+	// forever (ConnMaxLifetime=0), and TiDB Cloud's gateway closes idle
+	// connections on its own. Reusing one of those stale connections fails
+	// with "invalid connection"/"unexpected EOF", which surfaced as HTTP 500s
+	// on delivery-by-rules. Rotate connections before the gateway does.
+	// Durations use Go syntax (e.g. "3m"); empty or zero means use the default.
+	MaxOpenConns    int    `yaml:"max_open_conns,omitempty" json:"max_open_conns,omitempty"`
+	MaxIdleConns    int    `yaml:"max_idle_conns,omitempty" json:"max_idle_conns,omitempty"`
+	ConnMaxLifetime string `yaml:"conn_max_lifetime,omitempty" json:"conn_max_lifetime,omitempty"`
+	ConnMaxIdleTime string `yaml:"conn_max_idle_time,omitempty" json:"conn_max_idle_time,omitempty"`
+}
+
+const (
+	DefaultMaxOpenConns    = 32
+	DefaultMaxIdleConns    = 8
+	DefaultConnMaxLifetime = 3 * time.Minute
+	DefaultConnMaxIdleTime = time.Minute
+)
+
+type StorePoolSettings struct {
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
+}
+
+// PoolSettings resolves the connection-pool knobs, falling back to safe
+// defaults for unset values. A non-empty but malformed duration is an error
+// so a typo fails loudly instead of silently disabling connection rotation.
+func (s Store) PoolSettings() (StorePoolSettings, error) {
+	out := StorePoolSettings{
+		MaxOpenConns:    DefaultMaxOpenConns,
+		MaxIdleConns:    DefaultMaxIdleConns,
+		ConnMaxLifetime: DefaultConnMaxLifetime,
+		ConnMaxIdleTime: DefaultConnMaxIdleTime,
+	}
+	if s.MaxOpenConns > 0 {
+		out.MaxOpenConns = s.MaxOpenConns
+	}
+	if s.MaxIdleConns > 0 {
+		out.MaxIdleConns = s.MaxIdleConns
+	}
+	if out.MaxIdleConns > out.MaxOpenConns {
+		out.MaxIdleConns = out.MaxOpenConns
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		dst   *time.Duration
+	}{
+		{"conn_max_lifetime", s.ConnMaxLifetime, &out.ConnMaxLifetime},
+		{"conn_max_idle_time", s.ConnMaxIdleTime, &out.ConnMaxIdleTime},
+	} {
+		if field.value == "" {
+			continue
+		}
+		d, err := time.ParseDuration(field.value)
+		if err != nil {
+			return out, fmt.Errorf("store.%s: %w", field.name, err)
+		}
+		if d > 0 {
+			*field.dst = d
+		}
+	}
+	return out, nil
 }
 
 type Tekton struct {

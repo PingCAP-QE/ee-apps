@@ -8,6 +8,14 @@ store:
   # mysql example:
   #   root:password@tcp(127.0.0.1:3306)/tibuild?charset=utf8mb4&parseTime=True&loc=Local
   dsn: "root:your-password@tcp(127.0.0.1:3306)/your_db_name?charset=utf8mb4&parseTime=True&loc=Local"
+  # Connection pool. Rotate connections before the DB/proxy closes idle ones;
+  # stale connections otherwise fail with "invalid connection"/"unexpected EOF".
+  # Defaults: max_open_conns=32, max_idle_conns=8, conn_max_lifetime=3m,
+  # conn_max_idle_time=1m. Keep lifetime below the server idle timeout.
+  # max_open_conns: 32
+  # max_idle_conns: 8
+  # conn_max_lifetime: "3m"
+  # conn_max_idle_time: "1m"
 
 github:
   # Static fallback token. Keep this only for repositories not covered by the
