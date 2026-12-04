@@ -51,8 +51,9 @@ Read-only dry runs still report empty results without mutating job state.
 
 ### Explicit scan budget
 
-Ordinary AWS/Azure reads retain **2 GiB per query**. Complete F04 raw detail needs a
-separate **fixed 64 GiB per-query cap**, with dry-run preflight, bounded timeouts,
+Ordinary AWS reads use **4 GiB per query**; Azure retains **2 GiB per query**.
+Complete F04 raw detail needs a separate **fixed 64 GiB per-query cap**, with
+dry-run preflight, bounded timeouts,
 actual-byte validation and source snapshot checks. This is not an unlimited retry
 or a global budget increase. The deployment review must explicitly accept this
 F04-specific query budget before enabling the route.

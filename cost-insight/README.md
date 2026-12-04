@@ -304,7 +304,8 @@ can also use this command **after** the guarded source-route migration. It runs
 separately, retaining the exact `prod-us-west-2-f04` tag boundary and its own
 failure latch; it is never an account-wide ordinary AWS import. Complete F04
 queries use a separately reviewed fixed **64 GiB/query** cap and billing-month
-splitting, while ordinary routes remain at 2 GiB. F04-only historical repairs
+splitting, while ordinary AWS uses **4 GiB/query** and Azure retains **2 GiB/query**.
+F04-only historical repairs
 accept `--start-date` and `--end-date` for 1..5 inclusive days, with both bounds
 required and no skipped backlog. See the [F04 recovery runbook](docs/f04-warehouse-recovery.md)
 for deployment gates, query-cost evidence and batched recovery instructions.
@@ -312,8 +313,11 @@ for deployment gates, query-cost evidence and batched recovery instructions.
 For each explicitly requested account, discover the latest actual usage date
 not later than UTC yesterday, then reread its trailing **five days** sequentially.
 Discovery is limited to 14 days and rejects a source more than seven days old.
-Every query is dry-run first with a fixed **2 GiB per-query** cap and finite
-timeouts; source metadata must remain stable. Canonical hash collisions are
+Every query is dry-run first with a fixed per-query cap (**4 GiB for ordinary
+AWS**, **2 GiB for Azure**, or the separate F04 cap above) and finite timeouts;
+source metadata must remain stable. Ordinary AWS's five-day usage window can
+span two monthly CUR partitions; the larger cap does not widen that window or
+change the query, account scope, or monetary calculations. Canonical hash collisions are
 merged before exact account/billing-partition/day replacement. All source
 windows for eligible accounts are validated before facts are written. An ordinary
 AWS account's registry/source/preflight or write failure does not prevent other

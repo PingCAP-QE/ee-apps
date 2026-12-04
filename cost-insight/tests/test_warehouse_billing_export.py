@@ -48,8 +48,15 @@ def parameters(call):
     return {p.name: p.value for p in call.kwargs["job_config"].query_parameters}
 
 
-@pytest.mark.parametrize("vendor", ["aws", "azure"])
-def test_both_routes_resolve_latest_actual_day_and_apply_all_query_bounds(vendor, caplog):
+def test_query_budget_must_be_explicit():
+    client = Mock()
+    with pytest.raises(TypeError, match="maximum_bytes"):
+        source._query_rows(client, "SELECT 1", [], label="test", heartbeat=Mock(), snapshots={})
+    client.query.assert_not_called()
+
+
+@pytest.mark.parametrize("vendor,budget", [("aws", 4 * 1024**3), ("azure", 2 * 1024**3)])
+def test_both_routes_resolve_latest_actual_day_and_apply_all_query_bounds(vendor, budget, caplog):
     client, jobs = client_for()
     heartbeat = Mock()
     with caplog.at_level(logging.INFO, logger=source.__name__):
@@ -62,7 +69,7 @@ def test_both_routes_resolve_latest_actual_day_and_apply_all_query_bounds(vendor
         assert call.kwargs["timeout"] == 30
         assert call.kwargs["retry"] is None and call.kwargs["job_retry"] is None
         config = call.kwargs["job_config"]
-        assert config.maximum_bytes_billed == 2 * 1024**3
+        assert config.maximum_bytes_billed == budget
         assert config.use_query_cache is False
         assert bool(config.dry_run) == (index % 2 == 0)
         assert ACCOUNT not in call.args[0]  # Identity is always a parameter, never SQL text.
@@ -212,8 +219,8 @@ def test_f04_empty_explicit_source_stops_without_reading_summary():
     assert client.query.call_count == 2
 
 
-@pytest.mark.parametrize("vendor", ["aws", "azure"])
-def test_persisted_recovery_window_reads_old_days_without_rolling_discovery(vendor):
+@pytest.mark.parametrize("vendor,budget", [("aws", 4 * 1024**3), ("azure", 2 * 1024**3)])
+def test_persisted_recovery_window_reads_old_days_without_rolling_discovery(vendor, budget):
     start, end = date(2026, 8, 30), date(2026, 9, 3)
     controls = [{"usage_date": start, "export_partition_date": start.replace(day=1), "n": 1}]
     client, _ = client_for(discovery=controls, rows=[{"old": True}])
@@ -224,7 +231,7 @@ def test_persisted_recovery_window_reads_old_days_without_rolling_discovery(vend
     for call in client.query.call_args_list:
         assert parameters(call)["earliest_usage_date"] == start
         assert parameters(call)["usage_end_date"] == end
-        assert call.kwargs["job_config"].maximum_bytes_billed == source.MAX_BYTES
+        assert call.kwargs["job_config"].maximum_bytes_billed == budget
     if vendor == "azure":
         assert set(window.snapshots) == {
             f"{PROJECT}.raw_azure_billing.azure_billing_cost_20260801",
@@ -318,21 +325,42 @@ def test_iso_date_discovery_is_supported():
     assert fetch(client).end == END
 
 
-@pytest.mark.parametrize("value", [None, -1, source.MAX_BYTES + 1, 1.5, True])
+@pytest.mark.parametrize("vendor,budget", [("aws", 4 * 1024**3), ("azure", 2 * 1024**3)])
+@pytest.mark.parametrize("value", [None, -1, "over_budget", 1.5, True])
 @pytest.mark.parametrize("actual", [False, True])
-def test_unknown_or_overbudget_bytes_fail_closed(value, actual):
+@pytest.mark.parametrize("query_offset", [0, 2])
+def test_unknown_or_overbudget_bytes_fail_closed(vendor, budget, value, actual, query_offset):
     client, jobs = client_for()
-    jobs[int(actual)].total_bytes_processed = value
+    jobs[query_offset + int(actual)].total_bytes_processed = (
+        budget + 1 if value == "over_budget" else value
+    )
     with pytest.raises(ValueError, match="actual bytes" if actual else "estimate"):
-        fetch(client)
-    assert client.query.call_count == (2 if actual else 1)
+        fetch(client, vendor)
+    assert client.query.call_count == query_offset + (2 if actual else 1)
 
 
-def test_exact_byte_budget_is_permitted():
+@pytest.mark.parametrize("vendor,budget", [("aws", 4 * 1024**3), ("azure", 2 * 1024**3)])
+def test_exact_byte_budget_is_permitted(vendor, budget):
     client, jobs = client_for()
     for job in jobs:
-        job.total_bytes_processed = source.MAX_BYTES
-    assert fetch(client).end == END
+        job.total_bytes_processed = budget
+    assert fetch(client, vendor).end == END
+
+
+@pytest.mark.parametrize("vendor", ["aws", "azure"])
+@pytest.mark.parametrize("actual", [False, True])
+def test_observed_cross_month_scan_is_permitted_only_for_ordinary_aws(vendor, actual):
+    end = date(2026, 12, 2)
+    client, jobs = client_for(end=end)
+    jobs[2 + int(actual)].total_bytes_processed = 2_189_425_420
+    if vendor == "aws":
+        window = fetch(client, vendor, today=date(2026, 12, 4))
+        assert (window.start, window.end) == (date(2026, 11, 28), end)
+        assert client.query.call_count == 4
+    else:
+        with pytest.raises(ValueError, match="actual bytes" if actual else "estimate"):
+            fetch(client, vendor, today=date(2026, 12, 4))
+        assert client.query.call_count == (4 if actual else 3)
 
 
 @pytest.mark.parametrize("field,value,match", [
