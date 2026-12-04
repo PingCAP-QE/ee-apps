@@ -80,6 +80,23 @@ pending ──approve──> approved ──deliver──> delivered (delivery_s
 - Approving starts delivery in the background. The approval itself succeeds even
   if delivery later fails; `status` and `delivery_status` are independent.
 
+### Delivery message
+
+The requester gets one private text message with a block per file:
+
+```
+tikv-v8.5.4-linux-amd64.tar.gz (repo/tag): https://dl.pingcap.net/d/<token>
+  sha256: <64 hex>
+```
+
+The checksum is `dl`'s pinned `artifact.blob_digest`, captured when the share is
+minted and stored in `request_files.blob_digest`. It is the digest of the blob
+the link serves, so a recipient can compare `sha256sum <file>` against it; this
+service never recomputes it. `request_files.blob_size` keeps the pinned size for
+audit but is not printed. Files issued before the column existed have an empty
+digest and keep only the link line; a missing or malformed digest is logged
+(`sha256 unavailable request=… file=…`) and never fails the delivery.
+
 ### Expiry
 
 A sweeper runs every 60s (batch 100) and moves `pending` **and** `approved`
@@ -122,7 +139,7 @@ migration Job (`-mode=migrate`, same image) is the only DDL writer.
 | Table | Contents |
 | --- | --- |
 | `requests` | one row per application: requester, `status`, `ttl_seconds`, `created_at`/`expires_at`/`decided_at`, approver, notes, `delivery_status`, `delivery_attempts`, `last_error_class` |
-| `request_files` | one row per `repository`/`tag`/`filename`, plus `share_id`, `download_url_ciphertext`, `delivered_at` |
+| `request_files` | one row per `repository`/`tag`/`filename`, plus `share_id`, `download_url_ciphertext`, `blob_digest` (pinned layer checksum), `blob_size`, `delivered_at` |
 | `request_events` | append-only audit: `action`, `outcome`, `error_class`, `actor_email` |
 | `approval_cards` | `request_id`, `approver_email`, `message_id` — only what is needed to patch a card |
 
