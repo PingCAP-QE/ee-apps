@@ -79,7 +79,8 @@ This phase adds the service skeleton, configuration and storage:
     lookup and a cache; DM mode does not call urgent because the card is
     already a private message; a partial DM failure is logged, and only a
     total failure of every approver is returned as an error;
-  - private text message with the one-time delivery links;
+  - private text message with the one-time delivery links and each file's
+    pinned `sha256` (omitted when `dl` reported none);
   - private rejection/revocation messages and a fixed-class delivery-failure
     message (no upstream error body or token).
 - Approval cards are patched after the decision: `request_events` stays the

@@ -475,3 +475,65 @@ func TestNotifyExpiredForPendingRequest(t *testing.T) {
 		t.Fatalf("a pending request never had links: %s", s.messages[0].content)
 	}
 }
+
+func sentText(t *testing.T, content string) string {
+	t.Helper()
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(content), &body); err != nil {
+		t.Fatalf("decode message body %q: %v", content, err)
+	}
+	return body.Text
+}
+
+func TestNotifyPrintsSHA256UnderEachLink(t *testing.T) {
+	s := &larkServer{}
+	c := testClient(t, s)
+	first := strings.Repeat("a", 64)
+	second := strings.Repeat("b", 64)
+	links := []delivery.Link{
+		{File: store.File{Filename: "a.tar.gz", Repository: "r.example.com/a", Tag: "v1"}, URL: "https://dl.example.com/d/one", DigestHex: first},
+		{File: store.File{Filename: "b.tar.gz", Repository: "r.example.com/a", Tag: "v1"}, URL: "https://dl.example.com/d/two", DigestHex: second},
+	}
+	if err := c.Notify(context.Background(), sampleRequest(), links); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.messages) != 1 {
+		t.Fatalf("messages = %+v", s.messages)
+	}
+	text := sentText(t, s.messages[0].content)
+	a := "a.tar.gz (r.example.com/a/v1): https://dl.example.com/d/one"
+	b := "b.tar.gz (r.example.com/a/v1): https://dl.example.com/d/two"
+	if !strings.Contains(text, a+"\n  sha256: "+first+"\n") {
+		t.Fatalf("missing checksum under the first link:\n%s", text)
+	}
+	if !strings.Contains(text, b+"\n  sha256: "+second+"\n") {
+		t.Fatalf("missing checksum under the second link:\n%s", text)
+	}
+	if strings.Index(text, a) > strings.Index(text, b) {
+		t.Fatalf("links are out of order:\n%s", text)
+	}
+	if !strings.Contains(text, "\n\nRequest req-1 expires at ") {
+		t.Fatalf("expiry line moved or lost:\n%s", text)
+	}
+}
+
+func TestNotifyOmitsSHA256WhenUnknown(t *testing.T) {
+	s := &larkServer{}
+	c := testClient(t, s)
+	links := []delivery.Link{
+		{File: store.File{Filename: "a.tar.gz", Repository: "r.example.com/a", Tag: "v1"}, URL: "https://dl.example.com/d/one"},
+		{File: store.File{Filename: "b.tar.gz", Repository: "r.example.com/a", Tag: "v1"}, URL: "https://dl.example.com/d/two", DigestHex: strings.Repeat("c", 64)},
+	}
+	if err := c.Notify(context.Background(), sampleRequest(), links); err != nil {
+		t.Fatal(err)
+	}
+	text := sentText(t, s.messages[0].content)
+	if strings.Count(text, "sha256:") != 1 {
+		t.Fatalf("unknown digest should be omitted, got:\n%s", text)
+	}
+	if !strings.Contains(text, "a.tar.gz (r.example.com/a/v1): https://dl.example.com/d/one\n\nb.tar.gz") {
+		t.Fatalf("file without a checksum must stay one link line:\n%s", text)
+	}
+}

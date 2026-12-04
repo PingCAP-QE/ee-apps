@@ -39,6 +39,10 @@ type FailureNotifier interface {
 type Link struct {
 	File store.File
 	URL  string
+	// DigestHex is the pinned blob checksum as lowercase 64-character hex.
+	// It is empty when dl did not report a usable sha256 digest; the delivery
+	// message then omits the checksum instead of guessing one.
+	DigestHex string
 }
 
 type Service struct {
@@ -125,11 +129,12 @@ func (s *Service) Deliver(ctx context.Context, requestID string) error {
 		}
 		f.DownloadURLCiphertext = sealed
 		pin := store.SharePin{ShareID: share.ID, DownloadURLCiphertext: sealed}
-		if share.Artifact != nil {
-			pin.BlobDigest = share.Artifact.BlobDigest
+		if digest, ok := share.BlobSHA256(); ok {
+			// Store the canonical form so the column always holds a fixed-width
+			// sha256 digest, whatever prefix the response used.
+			pin.BlobDigest = "sha256:" + digest
 			pin.BlobSize = share.Artifact.Size
-		}
-		if _, ok := share.BlobSHA256(); !ok {
+		} else {
 			// The checksum is a verification aid, not a delivery precondition:
 			// record that it is missing and keep delivering.
 			s.Logger.Printf("sha256 unavailable request=%s file=%s", req.ID, f.ID)
@@ -174,7 +179,8 @@ func (s *Service) links(req *store.Request) ([]Link, error) {
 		if err != nil {
 			return nil, ErrSealedURL
 		}
-		links = append(links, Link{File: f, URL: url})
+		hex, _ := dl.SHA256Hex(f.BlobDigest)
+		links = append(links, Link{File: f, URL: url, DigestHex: hex})
 	}
 	return links, nil
 }

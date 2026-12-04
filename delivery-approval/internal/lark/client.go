@@ -156,8 +156,16 @@ func (c *Client) Notify(ctx context.Context, req *store.Request, links []deliver
 	}
 	var b strings.Builder
 	b.WriteString("Your delivery links:\n")
-	for _, link := range links {
+	for i, link := range links {
+		if i > 0 {
+			b.WriteString("\n")
+		}
 		fmt.Fprintf(&b, "%s (%s/%s): %s\n", link.File.Filename, link.File.Repository, link.File.Tag, link.URL)
+		if link.DigestHex != "" {
+			// Two-space indent ties the checksum to the link above it and keeps
+			// the 64-character hash selectable on its own line.
+			fmt.Fprintf(&b, "  sha256: %s\n", link.DigestHex)
+		}
 	}
 	fmt.Fprintf(&b, "\nRequest %s expires at %s.", req.ID, req.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
 	content, err := json.Marshal(map[string]string{"text": b.String()})

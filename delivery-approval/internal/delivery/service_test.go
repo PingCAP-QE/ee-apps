@@ -101,6 +101,7 @@ type fakeIssuer struct {
 	revokes    []string
 	failOn     string
 	noArtifact bool
+	blobDigest string
 }
 
 func (f *fakeIssuer) Issue(_ context.Context, req dl.IssueRequest) (*dl.Share, error) {
@@ -114,12 +115,16 @@ func (f *fakeIssuer) Issue(_ context.Context, req dl.IssueRequest) (*dl.Share, e
 	}
 	if !f.noArtifact {
 		sum := sha256.Sum256([]byte(req.File))
+		digest := "sha256:" + hex.EncodeToString(sum[:])
+		if f.blobDigest != "" {
+			digest = f.blobDigest
+		}
 		share.Artifact = &dl.Artifact{
 			Repository:     req.Repository,
 			SourceTag:      req.Tag,
 			Filename:       req.File,
 			ManifestDigest: "sha256:" + strings.Repeat("1", 64),
-			BlobDigest:     "sha256:" + hex.EncodeToString(sum[:]),
+			BlobDigest:     digest,
 			Size:           2048,
 		}
 	}
@@ -221,6 +226,11 @@ func TestDeliverSuccess(t *testing.T) {
 			t.Fatalf("pinned digest for %s = %q, %d; want %q, 2048", f.Filename, f.BlobDigest, f.BlobSize, want)
 		}
 	}
+	for _, link := range notifier.links {
+		if want := issueDigest(link.File.Filename); link.DigestHex != want {
+			t.Fatalf("link digest for %s = %q, want %q", link.File.Filename, link.DigestHex, want)
+		}
+	}
 	if len(st.events) != 3 || st.events[0].Action != "issued" || st.events[2].Action != "delivered" {
 		t.Fatalf("events = %+v", st.events)
 	}
@@ -287,6 +297,8 @@ func TestDeliverExistingShareSkipsIssue(t *testing.T) {
 	}
 	st.req.Files[0].ShareID = "share-existing"
 	st.req.Files[0].DownloadURLCiphertext = sealed
+	st.req.Files[0].BlobDigest = "sha256:" + issueDigest("a.tar.gz")
+	st.req.Files[0].BlobSize = 2048
 	issuer := &fakeIssuer{}
 	notifier := &fakeNotifier{}
 	s := New(st, issuer, sealer, notifier, nil)
@@ -297,6 +309,17 @@ func TestDeliverExistingShareSkipsIssue(t *testing.T) {
 	}
 	if len(issuer.issues) != 1 || issuer.issues[0].File != "b.tar.gz" {
 		t.Fatalf("issues = %+v", issuer.issues)
+	}
+	if len(notifier.links) != 2 {
+		t.Fatalf("links = %+v", notifier.links)
+	}
+	// The file recovered from the database keeps its stored checksum; the
+	// freshly issued one gets the digest from the dl response.
+	if want := issueDigest("a.tar.gz"); notifier.links[0].DigestHex != want {
+		t.Fatalf("recovered digest = %q, want %q", notifier.links[0].DigestHex, want)
+	}
+	if want := issueDigest("b.tar.gz"); notifier.links[1].DigestHex != want {
+		t.Fatalf("issued digest = %q, want %q", notifier.links[1].DigestHex, want)
 	}
 	if len(notifier.links) != 2 || notifier.links[0].URL != "https://dl.example.com/d/existing" {
 		t.Fatalf("links = %+v", notifier.links)
@@ -383,6 +406,30 @@ func TestDeliverWithoutArtifactDigestStillDelivers(t *testing.T) {
 	for _, f := range st.req.Files {
 		if f.BlobDigest != "" || f.BlobSize != 0 {
 			t.Fatalf("file has a pin without an artifact: %+v", f)
+		}
+	}
+}
+
+func TestDeliverIgnoresNonSHA256Digest(t *testing.T) {
+	st := &fakeStore{req: approvedRequest()}
+	issuer := &fakeIssuer{blobDigest: "sha512:" + strings.Repeat("a", 128)}
+	notifier := &fakeNotifier{}
+	s := newService(t, st, issuer, notifier)
+
+	if err := s.Deliver(context.Background(), st.req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st.delivery != store.DeliveryDelivered {
+		t.Fatalf("delivery = %s", st.delivery)
+	}
+	for _, f := range st.req.Files {
+		if f.BlobDigest != "" {
+			t.Fatalf("non-sha256 digest stored: %+v", f)
+		}
+	}
+	for _, link := range notifier.links {
+		if link.DigestHex != "" {
+			t.Fatalf("non-sha256 digest shown: %+v", link)
 		}
 	}
 }
