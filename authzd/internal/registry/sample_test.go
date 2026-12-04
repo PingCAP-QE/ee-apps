@@ -54,16 +54,9 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// really needs staging, change this test in the same commit so the exception
 	// shows up in review.
 	for _, rule := range r.Rules() {
-		if rule.Mode == "enforce" {
-			continue
+		if rule.Mode != "enforce" {
+			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
 		}
-		// Deliberate staging exception, recorded here so it shows up in review:
-		// the broker route is added in observe while its caller tuples are
-		// verified, then flipped to enforce and this exception removed.
-		if rule.ID == "github-token-broker-issue" && rule.Mode == "observe" {
-			continue
-		}
-		t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
 	}
 }
 
