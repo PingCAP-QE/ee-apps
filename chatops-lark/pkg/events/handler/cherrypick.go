@@ -48,6 +48,13 @@ func runCommandCherryPickInvite(ctx context.Context, args []string) (string, err
 		return "", errors.New(cherryPickInviteHelpText)
 	}
 
+	if gate, ok := roleGateFromContext(ctx); ok {
+		if reason, allowed := requireRole(gate.Command, gate.Mode, gate.Allowed, commandActorFromContext(ctx)); !allowed {
+			return "", NewInformationError(reason +
+				"\n\n/cherry-pick-invite adds a person to a bot fork repository. Ask the EE team to add you to `cherry_pick_invite.allowed_users`.")
+		}
+	}
+
 	provider, err := gitHubClientFromContext(ctx)
 	if err != nil {
 		return "", err
@@ -115,6 +122,12 @@ func parseCherryPickPRURL(prUrl string) (owner, repo string, prNumber int, err e
 	return prPaths[0], prPaths[1], number, nil
 }
 
-func setupCtxCherryPickInvite(ctx context.Context, config config.Config, _ *CommandActor) context.Context {
+func setupCtxCherryPickInvite(ctx context.Context, config config.Config, sender *CommandActor) context.Context {
+	ctx = withCommandActor(ctx, sender)
+	ctx = withRoleGate(ctx, roleGate{
+		Command: "/cherry-pick-invite",
+		Mode:    config.CherryPickInvite.Mode,
+		Allowed: config.CherryPickInvite.AllowedUsers,
+	})
 	return withGitHubClientProvider(ctx, config, config.CherryPickInvite.GithubToken)
 }
