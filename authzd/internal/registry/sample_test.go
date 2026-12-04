@@ -20,8 +20,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// Every TiBuild operation that can reach the machine route needs a rule before
 	// enforcement is considered; the count is pinned so a new operation without a
 	// rule is a deliberate change to this test, not an accidental gap.
-	if len(r.rules) != 22 {
-		t.Fatalf("routes = %d, want 22", len(r.rules))
+	if len(r.rules) != 23 {
+		t.Fatalf("routes = %d, want 23", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -54,9 +54,16 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// really needs staging, change this test in the same commit so the exception
 	// shows up in review.
 	for _, rule := range r.Rules() {
-		if rule.Mode != "enforce" {
-			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
+		if rule.Mode == "enforce" {
+			continue
 		}
+		// Deliberate staging exception, recorded here so it shows up in review:
+		// the broker route is added in observe while its caller tuples are
+		// verified, then flipped to enforce and this exception removed.
+		if rule.ID == "github-token-broker-issue" && rule.Mode == "observe" {
+			continue
+		}
+		t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
 	}
 }
 
@@ -76,6 +83,7 @@ func TestApprovedCapabilityVocabulary(t *testing.T) {
 	}
 
 	approved := []string{
+		"capability:github.token",
 		"capability:tibuild.artifact.read",
 		"capability:tibuild.artifact.sync",
 		"capability:tibuild.devbuild.create",
