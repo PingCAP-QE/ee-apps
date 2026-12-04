@@ -24,8 +24,10 @@ from cost_insight.sources.azure_billing_export import (
 )
 
 LOG = logging.getLogger(__name__)
-MAX_BYTES = 2 * 1024**3
-# Complete F04 SKU detail is larger than ordinary account reads; never raise their cap.
+AZURE_MAX_BYTES = 2 * 1024**3
+# A five-day ordinary AWS window can scan two monthly CUR partitions.
+AWS_MAX_BYTES = 4 * 1024**3
+# Complete F04 SKU detail has a separate budget from ordinary account reads.
 F04_MAX_BYTES = 64 * 1024**3
 F04_ACCOUNT_ID = "380838443567"
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -152,7 +154,7 @@ def assert_snapshot(client, snapshots: Mapping[str, Snapshot]) -> None:
 
 
 def _query_rows(client, sql: str, params, *, label: str, heartbeat: Callable[[], None],
-                snapshots: Mapping[str, Snapshot], maximum_bytes: int = MAX_BYTES) -> list[dict[str, Any]]:
+                snapshots: Mapping[str, Snapshot], maximum_bytes: int) -> list[dict[str, Any]]:
     """Every read shares metadata guards, an independent dry-run and fixed execution bounds."""
     heartbeat()
     assert_snapshot(client, snapshots)
@@ -239,7 +241,8 @@ def fetch_warehouse_window(
         if not f04:
             return _query_rows(client, sql, _parameters(account_id, start, end, sql),
                                label=f"{vendor}/{account_id}/{label}", heartbeat=heartbeat,
-                               snapshots=snapshots)
+                               snapshots=snapshots,
+                               maximum_bytes=AWS_MAX_BYTES if vendor == "aws" else AZURE_MAX_BYTES)
         # Physical billing-month bounds keep full-SKU reads independent and budgeted.
         rows = []
         month, last_month = start.replace(day=1), end.replace(day=1)
