@@ -46,6 +46,16 @@ func (RequestFile) Fields() []ent.Field {
 		field.Bytes("download_url_ciphertext").
 			Optional().
 			Sensitive(),
+		// blob_digest is the OCI layer digest dl pinned the share to, in
+		// canonical "sha256:<hex>" form. It is empty for rows issued before the
+		// checksum was recorded, so readers must treat "" as "unknown".
+		field.String("blob_digest").
+			MaxLen(71).
+			Default(""),
+		// blob_size is the pinned blob's size in bytes. It is audit context for
+		// the digest, not a value the delivery message prints.
+		field.Int64("blob_size").
+			Default(0),
 		field.Time("delivered_at").
 			Optional().
 			Nillable().

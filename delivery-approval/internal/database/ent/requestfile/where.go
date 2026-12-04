@@ -100,6 +100,16 @@ func DownloadURLCiphertext(v []byte) predicate.RequestFile {
 	return predicate.RequestFile(sql.FieldEQ(FieldDownloadURLCiphertext, v))
 }
 
+// BlobDigest applies equality check predicate on the "blob_digest" field. It's identical to BlobDigestEQ.
+func BlobDigest(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldEQ(FieldBlobDigest, v))
+}
+
+// BlobSize applies equality check predicate on the "blob_size" field. It's identical to BlobSizeEQ.
+func BlobSize(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldEQ(FieldBlobSize, v))
+}
+
 // DeliveredAt applies equality check predicate on the "delivered_at" field. It's identical to DeliveredAtEQ.
 func DeliveredAt(v time.Time) predicate.RequestFile {
 	return predicate.RequestFile(sql.FieldEQ(FieldDeliveredAt, v))
@@ -523,6 +533,111 @@ func DownloadURLCiphertextIsNil() predicate.RequestFile {
 // DownloadURLCiphertextNotNil applies the NotNil predicate on the "download_url_ciphertext" field.
 func DownloadURLCiphertextNotNil() predicate.RequestFile {
 	return predicate.RequestFile(sql.FieldNotNull(FieldDownloadURLCiphertext))
+}
+
+// BlobDigestEQ applies the EQ predicate on the "blob_digest" field.
+func BlobDigestEQ(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldEQ(FieldBlobDigest, v))
+}
+
+// BlobDigestNEQ applies the NEQ predicate on the "blob_digest" field.
+func BlobDigestNEQ(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldNEQ(FieldBlobDigest, v))
+}
+
+// BlobDigestIn applies the In predicate on the "blob_digest" field.
+func BlobDigestIn(vs ...string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldIn(FieldBlobDigest, vs...))
+}
+
+// BlobDigestNotIn applies the NotIn predicate on the "blob_digest" field.
+func BlobDigestNotIn(vs ...string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldNotIn(FieldBlobDigest, vs...))
+}
+
+// BlobDigestGT applies the GT predicate on the "blob_digest" field.
+func BlobDigestGT(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldGT(FieldBlobDigest, v))
+}
+
+// BlobDigestGTE applies the GTE predicate on the "blob_digest" field.
+func BlobDigestGTE(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldGTE(FieldBlobDigest, v))
+}
+
+// BlobDigestLT applies the LT predicate on the "blob_digest" field.
+func BlobDigestLT(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldLT(FieldBlobDigest, v))
+}
+
+// BlobDigestLTE applies the LTE predicate on the "blob_digest" field.
+func BlobDigestLTE(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldLTE(FieldBlobDigest, v))
+}
+
+// BlobDigestContains applies the Contains predicate on the "blob_digest" field.
+func BlobDigestContains(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldContains(FieldBlobDigest, v))
+}
+
+// BlobDigestHasPrefix applies the HasPrefix predicate on the "blob_digest" field.
+func BlobDigestHasPrefix(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldHasPrefix(FieldBlobDigest, v))
+}
+
+// BlobDigestHasSuffix applies the HasSuffix predicate on the "blob_digest" field.
+func BlobDigestHasSuffix(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldHasSuffix(FieldBlobDigest, v))
+}
+
+// BlobDigestEqualFold applies the EqualFold predicate on the "blob_digest" field.
+func BlobDigestEqualFold(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldEqualFold(FieldBlobDigest, v))
+}
+
+// BlobDigestContainsFold applies the ContainsFold predicate on the "blob_digest" field.
+func BlobDigestContainsFold(v string) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldContainsFold(FieldBlobDigest, v))
+}
+
+// BlobSizeEQ applies the EQ predicate on the "blob_size" field.
+func BlobSizeEQ(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldEQ(FieldBlobSize, v))
+}
+
+// BlobSizeNEQ applies the NEQ predicate on the "blob_size" field.
+func BlobSizeNEQ(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldNEQ(FieldBlobSize, v))
+}
+
+// BlobSizeIn applies the In predicate on the "blob_size" field.
+func BlobSizeIn(vs ...int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldIn(FieldBlobSize, vs...))
+}
+
+// BlobSizeNotIn applies the NotIn predicate on the "blob_size" field.
+func BlobSizeNotIn(vs ...int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldNotIn(FieldBlobSize, vs...))
+}
+
+// BlobSizeGT applies the GT predicate on the "blob_size" field.
+func BlobSizeGT(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldGT(FieldBlobSize, v))
+}
+
+// BlobSizeGTE applies the GTE predicate on the "blob_size" field.
+func BlobSizeGTE(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldGTE(FieldBlobSize, v))
+}
+
+// BlobSizeLT applies the LT predicate on the "blob_size" field.
+func BlobSizeLT(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldLT(FieldBlobSize, v))
+}
+
+// BlobSizeLTE applies the LTE predicate on the "blob_size" field.
+func BlobSizeLTE(v int64) predicate.RequestFile {
+	return predicate.RequestFile(sql.FieldLTE(FieldBlobSize, v))
 }
 
 // DeliveredAtEQ applies the EQ predicate on the "delivered_at" field.

@@ -124,7 +124,17 @@ func (s *Service) Deliver(ctx context.Context, requestID string) error {
 			return err
 		}
 		f.DownloadURLCiphertext = sealed
-		if err := s.Store.SetFileShare(ctx, f.ID, share.ID, sealed); err != nil {
+		pin := store.SharePin{ShareID: share.ID, DownloadURLCiphertext: sealed}
+		if share.Artifact != nil {
+			pin.BlobDigest = share.Artifact.BlobDigest
+			pin.BlobSize = share.Artifact.Size
+		}
+		if _, ok := share.BlobSHA256(); !ok {
+			// The checksum is a verification aid, not a delivery precondition:
+			// record that it is missing and keep delivering.
+			s.Logger.Printf("sha256 unavailable request=%s file=%s", req.ID, f.ID)
+		}
+		if err := s.Store.SetFileShare(ctx, f.ID, pin); err != nil {
 			s.abort(ctx, req, attempts, "store_failed", err)
 			return err
 		}

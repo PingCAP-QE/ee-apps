@@ -71,6 +71,34 @@ func (_c *RequestFileCreate) SetDownloadURLCiphertext(v []byte) *RequestFileCrea
 	return _c
 }
 
+// SetBlobDigest sets the "blob_digest" field.
+func (_c *RequestFileCreate) SetBlobDigest(v string) *RequestFileCreate {
+	_c.mutation.SetBlobDigest(v)
+	return _c
+}
+
+// SetNillableBlobDigest sets the "blob_digest" field if the given value is not nil.
+func (_c *RequestFileCreate) SetNillableBlobDigest(v *string) *RequestFileCreate {
+	if v != nil {
+		_c.SetBlobDigest(*v)
+	}
+	return _c
+}
+
+// SetBlobSize sets the "blob_size" field.
+func (_c *RequestFileCreate) SetBlobSize(v int64) *RequestFileCreate {
+	_c.mutation.SetBlobSize(v)
+	return _c
+}
+
+// SetNillableBlobSize sets the "blob_size" field if the given value is not nil.
+func (_c *RequestFileCreate) SetNillableBlobSize(v *int64) *RequestFileCreate {
+	if v != nil {
+		_c.SetBlobSize(*v)
+	}
+	return _c
+}
+
 // SetDeliveredAt sets the "delivered_at" field.
 func (_c *RequestFileCreate) SetDeliveredAt(v time.Time) *RequestFileCreate {
 	_c.mutation.SetDeliveredAt(v)
@@ -149,6 +177,14 @@ func (_c *RequestFileCreate) defaults() {
 		v := requestfile.DefaultShareID
 		_c.mutation.SetShareID(v)
 	}
+	if _, ok := _c.mutation.BlobDigest(); !ok {
+		v := requestfile.DefaultBlobDigest
+		_c.mutation.SetBlobDigest(v)
+	}
+	if _, ok := _c.mutation.BlobSize(); !ok {
+		v := requestfile.DefaultBlobSize
+		_c.mutation.SetBlobSize(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := requestfile.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -199,6 +235,17 @@ func (_c *RequestFileCreate) check() error {
 		if err := requestfile.ShareIDValidator(v); err != nil {
 			return &ValidationError{Name: "share_id", err: fmt.Errorf(`ent: validator failed for field "RequestFile.share_id": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.BlobDigest(); !ok {
+		return &ValidationError{Name: "blob_digest", err: errors.New(`ent: missing required field "RequestFile.blob_digest"`)}
+	}
+	if v, ok := _c.mutation.BlobDigest(); ok {
+		if err := requestfile.BlobDigestValidator(v); err != nil {
+			return &ValidationError{Name: "blob_digest", err: fmt.Errorf(`ent: validator failed for field "RequestFile.blob_digest": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.BlobSize(); !ok {
+		return &ValidationError{Name: "blob_size", err: errors.New(`ent: missing required field "RequestFile.blob_size"`)}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "RequestFile.created_at"`)}
@@ -269,6 +316,14 @@ func (_c *RequestFileCreate) createSpec() (*RequestFile, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.DownloadURLCiphertext(); ok {
 		_spec.SetField(requestfile.FieldDownloadURLCiphertext, field.TypeBytes, value)
 		_node.DownloadURLCiphertext = value
+	}
+	if value, ok := _c.mutation.BlobDigest(); ok {
+		_spec.SetField(requestfile.FieldBlobDigest, field.TypeString, value)
+		_node.BlobDigest = value
+	}
+	if value, ok := _c.mutation.BlobSize(); ok {
+		_spec.SetField(requestfile.FieldBlobSize, field.TypeInt64, value)
+		_node.BlobSize = value
 	}
 	if value, ok := _c.mutation.DeliveredAt(); ok {
 		_spec.SetField(requestfile.FieldDeliveredAt, field.TypeTime, value)

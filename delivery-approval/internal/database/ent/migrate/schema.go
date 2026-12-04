@@ -122,6 +122,8 @@ var (
 		{Name: "dedupe_hash", Type: field.TypeBytes, SchemaType: map[string]string{"mysql": "binary(32)"}},
 		{Name: "share_id", Type: field.TypeString, Size: 36, Default: ""},
 		{Name: "download_url_ciphertext", Type: field.TypeBytes, Nullable: true},
+		{Name: "blob_digest", Type: field.TypeString, Size: 71, Default: ""},
+		{Name: "blob_size", Type: field.TypeInt64, Default: 0},
 		{Name: "delivered_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 		{Name: "request_id", Type: field.TypeString, Size: 36},
@@ -134,7 +136,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "request_files_requests_files",
-				Columns:    []*schema.Column{RequestFilesColumns[9]},
+				Columns:    []*schema.Column{RequestFilesColumns[11]},
 				RefColumns: []*schema.Column{RequestsColumns[0]},
 				OnDelete:   schema.Cascade,
 			},
@@ -143,12 +145,12 @@ var (
 			{
 				Name:    "requestfile_request_id",
 				Unique:  false,
-				Columns: []*schema.Column{RequestFilesColumns[9]},
+				Columns: []*schema.Column{RequestFilesColumns[11]},
 			},
 			{
 				Name:    "requestfile_request_id_dedupe_hash",
 				Unique:  true,
-				Columns: []*schema.Column{RequestFilesColumns[9], RequestFilesColumns[4]},
+				Columns: []*schema.Column{RequestFilesColumns[11], RequestFilesColumns[4]},
 			},
 		},
 	}
