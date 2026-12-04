@@ -28,6 +28,10 @@ const (
 	FieldShareID = "share_id"
 	// FieldDownloadURLCiphertext holds the string denoting the download_url_ciphertext field in the database.
 	FieldDownloadURLCiphertext = "download_url_ciphertext"
+	// FieldBlobDigest holds the string denoting the blob_digest field in the database.
+	FieldBlobDigest = "blob_digest"
+	// FieldBlobSize holds the string denoting the blob_size field in the database.
+	FieldBlobSize = "blob_size"
 	// FieldDeliveredAt holds the string denoting the delivered_at field in the database.
 	FieldDeliveredAt = "delivered_at"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -55,6 +59,8 @@ var Columns = []string{
 	FieldDedupeHash,
 	FieldShareID,
 	FieldDownloadURLCiphertext,
+	FieldBlobDigest,
+	FieldBlobSize,
 	FieldDeliveredAt,
 	FieldCreatedAt,
 }
@@ -82,6 +88,12 @@ var (
 	DefaultShareID string
 	// ShareIDValidator is a validator for the "share_id" field. It is called by the builders before save.
 	ShareIDValidator func(string) error
+	// DefaultBlobDigest holds the default value on creation for the "blob_digest" field.
+	DefaultBlobDigest string
+	// BlobDigestValidator is a validator for the "blob_digest" field. It is called by the builders before save.
+	BlobDigestValidator func(string) error
+	// DefaultBlobSize holds the default value on creation for the "blob_size" field.
+	DefaultBlobSize int64
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// IDValidator is a validator for the "id" field. It is called by the builders before save.
@@ -119,6 +131,16 @@ func ByFilename(opts ...sql.OrderTermOption) OrderOption {
 // ByShareID orders the results by the share_id field.
 func ByShareID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldShareID, opts...).ToFunc()
+}
+
+// ByBlobDigest orders the results by the blob_digest field.
+func ByBlobDigest(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBlobDigest, opts...).ToFunc()
+}
+
+// ByBlobSize orders the results by the blob_size field.
+func ByBlobSize(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBlobSize, opts...).ToFunc()
 }
 
 // ByDeliveredAt orders the results by the delivered_at field.

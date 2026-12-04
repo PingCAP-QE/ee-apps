@@ -69,6 +69,41 @@ func (_u *RequestFileUpdate) ClearDownloadURLCiphertext() *RequestFileUpdate {
 	return _u
 }
 
+// SetBlobDigest sets the "blob_digest" field.
+func (_u *RequestFileUpdate) SetBlobDigest(v string) *RequestFileUpdate {
+	_u.mutation.SetBlobDigest(v)
+	return _u
+}
+
+// SetNillableBlobDigest sets the "blob_digest" field if the given value is not nil.
+func (_u *RequestFileUpdate) SetNillableBlobDigest(v *string) *RequestFileUpdate {
+	if v != nil {
+		_u.SetBlobDigest(*v)
+	}
+	return _u
+}
+
+// SetBlobSize sets the "blob_size" field.
+func (_u *RequestFileUpdate) SetBlobSize(v int64) *RequestFileUpdate {
+	_u.mutation.ResetBlobSize()
+	_u.mutation.SetBlobSize(v)
+	return _u
+}
+
+// SetNillableBlobSize sets the "blob_size" field if the given value is not nil.
+func (_u *RequestFileUpdate) SetNillableBlobSize(v *int64) *RequestFileUpdate {
+	if v != nil {
+		_u.SetBlobSize(*v)
+	}
+	return _u
+}
+
+// AddBlobSize adds value to the "blob_size" field.
+func (_u *RequestFileUpdate) AddBlobSize(v int64) *RequestFileUpdate {
+	_u.mutation.AddBlobSize(v)
+	return _u
+}
+
 // SetDeliveredAt sets the "delivered_at" field.
 func (_u *RequestFileUpdate) SetDeliveredAt(v time.Time) *RequestFileUpdate {
 	_u.mutation.SetDeliveredAt(v)
@@ -144,6 +179,11 @@ func (_u *RequestFileUpdate) check() error {
 			return &ValidationError{Name: "share_id", err: fmt.Errorf(`ent: validator failed for field "RequestFile.share_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BlobDigest(); ok {
+		if err := requestfile.BlobDigestValidator(v); err != nil {
+			return &ValidationError{Name: "blob_digest", err: fmt.Errorf(`ent: validator failed for field "RequestFile.blob_digest": %w`, err)}
+		}
+	}
 	if _u.mutation.RequestCleared() && len(_u.mutation.RequestIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "RequestFile.request"`)
 	}
@@ -170,6 +210,15 @@ func (_u *RequestFileUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if _u.mutation.DownloadURLCiphertextCleared() {
 		_spec.ClearField(requestfile.FieldDownloadURLCiphertext, field.TypeBytes)
+	}
+	if value, ok := _u.mutation.BlobDigest(); ok {
+		_spec.SetField(requestfile.FieldBlobDigest, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BlobSize(); ok {
+		_spec.SetField(requestfile.FieldBlobSize, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedBlobSize(); ok {
+		_spec.AddField(requestfile.FieldBlobSize, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.DeliveredAt(); ok {
 		_spec.SetField(requestfile.FieldDeliveredAt, field.TypeTime, value)
@@ -266,6 +315,41 @@ func (_u *RequestFileUpdateOne) ClearDownloadURLCiphertext() *RequestFileUpdateO
 	return _u
 }
 
+// SetBlobDigest sets the "blob_digest" field.
+func (_u *RequestFileUpdateOne) SetBlobDigest(v string) *RequestFileUpdateOne {
+	_u.mutation.SetBlobDigest(v)
+	return _u
+}
+
+// SetNillableBlobDigest sets the "blob_digest" field if the given value is not nil.
+func (_u *RequestFileUpdateOne) SetNillableBlobDigest(v *string) *RequestFileUpdateOne {
+	if v != nil {
+		_u.SetBlobDigest(*v)
+	}
+	return _u
+}
+
+// SetBlobSize sets the "blob_size" field.
+func (_u *RequestFileUpdateOne) SetBlobSize(v int64) *RequestFileUpdateOne {
+	_u.mutation.ResetBlobSize()
+	_u.mutation.SetBlobSize(v)
+	return _u
+}
+
+// SetNillableBlobSize sets the "blob_size" field if the given value is not nil.
+func (_u *RequestFileUpdateOne) SetNillableBlobSize(v *int64) *RequestFileUpdateOne {
+	if v != nil {
+		_u.SetBlobSize(*v)
+	}
+	return _u
+}
+
+// AddBlobSize adds value to the "blob_size" field.
+func (_u *RequestFileUpdateOne) AddBlobSize(v int64) *RequestFileUpdateOne {
+	_u.mutation.AddBlobSize(v)
+	return _u
+}
+
 // SetDeliveredAt sets the "delivered_at" field.
 func (_u *RequestFileUpdateOne) SetDeliveredAt(v time.Time) *RequestFileUpdateOne {
 	_u.mutation.SetDeliveredAt(v)
@@ -354,6 +438,11 @@ func (_u *RequestFileUpdateOne) check() error {
 			return &ValidationError{Name: "share_id", err: fmt.Errorf(`ent: validator failed for field "RequestFile.share_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BlobDigest(); ok {
+		if err := requestfile.BlobDigestValidator(v); err != nil {
+			return &ValidationError{Name: "blob_digest", err: fmt.Errorf(`ent: validator failed for field "RequestFile.blob_digest": %w`, err)}
+		}
+	}
 	if _u.mutation.RequestCleared() && len(_u.mutation.RequestIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "RequestFile.request"`)
 	}
@@ -397,6 +486,15 @@ func (_u *RequestFileUpdateOne) sqlSave(ctx context.Context) (_node *RequestFile
 	}
 	if _u.mutation.DownloadURLCiphertextCleared() {
 		_spec.ClearField(requestfile.FieldDownloadURLCiphertext, field.TypeBytes)
+	}
+	if value, ok := _u.mutation.BlobDigest(); ok {
+		_spec.SetField(requestfile.FieldBlobDigest, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.BlobSize(); ok {
+		_spec.SetField(requestfile.FieldBlobSize, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedBlobSize(); ok {
+		_spec.AddField(requestfile.FieldBlobSize, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.DeliveredAt(); ok {
 		_spec.SetField(requestfile.FieldDeliveredAt, field.TypeTime, value)

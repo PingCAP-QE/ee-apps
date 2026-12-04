@@ -32,8 +32,23 @@ type IssueRequest struct {
 }
 
 type Share struct {
-	ID          string `json:"id"`
-	DownloadURL string `json:"download_url"`
+	ID          string    `json:"id"`
+	DownloadURL string    `json:"download_url"`
+	Artifact    *Artifact `json:"artifact,omitempty"`
+}
+
+// Artifact is the OCI file a share is pinned to. dl resolves it when the share
+// is created, so the digest is the one the download will serve; callers must
+// not recompute it. Every field is optional: an older or partial response must
+// not break delivery.
+type Artifact struct {
+	Repository     string `json:"repository"`
+	SourceTag      string `json:"source_tag"`
+	ManifestDigest string `json:"manifest_digest"`
+	BlobDigest     string `json:"blob_digest"`
+	Filename       string `json:"filename"`
+	Size           int64  `json:"size"`
+	MediaType      string `json:"media_type"`
 }
 
 type Client struct {

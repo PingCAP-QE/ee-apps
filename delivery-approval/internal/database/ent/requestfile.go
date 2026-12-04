@@ -32,6 +32,10 @@ type RequestFile struct {
 	ShareID string `json:"share_id,omitempty"`
 	// DownloadURLCiphertext holds the value of the "download_url_ciphertext" field.
 	DownloadURLCiphertext []byte `json:"-"`
+	// BlobDigest holds the value of the "blob_digest" field.
+	BlobDigest string `json:"blob_digest,omitempty"`
+	// BlobSize holds the value of the "blob_size" field.
+	BlobSize int64 `json:"blob_size,omitempty"`
 	// DeliveredAt holds the value of the "delivered_at" field.
 	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
@@ -69,7 +73,9 @@ func (*RequestFile) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case requestfile.FieldDedupeHash, requestfile.FieldDownloadURLCiphertext:
 			values[i] = new([]byte)
-		case requestfile.FieldID, requestfile.FieldRequestID, requestfile.FieldRepository, requestfile.FieldTag, requestfile.FieldFilename, requestfile.FieldShareID:
+		case requestfile.FieldBlobSize:
+			values[i] = new(sql.NullInt64)
+		case requestfile.FieldID, requestfile.FieldRequestID, requestfile.FieldRepository, requestfile.FieldTag, requestfile.FieldFilename, requestfile.FieldShareID, requestfile.FieldBlobDigest:
 			values[i] = new(sql.NullString)
 		case requestfile.FieldDeliveredAt, requestfile.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -135,6 +141,18 @@ func (_m *RequestFile) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field download_url_ciphertext", values[i])
 			} else if value != nil {
 				_m.DownloadURLCiphertext = *value
+			}
+		case requestfile.FieldBlobDigest:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field blob_digest", values[i])
+			} else if value.Valid {
+				_m.BlobDigest = value.String
+			}
+		case requestfile.FieldBlobSize:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field blob_size", values[i])
+			} else if value.Valid {
+				_m.BlobSize = value.Int64
 			}
 		case requestfile.FieldDeliveredAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -209,6 +227,12 @@ func (_m *RequestFile) String() string {
 	builder.WriteString(_m.ShareID)
 	builder.WriteString(", ")
 	builder.WriteString("download_url_ciphertext=<sensitive>")
+	builder.WriteString(", ")
+	builder.WriteString("blob_digest=")
+	builder.WriteString(_m.BlobDigest)
+	builder.WriteString(", ")
+	builder.WriteString("blob_size=")
+	builder.WriteString(fmt.Sprintf("%v", _m.BlobSize))
 	builder.WriteString(", ")
 	if v := _m.DeliveredAt; v != nil {
 		builder.WriteString("delivered_at=")

@@ -65,8 +65,22 @@ type File struct {
 	Filename              string
 	ShareID               string
 	DownloadURLCiphertext []byte
-	DeliveredAt           *time.Time
-	CreatedAt             time.Time
+	// BlobDigest is dl's pinned layer digest ("sha256:<hex>"); "" means the
+	// share was issued before the checksum was recorded.
+	BlobDigest  string
+	BlobSize    int64
+	DeliveredAt *time.Time
+	CreatedAt   time.Time
+}
+
+// SharePin is what a dl grant contributes to a request file: the share id, the
+// sealed one-time URL and the pinned blob's digest and size. They are written in
+// one update so a file is never left with a share but no checksum.
+type SharePin struct {
+	ShareID               string
+	DownloadURLCiphertext []byte
+	BlobDigest            string
+	BlobSize              int64
 }
 
 type Event struct {
@@ -103,7 +117,7 @@ type Store interface {
 	AppendEvent(ctx context.Context, event *Event) error
 	SaveApprovalCards(ctx context.Context, requestID string, cards []ApprovalCard) error
 	ListApprovalCards(ctx context.Context, requestID string) ([]ApprovalCard, error)
-	SetFileShare(ctx context.Context, fileID, shareID string, ciphertext []byte) error
+	SetFileShare(ctx context.Context, fileID string, pin SharePin) error
 	SaveFileCiphertext(ctx context.Context, fileID string, ciphertext []byte) error
 	ClearFileCiphertext(ctx context.Context, fileID string) error
 	MarkFileDelivered(ctx context.Context, fileID string, at time.Time) error

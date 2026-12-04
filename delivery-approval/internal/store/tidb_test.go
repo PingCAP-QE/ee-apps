@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -304,5 +305,33 @@ func TestApprovalCardsRoundTrip(t *testing.T) {
 	}
 	if got, err := st.ListApprovalCards(ctx, "missing"); err != nil || len(got) != 0 {
 		t.Fatalf("missing request = %+v, %v", got, err)
+	}
+}
+
+func TestSetFileShareRecordsPin(t *testing.T) {
+	st := testTiDB(t)
+	ctx := context.Background()
+	req := sampleRequest("pin-test@example.com")
+	if err := st.CreateRequest(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	pin := SharePin{ShareID: "share-1", DownloadURLCiphertext: []byte("sealed"), BlobDigest: digest, BlobSize: 4096}
+	if err := st.SetFileShare(ctx, req.Files[0].ID, pin); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetRequest(ctx, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := got.Files[0]
+	if file.ShareID != "share-1" || string(file.DownloadURLCiphertext) != "sealed" {
+		t.Fatalf("share = %+v", file)
+	}
+	if file.BlobDigest != digest || file.BlobSize != 4096 {
+		t.Fatalf("pin = %q, %d; want %q, 4096", file.BlobDigest, file.BlobSize, digest)
+	}
+	if sibling := got.Files[1]; sibling.BlobDigest != "" || sibling.BlobSize != 0 {
+		t.Fatalf("sibling file got a pin: %+v", sibling)
 	}
 }

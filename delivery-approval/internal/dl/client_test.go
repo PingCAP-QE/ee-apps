@@ -166,3 +166,57 @@ func TestRevokeUnauthorizedIsNotRetried(t *testing.T) {
 		t.Fatalf("calls = %d, want 1", calls)
 	}
 }
+
+func TestIssueParsesArtifactPin(t *testing.T) {
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{
+			"id":"share-1",
+			"download_url":"https://dl.example.com/d/token",
+			"artifact":{
+				"repository":"r.example.com/a",
+				"source_tag":"v1",
+				"manifest_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				"blob_digest":"sha256:3B1F4D00000000000000000000000000000000000000000000000000000000FF",
+				"filename":"a.tar.gz",
+				"size":2048,
+				"media_type":"application/vnd.oci.image.layer.v1.tar+gzip"
+			}
+		}`))
+	})
+	share, err := c.Issue(context.Background(), IssueRequest{Repository: "r.example.com/a", Tag: "v1", File: "a.tar.gz", ExpiresInSeconds: 60, Purpose: "customer-delivery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if share.Artifact == nil {
+		t.Fatalf("artifact missing: %+v", share)
+	}
+	if share.Artifact.BlobDigest != "sha256:3B1F4D00000000000000000000000000000000000000000000000000000000FF" {
+		t.Fatalf("blob digest = %q", share.Artifact.BlobDigest)
+	}
+	if share.Artifact.Size != 2048 || share.Artifact.Filename != "a.tar.gz" {
+		t.Fatalf("artifact = %+v", share.Artifact)
+	}
+	hex, ok := share.BlobSHA256()
+	if !ok || hex != "3b1f4d00000000000000000000000000000000000000000000000000000000ff" {
+		t.Fatalf("BlobSHA256 = %q, %v", hex, ok)
+	}
+}
+
+func TestIssueToleratesMissingArtifact(t *testing.T) {
+	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"share-1","download_url":"https://dl.example.com/d/token"}`))
+	})
+	share, err := c.Issue(context.Background(), IssueRequest{Repository: "r", Tag: "t", File: "f", Purpose: "customer-delivery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if share.Artifact != nil {
+		t.Fatalf("artifact = %+v", share.Artifact)
+	}
+	if hex, ok := share.BlobSHA256(); ok || hex != "" {
+		t.Fatalf("BlobSHA256 = %q, %v", hex, ok)
+	}
+}

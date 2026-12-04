@@ -295,10 +295,12 @@ func (s *TiDB) AppendEvent(ctx context.Context, event *Event) error {
 	return err
 }
 
-func (s *TiDB) SetFileShare(ctx context.Context, fileID, shareID string, ciphertext []byte) error {
+func (s *TiDB) SetFileShare(ctx context.Context, fileID string, pin SharePin) error {
 	_, err := s.client.RequestFile.UpdateOneID(fileID).
-		SetShareID(shareID).
-		SetDownloadURLCiphertext(ciphertext).
+		SetShareID(pin.ShareID).
+		SetDownloadURLCiphertext(pin.DownloadURLCiphertext).
+		SetBlobDigest(pin.BlobDigest).
+		SetBlobSize(pin.BlobSize).
 		Save(ctx)
 	return err
 }
@@ -354,6 +356,8 @@ func requestFromEnt(row *dbent.Request) *Request {
 			Filename:              f.Filename,
 			ShareID:               f.ShareID,
 			DownloadURLCiphertext: f.DownloadURLCiphertext,
+			BlobDigest:            f.BlobDigest,
+			BlobSize:              f.BlobSize,
 			DeliveredAt:           f.DeliveredAt,
 			CreatedAt:             f.CreatedAt,
 		})

@@ -2550,6 +2550,9 @@ type RequestFileMutation struct {
 	dedupe_hash             *[]byte
 	share_id                *string
 	download_url_ciphertext *[]byte
+	blob_digest             *string
+	blob_size               *int64
+	addblob_size            *int64
 	delivered_at            *time.Time
 	created_at              *time.Time
 	clearedFields           map[string]struct{}
@@ -2929,6 +2932,98 @@ func (m *RequestFileMutation) ResetDownloadURLCiphertext() {
 	delete(m.clearedFields, requestfile.FieldDownloadURLCiphertext)
 }
 
+// SetBlobDigest sets the "blob_digest" field.
+func (m *RequestFileMutation) SetBlobDigest(s string) {
+	m.blob_digest = &s
+}
+
+// BlobDigest returns the value of the "blob_digest" field in the mutation.
+func (m *RequestFileMutation) BlobDigest() (r string, exists bool) {
+	v := m.blob_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBlobDigest returns the old "blob_digest" field's value of the RequestFile entity.
+// If the RequestFile object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RequestFileMutation) OldBlobDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBlobDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBlobDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBlobDigest: %w", err)
+	}
+	return oldValue.BlobDigest, nil
+}
+
+// ResetBlobDigest resets all changes to the "blob_digest" field.
+func (m *RequestFileMutation) ResetBlobDigest() {
+	m.blob_digest = nil
+}
+
+// SetBlobSize sets the "blob_size" field.
+func (m *RequestFileMutation) SetBlobSize(i int64) {
+	m.blob_size = &i
+	m.addblob_size = nil
+}
+
+// BlobSize returns the value of the "blob_size" field in the mutation.
+func (m *RequestFileMutation) BlobSize() (r int64, exists bool) {
+	v := m.blob_size
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBlobSize returns the old "blob_size" field's value of the RequestFile entity.
+// If the RequestFile object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RequestFileMutation) OldBlobSize(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBlobSize is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBlobSize requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBlobSize: %w", err)
+	}
+	return oldValue.BlobSize, nil
+}
+
+// AddBlobSize adds i to the "blob_size" field.
+func (m *RequestFileMutation) AddBlobSize(i int64) {
+	if m.addblob_size != nil {
+		*m.addblob_size += i
+	} else {
+		m.addblob_size = &i
+	}
+}
+
+// AddedBlobSize returns the value that was added to the "blob_size" field in this mutation.
+func (m *RequestFileMutation) AddedBlobSize() (r int64, exists bool) {
+	v := m.addblob_size
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBlobSize resets all changes to the "blob_size" field.
+func (m *RequestFileMutation) ResetBlobSize() {
+	m.blob_size = nil
+	m.addblob_size = nil
+}
+
 // SetDeliveredAt sets the "delivered_at" field.
 func (m *RequestFileMutation) SetDeliveredAt(t time.Time) {
 	m.delivered_at = &t
@@ -3075,7 +3170,7 @@ func (m *RequestFileMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RequestFileMutation) Fields() []string {
-	fields := make([]string, 0, 9)
+	fields := make([]string, 0, 11)
 	if m.request != nil {
 		fields = append(fields, requestfile.FieldRequestID)
 	}
@@ -3096,6 +3191,12 @@ func (m *RequestFileMutation) Fields() []string {
 	}
 	if m.download_url_ciphertext != nil {
 		fields = append(fields, requestfile.FieldDownloadURLCiphertext)
+	}
+	if m.blob_digest != nil {
+		fields = append(fields, requestfile.FieldBlobDigest)
+	}
+	if m.blob_size != nil {
+		fields = append(fields, requestfile.FieldBlobSize)
 	}
 	if m.delivered_at != nil {
 		fields = append(fields, requestfile.FieldDeliveredAt)
@@ -3125,6 +3226,10 @@ func (m *RequestFileMutation) Field(name string) (ent.Value, bool) {
 		return m.ShareID()
 	case requestfile.FieldDownloadURLCiphertext:
 		return m.DownloadURLCiphertext()
+	case requestfile.FieldBlobDigest:
+		return m.BlobDigest()
+	case requestfile.FieldBlobSize:
+		return m.BlobSize()
 	case requestfile.FieldDeliveredAt:
 		return m.DeliveredAt()
 	case requestfile.FieldCreatedAt:
@@ -3152,6 +3257,10 @@ func (m *RequestFileMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldShareID(ctx)
 	case requestfile.FieldDownloadURLCiphertext:
 		return m.OldDownloadURLCiphertext(ctx)
+	case requestfile.FieldBlobDigest:
+		return m.OldBlobDigest(ctx)
+	case requestfile.FieldBlobSize:
+		return m.OldBlobSize(ctx)
 	case requestfile.FieldDeliveredAt:
 		return m.OldDeliveredAt(ctx)
 	case requestfile.FieldCreatedAt:
@@ -3214,6 +3323,20 @@ func (m *RequestFileMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDownloadURLCiphertext(v)
 		return nil
+	case requestfile.FieldBlobDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBlobDigest(v)
+		return nil
+	case requestfile.FieldBlobSize:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBlobSize(v)
+		return nil
 	case requestfile.FieldDeliveredAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -3235,13 +3358,21 @@ func (m *RequestFileMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *RequestFileMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addblob_size != nil {
+		fields = append(fields, requestfile.FieldBlobSize)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *RequestFileMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case requestfile.FieldBlobSize:
+		return m.AddedBlobSize()
+	}
 	return nil, false
 }
 
@@ -3250,6 +3381,13 @@ func (m *RequestFileMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *RequestFileMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case requestfile.FieldBlobSize:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBlobSize(v)
+		return nil
 	}
 	return fmt.Errorf("unknown RequestFile numeric field %s", name)
 }
@@ -3312,6 +3450,12 @@ func (m *RequestFileMutation) ResetField(name string) error {
 		return nil
 	case requestfile.FieldDownloadURLCiphertext:
 		m.ResetDownloadURLCiphertext()
+		return nil
+	case requestfile.FieldBlobDigest:
+		m.ResetBlobDigest()
+		return nil
+	case requestfile.FieldBlobSize:
+		m.ResetBlobSize()
 		return nil
 	case requestfile.FieldDeliveredAt:
 		m.ResetDeliveredAt()

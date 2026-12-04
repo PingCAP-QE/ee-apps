@@ -156,8 +156,18 @@ func init() {
 	requestfile.DefaultShareID = requestfileDescShareID.Default.(string)
 	// requestfile.ShareIDValidator is a validator for the "share_id" field. It is called by the builders before save.
 	requestfile.ShareIDValidator = requestfileDescShareID.Validators[0].(func(string) error)
+	// requestfileDescBlobDigest is the schema descriptor for blob_digest field.
+	requestfileDescBlobDigest := requestfileFields[8].Descriptor()
+	// requestfile.DefaultBlobDigest holds the default value on creation for the blob_digest field.
+	requestfile.DefaultBlobDigest = requestfileDescBlobDigest.Default.(string)
+	// requestfile.BlobDigestValidator is a validator for the "blob_digest" field. It is called by the builders before save.
+	requestfile.BlobDigestValidator = requestfileDescBlobDigest.Validators[0].(func(string) error)
+	// requestfileDescBlobSize is the schema descriptor for blob_size field.
+	requestfileDescBlobSize := requestfileFields[9].Descriptor()
+	// requestfile.DefaultBlobSize holds the default value on creation for the blob_size field.
+	requestfile.DefaultBlobSize = requestfileDescBlobSize.Default.(int64)
 	// requestfileDescCreatedAt is the schema descriptor for created_at field.
-	requestfileDescCreatedAt := requestfileFields[9].Descriptor()
+	requestfileDescCreatedAt := requestfileFields[11].Descriptor()
 	// requestfile.DefaultCreatedAt holds the default value on creation for the created_at field.
 	requestfile.DefaultCreatedAt = requestfileDescCreatedAt.Default.(func() time.Time)
 	// requestfileDescID is the schema descriptor for id field.

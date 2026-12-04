@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -51,14 +53,16 @@ func (f *fakeStore) AppendEvent(_ context.Context, event *store.Event) error {
 	f.events = append(f.events, *event)
 	return nil
 }
-func (f *fakeStore) SetFileShare(_ context.Context, fileID, shareID string, ciphertext []byte) error {
+func (f *fakeStore) SetFileShare(_ context.Context, fileID string, pin store.SharePin) error {
 	if f.shareErr != nil {
 		return f.shareErr
 	}
 	for i := range f.req.Files {
 		if f.req.Files[i].ID == fileID {
-			f.req.Files[i].ShareID = shareID
-			f.req.Files[i].DownloadURLCiphertext = ciphertext
+			f.req.Files[i].ShareID = pin.ShareID
+			f.req.Files[i].DownloadURLCiphertext = pin.DownloadURLCiphertext
+			f.req.Files[i].BlobDigest = pin.BlobDigest
+			f.req.Files[i].BlobSize = pin.BlobSize
 			return nil
 		}
 	}
@@ -93,9 +97,10 @@ func (f *fakeStore) ListApprovalCards(context.Context, string) ([]store.Approval
 func (f *fakeStore) Close() error { return nil }
 
 type fakeIssuer struct {
-	issues  []dl.IssueRequest
-	revokes []string
-	failOn  string
+	issues     []dl.IssueRequest
+	revokes    []string
+	failOn     string
+	noArtifact bool
 }
 
 func (f *fakeIssuer) Issue(_ context.Context, req dl.IssueRequest) (*dl.Share, error) {
@@ -103,7 +108,28 @@ func (f *fakeIssuer) Issue(_ context.Context, req dl.IssueRequest) (*dl.Share, e
 	if req.File == f.failOn {
 		return nil, errors.New("issue failed")
 	}
-	return &dl.Share{ID: "share-" + req.File, DownloadURL: "https://dl.example.com/d/" + req.File}, nil
+	share := &dl.Share{
+		ID:          "share-" + req.File,
+		DownloadURL: "https://dl.example.com/d/" + req.File,
+	}
+	if !f.noArtifact {
+		sum := sha256.Sum256([]byte(req.File))
+		share.Artifact = &dl.Artifact{
+			Repository:     req.Repository,
+			SourceTag:      req.Tag,
+			Filename:       req.File,
+			ManifestDigest: "sha256:" + strings.Repeat("1", 64),
+			BlobDigest:     "sha256:" + hex.EncodeToString(sum[:]),
+			Size:           2048,
+		}
+	}
+	return share, nil
+}
+
+// issueDigest is the blob digest fakeIssuer pins for a file.
+func issueDigest(file string) string {
+	sum := sha256.Sum256([]byte(file))
+	return hex.EncodeToString(sum[:])
 }
 func (f *fakeIssuer) Revoke(_ context.Context, shareID string) error {
 	f.revokes = append(f.revokes, shareID)
@@ -190,6 +216,9 @@ func TestDeliverSuccess(t *testing.T) {
 		}
 		if f.DeliveredAt == nil {
 			t.Fatalf("file delivery time not recorded: %+v", f)
+		}
+		if want := "sha256:" + issueDigest(f.Filename); f.BlobDigest != want || f.BlobSize != 2048 {
+			t.Fatalf("pinned digest for %s = %q, %d; want %q, 2048", f.Filename, f.BlobDigest, f.BlobSize, want)
 		}
 	}
 	if len(st.events) != 3 || st.events[0].Action != "issued" || st.events[2].Action != "delivered" {
@@ -336,5 +365,24 @@ func TestZeroNotifyAttemptsClampsToOne(t *testing.T) {
 	}
 	if notifier.calls != 1 {
 		t.Fatalf("notify calls = %d, want 1", notifier.calls)
+	}
+}
+
+func TestDeliverWithoutArtifactDigestStillDelivers(t *testing.T) {
+	st := &fakeStore{req: approvedRequest()}
+	issuer := &fakeIssuer{noArtifact: true}
+	notifier := &fakeNotifier{}
+	s := newService(t, st, issuer, notifier)
+
+	if err := s.Deliver(context.Background(), st.req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st.delivery != store.DeliveryDelivered {
+		t.Fatalf("delivery = %s", st.delivery)
+	}
+	for _, f := range st.req.Files {
+		if f.BlobDigest != "" || f.BlobSize != 0 {
+			t.Fatalf("file has a pin without an artifact: %+v", f)
+		}
 	}
 }
