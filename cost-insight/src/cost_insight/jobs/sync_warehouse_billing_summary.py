@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import time
+import traceback
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -223,14 +224,6 @@ def _verify_scopes(connection, plan, vendor, day, *, before=False):
     if protected["n"] != plan["protected"][day]["n"]:
         raise ValueError("Unqueried billing-partition count changed")
     _assert_money(plan["protected"][day], protected, "unqueried billing partitions")
-
-
-def _verify_read(engine, vendor, verify):
-    if vendor == "azure":
-        replay_safe_transaction(engine, verify)  # SELECTs only; never repeat the preceding write.
-    else:
-        with engine.connect() as connection:
-            verify(connection)
 
 
 def _verify_publication(connection, vendor, account, day):
@@ -508,7 +501,11 @@ def run_sync_warehouse_billing_summary(
             except Exception:  # noqa: BLE001 - bookkeeping must not mask the original failure
                 LOG.warning("Could not persist warehouse failure state; preserving original error")
             scope["owned"] = False
-        _log("account_failed", accounts=scope["progress"]["accounts"], error=repr(exc))
+        # Frames only: exception SQL/parameters and frame locals can contain billing identities.
+        _log("account_failed", accounts=scope["progress"]["accounts"], error=repr(exc),
+             account_day=scope["progress"].get("current_account_day"), phase=scope["progress"]["phase"],
+             frames=[{"file": Path(frame.filename).name, "function": frame.name, "line": frame.lineno}
+                     for frame in traceback.extract_tb(exc.__traceback__)])
 
     def heartbeat(scope):
         # Only this read's scope gets checkpointed.
@@ -619,11 +616,12 @@ def run_sync_warehouse_billing_summary(
                             _log("summary_scope_replaced", vendor=vendor, account_id=account,
                                  usage_date=str(day), billing_partition=str(month),
                                  rows_deleted=plan["before"][month, day]["n"], rows_inserted=written)
-                        _verify_read(engine, vendor, partial(_verify_scopes, plan=plan, vendor=vendor, day=day))
+                        # Replay only the SELECT audit, never the preceding replacement.
+                        replay_safe_transaction(engine, partial(_verify_scopes, plan=plan, vendor=vendor, day=day))
                         run_refresh_cost_attribution_from_summary(
                             engine, source=CostAttributionSource(vendor, account), start_date=day, end_date=day,
                             tcms_allocation_table=tcms_allocation_table)
-                        _verify_read(engine, vendor, partial(_verify_publication, vendor=vendor, account=account, day=day))
+                        replay_safe_transaction(engine, partial(_verify_publication, vendor=vendor, account=account, day=day))
                         progress["completed_account_days"].append(progress["current_account_day"])
                         progress["percent"] = 100 * len(progress["completed_account_days"]) // total_account_days
                         _checkpoint(engine, name, progress)
