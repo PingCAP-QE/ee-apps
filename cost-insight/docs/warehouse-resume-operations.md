@@ -23,6 +23,13 @@ cannot detect that discrepancy.
 
 ## Automatic recovery
 
+Within an invocation, post-summary and post-publication audits replay only their
+SELECT-only transaction on qualifying transport disconnects, with at most three
+attempts. They never repeat the preceding write. Query timeouts and failed data
+checks still fail normally; this is not a whole-account/day retry policy.
+`account_failed` logs include the account/day, checkpoint phase and caller frames
+(file/function/line only, not SQL parameters or frame locals) to locate the failure.
+
 A failed invocation retains its original windows and completed account-days.
 The next invocation atomically claims that checkpoint and finishes only its
 unfinished days, without silently substituting a newer trailing window. Each
