@@ -253,6 +253,111 @@ def test_transport_retry_is_scoped_to_summary_not_whole_warehouse_pipeline(engin
             job._verify_publication(c, vendor, ACCOUNT, day)
 
 
+@pytest.mark.parametrize("audit", ["partition", "outside", "publication"])
+def test_post_commit_audit_disconnect_replays_only_reads(engine, vendor, monkeypatch, caplog, audit):
+    from pymysql.err import OperationalError as DriverError
+    from sqlalchemy.exc import OperationalError
+
+    from cost_insight.common import db_retry
+
+    start, end = date(2026, 11, 29), date(2026, 12, 3)
+    monkeypatch.setattr(job, "fetch_warehouse_window", lambda client, **kw: window(
+        kw["vendor"], kw["account_id"], start=start, end=end))
+    write_summary_rows(engine, [normalized(vendor, day=start,
+        export_partition_date=date(2026, 10, 1))], dry_run=False)
+    sleep = Mock()
+    monkeypatch.setattr(db_retry.time, "sleep", sleep)
+    caplog.set_level("INFO", logger=job.__name__)
+    statements, failed = [], False
+
+    def fault(connection, cursor, statement, params, context, many):
+        nonlocal failed
+        statements.append(statement)
+        committed = any('"event": "summary_scope_replaced"' in r.getMessage() for r in caplog.records)
+        target = ("AND export_partition_date=" in statement if audit == "partition" else
+                  "export_partition_date <" in statement if audit == "outside" else
+                  "SELECT * FROM cost_resource_serving_publication" in statement)
+        if committed and target and not failed:
+            failed = True
+            raise OperationalError(statement, params,
+                DriverError(2013, "Lost connection to MySQL server during query"))
+
+    event.listen(engine, "before_cursor_execute", fault)
+    try:
+        result = run(engine, vendor)
+    finally:
+        event.remove(engine, "before_cursor_execute", fault)
+    assert failed and result["percent"] == 100
+    assert len(result["completed_account_days"]) == 5
+    assert state(engine, vendor).last_status == "succeeded"
+    sleep.assert_called_once()
+    # A failed audit must not repeat any preceding summary/attribution write.
+    for table in (job.SUMMARY, "cost_attribution_daily"):
+        assert sum(s.replace("`", "").lstrip().startswith(f"INSERT INTO {table}") for s in statements) == 5
+    with engine.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM cost_resource_serving_publication")).scalar_one() == 5
+        protected = job._table_totals(c, job.SUMMARY, vendor, ACCOUNT, start, partition=date(2026, 10, 1))
+        assert protected["n"] == 1 and protected["net_cost"] == 8
+        rows = c.execute(text("""SELECT usage_date,list_cost,effective_cost,credit_amount,net_cost
+            FROM cost_resource_serving_daily WHERE account_id=:a ORDER BY usage_date"""), {"a": ACCOUNT}).all()
+        assert rows == [(str(start + timedelta(days=i)), 20 if i == 0 else 10,
+                         16 if i == 0 else 8, 0, 16 if i == 0 else 8) for i in range(5)]
+
+
+@pytest.mark.parametrize("failure,attempts", [("disconnect", 3), ("timeout", 1), ("validation", 1)])
+def test_audit_failure_is_bounded_and_logs_only_caller_metadata(
+    engine, vendor, monkeypatch, caplog, failure, attempts,
+):
+    import json
+
+    from pymysql.err import OperationalError as DriverError
+    from sqlalchemy.exc import OperationalError
+
+    from cost_insight.common import db_retry
+
+    message = "Lost connection to MySQL server during query"
+    if failure == "timeout":
+        message += " (timed out)"
+    original = (ValueError("source -> summary mismatch") if failure == "validation" else
+                OperationalError("PRIVATE_SQL_LITERAL", {"employee": "PRIVATE_PARAM_LITERAL"},
+                                 DriverError(2013, message)))
+    sleep = Mock()
+    monkeypatch.setattr(db_retry.time, "sleep", sleep)
+    caplog.set_level("INFO", logger=job.__name__)
+    reads, writes = 0, 0
+
+    def fault(connection, cursor, statement, params, context, many):
+        nonlocal reads, writes
+        if statement.replace("`", "").lstrip().startswith(f"INSERT INTO {job.SUMMARY}"):
+            writes += 1
+        committed = any('"event": "summary_scope_replaced"' in r.getMessage() for r in caplog.records)
+        if committed and "export_partition_date <" in statement:
+            reads += 1
+            raise original
+
+    event.listen(engine, "before_cursor_execute", fault)
+    try:
+        with pytest.raises(type(original)) as raised:
+            run(engine, vendor)
+    finally:
+        event.remove(engine, "before_cursor_execute", fault)
+    assert raised.value is original
+    assert reads == attempts and sleep.call_count == attempts - 1
+    assert writes == 1
+    failed = state(engine, vendor)
+    assert failed.last_status == "failed" and not failed.watermark["completed_account_days"]
+    with engine.connect() as c:
+        assert c.execute(text("SELECT COUNT(*) FROM cost_resource_serving_publication")).scalar_one() == 0
+    logs = [json.loads(r.getMessage()) for r in caplog.records if r.name == job.__name__]
+    failure_log = next(r for r in logs if r["event"] == "account_failed")
+    assert failure_log["account_day"] == f"{ACCOUNT}/{START}"
+    assert failure_log["phase"] == "write"
+    frames = failure_log["frames"]
+    assert {"_verify_scopes", "_table_totals", "fault"} <= {f["function"] for f in frames}
+    assert all(set(f) == {"file", "function", "line"} for f in frames)
+    assert "PRIVATE_SQL_LITERAL" not in caplog.text and "PRIVATE_PARAM_LITERAL" not in caplog.text
+
+
 def test_failure_bookkeeping_disconnect_preserves_original_error(engine, vendor, monkeypatch):
     from pymysql.err import OperationalError
 
