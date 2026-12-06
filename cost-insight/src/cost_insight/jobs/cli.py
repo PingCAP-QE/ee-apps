@@ -118,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
     warehouse.add_argument("--end-date", type=_parse_date, default=None,
                            help="F04 repair only: inclusive end; requires --start-date")
     warehouse.add_argument("--dry-run", action="store_true")
+    warehouse.add_argument("--recover-run-id", action="append", default=None, metavar="ACCOUNT=RUN_ID",
+                           help="Ordinary AWS recovery only: require this exact failed checkpoint")
+    retry = subparsers.add_parser(
+        "retry-failed-warehouse-jobs", help="Create one delayed recovery for the latest ordinary AWS failure",
+    )
+    retry.add_argument("--image", required=True, help="Released image digest containing recovery-only support")
 
     subparsers.add_parser(
         "sync-gcp-daily", help="Import and publish each active GCP account independently",
@@ -588,7 +594,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         finally:
             engine.dispose()
 
+    if args.command == "retry-failed-warehouse-jobs":
+        from cost_insight.jobs.retry_failed_warehouse_jobs import (
+            KubernetesAPI,
+            run_retry_failed_warehouse_jobs,
+        )
+
+        engine = build_engine(settings)
+        try:
+            result = run_retry_failed_warehouse_jobs(engine, api=KubernetesAPI(), image=args.image)
+            print(json.dumps(result, default=str, sort_keys=True))
+            return 0
+        finally:
+            engine.dispose()
+
     if args.command == "sync-warehouse-billing-summary":
+        recover_runs = None
+        if args.recover_run_id is not None:
+            pairs = [value.partition("=") for value in args.recover_run_id]
+            if (any(not account or not separator or not run_id.strip() or run_id != run_id.strip()
+                    for account, separator, run_id in pairs)
+                    or len({account for account, _, _ in pairs}) != len(pairs)
+                    or {account for account, _, _ in pairs} != set(args.account_id)
+                    or args.vendor != "aws" or args.dry_run or args.start_date is not None
+                    or args.end_date is not None):
+                raise ValueError("--recover-run-id requires one ACCOUNT=RUN_ID for each ordinary AWS account")
+            recover_runs = {account: run_id for account, _, run_id in pairs}
         if (args.start_date is None) != (args.end_date is None):
             raise ValueError("--start-date and --end-date must be set together")
         if args.start_date is not None and not 0 <= (args.end_date - args.start_date).days <= 4:
@@ -606,6 +637,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 summary = run_sync_warehouse_billing_summary(
                     engine, **kwargs, vendor=args.vendor, dry_run=args.dry_run,
                     start_date=args.start_date, end_date=args.end_date,
+                    **({"recover_run_ids": recover_runs} if recover_runs is not None else {}),
                 )
             print(json.dumps(summary, default=str, indent=2, sort_keys=True))
             return int(summary.get("freshness", "").startswith("pending_"))
