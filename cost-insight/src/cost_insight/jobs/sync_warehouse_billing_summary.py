@@ -297,9 +297,15 @@ def _resume_progress(previous, progress):
                     recovered_from_run_id=old["run_id"])
 
 
-def _acquire(engine, name, progress, *, predecessor=None):
+def _acquire(engine, name, progress, *, predecessor=None, recover_run_id=None):
     with engine.connect() as connection:
         previous = state_store.get_job_state(connection, name)
+    if recover_run_id is not None and (
+        previous is None or previous.last_status != "failed"
+        or previous.watermark.get("run_id") != recover_run_id
+        or not previous.watermark.get("windows")
+    ):
+        raise ValueError("Recovery checkpoint superseded or missing; no fresh work admitted")
     if predecessor is not None and (not previous or previous.last_status != "succeeded"
                                     or previous.watermark.get("run_id") != predecessor):
         raise ValueError("Warehouse owner changed after recovery; refusing follow-up")
@@ -348,13 +354,15 @@ class WarehouseAccountFailures(ValueError):
                                   summary["account_results"].items() if result.get("error")))
 
 
-def _migrate_ordinary_aws_state(engine, project):
+def _migrate_ordinary_aws_state(engine, project, *, recover_only=False):
     """Fence old singleton workers atomically with preserving their scoped work."""
     name = "sync_aws_warehouse_daily"
     with engine.connect() as connection:
         previous = state_store.get_job_state(connection, name)
     if previous and previous.last_status == "account_scoped":
         return
+    if recover_only:
+        raise ValueError("Unfenced legacy warehouse state; refusing account recovery")
     recovered = None
     if previous and previous.last_status not in ("ready", "succeeded"):
         if previous.last_status not in ("failed", "running"):
@@ -442,6 +450,7 @@ def run_sync_warehouse_billing_summary(
     tcms_allocation_table: str, dry_run: bool = False, today: date | None = None,
     start_date: date | None = None, end_date: date | None = None,
     _azure_followup: tuple[str, WarehouseWindow] | None = None,
+    recover_run_ids: dict[str, str] | None = None,
 ) -> dict:
     """Validate eligible accounts together, then publish scoped days sequentially."""
     source_table(vendor, project)  # Validate the source route before acquiring state.
@@ -464,6 +473,12 @@ def run_sync_warehouse_billing_summary(
     if f04 and len(accounts) != 1:
         raise ValueError("F04 must run separately; cannot mix with ordinary warehouse accounts")
     isolated = vendor == "aws" and not f04
+    if recover_run_ids is not None and (
+        not isolated or dry_run or start_date is not None or _azure_followup is not None
+        or set(recover_run_ids) != set(accounts)
+        or any(not isinstance(value, str) or not value.strip() for value in recover_run_ids.values())
+    ):
+        raise ValueError("Recovery-only runs require ordinary AWS accounts and their exact failed run IDs")
     if not isolated:
         with engine.connect() as connection:
             profiles = [_validate_registry(connection, vendor, account, project) for account in accounts]
@@ -483,7 +498,8 @@ def run_sync_warehouse_billing_summary(
                 "completed_account_days": [],
                 "percent": 0, "phase": "preflight", "dry_run": dry_run}
     if isolated and not dry_run:
-        _migrate_ordinary_aws_state(engine, project)
+        _migrate_ordinary_aws_state(engine, project,
+                                  **({"recover_only": True} if recover_run_ids is not None else {}))
     scopes = ({account: {"name": source_job_name(name, vendor=vendor, account_id=account),
                          "progress": {**progress, "run_id": str(uuid.uuid4()), "accounts": (account,),
                                       "windows": [], "completed_account_days": []}}
@@ -519,7 +535,9 @@ def run_sync_warehouse_billing_summary(
             try:
                 if not dry_run:
                     if _azure_followup is None:
-                        _acquire(engine, scope["name"], scope["progress"])
+                        _acquire(engine, scope["name"], scope["progress"],
+                                 recover_run_id=(recover_run_ids[scope["progress"]["accounts"][0]]
+                                                 if recover_run_ids is not None else None))
                     else:
                         _acquire(engine, scope["name"], scope["progress"], predecessor=_azure_followup[0])
                         progress["follows_recovered_run"] = _azure_followup[0]

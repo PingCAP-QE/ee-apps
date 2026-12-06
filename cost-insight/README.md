@@ -22,6 +22,7 @@ Current design:
 - [AWS split-cost source adaptation design](docs/aws-split-cost-schema-migration.md)
 - [F04 warehouse cutover and historical recovery](docs/f04-warehouse-recovery.md)
 - [Scheduled GCP, AWS split and Azure recovery: rollout and verification](docs/scheduled-import-recovery.md)
+- [Opt-in hourly delayed recovery for ordinary AWS failures](docs/warehouse-delayed-retry.md)
 - [Alibaba billing import design](docs/alibaba-billing-import-design.md)
 - [Tencent billing import design](docs/tencent-billing-import-design.md)
 - [Tencent CI shared-cost allocation](docs/tencent-ci-native-shared-cost-allocation-design.md)
