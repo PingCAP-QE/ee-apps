@@ -27,6 +27,7 @@ import (
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entpublishstep "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/publishstep"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/delivery"
 )
 
@@ -125,6 +126,7 @@ type TiUPStepPayload struct {
 func (s *publishsrvc) tiupRunner() tiupRunner {
 	if s.tiup == nil {
 		s.tiup = newTiupCLI("")
+		s.tiup.sourcePolicy = s.publishConfig
 	}
 	return s.tiup
 }
@@ -159,6 +161,12 @@ type tiupCLI struct {
 	// layerDigest returns the sha256 of an artifact file without downloading
 	// it. Tests replace it with a fixture.
 	layerDigest func(ctx context.Context, artifactURL, digest, file string) (string, error)
+	// sourcePolicy reads the live publish configuration. Every redirect hop of
+	// an http download is checked against it: the request was accepted against
+	// the same allowlist, and a redirect must not move the fetch to a host the
+	// list would have refused. Nil (test fixtures) keeps only the count and
+	// scheme bounds.
+	sourcePolicy func() config.Publish
 }
 
 func newTiupCLI(bin string) *tiupCLI {
@@ -323,6 +331,36 @@ func sanitizedURL(raw string) string {
 	return u.String()
 }
 
+// redirectPolicy bounds the redirect chain of an http publish download.
+//
+// The source policy is applied to `from.http.url` when the request arrives and
+// again when the step executes, so following a redirect to another host would
+// silently widen a decision the allowlist already made: an allowlisted source
+// that answers 302 gets the worker to fetch an internal address instead. Each
+// hop is therefore judged by the same rule as the original URL, and a hop that
+// names a non-HTTP scheme or carries credentials is refused for the same
+// reason.
+//
+// A cli without a policy (test fixtures) keeps only the count and scheme
+// bounds.
+func (t *tiupCLI) redirectPolicy(url string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("download %s: stopped after %d redirects", sanitizedURL(url), len(via))
+		}
+		if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+			return fmt.Errorf("download %s: redirect to unsupported scheme %q", sanitizedURL(url), req.URL.Scheme)
+		}
+		if t.sourcePolicy == nil {
+			return nil
+		}
+		if err := validateTiUPHTTPPublishSource(t.sourcePolicy().HTTPSourceAllowedHosts, req.URL.String()); err != nil {
+			return fmt.Errorf("download %s: redirect target refused: %w", sanitizedURL(url), err)
+		}
+		return nil
+	}
+}
+
 // downloadHTTP fetches a tarball over HTTP into a temp file.
 func (t *tiupCLI) downloadHTTP(ctx context.Context, url string) (string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -332,17 +370,10 @@ func (t *tiupCLI) downloadHTTP(ctx context.Context, url string) (string, string,
 	// The source URL is already vetted against the publish source allowlist when
 	// the request is accepted and again when the step executes. Bounding the
 	// redirect chain keeps that decision from being undone by a redirect: a
-	// source may only bounce a few times, and never into a non-HTTP scheme.
+	// source may only bounce a few times, never into a non-HTTP scheme, and
+	// never to a host the same allowlist would have refused.
 	client := *t.http
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 {
-			return fmt.Errorf("download %s: stopped after %d redirects", sanitizedURL(url), len(via))
-		}
-		if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-			return fmt.Errorf("download %s: redirect to unsupported scheme %q", sanitizedURL(url), req.URL.Scheme)
-		}
-		return nil
-	}
+	client.CheckRedirect = t.redirectPolicy(url)
 	resp, err := client.Do(req)
 	if err != nil {
 		// url.Error embeds the full URL, query string included.
@@ -356,7 +387,6 @@ func (t *tiupCLI) downloadHTTP(ctx context.Context, url string) (string, string,
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("download %s: status %d", sanitizedURL(url), resp.StatusCode)
 	}
-
 	tmp, err := os.CreateTemp("", "tiup-publish-*")
 	if err != nil {
 		return "", "", err

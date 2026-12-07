@@ -120,7 +120,7 @@ func newPublishService(logger *zerolog.Logger, db *ent.Client, cfg *config.Servi
 		alerter = NewLarkNotifier(cfg.Lark.AppID, cfg.Lark.AppSecret, cfg.Lark.Channels, logger)
 	}
 
-	return &publishsrvc{
+	svc := &publishsrvc{
 		logger: logger,
 		db:     db,
 		planner: &publishPlanner{
@@ -144,6 +144,11 @@ func newPublishService(logger *zerolog.Logger, db *ent.Client, cfg *config.Servi
 		newID:          newUUID,
 		reloadNotify:   make(chan struct{}, 1),
 	}
+	// The executor's http download re-checks every redirect hop against the
+	// live source policy, so the allowlist a request was accepted under cannot
+	// be widened by a 302.
+	svc.tiup.sourcePolicy = svc.publishConfig
+	return svc
 }
 
 // Reload applies a validated configuration revision to the running executor.
