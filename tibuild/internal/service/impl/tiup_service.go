@@ -87,7 +87,7 @@ func (s *publishsrvc) DeliveryByRules(ctx context.Context, p *publish.DeliveryBy
 		return []string{}, nil
 	}
 
-	_, steps, reused, err := s.supersedeTiUPUnit(ctx, src, "delivery-by-rules", digest, createdAt, immediate)
+	_, steps, reused, err := s.supersedeTiUPUnit(ctx, src, "delivery-by-rules", digest, "", createdAt, immediate)
 	if err != nil {
 		return nil, tiupPublishError(err)
 	}
@@ -162,7 +162,7 @@ func (s *publishsrvc) RequestToPublish(ctx context.Context, p *publish.RequestTo
 		Packages: packages,
 	}}
 
-	_, steps, _, err := s.supersedeTiUPUnit(ctx, src, "request-to-publish", digest, createdAt, plans)
+	_, steps, _, err := s.supersedeTiUPUnit(ctx, src, "request-to-publish", digest, "oci", createdAt, plans)
 	if err != nil {
 		return nil, tiupPublishError(err)
 	}
@@ -225,6 +225,15 @@ func (s *publishsrvc) RequestToPublishSingle(ctx context.Context, p *publish.TiU
 		if p.From.Oci == nil || p.From.Oci.Repo == nil || p.From.Oci.Tag == nil || p.From.Oci.File == nil {
 			return "", badRequest("from.oci.repo, tag and file are required for an oci source")
 		}
+		// Same policy as the sibling route (RequestToPublish): the worker pulls
+		// this reference with its own credentials and hands the bytes to
+		// `tiup mirror publish` with the signing key mounted, so the caller may
+		// not pick an arbitrary registry. Marking the step `oci` also makes the
+		// worker re-check the policy when it executes.
+		if err := validateTiUPOCIPublishSource(s.publishConfig().OCISourceAllowedHosts, *p.From.Oci.Repo); err != nil {
+			return "", badRequest(err.Error())
+		}
+		payload.SourceType = "oci"
 		payload.ArtifactURL = *p.From.Oci.Repo + ":" + *p.From.Oci.Tag
 		payload.Digest = *p.From.Oci.Tag
 		pkg.File = *p.From.Oci.File
@@ -282,7 +291,7 @@ func (s *publishsrvc) QueryPublishingStatus(ctx context.Context, p *publish.Quer
 
 // createTiUPUnit persists a unit and its per-target steps, seeding the
 // configured dependency edges (prod before staging by default).
-func (s *publishsrvc) createTiUPUnit(ctx context.Context, artifactURL, requestedBy, digest string, artifactCreatedAt time.Time, plans []delivery.TiUPPlan) (*ent.PublishUnit, []*ent.PublishStep, error) {
+func (s *publishsrvc) createTiUPUnit(ctx context.Context, artifactURL, requestedBy, digest, sourceType string, artifactCreatedAt time.Time, plans []delivery.TiUPPlan) (*ent.PublishUnit, []*ent.PublishStep, error) {
 	mirrors, err := s.mirrorURLs()
 	if err != nil {
 		return nil, nil, err
@@ -325,6 +334,7 @@ func (s *publishsrvc) createTiUPUnit(ctx context.Context, artifactURL, requested
 			Mirror:            plan.Mirror,
 			MirrorURL:         mirrors[plan.Mirror],
 			ArtifactURL:       artifactURL,
+			SourceType:        sourceType,
 			Digest:            digest,
 			ArtifactCreatedAt: artifactCreatedAt,
 			Nightly:           plan.Nightly,

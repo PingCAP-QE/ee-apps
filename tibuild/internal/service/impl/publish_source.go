@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/distribution/reference"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 // validateTiUPHTTPPublishSource enforces the source policy for an `http` TiUP
@@ -22,8 +24,9 @@ import (
 //     choosing.
 //
 // The host allowlist therefore fails closed: an empty list rejects every `http`
-// source instead of accepting everything. The `oci` source does not need this
-// check because it already pins a tag or digest.
+// source instead of accepting everything. An `oci` source needs its own check
+// for the same reason (pin-a-tag answers *what*, not *where*), see
+// validateTiUPOCIPublishSource.
 //
 // Allowlist entries are exact hostnames; a leading `*.` also allows subdomains.
 // Matching is case-insensitive and ignores the port. Credentials in the URL
@@ -152,4 +155,29 @@ func validateTiUPOCIPublishSource(allowedHosts []string, artifactURL string) err
 	}
 	return fmt.Errorf("artifact_url registry %q is not in publish.oci_source_allowed_hosts (%s)",
 		host, strings.Join(normalized, ", "))
+}
+
+// validateTiUPPublishStepSource re-applies the caller-facing source policy to a
+// stored step payload.
+//
+// Both request routes validate their source when the request enters the system,
+// but the payload is a database row and the policy is hot-reloadable: a row
+// accepted under a permissive configuration must not be fetched under a
+// stricter one. The worker therefore runs the same check before it touches the
+// network, so tightening publish.oci_source_allowed_hosts (or
+// publish.http_source_allowed_hosts) also neutralises steps that are already
+// queued.
+//
+// An empty SourceType means the step was planned from the delivery rules, whose
+// sources live in packages/delivery.yaml rather than in a request; there is no
+// caller-supplied host to check.
+func validateTiUPPublishStepSource(cfg config.Publish, payload TiUPStepPayload) error {
+	switch payload.SourceType {
+	case "http":
+		return validateTiUPHTTPPublishSource(cfg.HTTPSourceAllowedHosts, payload.SourceURL)
+	case "oci":
+		return validateTiUPOCIPublishSource(cfg.OCISourceAllowedHosts, payload.ArtifactURL)
+	default:
+		return nil
+	}
 }

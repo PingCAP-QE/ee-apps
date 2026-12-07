@@ -145,7 +145,7 @@ func tiupUnitArtifactTime(unit *ent.PublishUnit, steps []*ent.PublishStep) time.
 // The returned reused flag tells the caller to return the existing step ids.
 func (s *publishsrvc) supersedeTiUPUnit(
 	ctx context.Context,
-	artifactURL, requestedBy, digest string,
+	artifactURL, requestedBy, digest, sourceType string,
 	artifactCreatedAt time.Time,
 	plans []delivery.TiUPPlan,
 ) (*ent.PublishUnit, []*ent.PublishStep, bool, error) {
@@ -191,7 +191,7 @@ func (s *publishsrvc) supersedeTiUPUnit(
 		return nil, nil, false, s.formalConflict(ctx, channel, candidates[0], digest)
 	}
 
-	unit, steps, err := s.createTiUPUnit(ctx, artifactURL, requestedBy, digest, artifactCreatedAt, plans)
+	unit, steps, err := s.createTiUPUnit(ctx, artifactURL, requestedBy, digest, sourceType, artifactCreatedAt, plans)
 	if err != nil {
 		return nil, nil, false, err
 	}
