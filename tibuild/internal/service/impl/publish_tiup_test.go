@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/delivery"
 )
 
@@ -107,9 +108,43 @@ func firstPackageResult(t *testing.T, result map[string]any) map[string]any {
 	return packages[0]
 }
 
-// A step that names a caller-chosen OCI source must be re-checked when it is
-// executed, not only when it was requested: the payload is a stored row and the
-// allowlist is hot-reloadable, so a queued row must not outlive a tightening.
+// The source allowlist has to survive the redirect chain: an allowlisted host
+// that answers 302 must not turn the worker into a fetch primitive for an
+// internal address.
+func TestDownloadHTTPRedirectPolicy(t *testing.T) {
+	cli := &tiupCLI{sourcePolicy: func() config.Publish {
+		return config.Publish{HTTPSourceAllowedHosts: []string{"builds.pingcap.net"}}
+	}}
+	mustRequest := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		require.NoError(t, err)
+		return req
+	}
+	first := mustRequest("https://builds.pingcap.net/a.tar.gz")
+	via := []*http.Request{first}
+	check := cli.redirectPolicy("https://builds.pingcap.net/a.tar.gz")
+
+	require.NoError(t, check(mustRequest("https://builds.pingcap.net/b.tar.gz"), via))
+
+	err := check(mustRequest("http://metadata.google.internal/computeMetadata/v1/"), via)
+	require.ErrorContains(t, err, "redirect target refused")
+	require.ErrorContains(t, err, "is not in publish.http_source_allowed_hosts")
+
+	err = check(mustRequest("https://evil.example.com/a.tar.gz"), via)
+	require.ErrorContains(t, err, "is not in publish.http_source_allowed_hosts")
+
+	err = check(mustRequest("file:///etc/passwd"), via)
+	require.ErrorContains(t, err, "unsupported scheme")
+
+	err = check(mustRequest("https://builds.pingcap.net/c.tar.gz"), []*http.Request{first, first, first})
+	require.ErrorContains(t, err, "stopped after")
+
+	// A cli built without a policy (fixtures) keeps only the count/scheme
+	// bounds instead of panicking on a nil lookup.
+	bare := &tiupCLI{}
+	require.NoError(t, bare.redirectPolicy("https://builds.pingcap.net/a.tar.gz")(mustRequest("https://evil.example.com/a.tar.gz"), via))
+}
+
 func TestExecuteTiUPStepRefusesUnlistedOCISource(t *testing.T) {
 	mirror := &fileMirror{files: map[string][]byte{}}
 	server := httptest.NewServer(mirror.handler())
