@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.db import build_engine
 from ci_dashboard.jobs.cost_source_freshness import CostSourceResult, run_cost_source_checks
+from ci_dashboard.jobs.cost_latest_integrity import LatestCostResult, run_latest_cost_checks
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,7 @@ class Report:
     timestamp: datetime
     results: list[CheckResult] = field(default_factory=list)
     cost_sources: list[CostSourceResult] = field(default_factory=list)
+    cost_latest: list[LatestCostResult] = field(default_factory=list)
 
     @property
     def failed(self) -> list[CheckResult]:
@@ -401,7 +403,7 @@ def _format_lark_message(report: Report) -> str:
         for r in failed:
             if r.check.level != level:
                 continue
-            name = r.check.name.removeprefix("cost_source_diff:")
+            name = r.check.name.removeprefix("cost_source_diff:").removeprefix("cost_latest:")
             detail = r.lag_description
             if r.excess_description is not None:
                 allowance = r.check.threshold_description
@@ -547,6 +549,42 @@ def run_check_data_freshness(settings: Settings) -> Report:
                     lag_description="成本检查执行失败，详见任务日志",
                     error=str(exc),
                 ))
+            # Local alignment is independent of upstream BQ support (notably Tencent).
+            try:
+                report.cost_latest = run_latest_cost_checks(engine, settings.cost_freshness)
+            except Exception as exc:
+                logger.exception("Latest cost integrity runner failed")
+                report.cost_latest = [
+                    LatestCostResult("runner", "*", detail="本地检查执行失败", error=str(exc))
+                ]
+            for result in report.cost_latest:
+                logger.info(
+                    "Latest cost integrity: %s/%s: %s; day=%s; %s; error=%s",
+                    result.vendor,
+                    result.account_id,
+                    result.status,
+                    result.latest_day,
+                    result.detail,
+                    result.error,
+                )
+                if result.passed is None:
+                    continue
+                report.results.append(
+                    CheckResult(
+                        check=Check(
+                            name=f"cost_latest:{result.vendor}/{result.account_id}",
+                            level="MEDIUM",
+                            description="Latest imported account-day amounts and native publication",
+                            threshold_description="same-day amounts and current native publication",
+                            sql="",
+                            db="cost",
+                        ),
+                        passed=result.passed,
+                        value=asdict(result),
+                        lag_description=result.brief(),
+                        error=None if result.passed else result.error or result.detail,
+                    )
+                )
     finally:
         engine.dispose()
 

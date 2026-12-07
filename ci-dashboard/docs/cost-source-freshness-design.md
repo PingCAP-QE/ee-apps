@@ -1,4 +1,4 @@
-# Account-scoped BigQuery cost freshness
+# Account-scoped cost freshness and latest-day integrity
 
 ## Goal and boundaries
 
@@ -7,9 +7,11 @@ For every active `cost_sources` identity, show BigQuery availability, imported
 summary and attribution watermarks together. One healthy account must not hide
 another stalled account behind a table-wide `MAX(usage_date)`.
 
-This is **read-only watermark observation**, not daily completeness, resource
-coverage or amount reconciliation. A newest date can coexist with historical
-holes or a partially published day. No importer, backfill, IAM change, schema
+The upstream comparison remains **read-only watermark observation**. A separate
+local integrity check compares **only the latest imported billing day for each
+account**, including Tencent, with same-day attribution and native publication.
+It does not reconcile every day in a lookback window: a healthy latest day can
+still coexist with historical holes. No importer, backfill, IAM change, schema
 migration or automatic repair runs from this checker.
 
 The existing SQL queries remain unchanged. Cost `usage_date` checks compare UTC
@@ -82,12 +84,14 @@ date does not authorize indefinite silence. Inactive sources and explicit
 confirmed-dormancy exclusions retain their existing behavior. The messages
 state local staleness/absence and unverified upstream scope, not a proven
 F04-specific source-to-import delay; operators must confirm stalled ingestion
-versus legitimate no consumption. No additional DB/cloud queries, broader scan
-windows, or automatic repairs are introduced. Expiring `_stage_*` tables are
-never scheduled sources.
+versus legitimate no consumption. These source-watermark safeguards retain their existing bounded DB/cloud
+queries and do not introduce broader scan windows or automatic repairs. The
+independent local checks below add latest-day reads, not historical audits.
+Expiring `_stage_*` tables are never scheduled sources.
 
-Tencent uses its billing API, not BigQuery. Its row is explicitly `non_bigquery`
-and is not added to the healthy comparison count. Unknown vendors/profiles
+Tencent uses its billing API, not BigQuery. Its upstream row is explicitly
+`non_bigquery` and is not added to the healthy BigQuery comparison count.
+**This does not exempt Tencent from local latest-day integrity checks.** Unknown vendors/profiles
 must not be guessed into a supported scope. An unsupported vendor is a LOW
 configuration failure (`scope=unknown_vendor`), not a log-only scope diagnostic;
 it triggers an alert and a nonzero CLI exit.
@@ -130,6 +134,72 @@ mart's billing-day placement. Export observation includes the previous month
 where possible, capped at 62 days. It does not claim an unbounded historical
 MAX or infer completeness for prepaid usage exported outside that window.
 
+## Local latest imported day
+
+For every active, non-excluded `vendor/account_id`, independently of BigQuery
+support or successful upstream queries:
+
+1. Anchor on `MAX(usage_date)` in `cost_bq_export_summary_daily` for that identity,
+   excluding future UTC usage dates. Do not compare independent table-wide MAX
+   dates or silently substitute attribution's latest date.
+2. On **that day only**, compare summary and attribution `list_cost`,
+   `effective_cost`, `credit_amount` and `net_cost`, grouped by native currency.
+   Do not convert or mix currencies. Use the publisher's `0.000000001` absolute
+   native-currency conservation tolerance. Zero cost is not evidence of data
+   presence. Attribution's latest update must not predate the summary update.
+3. Require a `basis_key='native'` publication for that account/day and rows for
+   its **active materialization version**. Validate publication currency,
+   `source_row_count`, `total_list_cost` and `published_at` against attribution.
+   The publication list basis preserves the existing GCP exclusion of
+   `Compute Flexible Committed Use Discounts%`; full summary-to-attribution
+   monetary comparison still includes those charges.
+4. Probe active-version resource existence with an indexed `LIMIT 1`, not a
+   full resource-row count or money scan. Publication metadata validation is
+   not a cryptographic or row-by-row verification of the published payload.
+
+The existing seven-UTC-day local-age safeguard also applies here. Missing
+summary/attribution, inconsistent currencies or amounts, absent/stale/empty
+native publication, registry errors and SQL failures are evaluated failures.
+First-import grace uses the existing explicit `source_available_from` and
+seven-day allowance only when both local ledgers are empty. The local result
+does not prove Tencent API completeness or detect a missed older billing day.
+
+### Processing is not success
+
+The Tencent importer marks its own state succeeded **before** downstream
+allocation/materialization finishes. Neither that flag nor a recent source
+`updated_at` proves that the downstream work is running or finished.
+
+Only when local inconsistency is observed, read Kubernetes Jobs with the
+existing in-cluster identity (GET/list only; 15-second API timeout, no developer
+credential fallback). Defer an anomaly as `processing` only for a matching
+nonterminal cost writer with `status.active`, a real `startTime` and a positive
+`activeDeadlineSeconds`, while the observed clock is inside that actual run
+budget, evaluated at the Job observation rather than the check's start time.
+Executable vendor scope takes precedence over the Job name and advisory source
+label; stale cross-vendor labels cannot broaden a writer's scope. Match account
+selectors where declared; registry-wide jobs cover their actual source domain.
+Explicit CLI account flags override fallback settings/labels. The Tencent env
+account is evidence only for its importer, not a generic materializer/refresher.
+A Tencent importer with unknown configured-account scope cannot defer arbitrary
+accounts; the Tencent CI allocator covers only its existing fixed CI account.
+Generic summary attribution refresh explicitly excludes the Tencent CI source;
+it cannot defer that source's missing allocator output. Dry-run Jobs are not
+writers. Approved rebuilds identify themselves with the existing
+`managed-by=gke-batched-data-rebuild` and `source=<vendor>-<account>` labels.
+Utilization collectors, retry coordinators and validators are not cost writers.
+
+Failed, completed, expired or unbounded Jobs never authorize indefinite skips.
+Unavailable Kubernetes evidence does not suppress an inconsistent account.
+Raw activity-read diagnostics stay in structured `error` fields and logs, not
+Feishu text; the alert only says writer state could not be confirmed.
+The KSA needs existing namespace `list jobs` permission; no new RBAC is applied
+by this change. A final local recheck when there is no verified writer avoids
+alerting on a writer that finished between DB and Job observations. Processing
+rows remain in logs/`Report.cost_latest`, but are neither failed nor healthy.
+No grace period is invented from import lag or importer success timestamps.
+Existing upstream-delay and legacy failure checks remain independent.
+
 ## Execution and limits
 
 - Enumerate active sources from the shared TiDB registry. Preserve excluded,
@@ -158,7 +228,7 @@ MAX or infer completeness for prepaid usage exported outside that window.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FRESHNESS_COST_BQ_ENABLED` | `false` | Opt in to source comparisons and failure-only alerts |
+| `FRESHNESS_COST_BQ_ENABLED` | `false` | Opt in to upstream comparisons, local latest-day integrity and failure-only alerts |
 | `FRESHNESS_COST_BQ_PROJECT` | unset | Required explicit warehouse/query project when enabled |
 | `FRESHNESS_COST_BQ_LOCATION` | `us-west1` | Explicit BigQuery query location |
 | `FRESHNESS_COST_BQ_LOOKBACK_DAYS` | `14` | Bounded usage window; validated 8..62 |
@@ -180,8 +250,8 @@ Healthy accounts, exclusions, pending eligibility and recent scope diagnostics
 are not sent. An unverified profile's stale/empty local data is an evaluated
 failure and is sent; full watermarks, profiles, date windows and errors remain
 in job logs.
-Structured rows exist only in the returned in-process `Report.cost_sources`;
-the CLI does not persist or expose them. Use job logs for rollout verification.
+Structured rows exist only in the returned in-process `Report.cost_sources`
+and `Report.cost_latest`; the CLI does not persist or expose them. Use job logs for rollout verification.
 `FRESHNESS_DRY_RUN` still performs the bounded reads, prints the concise alert
 (or a one-line all-clear for evaluated checks), and sends no
 message. Source failures participate in the failed count and nonzero CLI exit.
