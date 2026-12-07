@@ -32,20 +32,32 @@ convenience, not a substitute for the normalizer.
 `authorization.mode` has three values:
 
 - `off` — pre-existing behaviour. Every request is allowed and nothing is
-  recorded.
+  recorded. It has to be written explicitly.
 - `observe` — every request is allowed, and a decision that *would* deny is
   logged with `mode=observe`. This is the rollout step.
 - `enforce` — the request is denied: `401` when no principal was established,
   `403` when the principal is not allowed to mutate.
 
+The block is validated when the configuration is loaded, and a rejected revision
+keeps the previous one serving (`pkg/config`, `Service.Validate`). Two mistakes
+that used to fail open are now load errors:
+
+- an **unset** mode is not `off`. It is read as `enforce`, so a deployment that
+  forgets the block denies mutations instead of allowing them;
+- any **other value** (`enforcing`, `on`, …) is refused, so a typo cannot
+  silently degrade enforcement.
+
 Reads (`GET`/`HEAD`/`OPTIONS`) are always allowed; they are the UI's data path
 and the Gateway already authenticated the caller. Mutations need a principal
 listed in `authorization.allow_principals`, as an exact address or a `*@domain`
 pattern. An empty list allows nobody, so a missing configuration denies rather
-than opens.
+than opens; a blank entry or a pattern that is only wildcards (`*`, `**`) is a
+load error, because either one would admit every principal.
 
-Rollout: deploy with `observe`, check the `authorization would deny` log lines
-for a full publish/rerun cycle, then set `enforce`.
+Rollout: `observe` is still available as a deliberate shadow step — deploy it,
+check the `authorization would deny` log lines for a full publish/rerun cycle,
+then set `enforce`. The shipped `configs/config_example.yaml` uses `enforce`, so
+a deployment that copies the example does not start in the shadow state.
 
 ## Build ownership
 
@@ -55,8 +67,9 @@ itself, after the principal is established:
 - automation (a service-account principal) may act on any build, because that is
   how CI reruns one;
 - a person may act only on a build recorded under their own address;
-- without a principal the answer follows `authorization.mode`: `enforce`
-  refuses with `401`, every other mode records the decision and allows it.
+- without a principal the answer follows `authorization.mode`: `enforce` — and
+  an unset or unreadable mode, which is the same thing — refuses with `401`;
+  only an explicit `observe` or `off` records the decision and allows it.
 
 The rule reads the authenticated principal only, never a payload `createdBy`.
 That is deliberate: the value stored on the build used to be caller-supplied, so

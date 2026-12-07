@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -37,6 +38,61 @@ func TestDecideOffAllowsLegacyTraffic(t *testing.T) {
 	p := Policy{Mode: ModeOff}
 	d := p.Decide(identity.User{}, false, ActionMutate)
 	assert.True(t, d.Allowed)
+}
+
+// TestParseMode pins the values an operator may choose. Everything else comes
+// back as enforce with an error: the returned mode is safe even when the caller
+// ignores the error, which is what keeps a typo from becoming "allow all".
+func TestParseMode(t *testing.T) {
+	tests := []struct {
+		value     string
+		want      Mode
+		wantErr   bool
+		wantUnset bool
+	}{
+		{value: "off", want: ModeOff},
+		{value: "observe", want: ModeObserve},
+		{value: "enforce", want: ModeEnforce},
+		{value: " Enforce ", want: ModeEnforce},
+		{value: "", want: ModeEnforce, wantErr: true, wantUnset: true},
+		{value: "   ", want: ModeEnforce, wantErr: true, wantUnset: true},
+		{value: "enforcing", want: ModeEnforce, wantErr: true},
+		{value: "on", want: ModeEnforce, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			got, err := ParseMode(tc.value)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantErr, err != nil)
+			assert.Equal(t, tc.wantUnset, errors.Is(err, ErrModeUnset))
+		})
+	}
+}
+
+// TestDecideUnreadableModeFailsClosed covers the configuration mistakes the
+// scanner reported: an empty mode used to mean off, and a typo such as
+// "enforcing" was accepted. Both now deny a mutation.
+func TestDecideUnreadableModeFailsClosed(t *testing.T) {
+	for _, mode := range []Mode{"", "   ", "enforcing", "on"} {
+		p := Policy{Mode: mode, AllowPrincipals: []string{"*@pingcap.com"}}
+		d := p.Decide(identity.User{}, false, ActionMutate)
+		assert.False(t, d.Allowed, "mode %q must not allow a mutation", mode)
+		assert.True(t, d.Enforced, "mode %q must enforce", mode)
+		assert.True(t, d.Denied())
+	}
+}
+
+func TestMiddlewareUnreadableModeDeniesMutations(t *testing.T) {
+	for _, mode := range []Mode{"", "enforcing"} {
+		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		handler := LiveMiddleware(func() Policy {
+			return Policy{Mode: mode, AllowPrincipals: []string{"*@pingcap.com"}}
+		}, next)
+
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil))
+		assert.Equal(t, http.StatusUnauthorized, res.Code, "mode %q must deny a mutation without a principal", mode)
+	}
 }
 
 func TestPrincipalAllowedPatterns(t *testing.T) {

@@ -429,11 +429,17 @@ func (s *devbuildsrvc) setAuthorizationMode(mode string) {
 }
 
 // mutationEnforced reports whether a build mutation without a principal must be
-// refused. Anything other than "enforce" — including an unset value — keeps the
-// pre-enforcement behaviour and only records the decision.
+// refused. Only an explicit "observe" or "off" relaxes it: an unset or
+// unrecognised mode is read as enforce, so a configuration mistake cannot turn
+// the ownership check back into a no-op.
 func (s *devbuildsrvc) mutationEnforced() bool {
 	mode := s.authorizationMode.Load()
-	return mode != nil && *mode == string(authz.ModeEnforce)
+	if mode == nil {
+		// Nothing loaded yet: the safe answer, not the convenient one.
+		return true
+	}
+	parsed, _ := authz.ParseMode(*mode)
+	return parsed == authz.ModeEnforce
 }
 
 // authorizeBuildMutation decides whether the caller may change this build.
@@ -446,8 +452,9 @@ func (s *devbuildsrvc) mutationEnforced() bool {
 //   - a person may act only on a build recorded under their own address.
 //
 // Without a principal the answer depends on authorization.mode: "enforce"
-// refuses and everything else records the decision and allows the request. That
-// is the rollout: observe in the cluster until the logs are clean, then enforce.
+// refuses; an explicit "observe" or "off" records the decision and allows the
+// request. An unset or unreadable mode is enforce, so the rollout cannot end in
+// a state where a typo turns this check off.
 // The check never reads a caller-supplied creator, which is what made the old
 // `ok && !EqualFold(...)` condition fail open.
 func (s *devbuildsrvc) authorizeBuildMutation(ctx context.Context, build *ent.DevBuild, op string) error {
