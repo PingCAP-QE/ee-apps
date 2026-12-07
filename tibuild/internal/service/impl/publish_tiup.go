@@ -88,8 +88,12 @@ type TiUPStepPayload struct {
 	MirrorURL string `json:"mirror_url"`
 	// ArtifactURL is the OCI reference the packages come from.
 	ArtifactURL string `json:"artifact_url,omitempty"`
-	// SourceType is "http" when the package comes from a direct URL instead of
-	// an OCI artifact (the legacy request-to-publish-single path).
+	// SourceType records where the bytes come from, for the two request-driven
+	// routes: "http" for from.http.url and "oci" for a caller-named OCI
+	// reference (from.oci.repo of publish-request-single, artifact_url of
+	// publish-request). It is empty for steps planned from the delivery rules:
+	// those sources come from packages/delivery.yaml, not from a request, so
+	// the publish-source allowlist does not apply to them.
 	SourceType string `json:"source_type,omitempty"`
 	// SourceURL is the tarball URL for a http source.
 	SourceURL string `json:"source_url,omitempty"`
@@ -475,8 +479,14 @@ func ociLayerDigest(ctx context.Context, artifactURL, digest, file string) (stri
 }
 
 // downloadOCIFile fetches one file of an OCI artifact, using the mounted docker
-// credentials when available (the tidbx repository is not anonymously
-// readable) and anonymous access otherwise.
+// credentials when available (the tidbx repository is not anonymously readable)
+// and anonymous access otherwise.
+//
+// The credential lookup is keyed by the reference's own registry
+// (registryAuthClient), so a caller-named host receives no credential for a
+// registry the worker has none for. What still has to be bounded is the host
+// itself: the worker will connect to any registry it can reach, so the source
+// allowlist is enforced before this runs (request time and execution time).
 func downloadOCIFile(ctx context.Context, artifactURL, digest, file string) (string, string, error) {
 	ref, err := delivery.ParseImageRef(artifactURL)
 	if err != nil {
@@ -716,11 +726,11 @@ func (s *publishsrvc) executeTiUPStep(ctx context.Context, step *ent.PublishStep
 	}
 	// Re-check the source policy at execution time: the payload is a stored row
 	// and the policy is hot-reloadable, so a request accepted under one
-	// configuration must not be fetched under a stricter one.
-	if payload.SourceType == "http" {
-		if err := validateTiUPHTTPPublishSource(s.publishConfig().HTTPSourceAllowedHosts, payload.SourceURL); err != nil {
-			return nil, fmt.Errorf("step %s: %w", step.ID, err)
-		}
+	// configuration must not be fetched under a stricter one. Steps planned
+	// from the delivery rules carry no source type: nothing about them came
+	// from a caller, so there is nothing to re-check.
+	if err := validateTiUPPublishStepSource(s.publishConfig(), payload); err != nil {
+		return nil, fmt.Errorf("step %s: %w", step.ID, err)
 	}
 
 	acquired, err := s.acquireLane(ctx, step.UnitID, workerID)

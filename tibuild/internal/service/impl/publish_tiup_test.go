@@ -107,6 +107,56 @@ func firstPackageResult(t *testing.T, result map[string]any) map[string]any {
 	return packages[0]
 }
 
+// A step that names a caller-chosen OCI source must be re-checked when it is
+// executed, not only when it was requested: the payload is a stored row and the
+// allowlist is hot-reloadable, so a queued row must not outlive a tightening.
+func TestExecuteTiUPStepRefusesUnlistedOCISource(t *testing.T) {
+	mirror := &fileMirror{files: map[string][]byte{}}
+	server := httptest.NewServer(mirror.handler())
+	defer server.Close()
+
+	svc := newTiUPTestService(t, server.URL)
+	downloaded := false
+	svc.tiup.download = func(ctx context.Context, artifactURL, digest, file string) (string, string, error) {
+		downloaded = true
+		return writeTempFile(t, file, []byte("payload"))
+	}
+
+	_, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
+		Mirror:      delivery.TiUPMirrorStaging,
+		MirrorURL:   server.URL,
+		SourceType:  "oci",
+		ArtifactURL: "evil.example.com/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
+		Packages:    []delivery.TiUPPackage{tiupTestPackage},
+	})
+
+	_, err := svc.executeTiUPStep(context.Background(), step, "worker-1")
+	require.ErrorContains(t, err, "is not in publish.oci_source_allowed_hosts")
+	require.False(t, downloaded, "the worker must not fetch from a refused registry")
+}
+
+// The same payload without a source type came from the delivery rules, so the
+// caller-facing allowlist does not apply and the step keeps executing.
+func TestExecuteTiUPStepIgnoresAllowlistForRulePlannedSources(t *testing.T) {
+	mirror := &fileMirror{files: map[string][]byte{tiupTestPackage.File: []byte("payload")}}
+	server := httptest.NewServer(mirror.handler())
+	defer server.Close()
+
+	svc := newTiUPTestService(t, server.URL)
+
+	_, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
+		Mirror:      delivery.TiUPMirrorStaging,
+		MirrorURL:   server.URL,
+		ArtifactURL: "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
+		Digest:      "sha256:abc",
+		Packages:    []delivery.TiUPPackage{tiupTestPackage},
+	})
+
+	result, err := svc.executeTiUPStep(context.Background(), step, "worker-1")
+	require.NoError(t, err)
+	require.Equal(t, true, result["skipped_existing"])
+}
+
 func TestExecuteTiUPStepSkipsWhenRemoteMatches(t *testing.T) {
 	content := []byte("payload")
 	mirror := &fileMirror{files: map[string][]byte{tiupTestPackage.File: content}}

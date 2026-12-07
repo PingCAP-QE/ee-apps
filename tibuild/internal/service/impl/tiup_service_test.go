@@ -132,9 +132,71 @@ func TestRequestToPublishSingleMirrorWithVersionOverride(t *testing.T) {
 	payload, err := decodeTiUPStepPayload(step.Payload)
 	require.NoError(t, err)
 	require.Equal(t, "http://tiup.pingcap.net:8987", payload.MirrorURL)
+	require.Equal(t, "oci", payload.SourceType, "the worker re-checks a caller-named OCI source")
 	for _, pkg := range payload.Packages {
 		require.Equal(t, version, pkg.Version)
 	}
+}
+
+// The single-package route shares the sibling route's source policy: the worker
+// pulls the reference with its own credentials and publishes the bytes under
+// the mirror signing key, so the caller must not pick an arbitrary registry.
+func TestRequestToPublishSingleRefusesUnlistedOCIRegistry(t *testing.T) {
+	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"hub.pingcap.net"}})
+
+	repo, tag, file := "evil.example.com/pingcap/tidb", "v8.5.6", "tidb-v8.5.6-linux-amd64.tar.gz"
+	_, err := svc.RequestToPublishSingle(context.Background(), &publish.TiUPPublishRequest{
+		From: &publish.TiUPFrom{
+			Type: "oci",
+			Oci:  &publish.TiUPFromOCI{Repo: &repo, Tag: &tag, File: &file},
+		},
+		Publish: &publish.TiUPPublishInfo{
+			Name:       "tidb",
+			Version:    "v8.5.6",
+			Os:         "linux",
+			Arch:       "amd64",
+			EntryPoint: "tidb-server",
+		},
+	})
+	require.ErrorContains(t, err, "is not in publish.oci_source_allowed_hosts")
+
+	// Nothing is queued: a refused source must not leave a step for a worker to
+	// pick up after the policy was tightened.
+	units, err := svc.db.PublishUnit.Query().Count(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, units)
+	steps, err := svc.db.PublishStep.Query().Count(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, steps)
+}
+
+func TestRequestToPublishSingleAcceptsListedOCIRegistry(t *testing.T) {
+	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"hub.pingcap.net"}})
+
+	repo, tag, file := "hub.pingcap.net/pingcap/tidb", "v8.5.6", "tidb-v8.5.6-linux-amd64.tar.gz"
+	stepID, err := svc.RequestToPublishSingle(context.Background(), &publish.TiUPPublishRequest{
+		From: &publish.TiUPFrom{
+			Type: "oci",
+			Oci:  &publish.TiUPFromOCI{Repo: &repo, Tag: &tag, File: &file},
+		},
+		Publish: &publish.TiUPPublishInfo{
+			Name:       "tidb",
+			Version:    "v8.5.6",
+			Os:         "linux",
+			Arch:       "amd64",
+			EntryPoint: "tidb-server",
+		},
+	})
+	require.NoError(t, err)
+
+	step, err := svc.db.PublishStep.Get(context.Background(), stepID)
+	require.NoError(t, err)
+	payload, err := decodeTiUPStepPayload(step.Payload)
+	require.NoError(t, err)
+	require.Equal(t, "oci", payload.SourceType)
+	require.Equal(t, "hub.pingcap.net/pingcap/tidb:v8.5.6", payload.ArtifactURL)
+	require.Len(t, payload.Packages, 1)
+	require.Equal(t, file, payload.Packages[0].File)
 }
 
 // The legacy status endpoint accepts both unit and step ids, and keeps the

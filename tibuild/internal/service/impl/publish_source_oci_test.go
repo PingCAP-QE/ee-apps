@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 // An OCI publish source pins what is published but not where it is read from,
@@ -75,6 +77,71 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateTiUPOCIPublishSource(tc.allowed, tc.source)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// The execution-time check dispatches on the source type, so a stored row is
+// judged by the same policy its route applied when the request arrived.
+func TestValidateTiUPPublishStepSource(t *testing.T) {
+	cfg := config.Publish{
+		OCISourceAllowedHosts: []string{"hub.pingcap.net"},
+		HTTPSourceAllowedHosts: []string{
+			"builds.pingcap.net",
+		},
+	}
+
+	tests := []struct {
+		name    string
+		payload TiUPStepPayload
+		wantErr string
+	}{
+		{
+			name: "a rule-planned step has no caller source to check",
+			payload: TiUPStepPayload{
+				ArtifactURL: "evil.example.com/pingcap/tidb/package:v8.5.6_linux_amd64",
+			},
+		},
+		{
+			name: "an allowed oci source passes",
+			payload: TiUPStepPayload{
+				SourceType:  "oci",
+				ArtifactURL: "hub.pingcap.net/pingcap/tidb:v8.5.6",
+			},
+		},
+		{
+			name: "an oci source outside the allowlist is refused",
+			payload: TiUPStepPayload{
+				SourceType:  "oci",
+				ArtifactURL: "evil.example.com/pingcap/tidb:v8.5.6",
+			},
+			wantErr: "is not in publish.oci_source_allowed_hosts",
+		},
+		{
+			name: "an allowed http source passes",
+			payload: TiUPStepPayload{
+				SourceType: "http",
+				SourceURL:  "https://builds.pingcap.net/tidb.tar.gz",
+			},
+		},
+		{
+			name: "an http source outside the allowlist is refused",
+			payload: TiUPStepPayload{
+				SourceType: "http",
+				SourceURL:  "https://evil.example.com/tidb.tar.gz",
+			},
+			wantErr: "is not in publish.http_source_allowed_hosts",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateTiUPPublishStepSource(cfg, tc.payload)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return
