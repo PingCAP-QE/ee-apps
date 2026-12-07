@@ -70,6 +70,10 @@ func setupTestEnv(t *testing.T, configure ...func(*config.Service)) *testEnv {
 		ImageMirrorURLMap: map[string]string{
 			"server1.test.net": "server2.test.net/new/",
 		},
+		// These tests drive the service without a principal, so they opt into
+		// the legacy mode on purpose. An unset mode is enforce, and the
+		// authorization rules themselves are covered by devbuild_authz_test.go.
+		Authorization: config.Authorization{Mode: "off"},
 	}
 
 	// Let each test adjust the configuration (e.g. the CloudEvent HMAC secret)

@@ -51,10 +51,15 @@ identity:
   service_name: ""
 
 authorization:
-  # off: legacy behaviour; observe: log what would be denied; enforce: deny it.
-  # Roll out as observe, watch the logs, then enforce.
-  mode: "observe"
-  # Who may mutate: exact addresses or "*@domain" patterns. Empty allows nobody.
+  # off: legacy behaviour (every mutation allowed); observe: log what would be
+  # denied and let it through; enforce: deny it. Roll out as observe, watch the
+  # logs, then enforce.
+  #
+  # There is no default that allows mutations: an unset mode is enforce, and a
+  # value that is not one of the three above fails configuration validation.
+  mode: "enforce"
+  # Who may mutate: exact addresses or "*@domain" patterns. Empty allows nobody,
+  # and a pattern that is only wildcards ("*", "**") is rejected.
   allow_principals:
     - "*@pingcap.com"
 

@@ -69,6 +69,19 @@ func TestAuthorizeBuildMutation(t *testing.T) {
 				"mode %s must keep the request working during rollout", mode)
 		}
 	})
+
+	// The scanner's defect: an unset mode used to mean "not enforced", so the
+	// ownership check silently disappeared. Both an unset and an unreadable
+	// mode now enforce.
+	t.Run("an unreadable mode is enforced", func(t *testing.T) {
+		for _, mode := range []authz.Mode{"", "  ", "enforcing"} {
+			s := newAuthzTestService(mode)
+			var unauthorized *devbuild.DevBuildUnauthorizedError
+			require.ErrorAs(t, s.authorizeBuildMutation(context.Background(), build, "rerun"), &unauthorized,
+				"mode %q must refuse a mutation without a principal", mode)
+			assert.Equal(t, http.StatusUnauthorized, unauthorized.Code)
+		}
+	})
 }
 
 // A caller that names a different creator must not pass: that is the fail-open

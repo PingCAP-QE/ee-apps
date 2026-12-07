@@ -9,6 +9,8 @@
 package authz
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -21,7 +23,8 @@ type Mode string
 
 const (
 	// ModeOff keeps the pre-existing behaviour: every request is allowed and
-	// the decision is recorded for visibility only.
+	// the decision is recorded for visibility only. It has to be written
+	// explicitly; an unset mode is not "off".
 	ModeOff Mode = "off"
 	// ModeObserve allows the request and logs what would have been denied. It
 	// is the rollout step: run it in a cluster, check the logs, then enforce.
@@ -29,6 +32,31 @@ const (
 	// ModeEnforce denies the request.
 	ModeEnforce Mode = "enforce"
 )
+
+// ErrModeUnset reports a policy whose mode was never configured. ParseMode
+// returns it next to ModeEnforce, so a caller that ignores the error still
+// fails closed.
+var ErrModeUnset = errors.New("authorization mode is unset")
+
+// ParseMode resolves a configured mode.
+//
+// Only off, observe and enforce are modes an operator may choose. Every other
+// value, including the empty string, returns ModeEnforce together with an
+// error: a configuration mistake must not weaken enforcement, so the mode that
+// comes back is always safe to use even when the caller ignores the error.
+// Configuration validation (config.Authorization.Validate) refuses such a
+// revision outright, so an unreadable value never reaches the request path.
+func ParseMode(value string) (Mode, error) {
+	mode := Mode(strings.ToLower(strings.TrimSpace(value)))
+	switch mode {
+	case ModeOff, ModeObserve, ModeEnforce:
+		return mode, nil
+	case "":
+		return ModeEnforce, ErrModeUnset
+	default:
+		return ModeEnforce, fmt.Errorf("unknown authorization mode %q: use %q, %q or %q", value, ModeOff, ModeObserve, ModeEnforce)
+	}
+}
 
 // Action is the class of operation a request performs.
 type Action string
@@ -42,7 +70,9 @@ const (
 
 // Policy is the authorization configuration of the service.
 type Policy struct {
-	// Mode selects off / observe / enforce.
+	// Mode selects off / observe / enforce. An unset or unrecognised value is
+	// read as enforce (see ParseMode): the service must not allow every
+	// mutation because a deployment forgot to say what it wants.
 	Mode Mode
 	// AllowPrincipals lists the principals allowed to mutate, as exact email
 	// addresses or "glob@domain" patterns ("*@pingcap.com"). An empty list
@@ -75,9 +105,14 @@ func (d Decision) Denied() bool {
 // authenticated the caller. Mutations need a principal that the operator
 // listed.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
-	enforced := p.Mode == ModeEnforce
-	if p.Mode == ModeOff {
-		// Pre-existing behaviour: nothing is enforced and nothing is recorded.
+	// Unset and unrecognised modes resolve to enforce. Configuration
+	// validation refuses such a revision before it is served; this is the
+	// second line, for a policy built in code and for the window before the
+	// watcher reports the problem.
+	mode, _ := ParseMode(string(p.Mode))
+	enforced := mode == ModeEnforce
+	if mode == ModeOff {
+		// Explicit legacy behaviour: nothing is enforced and nothing is recorded.
 		return Decision{Allowed: true}
 	}
 	if action == ActionRead {
@@ -162,8 +197,15 @@ func (p Policy) Middleware(next http.Handler) http.Handler {
 func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := policy()
-		if p.Mode == "" {
-			p.Mode = ModeOff
+		if mode, err := ParseMode(string(p.Mode)); err != nil {
+			// An unset mode is as dangerous as a typo: both used to mean
+			// "allow every mutation". Say so loudly, then fail closed.
+			logger := p.logger()
+			logger.Warn().
+				Str("mode", string(p.Mode)).
+				Err(err).
+				Msg("authorization mode is not usable, failing closed")
+			p.Mode = mode
 		}
 		principal, has := identity.FromContext(r.Context())
 		action := ActionForMethod(r.Method)

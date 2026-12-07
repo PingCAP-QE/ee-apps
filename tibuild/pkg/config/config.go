@@ -1,9 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 )
 
 type Service struct {
@@ -112,11 +115,40 @@ type Authorization struct {
 	// Mode is "off", "observe" or "enforce". Observe records what would be
 	// denied and lets the request through; enforce denies it. The rollout is
 	// observe in the cluster, then enforce.
+	//
+	// An unset mode is read as "enforce": a deployment that does not say what
+	// it wants must not allow every mutation. Write "off" to get the legacy
+	// behaviour on purpose. Any other value fails validation, so a typo such as
+	// "enforcing" refuses the configuration revision instead of silently
+	// degrading to a weaker mode.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// AllowPrincipals lists who may mutate: exact email addresses or
 	// "*@domain" patterns. An empty list allows nobody, so the check is
 	// fail-closed.
 	AllowPrincipals []string `yaml:"allow_principals,omitempty" json:"allow_principals,omitempty"`
+}
+
+// Validate refuses an authorization block that cannot be enforced.
+//
+// It runs on every revision the configuration watcher loads, so a bad value
+// keeps the last known-good snapshot serving instead of weakening the running
+// policy. An unset mode is accepted (and means enforce); the failure this
+// guards against is a value the service cannot read, which used to fall through
+// to "allow every mutation".
+func (a Authorization) Validate() error {
+	if _, err := authz.ParseMode(a.Mode); err != nil && !errors.Is(err, authz.ErrModeUnset) {
+		return fmt.Errorf("authorization.mode: %w", err)
+	}
+	for i, pattern := range a.AllowPrincipals {
+		trimmed := strings.TrimSpace(pattern)
+		if trimmed == "" {
+			return fmt.Errorf("authorization.allow_principals[%d] is blank", i)
+		}
+		if strings.Trim(trimmed, "*") == "" {
+			return fmt.Errorf("authorization.allow_principals[%d] = %q matches every principal; list the addresses, or scope a pattern such as \"*@pingcap.com\"", i, pattern)
+		}
+	}
+	return nil
 }
 
 // DevBuild configures the devbuild request policy.
@@ -293,6 +325,9 @@ func (s *Service) Validate() error {
 		return err
 	}
 	if err := s.DevBuild.Validate(s.ProductRepoMap); err != nil {
+		return err
+	}
+	if err := s.Authorization.Validate(); err != nil {
 		return err
 	}
 	return s.Worker.Validate(nil)

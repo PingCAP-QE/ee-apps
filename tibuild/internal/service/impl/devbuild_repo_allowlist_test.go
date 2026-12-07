@@ -93,6 +93,10 @@ func newAllowlistTestEnv(t *testing.T, allow []string, productRepoMap map[string
 		httpClient:             &http.Client{Timeout: 5 * time.Second},
 	}
 	s.repoAllowlist.Store(&allowlist)
+	// These tests exercise the repository/builder-image policy, not
+	// authorization, and they call Rerun without a principal. Say so, because
+	// an unset mode is enforce.
+	s.setAuthorizationMode("off")
 	return &allowlistTestEnv{
 		service: s,
 		db:      db,
