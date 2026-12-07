@@ -158,7 +158,11 @@ func TestRequestToPublishSingleRefusesUnlistedOCIRegistry(t *testing.T) {
 			EntryPoint: "tidb-server",
 		},
 	})
-	require.ErrorContains(t, err, "is not in publish.oci_source_allowed_hosts")
+	// badRequest returns a Goa body type whose Error() is empty; the text the
+	// client sees is in Message.
+	var badReq *publish.PublishBadRequestError
+	require.ErrorAs(t, err, &badReq)
+	require.Contains(t, badReq.Message, "is not in publish.oci_source_allowed_hosts")
 
 	// Nothing is queued: a refused source must not leave a step for a worker to
 	// pick up after the policy was tightened.
