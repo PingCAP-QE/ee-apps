@@ -22,6 +22,9 @@ def setup(monkeypatch):
     )])
     sender = Mock(return_value=True)
     monkeypatch.setattr(freshness, "run_cost_source_checks", checker)
+    # These tests isolate the existing BQ-watermark phase; local integrity has
+    # SQLite-backed end-to-end coverage in test_cost_latest_integrity.py.
+    monkeypatch.setattr(freshness, "run_latest_cost_checks", Mock(return_value=[]))
     monkeypatch.setattr(freshness, "_send_lark_dm", sender)
     monkeypatch.setenv("FRESHNESS_DRY_RUN", "false")
     return engine, checker, sender
