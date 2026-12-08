@@ -51,6 +51,13 @@ The collector reads database settings from `COST_INSIGHT_DB_URL` first, then
 falls back to `COST_DB_URL`, `CI_DASHBOARD_DB_URL`, `COST_INSIGHT_TIDB_*`,
 `COST_TIDB_*`, or `TIDB_*`.
 
+MySQL connections negotiate TLS and verify the server against the system trust
+store by default. Point `COST_INSIGHT_TIDB_SSL_CA` (or `COST_TIDB_SSL_CA`,
+`TIDB_SSL_CA`) at a CA file to trust a private CA instead, or set
+`COST_INSIGHT_TIDB_SSL_MODE=disabled` (`COST_TIDB_SSL_MODE`, `TIDB_SSL_MODE`)
+for a local database that has no TLS — the connection is unencrypted in that
+case.
+
 ### Database transport resilience (jobs)
 
 MySQL/PyMySQL connections retain `pool_pre_ping=True` and use these bounded

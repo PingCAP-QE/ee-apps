@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ssl
 from unittest.mock import patch
 
 import pytest
@@ -152,3 +153,45 @@ def test_build_engine_builds_mysql_url() -> None:
 
     assert engine.dialect.name == "mysql"
     assert str(engine.url) == "mysql+pymysql://roster:***@tidb.example.com:4000/insight?charset=utf8mb4"
+
+
+def test_build_engine_verifies_tls_by_default() -> None:
+    settings = load_settings(
+        {"ROSTER_DB_URL": "mysql+pymysql://roster:secret@tidb.example.com:4000/insight"}
+    )
+
+    with patch("roster.common.db.create_engine") as create_engine:
+        build_engine(settings)
+
+    server_context = create_engine.call_args.kwargs["connect_args"]["ssl"]
+    assert isinstance(server_context, ssl.SSLContext)
+    assert server_context.verify_mode == ssl.CERT_REQUIRED
+    assert server_context.check_hostname is True
+
+
+def test_build_engine_honours_ssl_mode_disabled() -> None:
+    settings = load_settings(
+        {
+            "ROSTER_DB_URL": "mysql+pymysql://roster:secret@tidb.example.com:4000/insight",
+            "ROSTER_TIDB_SSL_MODE": "disabled",
+        }
+    )
+
+    assert settings.database.ssl_mode == "disabled"
+    with patch("roster.common.db.create_engine") as create_engine:
+        build_engine(settings)
+
+    assert create_engine.call_args.kwargs["connect_args"] == {}
+
+
+def test_load_settings_rejects_unknown_ssl_mode() -> None:
+    with pytest.raises(ValueError, match="ssl_mode"):
+        load_settings(
+            {
+                "ROSTER_TIDB_HOST": "tidb.example.com",
+                "ROSTER_TIDB_USER": "roster",
+                "ROSTER_TIDB_PASSWORD": "secret",
+                "ROSTER_TIDB_DB": "insight",
+                "TIDB_SSL_MODE": "preferred",
+            }
+        )

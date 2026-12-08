@@ -24,6 +24,9 @@ def _read_int(environ: Mapping[str, str], key: str, default: int) -> int:
     return value
 
 
+SSL_MODES = ("verify", "disabled")
+
+
 @dataclass(frozen=True)
 class DatabaseSettings:
     url: str | None
@@ -33,6 +36,15 @@ class DatabaseSettings:
     password: str | None
     database: str | None
     ssl_ca: str | None
+    # "verify" negotiates TLS against the system trust store; "disabled" leaves
+    # the connection unencrypted and exists for local databases without TLS.
+    ssl_mode: str = "verify"
+
+    def __post_init__(self) -> None:
+        if self.ssl_mode not in SSL_MODES:
+            raise ValueError(
+                f"ssl_mode must be one of {', '.join(SSL_MODES)}, got {self.ssl_mode!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -75,6 +87,10 @@ def load_settings(
 ) -> Settings:
     env = os.environ if environ is None else environ
     database_url = env.get("ROSTER_DB_URL") or env.get("CI_DASHBOARD_DB_URL") or None
+    ssl_ca = env.get("ROSTER_TIDB_SSL_CA") or env.get("TIDB_SSL_CA") or None
+    ssl_mode = (
+        env.get("ROSTER_TIDB_SSL_MODE") or env.get("TIDB_SSL_MODE") or "verify"
+    ).strip().lower()
     if database_url:
         database = DatabaseSettings(
             url=database_url,
@@ -83,7 +99,8 @@ def load_settings(
             user=None,
             password=None,
             database=None,
-            ssl_ca=env.get("ROSTER_TIDB_SSL_CA") or env.get("TIDB_SSL_CA") or None,
+            ssl_ca=ssl_ca,
+            ssl_mode=ssl_mode,
         )
     elif not require_database:
         database = DatabaseSettings(
@@ -93,7 +110,8 @@ def load_settings(
             user=None,
             password=None,
             database=None,
-            ssl_ca=env.get("ROSTER_TIDB_SSL_CA") or env.get("TIDB_SSL_CA") or None,
+            ssl_ca=ssl_ca,
+            ssl_mode=ssl_mode,
         )
     else:
         database = DatabaseSettings(
@@ -103,7 +121,8 @@ def load_settings(
             user=_read_required_any(env, "ROSTER_TIDB_USER", "TIDB_USER"),
             password=_read_required_any(env, "ROSTER_TIDB_PASSWORD", "TIDB_PASSWORD"),
             database=_read_required_any(env, "ROSTER_TIDB_DB", "TIDB_DB"),
-            ssl_ca=env.get("ROSTER_TIDB_SSL_CA") or env.get("TIDB_SSL_CA") or None,
+            ssl_ca=ssl_ca,
+            ssl_mode=ssl_mode,
         )
     return Settings(
         database=database,

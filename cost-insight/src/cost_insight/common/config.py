@@ -45,8 +45,15 @@ class DatabaseSettings:
     connect_timeout_seconds: int = 10
     read_timeout_seconds: int = 600
     write_timeout_seconds: int = 600
+    # "verify" negotiates TLS against the system trust store; "disabled" leaves
+    # the connection unencrypted and exists for local databases without TLS.
+    ssl_mode: str = "verify"
 
     def __post_init__(self) -> None:
+        if self.ssl_mode not in ("verify", "disabled"):
+            raise ValueError(
+                f"ssl_mode must be one of verify, disabled, got {self.ssl_mode!r}"
+            )
         for name, maximum in (("connect", 60), ("read", 3600), ("write", 3600)):
             value = getattr(self, f"{name}_timeout_seconds")
             if not 1 <= value <= maximum:
@@ -670,6 +677,13 @@ def _load_database_settings(
     )
     ssl_ca = _read_any(environ, "", "COST_INSIGHT_TIDB_SSL_CA", "COST_TIDB_SSL_CA", "TIDB_SSL_CA")
     ssl_ca = ssl_ca or None
+    ssl_mode = _read_any(
+        environ,
+        "verify",
+        "COST_INSIGHT_TIDB_SSL_MODE",
+        "COST_TIDB_SSL_MODE",
+        "TIDB_SSL_MODE",
+    ).strip().lower()
     timeouts = {
         f"{name}_timeout_seconds": _read_int_any(
             environ, (f"COST_INSIGHT_DB_{name.upper()}_TIMEOUT_SECONDS",), default
@@ -685,6 +699,7 @@ def _load_database_settings(
             password=None,
             database=None,
             ssl_ca=ssl_ca,
+            ssl_mode=ssl_mode,
             **timeouts,
         )
     if not require_database:
@@ -696,6 +711,7 @@ def _load_database_settings(
             password=None,
             database=None,
             ssl_ca=ssl_ca,
+            ssl_mode=ssl_mode,
             **timeouts,
         )
     return DatabaseSettings(
@@ -715,6 +731,7 @@ def _load_database_settings(
         ),
         database=_read_required_any(environ, "COST_INSIGHT_TIDB_DB", "COST_TIDB_DB", "TIDB_DB"),
         ssl_ca=ssl_ca,
+        ssl_mode=ssl_mode,
         **timeouts,
     )
 

@@ -1,3 +1,4 @@
+import ssl
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from cost_insight.common.config import (
     GcpBillingSettings,
     Settings,
     TcmsAllocationSettings,
+    load_settings,
 )
 from cost_insight.common.logging import configure_logging
 from cost_insight.jobs import cli
@@ -403,6 +405,7 @@ def test_build_engine_uses_tidb_parts(monkeypatch) -> None:
             password="pass",
             database="cost",
             ssl_ca=None,
+            ssl_mode="disabled",
         )
     )
 
@@ -1551,3 +1554,68 @@ def test_cli_aws_source_resolution_returns_empty_without_registry_or_fallback(ca
     with caplog.at_level("WARNING"):
         assert cli._resolve_aws_sources(object(), settings=AwsBillingSettings()) == ()
     assert "No active AWS cost sources found" in caplog.text
+
+
+def test_build_engine_verifies_tls_by_default(monkeypatch) -> None:
+    calls = []
+
+    def fake_create_engine(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "engine"
+
+    monkeypatch.setattr(db, "create_engine", fake_create_engine)
+    settings = Settings(
+        database=DatabaseSettings(
+            url=None,
+            host="127.0.0.1",
+            port=4000,
+            user="user",
+            password="pass",
+            database="cost",
+            ssl_ca=None,
+        )
+    )
+
+    assert db.build_engine(settings) == "engine"
+    server_context = calls[0][1]["connect_args"]["ssl"]
+    assert isinstance(server_context, ssl.SSLContext)
+    assert server_context.verify_mode == ssl.CERT_REQUIRED
+    assert server_context.check_hostname is True
+
+
+def test_build_engine_skips_tls_when_ssl_mode_is_disabled(monkeypatch) -> None:
+    calls = []
+
+    def fake_create_engine(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "engine"
+
+    monkeypatch.setattr(db, "create_engine", fake_create_engine)
+    settings = Settings(
+        database=DatabaseSettings(
+            url=None,
+            host="127.0.0.1",
+            port=4000,
+            user="user",
+            password="pass",
+            database="cost",
+            ssl_ca=None,
+            ssl_mode="disabled",
+        )
+    )
+
+    assert db.build_engine(settings) == "engine"
+    assert "ssl" not in calls[0][1]["connect_args"]
+
+
+def test_load_settings_rejects_unknown_ssl_mode() -> None:
+    with pytest.raises(ValueError, match="ssl_mode"):
+        load_settings(
+            {
+                "COST_INSIGHT_TIDB_HOST": "tidb.example.com",
+                "COST_INSIGHT_TIDB_USER": "cost",
+                "COST_INSIGHT_TIDB_PASSWORD": "secret",
+                "COST_INSIGHT_TIDB_DB": "cost",
+                "TIDB_SSL_MODE": "preferred",
+            }
+        )

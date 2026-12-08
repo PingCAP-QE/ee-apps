@@ -49,6 +49,12 @@ ROSTER_TIDB_PASSWORD=...
 ROSTER_TIDB_DB=...
 ```
 
+MySQL connections negotiate TLS and verify the server against the system trust
+store by default. Point `ROSTER_TIDB_SSL_CA` (or `TIDB_SSL_CA`) at a CA file to
+trust a private CA instead, or set `ROSTER_TIDB_SSL_MODE=disabled` (or
+`TIDB_SSL_MODE`) for a local database that has no TLS — the connection is
+unencrypted in that case.
+
 Lark sync is enabled when both of these are present:
 
 ```bash
