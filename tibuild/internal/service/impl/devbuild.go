@@ -51,6 +51,7 @@ type devbuildsrvc struct {
 	// replaces it, so flipping the mode takes effect without a restart — the
 	// same contract authz.LiveMiddleware gives the HTTP layer.
 	authorizationMode atomic.Pointer[string]
+	artifactLinks     atomic.Pointer[devbuildArtifactLinks]
 	httpClient        *http.Client
 	larkNotifier      *LarkNotifier
 }
@@ -103,6 +104,7 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	}
 	srvc.repoAllowlist.Store(&allowlist)
 	srvc.setAuthorizationMode(cfg.Authorization.Mode)
+	srvc.configureArtifactLinks(cfg)
 
 	// Register Lark notification hook if enabled
 	if cfg.Lark.Enabled && cfg.Lark.AppID != "" && cfg.Lark.AppSecret != "" {
@@ -146,7 +148,7 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 	}
 	if p.Scope == "mine" {
 		user, ok := identity.FromContext(ctx)
-		if !ok {
+		if !ok || user.Email == "" {
 			return nil, &devbuild.DevBuildUnauthorizedError{Code: http.StatusUnauthorized, Message: "authenticated identity required for mine scope"}
 		}
 		query.Where(entdevbuild.CreatedByEqualFold(user.Email))
@@ -307,6 +309,7 @@ func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbui
 		return res, nil
 	}
 	s.addArtifactURLs(res)
+	s.addArtifactLinks(res.Status.BuildReport)
 
 	// Append the internal image URL to the image list
 	for i, img := range res.Status.BuildReport.Images {

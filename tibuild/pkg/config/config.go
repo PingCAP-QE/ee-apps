@@ -70,20 +70,15 @@ type Identity struct {
 	ServiceIdentity string `yaml:"service_identity,omitempty" json:"service_identity,omitempty"`
 	// ServiceName is the display name recorded alongside ServiceIdentity.
 	ServiceName string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
-	// Credentials authenticates a bearer token on its own, without trusting any
-	// header. When configured, a request that carries neither a valid token nor
+	// Credentials authenticates signed tokens without trusting identity headers.
+	// When configured, a request that carries neither a valid token nor
 	// (optionally) trusted headers has no principal, and mutations are denied.
 	Credentials Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 }
 
-// Credentials configures the two ways a caller can prove who it is.
-//
-// Both are verified against material this service can check on its own: the
-// identity provider's public keys, and the Kubernetes TokenReview API. Nothing
-// here is shared with the Gateway or the authorization service, so rotating or
-// redeploying those cannot break this one.
+// Credentials configures the service's ID token and TokenReview verifiers.
 type Credentials struct {
-	// OIDC verifies the ID token the Gateway forwards unchanged.
+	// OIDC verifies Google ID tokens on the machine and browser routes.
 	OIDC OIDCCredential `yaml:"oidc,omitempty" json:"oidc,omitempty"`
 	// ServiceAccount verifies a pod's own token, which is how an in-cluster
 	// caller proves itself when it never passes through the Gateway.
@@ -95,9 +90,11 @@ type OIDCCredential struct {
 	// Issuer is the "iss" claim to expect, and the discovery document to read
 	// the keys from. Example: https://accounts.google.com.
 	Issuer string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
-	// Audiences are the accepted "aud" values. The Gateway validates the same
-	// ones, so a token accepted there is accepted here.
+	// Audiences are the accepted "aud" values for machine bearer tokens.
 	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
+	// BrowserClientID is the audience of the forwarded browser ID token.
+	// Omit it to disable browser identity verification.
+	BrowserClientID string `yaml:"browser_client_id,omitempty" json:"browser_client_id,omitempty"`
 }
 
 // ServiceAccountCredential configures TokenReview.
@@ -153,6 +150,9 @@ func (a Authorization) Validate() error {
 
 // DevBuild configures the devbuild request policy.
 type DevBuild struct {
+	// DeliveryApprovalURL is the form URL for requesting binary downloads.
+	// An empty value hides approval links on build details.
+	DeliveryApprovalURL string `yaml:"delivery_approval_url,omitempty" json:"delivery_approval_url,omitempty"`
 	// BuilderImageAllowedRepositories lists the repository namespaces a caller
 	// may name in a devbuild's builderImg, for example "ghcr.io/pingcap-qe" or
 	// "us-docker.pkg.dev/pingcap-testing-account". Only the repository part is
@@ -466,7 +466,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 type Lark struct {
-	// ImageSyncURL is the image sync form URL. Empty disables card shortcuts.
+	// ImageSyncURL is the image sync form URL for cards and build details.
 	ImageSyncURL string        `yaml:"image_sync_url,omitempty" json:"image_sync_url,omitempty"`
 	Enabled      bool          `yaml:"enabled" json:"enabled"`
 	AppID        string        `yaml:"app_id,omitempty" json:"app_id,omitempty"`

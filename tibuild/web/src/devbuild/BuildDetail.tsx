@@ -2,7 +2,8 @@ import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import { Alert, Button, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
-import { APIError, getBuild, type DevBuild } from "../api/devbuild";
+import { APIError } from "../api/client";
+import { getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
 
@@ -99,6 +100,7 @@ function BuildResults({ build }: { build: DevBuild }) {
                     <span className="muted">{image.platform}</span>
                     <CopyValue value={image.url} label="image reference" />
                     {image.internalURL && <CopyValue value={image.internalURL} label="internal image reference" />}
+                    <ExternalLink href={image.syncURL} hint="Sync image to cloud registry for testing">[🧪] Sync image</ExternalLink>
                   </li>
                 ))}
               </ul>
@@ -115,8 +117,9 @@ function BuildResults({ build }: { build: DevBuild }) {
                       <code>{binary.platform}</code>
                     </div>
                     <div className="row-meta">
-                      <ExternalLink href={binary.url}>Download</ExternalLink>
+                      <ExternalLink href={binary.url}>Download for employees</ExternalLink>
                       <ExternalLink href={binary.sha256URL}>SHA256</ExternalLink>
+                      <ExternalLink href={binary.approvalURL}>Request customer download</ExternalLink>
                     </div>
                   </li>
                 ))}

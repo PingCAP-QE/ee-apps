@@ -440,6 +440,7 @@ var BuildReport = Type("BuildReport", func() {
 })
 
 var BinArtifact = Type("BinArtifact", func() {
+	Attribute("approvalURL", String, "Prefilled request form for this binary", func() { Format(FormatURI) })
 	Attribute("component", String)
 	Attribute("ociFile", OciFile)
 	Attribute("platform", String)
@@ -456,6 +457,7 @@ var OciFile = Type("OciFile", func() {
 })
 
 var ImageArtifact = Type("ImageArtifact", func() {
+	Attribute("syncURL", String, "Image sync form for this image reference", func() { Format(FormatURI) })
 	Attribute("platform", String)
 	Attribute("url", String)
 	Attribute("internalURL", String)
@@ -619,7 +621,7 @@ var TiDBxBumpTagMeta = Type("TiDBxBumpTagMeta", func() {
 			Meta("struct:tag:json", "change_id,omitempty")
 		})
 		Attribute("step_key", String, "Optional UUID of the ops step that requested the tag", func() {
-			Example("e38e599a-de0c-4f48-be90-80f9327cb40e")
+			Example("00000000-0000-4000-8000-000000000001")
 			Meta("struct:tag:json", "step_key,omitempty")
 		})
 		Attribute("execution_id", String, "Optional UUID of the ops execution that requested the tag", func() {
@@ -1053,4 +1055,31 @@ var TidbcloudOpsTicket = Type("TidbcloudOpsTicket", func() {
 	Attribute("component", String, "component name")
 	Attribute("component_version", String, "component version derived from image tag")
 	Required("id", "url", "component", "component_version")
+})
+
+var _ = Service("account", func() {
+	Description("The current TiBuild user.")
+	Error("Unauthorized", AccountUnauthorizedError, "Unauthorized")
+	Method("me", func() {
+		Description("Read the profile of the authenticated user.")
+		Result(func() {
+			Attribute("name", String, "Display name", func() { Example("Alex Lin") })
+			Attribute("email", String, "Verified email address", func() { Example("alex@example.com") })
+			Attribute("cacheControl", String, func() { Example("private, no-store") })
+			Required("email", "cacheControl")
+		})
+		HTTP(func() {
+			GET("/me")
+			Response(StatusOK, func() {
+				Header("cacheControl:Cache-Control")
+			})
+			Response("Unauthorized", StatusUnauthorized)
+		})
+	})
+})
+
+var AccountUnauthorizedError = Type("AccountUnauthorizedError", func() {
+	Attribute("code", Int, func() { Example(401) })
+	Attribute("message", String, func() { Example("authenticated user required") })
+	Required("code", "message")
 })

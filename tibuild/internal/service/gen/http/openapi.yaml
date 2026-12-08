@@ -611,6 +611,32 @@ paths:
                             - message
             schemes:
                 - http
+    /me:
+        get:
+            tags:
+                - account
+            summary: me account
+            description: Read the profile of the authenticated user.
+            operationId: account#me
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/AccountMeResponseBody'
+                        required:
+                            - email
+                    headers:
+                        Cache-Control:
+                            type: string
+                "401":
+                    description: Unauthorized response.
+                    schema:
+                        $ref: '#/definitions/AccountUnauthorizedError'
+                        required:
+                            - code
+                            - message
+            schemes:
+                - http
     /publish/images:
         post:
             tags:
@@ -1038,10 +1064,50 @@ paths:
             schemes:
                 - http
 definitions:
+    AccountUnauthorizedError:
+        title: AccountUnauthorizedError
+        type: object
+        properties:
+            code:
+                type: integer
+                example: 401
+                format: int64
+            message:
+                type: string
+                example: authenticated user required
+        description: Unauthorized
+        example:
+            code: 401
+            message: authenticated user required
+        required:
+            - code
+            - message
+    AccountMeResponseBody:
+        title: AccountMeResponseBody
+        type: object
+        properties:
+            email:
+                type: string
+                description: Verified email address
+                example: alex@example.com
+            name:
+                type: string
+                description: Display name
+                example: Alex Lin
+        example:
+            email: alex@example.com
+            name: Alex Lin
+        required:
+            - email
     BinArtifact:
         title: BinArtifact
         type: object
         properties:
+            approvalURL:
+                type: string
+                description: Prefilled request form for this binary
+                example: http://witting.com/brendan_rutherford
+                format: uri
             component:
                 type: string
                 example: Modi enim mollitia.
@@ -2129,7 +2195,7 @@ definitions:
                     change_id: c1
                     execution_id: 5b022051-d3ab-4644-ba9f-b0001bbce33c
                     release_id: r1
-                    step_key: e38e599a-de0c-4f48-be90-80f9327cb40e
+                    step_key: 00000000-0000-4000-8000-000000000001
             repo: pingcap/tidb
         required:
             - repo
@@ -2165,7 +2231,7 @@ definitions:
                     change_id: c1
                     execution_id: 5b022051-d3ab-4644-ba9f-b0001bbce33c
                     release_id: r1
-                    step_key: e38e599a-de0c-4f48-be90-80f9327cb40e
+                    step_key: 00000000-0000-4000-8000-000000000001
             repo: pingcap/tidb
             tag: v8.5.4-nextgen.202510.10
         required:
@@ -2182,6 +2248,11 @@ definitions:
             platform:
                 type: string
                 example: Et unde.
+            syncURL:
+                type: string
+                description: Image sync form for this image reference
+                example: http://mcclure.info/annabel.adams
+                format: uri
             url:
                 type: string
                 example: A dignissimos ratione et consequatur hic laboriosam.
@@ -3107,14 +3178,14 @@ definitions:
                     step_key:
                         type: string
                         description: Optional UUID of the ops step that requested the tag
-                        example: e38e599a-de0c-4f48-be90-80f9327cb40e
+                        example: 00000000-0000-4000-8000-000000000001
                 description: Ops request ids of the caller. release_id, change_id, step_key and execution_id are all optional and independent.
                 example:
                     applicant: tidb
                     change_id: c1
                     execution_id: 5b022051-d3ab-4644-ba9f-b0001bbce33c
                     release_id: r1
-                    step_key: e38e599a-de0c-4f48-be90-80f9327cb40e
+                    step_key: 00000000-0000-4000-8000-000000000001
             unified_release:
                 type: boolean
                 description: Set by the unified release flow when this request creates the first GA tag of a version series (vYY.M.0). Required for that first tag; patch releases leave it unset.
@@ -3125,7 +3196,7 @@ definitions:
                 change_id: c1
                 execution_id: 5b022051-d3ab-4644-ba9f-b0001bbce33c
                 release_id: r1
-                step_key: e38e599a-de0c-4f48-be90-80f9327cb40e
+                step_key: 00000000-0000-4000-8000-000000000001
     TiUPFaultError:
         title: TiUPFaultError
         type: object

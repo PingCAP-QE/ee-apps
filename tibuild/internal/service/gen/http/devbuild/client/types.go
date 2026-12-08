@@ -215,6 +215,8 @@ type BuildReportResponse struct {
 
 // BinArtifactResponse is used to define fields on response body types.
 type BinArtifactResponse struct {
+	// Prefilled request form for this binary
+	ApprovalURL   *string          `form:"approvalURL,omitempty" json:"approvalURL,omitempty" xml:"approvalURL,omitempty"`
 	Component     *string          `form:"component,omitempty" json:"component,omitempty" xml:"component,omitempty"`
 	OciFile       *OciFileResponse `form:"ociFile,omitempty" json:"ociFile,omitempty" xml:"ociFile,omitempty"`
 	Platform      *string          `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
@@ -232,6 +234,8 @@ type OciFileResponse struct {
 
 // ImageArtifactResponse is used to define fields on response body types.
 type ImageArtifactResponse struct {
+	// Image sync form for this image reference
+	SyncURL     *string `form:"syncURL,omitempty" json:"syncURL,omitempty" xml:"syncURL,omitempty"`
 	Platform    *string `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
 	URL         *string `form:"url,omitempty" json:"url,omitempty" xml:"url,omitempty"`
 	InternalURL *string `form:"internalURL,omitempty" json:"internalURL,omitempty" xml:"internalURL,omitempty"`
@@ -354,6 +358,8 @@ type BuildReportResponseBody struct {
 
 // BinArtifactResponseBody is used to define fields on response body types.
 type BinArtifactResponseBody struct {
+	// Prefilled request form for this binary
+	ApprovalURL   *string              `form:"approvalURL,omitempty" json:"approvalURL,omitempty" xml:"approvalURL,omitempty"`
 	Component     *string              `form:"component,omitempty" json:"component,omitempty" xml:"component,omitempty"`
 	OciFile       *OciFileResponseBody `form:"ociFile,omitempty" json:"ociFile,omitempty" xml:"ociFile,omitempty"`
 	Platform      *string              `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
@@ -371,6 +377,8 @@ type OciFileResponseBody struct {
 
 // ImageArtifactResponseBody is used to define fields on response body types.
 type ImageArtifactResponseBody struct {
+	// Image sync form for this image reference
+	SyncURL     *string `form:"syncURL,omitempty" json:"syncURL,omitempty" xml:"syncURL,omitempty"`
 	Platform    *string `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
 	URL         *string `form:"url,omitempty" json:"url,omitempty" xml:"url,omitempty"`
 	InternalURL *string `form:"internalURL,omitempty" json:"internalURL,omitempty" xml:"internalURL,omitempty"`
@@ -1097,6 +1105,9 @@ func ValidateBuildReportResponse(body *BuildReportResponse) (err error) {
 // ValidateBinArtifactResponse runs the validations defined on
 // BinArtifactResponse
 func ValidateBinArtifactResponse(body *BinArtifactResponse) (err error) {
+	if body.ApprovalURL != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.approvalURL", *body.ApprovalURL, goa.FormatURI))
+	}
 	if body.OciFile != nil {
 		if err2 := ValidateOciFileResponse(body.OciFile); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -1138,6 +1149,9 @@ func ValidateImageArtifactResponse(body *ImageArtifactResponse) (err error) {
 	}
 	if body.URL == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("url", "body"))
+	}
+	if body.SyncURL != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.syncURL", *body.SyncURL, goa.FormatURI))
 	}
 	return
 }
@@ -1400,6 +1414,9 @@ func ValidateBuildReportResponseBody(body *BuildReportResponseBody) (err error) 
 // ValidateBinArtifactResponseBody runs the validations defined on
 // BinArtifactResponseBody
 func ValidateBinArtifactResponseBody(body *BinArtifactResponseBody) (err error) {
+	if body.ApprovalURL != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.approvalURL", *body.ApprovalURL, goa.FormatURI))
+	}
 	if body.OciFile != nil {
 		if err2 := ValidateOciFileResponseBody(body.OciFile); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -1442,6 +1459,9 @@ func ValidateImageArtifactResponseBody(body *ImageArtifactResponseBody) (err err
 	}
 	if body.URL == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("url", "body"))
+	}
+	if body.SyncURL != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.syncURL", *body.SyncURL, goa.FormatURI))
 	}
 	return
 }

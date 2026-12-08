@@ -672,10 +672,11 @@ func marshalDevbuildBinArtifactToBinArtifactResponse(v *devbuild.BinArtifact) *B
 		return nil
 	}
 	res := &BinArtifactResponse{
-		Component: v.Component,
-		Platform:  v.Platform,
-		Sha256URL: v.Sha256URL,
-		URL:       v.URL,
+		ApprovalURL: v.ApprovalURL,
+		Component:   v.Component,
+		Platform:    v.Platform,
+		Sha256URL:   v.Sha256URL,
+		URL:         v.URL,
 	}
 	if v.OciFile != nil {
 		res.OciFile = marshalDevbuildOciFileToOciFileResponse(v.OciFile)
@@ -709,6 +710,7 @@ func marshalDevbuildImageArtifactToImageArtifactResponse(v *devbuild.ImageArtifa
 		return nil
 	}
 	res := &ImageArtifactResponse{
+		SyncURL:     v.SyncURL,
 		Platform:    v.Platform,
 		URL:         v.URL,
 		InternalURL: v.InternalURL,
@@ -993,10 +995,11 @@ func marshalDevbuildBinArtifactToBinArtifactResponseBody(v *devbuild.BinArtifact
 		return nil
 	}
 	res := &BinArtifactResponseBody{
-		Component: v.Component,
-		Platform:  v.Platform,
-		Sha256URL: v.Sha256URL,
-		URL:       v.URL,
+		ApprovalURL: v.ApprovalURL,
+		Component:   v.Component,
+		Platform:    v.Platform,
+		Sha256URL:   v.Sha256URL,
+		URL:         v.URL,
 	}
 	if v.OciFile != nil {
 		res.OciFile = marshalDevbuildOciFileToOciFileResponseBody(v.OciFile)
@@ -1030,6 +1033,7 @@ func marshalDevbuildImageArtifactToImageArtifactResponseBody(v *devbuild.ImageAr
 		return nil
 	}
 	res := &ImageArtifactResponseBody{
+		SyncURL:     v.SyncURL,
 		Platform:    v.Platform,
 		URL:         v.URL,
 		InternalURL: v.InternalURL,

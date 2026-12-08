@@ -39,6 +39,7 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	s.dashboardAPIURL = cfg.Tekton.APIBaseURL()
 	s.dashboardViewURL = cfg.Tekton.ViewBaseURL()
 	s.ociFileDownloadURL = strings.TrimRight(cfg.Tekton.OciFileDownloadURL, "/")
+	s.configureArtifactLinks(cfg)
 	logTektonURLs(s.logger, cfg)
 
 	// Update reconciler lookback duration.

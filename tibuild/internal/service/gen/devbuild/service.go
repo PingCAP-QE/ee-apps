@@ -43,6 +43,8 @@ const ServiceName = "devbuild"
 var MethodNames = [5]string{"list", "capabilities", "create", "get", "rerun"}
 
 type BinArtifact struct {
+	// Prefilled request form for this binary
+	ApprovalURL   *string
 	Component     *string
 	OciFile       *OciFile
 	Platform      *string
@@ -172,6 +174,8 @@ type GetPayload struct {
 }
 
 type ImageArtifact struct {
+	// Image sync form for this image reference
+	SyncURL     *string
 	Platform    string
 	URL         string
 	InternalURL *string

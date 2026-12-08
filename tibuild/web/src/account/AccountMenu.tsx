@@ -1,0 +1,61 @@
+import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
+import LogoutRounded from "@mui/icons-material/LogoutRounded";
+import { Avatar, Button, Divider, ListItemIcon, ListSubheader, Menu, MenuItem, Skeleton } from "@mui/material";
+import { useState } from "react";
+import { APIError } from "../api/client";
+import { mountPath } from "../base";
+import { useAccount } from "./useAccount";
+
+export function AccountMenu() {
+  const profile = useAccount();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+
+  if (profile.isPending) return <Skeleton className="app-account" variant="rounded" width={112} height={30} />;
+  if (!profile.isSuccess) {
+    const signedOut = profile.error instanceof APIError && profile.error.status === 401;
+    return (
+      <Button className="app-account" size="small" onClick={() => signedOut ? window.location.reload() : void profile.refetch()}>
+        {signedOut ? "Sign in" : "Retry account"}
+      </Button>
+    );
+  }
+
+  const { name, email } = profile.data;
+  const initials = name ? name.split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("") : [...email][0];
+  return (
+    <>
+      <Button
+        id="account-button"
+        className="app-account"
+        aria-label={`Account: ${name || email}`}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(anchor)}
+        aria-controls={anchor ? "account-menu" : undefined}
+        onClick={(event) => setAnchor(event.currentTarget)}
+        endIcon={<ExpandMoreRounded aria-hidden="true" />}
+        color="inherit"
+      >
+        <Avatar className="account-avatar" aria-hidden="true">{initials.toLocaleUpperCase()}</Avatar>
+        <span className="account-label">{name || email}</span>
+      </Button>
+      <Menu
+        anchorEl={anchor}
+        open={Boolean(anchor)}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+        transformOrigin={{ vertical: "top", horizontal: "right" }}
+        slotProps={{ list: { id: "account-menu", "aria-labelledby": "account-button" } }}
+      >
+        <ListSubheader className="account-profile" disableSticky>
+          <Avatar className="account-avatar" aria-hidden="true">{initials.toLocaleUpperCase()}</Avatar>
+          <div>{name && <strong>{name}</strong>}<span>{email}</span></div>
+        </ListSubheader>
+        <Divider component="li" />
+        <MenuItem component="a" href={`${mountPath}/logout`}>
+          <ListItemIcon><LogoutRounded fontSize="small" /></ListItemIcon>
+          Sign out
+        </MenuItem>
+      </Menu>
+    </>
+  );
+}

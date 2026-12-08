@@ -1,8 +1,9 @@
 import ContentCopyRounded from "@mui/icons-material/ContentCopyRounded";
 import OpenInNewRounded from "@mui/icons-material/OpenInNewRounded";
-import { Alert, Button, Chip, IconButton, Link } from "@mui/material";
+import { Alert, Button, Chip, IconButton, Link, Tooltip } from "@mui/material";
 import { type ReactNode, useState } from "react";
-import { APIError, type BuildStatus } from "../api/devbuild";
+import { APIError } from "../api/client";
+import type { BuildStatus } from "../api/devbuild";
 import { buildStatuses, externalURL, parseBuildStatus } from "./display";
 
 const statusColors = {
@@ -30,14 +31,15 @@ export function BuildStatusChip({ status }: { status: BuildStatus }) {
   return <Status {...(known ? buildStatuses[known] : { label: status || "Unknown", tone: "default" })} />;
 }
 
-export function ExternalLink({ href, children }: { href?: string; children: ReactNode }) {
+export function ExternalLink({ href, hint, children }: { href?: string; hint?: string; children: ReactNode }) {
   const safeURL = externalURL(href);
   if (!safeURL) return null;
-  return (
+  const link = (
     <Link href={safeURL} target="_blank" rel="noreferrer" className="external-link">
       {children}<OpenInNewRounded aria-hidden="true" fontSize="inherit" />
     </Link>
   );
+  return hint ? <Tooltip title={hint} describeChild>{link}</Tooltip> : link;
 }
 
 export function CopyValue({ value, label }: { value: string; label: string }) {

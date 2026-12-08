@@ -16,14 +16,10 @@ type CredentialSource interface {
 	Verify(ctx context.Context, rawToken string) (User, error)
 }
 
-// Credentials configures how bearer tokens are authenticated.
-//
-// Two sources, because the service has two ways in. A request forwarded by the
-// Gateway carries the caller's ID token; a request from another pod carries that
-// pod's service account token. Both are verified against material the service
-// can check on its own - the identity provider's public keys and the Kubernetes
-// API - so this service holds no key shared with the Gateway or the
-// authorization service.
+// BrowserIDTokenHeader carries the ID token from the Gateway browser policy.
+const BrowserIDTokenHeader = "X-Tibuild-Id-Token"
+
+// Credentials configures how signed tokens are authenticated.
 type Credentials struct {
 	// OIDC verifies tokens from one issuer.
 	OIDC CredentialSource
@@ -31,6 +27,8 @@ type Credentials struct {
 	// "iss" claim the identity provider stamps; comparing it is not a trust
 	// decision, only a choice of verifier.
 	OIDCIssuer string
+	// BrowserOIDC verifies the forwarded browser token for reads only.
+	BrowserOIDC CredentialSource
 	// ServiceAccount verifies everything else with a TokenReview, which is what
 	// tells a pod's token apart from a random string.
 	ServiceAccount CredentialSource
@@ -41,8 +39,9 @@ type Credentials struct {
 //
 // Order:
 //  1. a bearer token verified by Credentials;
-//  2. the identity headers, only when Policy.TrustHeaders is set;
-//  3. Policy.ServiceIdentity.
+//  2. a forwarded browser ID token on GET requests without bearer credentials;
+//  3. the identity headers, only when Policy.TrustHeaders is set;
+//  4. Policy.ServiceIdentity.
 //
 // A request with none of them ends up with no principal, which authorization
 // sees as hasPrincipal=false. That is the state a direct ClusterIP caller used to
@@ -50,14 +49,18 @@ type Credentials struct {
 func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credentials) func(http.Handler) http.Handler {
 	headers = withDefaultHeaders(headers)
 	return func(next http.Handler) http.Handler {
+		fallback := NewMiddleware(headers, policy)(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if user, ok := principalFromCredential(r, credentials); ok {
+			user, ok := principalFromCredential(r, credentials)
+			// The forwarded ID token is only needed by the verifier.
+			r.Header.Del(BrowserIDTokenHeader)
+			if ok {
 				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
 				return
 			}
 			// Fall back to the header/service-identity behaviour. Kept for
 			// deployments that have not configured credentials yet.
-			NewMiddleware(headers, policy)(next).ServeHTTP(w, r)
+			fallback.ServeHTTP(w, r)
 		})
 	}
 }
@@ -65,7 +68,15 @@ func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credent
 func principalFromCredential(r *http.Request, credentials Credentials) (User, bool) {
 	raw, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		return User{}, false
+		if credentials.BrowserOIDC == nil || r.Method != http.MethodGet {
+			return User{}, false
+		}
+		raw := r.Header.Get(BrowserIDTokenHeader)
+		if raw == "" {
+			return User{}, false
+		}
+		user, err := credentials.BrowserOIDC.Verify(r.Context(), raw)
+		return user, err == nil
 	}
 	source := credentials.ServiceAccount
 	if credentials.OIDC != nil && credentials.OIDCIssuer != "" {
