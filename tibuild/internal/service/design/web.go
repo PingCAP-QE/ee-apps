@@ -17,11 +17,15 @@ var _ = dsl.Service("web", func() {
 })
 
 func init() {
-	// The web service serves files directly to browsers and has no Go callers.
+	// Keep the Go code used to mount the Files-only web service.
 	codegen.RegisterPlugin("tibuild-web-server-only", "gen", nil, func(_ string, _ []eval.Root, files []*codegen.File) ([]*codegen.File, error) {
 		return slices.DeleteFunc(files, func(file *codegen.File) bool {
 			path := filepath.ToSlash(file.Path)
-			return path == "gen/web/client.go" || strings.HasPrefix(path, "gen/http/web/client/")
+			switch path {
+			case "gen/web/client.go", "gen/http/web/server/paths.go", "gen/http/web/server/types.go":
+				return true
+			}
+			return strings.HasPrefix(path, "gen/http/web/client/")
 		}), nil
 	})
 }
