@@ -143,6 +143,9 @@ func (s *Service) Deliver(ctx context.Context, requestID string) error {
 			s.abort(ctx, req, attempts, "store_failed", err)
 			return err
 		}
+		// The notification uses this snapshot, not a fresh database read.
+		f.BlobDigest = pin.BlobDigest
+		f.BlobSize = pin.BlobSize
 		s.event(ctx, req.ID, f.ID, "issued", "ok", "")
 	}
 
