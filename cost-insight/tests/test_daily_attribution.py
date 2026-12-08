@@ -25,6 +25,7 @@ from cost_insight.jobs.sync_gcp_billing_summary import (
     _normalize_summary_row,
     replace_summary_usage_dates,
 )
+from cost_insight.jobs.sync_tencent_billing_summary import require_complete_tencent_raw_input
 from test_db_resilience import CommitFaultEngine, disconnect
 from test_gcp_kubernetes_workload_allocations import _rows
 from test_gcp_kubernetes_workload_allocations import _sqlite_engine as gke_engine
@@ -65,6 +66,91 @@ def test_no_ack_for_skipped_or_wrong_scope_native_publication():
     assert daily.drain_days(engine, "aws", ACCOUNT, skipped) == [DAY]
     _native(engine, "aws", ACCOUNT, DAY)
     assert daily.drain_days(engine, "aws", ACCOUNT, skipped) == []
+
+
+@pytest.mark.parametrize("payload,bad_date", (("[]", False), ("{}", False), ('{"generation":""}', False), ('{"generation":"g"}', True)))
+def test_malformed_pending_marker_does_not_starve_valid_siblings(payload, bad_date):
+    engine = _sqlite_engine()
+    _native(engine, "aws", ACCOUNT, DAY)
+    bad_day = DAY + timedelta(days=1)
+    suffix = "2026-13-01" if bad_date else bad_day.isoformat()
+    name = f"daily_attribution:aws:{ACCOUNT}:{suffix}"
+    seen = []
+    try:
+        with engine.begin() as connection:
+            daily.enqueue_days(connection, "aws", ACCOUNT, [DAY])
+            connection.execute(text("""
+                INSERT INTO cost_job_state(job_name, watermark_json, last_status, last_started_at)
+                VALUES (:name, :payload, 'pending', CURRENT_TIMESTAMP)
+            """), {"name": name, "payload": payload})
+        if bad_date:
+            with pytest.raises(RuntimeError, match="malformed date markers"):
+                daily.drain_days(engine, "aws", ACCOUNT, lambda day: seen.append(day))
+        else:
+            assert daily.drain_days(engine, "aws", ACCOUNT, lambda day: seen.append(day)) == [bad_day]
+        assert seen == [DAY]
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT job_name FROM cost_job_state WHERE last_status='pending'")).scalars().all() == [name]
+    finally:
+        engine.dispose()
+
+
+def test_returned_publication_version_must_match_before_pending_work_is_acknowledged():
+    engine = _sqlite_engine()
+    _native(engine, "tencent", ACCOUNT, DAY)
+    with engine.begin() as connection:
+        daily.enqueue_days(connection, "tencent", ACCOUNT, [DAY])
+
+    assert daily.drain_days(engine, "tencent", ACCOUNT, lambda day: "current") == [DAY]
+    with engine.begin() as connection:
+        connection.execute(text("""
+            UPDATE cost_resource_serving_publication SET active_materialization_version='current'
+            WHERE vendor='tencent' AND account_id=:account
+        """), {"account": ACCOUNT})
+    assert daily.drain_days(engine, "tencent", ACCOUNT, lambda day: "current") == []
+
+
+def test_exact_publication_version_does_not_acknowledge_a_newer_generation():
+    engine = _sqlite_engine()
+    _native(engine, "tencent", ACCOUNT, DAY)
+    with engine.begin() as connection:
+        daily.enqueue_days(connection, "tencent", ACCOUNT, [DAY])
+
+    def publish(day):
+        with engine.begin() as connection:
+            daily.enqueue_days(connection, "tencent", ACCOUNT, [day])
+        return "v1"
+
+    assert daily.drain_days(engine, "tencent", ACCOUNT, publish) == [DAY]
+    assert daily.drain_days(engine, "tencent", ACCOUNT, lambda day: "v1") == []
+
+
+@pytest.mark.skipif(os.environ.get("COST_TEST_LOCAL_TIDB") != "1", reason="local TiDB opt-in")
+def test_tidb_tencent_readiness_includes_failed_ranges_but_not_other_accounts(tidb):
+    account = "100050658403"
+    name = f"sync_tencent_billing_summary:tencent:{account}"
+    range_name = name + ":range:2026-11-01:2026-11-30"
+    with tidb.begin() as connection:
+        _create_tables(connection)
+        state_store.mark_job_succeeded(connection, name, {"account_id": account})
+        state_store.mark_job_failed(connection, range_name, {
+            "account_id": account, "inflight_bill_day": "2026-11-12", "next_offset": 100,
+        }, "synthetic failure")
+    with (
+        tidb.connect() as connection,
+        pytest.raises(RuntimeError, match="range raw import is incomplete"),
+    ):
+        require_complete_tencent_raw_input(connection, account_id=account)
+    with tidb.begin() as connection:
+        state_store.mark_job_failed(connection, range_name, {
+            "account_id": account, "last_completed_bill_day": "2026-11-30",
+        }, "synthetic post-raw failure")
+        state_store.mark_job_started(connection, name.replace(account, account + "0") +
+                                     ":range:2026-11-01:2026-11-30", {
+            "account_id": account + "0", "inflight_bill_day": "2026-11-12",
+        })
+    with tidb.connect() as connection:
+        require_complete_tencent_raw_input(connection, account_id=account)
 
 
 @pytest.mark.skipif(os.environ.get("COST_TEST_LOCAL_TIDB") != "1", reason="local TiDB opt-in")

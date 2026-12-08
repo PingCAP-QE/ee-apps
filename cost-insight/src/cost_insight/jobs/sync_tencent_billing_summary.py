@@ -13,9 +13,10 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
-from cost_insight.common.config import TencentBillingSettings
+from cost_insight.common.config import TENCENT_CI_SOURCE, TencentBillingSettings
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled
+from cost_insight.jobs.daily_attribution import enqueue_days
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.sync_gcp_billing_summary import (
     _normalize_summary_row,
@@ -69,6 +70,7 @@ def run_sync_tencent_billing_summary(
     bill_day_start: date | None = None,
     bill_day_end: date | None = None,
     dry_run: bool = False,
+    queue_attribution: bool = False,
     now: datetime | None = None,
     fetch_page: FetchPage = fetch_tencent_bill_detail_page,
     fetch_month_summary: FetchMonthSummary = fetch_tencent_bill_month_summary,
@@ -80,6 +82,10 @@ def run_sync_tencent_billing_summary(
         raise ValueError("bill day start must be before or equal to end")
     if dry_run and bill_day_start is None:
         raise ValueError("dry-run requires an explicit bill-day range")
+    if queue_attribution and (dry_run or bill_day_start is not None):
+        raise ValueError("daily attribution requires a complete scheduled Tencent import")
+    if queue_attribution and settings.account_id != TENCENT_CI_SOURCE[1]:
+        raise ValueError("daily attribution requires the configured Tencent CI account")
 
     now = _utc_now(now)
     if dry_run:
@@ -184,6 +190,7 @@ def run_sync_tencent_billing_summary(
                 sleep=sleep,
                 completed_at=now,
                 allow_empty=explicit_range,
+                queue_attribution=queue_attribution,
             )
             completed_days.append(next_day)
             touched_usage_dates.update(usage_dates)
@@ -205,6 +212,7 @@ def run_sync_tencent_billing_summary(
                 fetch_page=fetch_page,
                 sleep=sleep,
                 now=now,
+                queue_attribution=queue_attribution,
             )
             verified_days.extend(verified)
             touched_usage_dates.update(replay_usage_dates)
@@ -249,6 +257,50 @@ def run_sync_tencent_billing_summary(
         touched_usage_dates=tuple(sorted(touched_usage_dates)),
         dry_run=False,
     )
+
+
+def require_complete_tencent_raw_input(connection: Connection, *, account_id: str) -> None:
+    """Read existing scheduled/range markers; this is not a concurrent-writer lock."""
+    name = source_job_name(JOB_NAME, vendor=VENDOR, account_id=account_id)
+    state = state_store.get_job_state(connection, name)
+    if (state is None or state.last_status not in ("succeeded", "failed")
+            or state.watermark.get("account_id") not in (None, account_id)
+            or state.watermark.get("inflight_bill_day")):
+        raise RuntimeError("Tencent raw import is incomplete; attribution remains pending")
+
+    _require_complete_range_inputs(connection, account_id=account_id)
+
+
+def _require_complete_range_inputs(connection: Connection, *, account_id: str) -> None:
+    name = source_job_name(JOB_NAME, vendor=VENDOR, account_id=account_id)
+    prefix = f"{name}:range:"
+    ranges = connection.execute(text("""
+        SELECT job_name, last_status, watermark_json FROM cost_job_state
+        WHERE job_name BETWEEN :first AND :last
+          AND SUBSTR(job_name, 1, :prefix_length) = :prefix
+    """), {
+        "first": f"{prefix}{date.min.isoformat()}:{date.min.isoformat()}",
+        "last": f"{prefix}{date.max.isoformat()}:{date.max.isoformat()}",
+        "prefix": prefix, "prefix_length": len(prefix),
+    }).mappings()
+    for row in ranges:
+        try:
+            watermark = state_store._parse_watermark(row["watermark_json"])
+            range_end = date.fromisoformat(row["job_name"].rsplit(":", 1)[1])
+            completed = watermark.get("last_completed_bill_day")
+            completed = date.fromisoformat(str(completed)) if completed else None
+        except (TypeError, ValueError):
+            raise RuntimeError(
+                f"Tencent range raw import state is malformed: {row['job_name']}; inspect before resuming"
+            ) from None
+        if (row["last_status"] not in ("succeeded", "failed")
+                or watermark.get("account_id") not in (None, account_id)
+                or watermark.get("inflight_bill_day")
+                or (completed is not None and completed < range_end)
+                or (row["last_status"] == "failed" and completed is None)):
+            raise RuntimeError(
+                f"Tencent range raw import is incomplete: {row['job_name']}; attribution remains pending"
+            )
 
 
 def _next_import_day(
@@ -304,6 +356,7 @@ def _import_bill_day(
     sleep: Sleep,
     completed_at: datetime,
     allow_empty: bool = False,
+    queue_attribution: bool = False,
 ) -> tuple[dict[str, Any], tuple[date, ...]]:
     while True:
         offset = int(watermark.get("next_offset") or 0)
@@ -371,6 +424,8 @@ def _import_bill_day(
                     account_id=settings.account_id,
                     bill_day=bill_day,
                 )
+                if queue_attribution:
+                    enqueue_days(connection, VENDOR, settings.account_id, usage_dates)
                 pending = dict(watermark.get("pending_verification") or {})
                 pending[bill_day.isoformat()] = evidence
                 watermark["pending_verification"] = pending
@@ -407,6 +462,7 @@ def _verify_pending_days(
     fetch_page: FetchPage,
     sleep: Sleep,
     now: datetime,
+    queue_attribution: bool = False,
 ) -> tuple[list[date], list[dict[str, Any]], set[date]]:
     verified: list[date] = []
     replayed: list[dict[str, Any]] = []
@@ -452,6 +508,7 @@ def _verify_pending_days(
                 fetch_page=fetch_page,
                 sleep=sleep,
                 completed_at=now,
+                queue_attribution=queue_attribution,
             )
             replayed.append({"bill_day": bill_day.isoformat(), **replay_evidence})
             touched.update(usage_dates)
@@ -734,6 +791,7 @@ def _reconcile_closed_months(
 ) -> None:
     """Reconcile complete closed months without blocking daily imports on an unready summary."""
     with engine.begin() as connection:
+        _require_complete_range_inputs(connection, account_id=settings.account_id)
         usage_bounds = connection.execute(
             text(
                 """
@@ -747,11 +805,13 @@ def _reconcile_closed_months(
     min_usage = _as_date(usage_bounds["min_usage_date"])
     max_usage = _as_date(usage_bounds["max_usage_date"])
     if min_usage is None or max_usage is None:
+        _require_resolved_months(watermark)
         return
 
     reconciled = dict(watermark.get("reconciled_months") or {})
     completed_backfills = _completed_range_backfills(engine, state_job_name=state_job_name)
     scheduled_coverage_start = _as_date(watermark.get("first_completed_bill_day"))
+    scheduled_coverage_end = _as_date(watermark.get("last_completed_bill_day"))
     beijing_now = now.astimezone(_BEIJING)
     month = min_usage.replace(day=1)
     last_month = max_usage.replace(day=1)
@@ -764,6 +824,13 @@ def _reconcile_closed_months(
         if record.get("status") in _MATCHED_MONTH_STATUSES:
             month = _next_month(month)
             continue
+        range_complete = _range_covers_month(completed_backfills, month)
+        if watermark.get("inflight_bill_day") or (not range_complete and (
+            scheduled_coverage_end is None or scheduled_coverage_end < _month_end(month)
+            or (scheduled_coverage_start is not None and scheduled_coverage_start > _month_end(month))
+        )):
+            month = _next_month(month)
+            continue
 
         with engine.begin() as connection:
             imported = connection.execute(
@@ -772,6 +839,7 @@ def _reconcile_closed_months(
                     SELECT
                       COALESCE(SUM(list_cost), 0) AS list_cost,
                       COALESCE(SUM(net_cost), 0) AS net_cost,
+                      COUNT(*) AS source_row_count,
                       MIN(export_partition_date) AS first_export_partition_date
                     FROM cost_bq_export_summary_daily
                     WHERE vendor = 'tencent'
@@ -785,13 +853,18 @@ def _reconcile_closed_months(
                     "month_end": _month_end(month),
                 },
             ).mappings().one()
+        if record.get("status") == "mismatch" and imported["source_row_count"] == 0:
+            # Neighboring months can keep the outer usage bounds nonempty. No
+            # rows in this month is missing evidence, not proof of a zero bill.
+            month = _next_month(month)
+            continue
         imported_list = _as_decimal(imported["list_cost"])
         imported_net = _as_decimal(imported["net_cost"])
         coverage_start = _month_coverage_start(
             month,
             scheduled_coverage_start=scheduled_coverage_start,
             first_export_partition_date=_as_date(imported["first_export_partition_date"]),
-            completed_range_covers_month=_range_covers_month(completed_backfills, month),
+            completed_range_covers_month=range_complete,
         )
         coverage_start_text = coverage_start.isoformat() if coverage_start is not None else None
         if (
@@ -801,20 +874,14 @@ def _reconcile_closed_months(
             month = _next_month(month)
             continue
         if coverage_start is None or _month_precedes_coverage(month, coverage_start):
-            reconciled[month_key] = {
-                "status": "partial-coverage",
-                "coverage_start": coverage_start_text,
-            }
-            watermark["reconciled_months"] = reconciled
-            with engine.begin() as connection:
-                state_store.checkpoint_job_watermark(connection, state_job_name, watermark)
-            month = _next_month(month)
-            continue
-        if (
-            record.get("status") == "mismatch"
-            and record.get("summary_ready") is not False
-            and record.get("imported_net_cost") == _decimal_text(imported_net)
-        ):
+            if record.get("status") != "mismatch":
+                reconciled[month_key] = {
+                    "status": "partial-coverage",
+                    "coverage_start": coverage_start_text,
+                }
+                watermark["reconciled_months"] = reconciled
+                with engine.begin() as connection:
+                    state_store.checkpoint_job_watermark(connection, state_job_name, watermark)
             month = _next_month(month)
             continue
 
@@ -854,16 +921,25 @@ def _reconcile_closed_months(
         watermark["reconciled_months"] = reconciled
         with engine.begin() as connection:
             state_store.checkpoint_job_watermark(connection, state_job_name, watermark)
-        if not matched:
-            raise ValueError(
-                f"Tencent month-close reconciliation failed for {month_key}: "
-                f"net {imported_net} != {summary.real_total_cost}; explicit repair required"
-            )
-        LOG.info(
-            "Tencent month-close reconciliation matched",
+        LOG.log(
+            logging.INFO if matched else logging.WARNING,
+            "Tencent month-close reconciliation %s", "matched" if matched else "mismatch",
             extra={"month": month_key, **reconciled[month_key]},
         )
         month = _next_month(month)
+    _require_resolved_months(watermark)
+
+
+def _require_resolved_months(watermark: dict[str, Any]) -> None:
+    unresolved = sorted(
+        month for month, record in (watermark.get("reconciled_months") or {}).items()
+        if record.get("status") == "mismatch"
+    )
+    if unresolved:
+        raise ValueError(
+            f"Tencent month-close reconciliation failed for {', '.join(unresolved)}: "
+            "mismatch remains unresolved"
+        )
 
 
 def _completed_range_backfills(

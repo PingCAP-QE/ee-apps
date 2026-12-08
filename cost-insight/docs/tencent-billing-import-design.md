@@ -1,6 +1,6 @@
 # Tencent Cloud organization billing import
 
-Status: Implemented in code; migration and production rollout pending
+Status: Importer deployed; daily recovery requires a separate release and CronJob activation (no new schema migration)
 
 ## Context
 
@@ -180,13 +180,31 @@ lower than the actual row count. `Total` is retained only as an audit and verifi
 
 ### Completion
 
-The final-page transaction marks the bill day complete and clears the in-flight cursor. After
-completion, query the imported partition for its distinct usage dates and refresh downstream
-attribution/materializations.
+The final-page transaction marks the bill day complete and clears the in-flight cursor. In
+`sync-tencent-billing-summary --daily-attribution` mode, that **same transaction** queries the
+partition's distinct usage dates and admits them to the existing `daily_attribution` pending
+state. This includes a trailing empty final page and a D+5 increased-count replay; a count-only
+verification does not create work. Bill day and usage day are not interchangeable.
 
-Downstream refresh must never run for an in-flight partition. Pagewise writes may be visible in
-the internal source ledger for a few minutes, but dashboard-serving tables remain on the last
-fully completed version.
+The flag is for the configured Tencent CI account's complete scheduled run only. Explicit
+ranges/dry runs are rejected; the raw-only default, manual allocator, and meaning of
+`touched_usage_dates` remain unchanged. Pending work is retried even when a later import touches
+no dates. The coordinator checks the existing active-source registry and scheduled/canonical
+explicit-range raw states before draining and before each date. A running scope or
+`inflight_bill_day`, including one left by a failed manual range, defers publication until that
+unfinished BillDay resumes and completes. This is a readiness check, not a lock: retain the single-writer constraint and do
+not overlap manual raw imports with the schedule.
+
+Each one-day allocation reports its actual materializer result. A skipped/zero-window result
+cannot acknowledge work. Remove a pending generation only when that invocation published one
+native window and its exact version is still active for the account/day. Failures preserve the
+marker and do not stop independent dates. A month-close error after complete raw input still
+allows safe admitted work to drain, but the command remains nonzero.
+
+Pagewise writes may be visible in the internal source ledger while input is incomplete, but
+serving remains on the last published version. Activation replaces the entire old JSON-consuming
+allocation shell; an image bump alone is insufficient. See [scheduled recovery](scheduled-import-recovery.md)
+for cutover, rollback, canary checks, and the separate handling required for pre-activation gaps.
 
 ### Failure behavior
 
@@ -200,6 +218,8 @@ fully completed version.
 | Empty scheduled D+3 partition | Do not advance the day; retry next schedule |
 | Empty explicit backfill day | Record the known empty day without creating cost facts |
 | Non-target `BillDay` appears | Fail without advancing the page checkpoint |
+| Attribution/publication fails after raw completion | Keep the usage day pending; retry it without needing new raw dates |
+| Month-close mismatch after complete raw input | Drain safe pending work in daily mode, preserve the mismatch and nonzero result |
 
 A durable raw-response staging table or object-store spool is unnecessary unless production
 metrics show repeated process-level failures that cannot be handled at page scope.
@@ -387,9 +407,10 @@ The residual risk of an in-place amount mutation is covered by month-close recon
 
 ## Month-close reconciliation
 
-After 19:00 Beijing time on the first day of the following month, call
-`DescribeBillSummaryForOrganization` once for the closed month. Read-only validation confirmed
-that a single business-grouped request returns organization summary totals.
+After 19:00 Beijing time on the first day of the following month **and complete month-end
+BillDay coverage**, check an unresolved month with `DescribeBillSummaryForOrganization`. D+3 on
+December 2 reaches November 29, so official close alone must not trigger a November comparison.
+Read-only validation confirmed that one business-grouped request returns organization totals.
 
 Record the source `TotalCost`, but reconcile the billed amount only:
 
@@ -408,12 +429,21 @@ first completed day when it predates that month, that month's earliest stored Te
 `export_partition_date`, or a completed explicit range that spans the whole month. The range state
 makes a full backfill eligible even if its opening bill day has no rows. A month with neither source
 rows nor applicable scheduled/range coverage is recorded as `partial-coverage` with a null
-`coverage_start`; skip any month whose coverage begins after its first day. If `Ready=0`, record a
-non-fatal `unready` result so a later schedule retries it. A `RealTotalCost` mismatch fails once and
-is retried only after an explicit repair changes the stored monthly net total, except that an
-intervening unready summary is probed again on the next schedule. If available totals match,
-perform no detail reads or writes. Do not make a full monthly detail scan part of the normal
-schedule.
+`coverage_start`; defer a new comparison when coverage begins after its first day. In addition,
+the scheduled completion must reach month end (its known start cannot be after that end), or a
+succeeded explicit range must cover the whole month. Do not compare while raw input is in flight.
+
+An initial `Ready=0` remains non-fatal `unready`. A recorded `RealTotalCost` mismatch, however,
+remains failing until an actual match: re-fetch the official total on later runs even if local net
+cost is unchanged. Upstream corrections can resolve the mismatch without any local amount change.
+An unavailable summary, missing raw facts, or incomplete coverage cannot silently erase that prior
+failure. In particular, neighboring months can keep the outer usage bounds nonempty when one
+month's raw facts disappear: no rows for an already mismatched month is not proof of a zero bill.
+Present zero-net facts can still genuinely match zero. Persist each mismatch and continue checking
+later closed months before reporting all unresolved months as a failure; an old mismatch must not
+starve later comparisons. Already matched months retain their existing cache semantics. These
+checks perform no detail repair or writes; do not make a full monthly detail scan part of the
+normal schedule.
 
 ## Relationship to existing vendor collectors
 

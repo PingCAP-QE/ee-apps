@@ -26,8 +26,8 @@ from cost_insight.sources.tencent_billing import (
 ACCOUNT_ID = "100050658403"
 
 
-def _engine():
-    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+def _engine(url="sqlite+pysqlite:///:memory:"):
+    engine = create_engine(url, future=True)
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -493,7 +493,8 @@ def test_explicit_empty_bill_day_completes_without_cost_facts() -> None:
         engine.dispose()
 
 
-def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
+@pytest.mark.parametrize("queue_attribution", (False, True))
+def test_scheduled_run_verifies_pending_day_with_single_count_probe(queue_attribution) -> None:
     engine = _engine()
     pending_day = date(2026, 9, 11)
     completed_day = date(2026, 9, 13)
@@ -544,6 +545,7 @@ def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
                 page_size=100,
             ),
             now=datetime(2026, 9, 16, 6, tzinfo=UTC),
+            queue_attribution=queue_attribution,
             fetch_page=probe,
             sleep=lambda _seconds: None,
         )
@@ -561,11 +563,16 @@ def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
             )
         assert saved["pending_verification"] == {}
         assert saved["last_verification"]["status"] == "verified-count"
+        with engine.connect() as connection:
+            assert connection.execute(text("""
+                SELECT COUNT(*) FROM cost_job_state WHERE last_status='pending'
+            """)).scalar_one() == 0
     finally:
         engine.dispose()
 
 
-def test_d5_increased_total_replays_day_pagewise() -> None:
+@pytest.mark.parametrize("queue_attribution", (False, True))
+def test_d5_increased_total_replays_day_pagewise(queue_attribution) -> None:
     engine = _engine()
     day = date(2026, 9, 11)
     initial_pages = {
@@ -603,6 +610,7 @@ def test_d5_increased_total_replays_day_pagewise() -> None:
             now=datetime(2026, 9, 16, 6, tzinfo=UTC),
             fetch_page=fetch,
             sleep=lambda _seconds: None,
+            queue_attribution=queue_attribution,
         )
         assert result.bill_days_verified == (day,)
         assert result.outer_rows_seen == 2
@@ -611,6 +619,12 @@ def test_d5_increased_total_replays_day_pagewise() -> None:
             assert connection.execute(
                 text("SELECT COUNT(*) FROM cost_bq_export_summary_daily")
             ).scalar_one() == 2
+            pending = connection.execute(text("""
+                SELECT job_name FROM cost_job_state WHERE last_status='pending'
+            """)).scalars().all()
+        assert pending == (
+            [f"daily_attribution:tencent:{ACCOUNT_ID}:2026-09-11"] if queue_attribution else []
+        )
     finally:
         engine.dispose()
 
@@ -798,7 +812,7 @@ def test_scheduled_run_reconciles_closed_month_real_cost_with_single_summary_req
         engine.dispose()
 
 
-def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> None:
+def test_month_close_mismatch_remains_failed_and_rechecks_on_next_run() -> None:
     engine = _engine()
     day = date(2026, 8, 15)
     try:
@@ -869,22 +883,22 @@ def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> Non
             )
         assert watermark["reconciled_months"]["2026-08"]["status"] == "mismatch"
 
-        # An unchanged mismatch is not re-detected, so the next schedule keeps flowing.
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert calls == ["2026-08"]
+        # Unchanged local money is not proof that the official mismatch resolved.
+        with pytest.raises(ValueError, match="month-close reconciliation failed"):
+            run_sync_tencent_billing_summary(
+                engine,
+                settings=TencentBillingSettings(
+                    account_id=ACCOUNT_ID,
+                    earliest_bill_day=date(2026, 8, 1),
+                ),
+                now=datetime(2026, 9, 11, 6, tzinfo=UTC),
+                fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
+                fetch_month_summary=fetch_summary,
+                sleep=lambda _seconds: None,
+            )
+        assert calls == ["2026-08", "2026-08"]
 
-        # ComponentSet.Cost is observational at month close: changing it alone
-        # must not re-open a previously recorded net-cost mismatch.
+        # ComponentSet.Cost is observational: changing it alone cannot resolve a net mismatch.
         with engine.begin() as connection:
             connection.execute(
                 text(
@@ -896,18 +910,19 @@ def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> Non
                 ),
                 {"account_id": ACCOUNT_ID},
             )
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert calls == ["2026-08"]
+        with pytest.raises(ValueError, match="month-close reconciliation failed"):
+            run_sync_tencent_billing_summary(
+                engine,
+                settings=TencentBillingSettings(
+                    account_id=ACCOUNT_ID,
+                    earliest_bill_day=date(2026, 8, 1),
+                ),
+                now=datetime(2026, 9, 11, 6, tzinfo=UTC),
+                fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
+                fetch_month_summary=fetch_summary,
+                sleep=lambda _seconds: None,
+            )
+        assert calls == ["2026-08"] * 3
 
         with engine.begin() as connection:
             connection.execute(
@@ -921,17 +936,18 @@ def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> Non
                 {"account_id": ACCOUNT_ID},
             )
         not_ready = True
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
+        with pytest.raises(ValueError, match="month-close reconciliation failed"):
+            run_sync_tencent_billing_summary(
+                engine,
+                settings=TencentBillingSettings(
+                    account_id=ACCOUNT_ID,
+                    earliest_bill_day=date(2026, 8, 1),
+                ),
+                now=datetime(2026, 9, 11, 6, tzinfo=UTC),
+                fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
+                fetch_month_summary=fetch_summary,
+                sleep=lambda _seconds: None,
+            )
         with engine.connect() as connection:
             watermark = json.loads(
                 connection.execute(
@@ -956,7 +972,7 @@ def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> Non
                 fetch_month_summary=fetch_summary,
                 sleep=lambda _seconds: None,
             )
-        assert calls == ["2026-08", "2026-08", "2026-08"]
+        assert calls == ["2026-08"] * 5
 
         with engine.begin() as connection:
             connection.execute(
@@ -980,7 +996,7 @@ def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> Non
             fetch_month_summary=fetch_summary,
             sleep=lambda _seconds: None,
         )
-        assert calls == ["2026-08", "2026-08", "2026-08", "2026-08"]
+        assert calls == ["2026-08"] * 6
         with engine.connect() as connection:
             watermark = json.loads(
                 connection.execute(

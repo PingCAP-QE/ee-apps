@@ -9,6 +9,43 @@ derived serving bases were retired by the native-attribution cutover. Current
 resource serving reads `cost_attribution_daily` and publishes only `basis_key =
 'native'`.
 
+## Current native staging recovery
+
+For normal job-owned database transactions, automatically generated private serving candidates
+commit at most 1,000 rows per write transaction. The caller's INSERT batch size can reduce that
+bound; it cannot increase it. `common/db_batch.py` holds this policy value and the existing
+400-ID cleanup limit. Raw resource-ledger replacement still defaults to one atomic scope:
+its bounded transaction mode is explicitly opt-in, not activated in other production callers by
+this change. Wide raw resource JSON retains its existing 10-row statement cap rather than forcing
+that round-trip cost onto every serving row.
+
+A candidate must initially be unreferenced and empty for its exact basis/vendor/account/day.
+Retries reuse frozen input. Once an INSERT was acknowledged, only positive private-version
+count readback can confirm its COMMIT; a missing count is not proof of rollback. Abandon that
+candidate before publication rather than rewrite a chunk whose delayed COMMIT could append rows
+after validation. A late chunk may therefore leave unreferenced rows, never an active candidate.
+Complete generated conservation and
+committed-row count, currency, all four amounts, and detail-plus-fallback list conservation are checked before
+the existing atomic publication-pointer comparison/switch. No partially committed prefix is
+published. Explicit caller-supplied versions retain their single atomic replacement boundary;
+this is not a guarantee of bounded transactions for large explicit-version manual rebuilds.
+A fully submitted explicit replacement is not blindly replayed after an unknown COMMIT either:
+a changed count (or a formerly empty scope) can prove completion; preexisting same-count rows
+cannot. Without proof, fail and retry with a fresh version after inspecting the outcome.
+Existing caller-owned atomic cutovers also retain their outer transaction boundary; the normal
+scheduled writer's commit ceiling does not split that caller's transaction.
+
+Staging/generation/validation failures **before publication begins** clean only the owned
+candidate, in transactions of at most 400 physical IDs. Once publication is attempted, errors
+must retain the complete candidate: its server COMMIT can still finish after the client loses
+the outcome. A nonlocking active-pointer SELECT cannot serialize cleanup against that delayed
+commit. Pending work remains eligible for a new version on retry; do not reclaim uncertain
+publication candidates until the transaction outcome is known and writers are quiescent.
+
+A process kill or unavailable DB can also leave an unreferenced candidate; the next attempt
+generates a new version rather than taking over one. Production memory/throughput and the Job
+deadline still require a separately authorized rollout canary.
+
 ## Decision
 
 Replace the Cost Dashboard resource drilldown's request-time join between

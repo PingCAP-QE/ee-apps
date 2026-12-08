@@ -19,10 +19,14 @@ from functools import partial
 from itertools import islice
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import TENCENT_CI_SOURCE
+from cost_insight.common.db_batch import (
+    RESOURCE_CLEANUP_ID_BATCH_SIZE,
+    RESOURCE_REPLACEMENT_TRANSACTION_ROW_LIMIT,
+)
 from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.common.row_utils import bind_decimal_rows, tencent_ci_pool_key
 
@@ -143,6 +147,19 @@ def run_materialize_resource_serving(
                     private_version=materialization_version is None,
                     **params,
                 )
+                if materialization_version is None:
+                    try:
+                        _validate_staged_window(
+                            engine, source_rows=source_rows, row_count=row_count,
+                            params={**params, "basis_key": basis_key, "materialization_version": version},
+                        )
+                    except Exception:
+                        _discard_private_window(engine, {
+                            **params, "basis_key": basis_key, "materialization_version": version,
+                        })
+                        raise
+                # Once publication starts its COMMIT may still finish after a
+                # client error. Retain the candidate; an active read is not a lock.
                 _publish_window(
                     engine,
                     basis_key=basis_key,
@@ -764,21 +781,34 @@ def _replace_staged_window(
         "usage_date": usage_date, "vendor": vendor, "account_id": account_id,
     }
 
-    validated_count = 0
+    if private_version:
+        with engine.begin() as connection:
+            if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
+                raise ValueError("Cannot stage over the active resource serving version")
+            if connection.execute(_COUNT_STAGED, params).scalar_one():
+                raise ValueError("Generated resource serving candidate already exists")
+        try:
+            return _stage_private_window(engine, rows, params=params, batch_size=batch_size)
+        except Exception:
+            _discard_private_window(engine, params)
+            raise
+
+    completed_rows: int | None = None
+    previous_rows: int | None = None
 
     def replace(connection: Connection) -> int:
-        nonlocal validated_count
+        nonlocal completed_rows, previous_rows
         if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
             raise ValueError("Cannot stage over the active resource serving version")
-        if private_version and validated_count:
-            # A generated version has no previous rows. Staging is atomic, so
-            # a matching count proves that the validated attempt committed.
-            stored_count = connection.execute(_COUNT_STAGED, params).scalar_one()
-            if stored_count == validated_count:
-                LOG.info("Confirmed resource serving stage after a lost commit acknowledgement")
-                return validated_count
-        validated_count = 0
-        deleted = connection.execute(_DELETE_STAGED, params).rowcount
+        if completed_rows is not None:
+            stored = connection.execute(_COUNT_STAGED, params).scalar_one()
+            if stored == completed_rows and (previous_rows == 0 or stored != previous_rows):
+                return completed_rows
+            # With preexisting same-count rows, even positive count is ambiguous.
+            # Never blindly replay a fully submitted replacement's unknown COMMIT.
+            raise RuntimeError("Cannot confirm resource serving replacement commit; rebuild with a fresh version")
+        previous_rows = connection.execute(_COUNT_STAGED, params).scalar_one()
+        connection.execute(_DELETE_STAGED, params)
         row_count = 0
         iterator = rows()
         while batch := [dict(row) for row in islice(iterator, batch_size)]:
@@ -786,10 +816,88 @@ def _replace_staged_window(
             if connection.dialect.name == "sqlite":
                 batch = bind_decimal_rows(batch)
             connection.execute(_INSERT_SERVING, batch)
-        validated_count = row_count if deleted == 0 else 0
+        completed_rows = row_count
         return row_count
 
     return replay_safe_transaction(engine, replace)
+
+
+def _stage_private_window(
+    engine: Engine,
+    rows: Callable[[], Iterator[Mapping[str, Any]]],
+    *,
+    params: dict[str, Any],
+    batch_size: int,
+) -> int:
+    row_count = 0
+    iterator = rows()
+    limit = min(batch_size, RESOURCE_REPLACEMENT_TRANSACTION_ROW_LIMIT)
+    while batch := [dict(row) for row in islice(iterator, limit)]:
+        before_count = row_count
+        completed_count = 0
+
+        def insert(
+            connection: Connection,
+            before_count: int = before_count,
+            batch: list[dict[str, Any]] = batch,
+        ) -> None:
+            nonlocal completed_count
+            if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
+                raise ValueError("Cannot stage over the active resource serving version")
+            if completed_count:
+                # Positive readback proves this sole writer's chunk committed.
+                # Absence does NOT prove rollback: an earlier COMMIT may still
+                # finish after validation/publication. Never rewrite that chunk.
+                stored = connection.execute(_COUNT_STAGED, params).scalar_one()
+                if stored == before_count + completed_count:
+                    return
+                if stored == before_count:
+                    raise RuntimeError("Cannot confirm resource serving chunk commit; rebuild with a fresh version")
+                raise RuntimeError("Resource serving candidate changed during staging")
+            bound = bind_decimal_rows(batch) if connection.dialect.name == "sqlite" else batch
+            connection.execute(_INSERT_SERVING, bound)
+            completed_count = len(batch)
+
+        replay_safe_transaction(engine, insert)
+        row_count += len(batch)
+    return row_count
+
+
+def _discard_private_window(engine: Engine, params: dict[str, Any]) -> None:
+    """Only before publication starts; the active read cannot fence a delayed COMMIT."""
+    try:
+        while True:
+            with engine.connect() as connection:
+                ids = tuple(connection.execute(_SELECT_STAGED_IDS, {
+                    **params, "limit": RESOURCE_CLEANUP_ID_BATCH_SIZE,
+                }).scalars())
+            if not ids:
+                return
+
+            def discard(connection: Connection, ids: tuple[int, ...] = ids) -> bool:
+                if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
+                    return False
+                connection.execute(_DELETE_STAGED_IDS, {**params, "ids": ids})
+                return True
+
+            if not replay_safe_transaction(engine, discard):
+                return
+    except Exception as exc:  # noqa: BLE001 - keep original failure; never delete active data
+        LOG.warning("Private resource candidate cleanup deferred (%s)", type(exc).__name__)
+
+
+def _validate_staged_window(
+    engine: Engine,
+    *,
+    source_rows: Sequence[Mapping[str, Any]],
+    row_count: int,
+    params: dict[str, Any],
+) -> None:
+    with engine.connect() as connection:
+        stored = tuple(dict(row) for row in connection.execute(_STAGED_TOTALS, params).mappings())
+    if sum(int(row["row_count"]) for row in stored) != row_count:
+        raise RuntimeError("Resource serving staged row count does not match generated rows")
+    _assert_conserved(source_rows, stored)
 
 
 def _checked_serving_rows(
@@ -805,7 +913,7 @@ def _checked_serving_rows(
         for name in (*_AMOUNTS, "detail_list_cost", "fallback_list_cost"):
             total[name] = _decimal(total.get(name)) + _decimal(row.get(name))
         yield row
-    # Exhaustion validates inside the staging transaction, before commit/publication.
+    # Exhaustion validates the whole generated window before publication.
     _assert_conserved(source_rows, totals.values())
 
 
@@ -965,6 +1073,18 @@ _PUBLICATION_WINDOW = (
 _STAGED_WINDOW = "materialization_version = :materialization_version AND " + _PUBLICATION_WINDOW
 _DELETE_STAGED = text(f"DELETE FROM cost_resource_serving_daily WHERE {_STAGED_WINDOW}")
 _COUNT_STAGED = text(f"SELECT COUNT(*) FROM cost_resource_serving_daily WHERE {_STAGED_WINDOW}")
+_STAGED_TOTALS = text(f"""
+SELECT currency, COUNT(*) AS row_count,
+  {', '.join(f'SUM({name}) AS {name}' for name in (*_AMOUNTS, 'detail_list_cost', 'fallback_list_cost'))}
+FROM cost_resource_serving_daily WHERE {_STAGED_WINDOW}
+GROUP BY currency
+""")
+_SELECT_STAGED_IDS = text(
+    f"SELECT id FROM cost_resource_serving_daily WHERE {_STAGED_WINDOW} LIMIT :limit"
+)
+_DELETE_STAGED_IDS = text(
+    f"DELETE FROM cost_resource_serving_daily WHERE {_STAGED_WINDOW} AND id IN :ids"
+).bindparams(bindparam("ids", expanding=True))
 _INSERT_SERVING = text("""
 INSERT INTO cost_resource_serving_daily (
   materialization_version, basis_key, usage_date, vendor, account_id, owner_key, owner,

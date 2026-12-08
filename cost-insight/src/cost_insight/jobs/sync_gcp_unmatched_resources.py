@@ -13,6 +13,12 @@ from sqlalchemy import and_, column, delete, or_, select, table, text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import GcpBillingSettings
+from cost_insight.common.db_batch import (
+    RESOURCE_CLEANUP_ID_BATCH_SIZE as _RESOURCE_CLEANUP_ID_BATCH_SIZE,
+)
+from cost_insight.common.db_batch import (
+    RESOURCE_REPLACEMENT_TRANSACTION_ROW_LIMIT as RESOURCE_REPLACEMENT_TRANSACTION_ROW_LIMIT,  # noqa: PLC0414 - public re-export
+)
 from cost_insight.common.gcp_summary_identity import build_gcp_summary_row_hash
 from cost_insight.common.row_utils import (
     bind_decimal_rows,
@@ -65,12 +71,9 @@ SPLIT_HASH_FIELDS = HASH_FIELDS + (
 UNMATCHED_RESOURCE_TABLE = "cost_unmatched_resource_daily"
 # Larger batches with large resource labels exceed TiDB's per-query memory limit.
 RESOURCE_WRITE_BATCH_SIZE = 10
-# A usage-date replacement must also bound its total transaction size.
-RESOURCE_REPLACEMENT_TRANSACTION_ROW_LIMIT = 1_000
 # Bound SQL parameters without putting resource label JSON in cleanup queries.
 _RESOURCE_CLEANUP_PREDICATE_BATCH_SIZE = 25
 _RESOURCE_CLEANUP_PROBE_BATCH_SIZE = 400
-_RESOURCE_CLEANUP_ID_BATCH_SIZE = 400
 _SQL_TABLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
 RowFetcher = Callable[..., Iterable[dict[str, Any]]]

@@ -421,13 +421,26 @@ cost-insight sync-tencent-billing-summary \
   --dry-run
 ```
 
-The scheduled command imports the next D+3 `BillDay`; explicit ranges are for dry-run,
-backfill, or repair. See [Tencent billing import design](docs/tencent-billing-import-design.md)
-for the D+5 verification and month-close reconciliation behavior.
+For the configured Tencent CI account's coordinated scheduled import and recovery:
 
-Allocate the CI account separately after import. Historical rows need reimporting first so
-`vendor_tags_json` contains the stable ProductCode metadata and `project` is populated from
-the billing-time `project` label or, when absent, `service`. Allocation preserves each cloud
+```bash
+cost-insight sync-tencent-billing-summary --daily-attribution
+```
+
+This imports missing D+3 `BillDay` partitions, persists owed usage dates with raw completion,
+and retries pending attribution/native publication even when no new raw dates changed. Replace
+**the whole old import → JSON → allocator shell** with this command when separately activating
+the released image; do not retain a standalone allocator loop alongside it. The raw-only default
+and explicit dry-run/backfill ranges remain available, but ranges/dry-run cannot use this flag.
+Raw-only/manual ranges do not admit pending work; an authorized manual repair must allocate its
+returned usage dates separately after raw input completes. Known pre-activation gaps are not automatically admitted. See [scheduled recovery](docs/scheduled-import-recovery.md)
+for cutover/rollback and [Tencent billing import design](docs/tencent-billing-import-design.md)
+for D+5 verification and month-close behavior.
+
+For an explicitly scoped manual allocation/repair only (not after the coordinated command),
+use the existing allocator below. Only historical scopes lacking stable ProductCode metadata in
+`vendor_tags_json` or billing-time `project` (falling back to `service`) need a separately approved
+raw reimport first; otherwise reuse completed raw input. Allocation preserves each cloud
 service and Project, and resource serving projects the daily build weights back onto the
 original Tencent resource IDs and labels.
 
