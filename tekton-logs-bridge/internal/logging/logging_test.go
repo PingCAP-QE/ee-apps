@@ -88,9 +88,9 @@ func TestParseNamespaces(t *testing.T) {
 		want []string
 	}{
 		{"", nil},
-		{"ee-cd", []string{"ee-cd"}},
-		{" ee-cd , ee-qa ", []string{"ee-cd", "ee-qa"}},
-		{"ee-cd,,ee-qa", []string{"ee-cd", "ee-qa"}},
+		{"builds", []string{"builds"}},
+		{" builds , qa-builds ", []string{"builds", "qa-builds"}},
+		{"builds,,qa-builds", []string{"builds", "qa-builds"}},
 	}
 	for _, tc := range cases {
 		got := ParseNamespaces(tc.in)

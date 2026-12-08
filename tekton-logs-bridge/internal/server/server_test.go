@@ -69,12 +69,12 @@ func TestLogsPathParsing(t *testing.T) {
 		path string
 		want int
 	}{
-		{"three segments", "/logs/ee-cd/build-pod/step-build", http.StatusOK},
-		{"trailing slash", "/logs/ee-cd/build-pod/step-build/", http.StatusNotFound},
-		{"two segments", "/logs/ee-cd/build-pod", http.StatusNotFound},
-		{"four segments", "/logs/ee-cd/pod/step/extra", http.StatusNotFound},
+		{"three segments", "/logs/builds/build-pod/step-build", http.StatusOK},
+		{"trailing slash", "/logs/builds/build-pod/step-build/", http.StatusNotFound},
+		{"two segments", "/logs/builds/build-pod", http.StatusNotFound},
+		{"four segments", "/logs/builds/pod/step/extra", http.StatusNotFound},
 		{"empty namespace", "/logs//pod/step", http.StatusNotFound},
-		{"empty container", "/logs/ee-cd/pod/", http.StatusNotFound},
+		{"empty container", "/logs/builds/pod/", http.StatusNotFound},
 		{"bare prefix", "/logs/", http.StatusNotFound},
 		{"root", "/", http.StatusNotFound},
 	}
@@ -90,11 +90,11 @@ func TestLogsPathParsing(t *testing.T) {
 func TestFilterScope(t *testing.T) {
 	src := &fakeSource{entries: []any{"x"}}
 	h := newTestHandler(t, src)
-	get(t, h, "/logs/ee-cd/build-pod/step-build")
+	get(t, h, "/logs/builds/build-pod/step-build")
 
 	for _, want := range []string{
 		`resource.type="k8s_container"`,
-		`resource.labels.namespace_name="ee-cd"`,
+		`resource.labels.namespace_name="builds"`,
 		`resource.labels.pod_name="build-pod"`,
 		`resource.labels.container_name="step-build"`,
 		`timestamp>="2026-12-01T12:00:00Z"`,
@@ -108,7 +108,7 @@ func TestFilterScope(t *testing.T) {
 func TestChronologicalOutput(t *testing.T) {
 	// Cloud Logging returns newest first; the bridge must emit oldest first.
 	src := &fakeSource{entries: []any{"third", "second", "first"}}
-	rec := get(t, newTestHandler(t, src), "/logs/ee-cd/pod/step")
+	rec := get(t, newTestHandler(t, src), "/logs/builds/pod/step")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -123,7 +123,7 @@ func TestChronologicalOutput(t *testing.T) {
 
 func TestNoEntriesIs404(t *testing.T) {
 	src := &fakeSource{entries: nil}
-	rec := get(t, newTestHandler(t, src), "/logs/ee-cd/pod/step")
+	rec := get(t, newTestHandler(t, src), "/logs/builds/pod/step")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
@@ -134,18 +134,18 @@ func TestNoEntriesIs404(t *testing.T) {
 
 func TestSourceErrorIs502(t *testing.T) {
 	src := &fakeSource{err: errors.New("logging down")}
-	rec := get(t, newTestHandler(t, src), "/logs/ee-cd/pod/step")
+	rec := get(t, newTestHandler(t, src), "/logs/builds/pod/step")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
 }
 
 func TestAllowNamespaces(t *testing.T) {
-	allowed := func(o *Options) { o.AllowNamespaces = []string{"ee-cd", "ee-qa"} }
+	allowed := func(o *Options) { o.AllowNamespaces = []string{"builds", "qa-builds"} }
 
 	t.Run("allowed", func(t *testing.T) {
 		src := &fakeSource{entries: []any{"x"}}
-		if got := get(t, newTestHandler(t, src, allowed), "/logs/ee-qa/pod/step").Code; got != http.StatusOK {
+		if got := get(t, newTestHandler(t, src, allowed), "/logs/qa-builds/pod/step").Code; got != http.StatusOK {
 			t.Fatalf("status = %d, want 200", got)
 		}
 	})
@@ -174,7 +174,7 @@ func TestTruncation(t *testing.T) {
 	src := &fakeSource{entries: []any{"newest", "middle", "oldest"}}
 	h := newTestHandler(t, src, func(o *Options) { o.MaxBytes = 14 }) // "newest\nmiddle\n" == 14
 
-	rec := get(t, h, "/logs/ee-cd/pod/step")
+	rec := get(t, h, "/logs/builds/pod/step")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -189,7 +189,7 @@ func TestTruncation(t *testing.T) {
 func TestErrorPropagationFromSourceRead(t *testing.T) {
 	// A source that fails mid-read must surface as 502, not a partial 200.
 	src := &partialSource{entries: []any{"first"}, err: errors.New("iterator broke")}
-	rec := get(t, newTestHandler(t, src), "/logs/ee-cd/pod/step")
+	rec := get(t, newTestHandler(t, src), "/logs/builds/pod/step")
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
