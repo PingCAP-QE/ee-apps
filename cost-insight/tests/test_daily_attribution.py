@@ -68,33 +68,6 @@ def test_no_ack_for_skipped_or_wrong_scope_native_publication():
     assert daily.drain_days(engine, "aws", ACCOUNT, skipped) == []
 
 
-@pytest.mark.parametrize("payload,bad_date", (("[]", False), ("{}", False), ('{"generation":""}', False), ('{"generation":"g"}', True)))
-def test_malformed_pending_marker_does_not_starve_valid_siblings(payload, bad_date):
-    engine = _sqlite_engine()
-    _native(engine, "aws", ACCOUNT, DAY)
-    bad_day = DAY + timedelta(days=1)
-    suffix = "2026-13-01" if bad_date else bad_day.isoformat()
-    name = f"daily_attribution:aws:{ACCOUNT}:{suffix}"
-    seen = []
-    try:
-        with engine.begin() as connection:
-            daily.enqueue_days(connection, "aws", ACCOUNT, [DAY])
-            connection.execute(text("""
-                INSERT INTO cost_job_state(job_name, watermark_json, last_status, last_started_at)
-                VALUES (:name, :payload, 'pending', CURRENT_TIMESTAMP)
-            """), {"name": name, "payload": payload})
-        if bad_date:
-            with pytest.raises(RuntimeError, match="malformed date markers"):
-                daily.drain_days(engine, "aws", ACCOUNT, lambda day: seen.append(day))
-        else:
-            assert daily.drain_days(engine, "aws", ACCOUNT, lambda day: seen.append(day)) == [bad_day]
-        assert seen == [DAY]
-        with engine.connect() as connection:
-            assert connection.execute(text("SELECT job_name FROM cost_job_state WHERE last_status='pending'")).scalars().all() == [name]
-    finally:
-        engine.dispose()
-
-
 def test_returned_publication_version_must_match_before_pending_work_is_acknowledged():
     engine = _sqlite_engine()
     _native(engine, "tencent", ACCOUNT, DAY)

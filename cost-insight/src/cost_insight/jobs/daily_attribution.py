@@ -71,14 +71,10 @@ def drain_days(
     newest = max(range(len(pending)), key=lambda i: pending[i][0])
     pending.insert(0, pending.pop(newest))
     failed = []
-    malformed_date = False
     for name, raw in pending:
-        day = None
+        day = date.fromisoformat(name.removeprefix(prefix))
+        stamp = (json.loads(raw) if isinstance(raw, str) else raw)["generation"]
         try:
-            day = date.fromisoformat(name.removeprefix(prefix))
-            stamp = (json.loads(raw) if isinstance(raw, str) else raw)["generation"]
-            if not isinstance(stamp, str) or not stamp:
-                raise ValueError("Invalid pending generation")
             result = refresh(day)
             expected_version = result if isinstance(result, str) else None
             with engine.begin() as connection:
@@ -111,12 +107,7 @@ def drain_days(
                 day,
                 type(exc).__name__,
             )
-            if day is None:
-                malformed_date = True
-            else:
-                failed.append(day)
+            failed.append(day)
             if yield_on_failure:
                 break
-    if malformed_date:
-        raise RuntimeError("Daily attribution has malformed date markers; inspect state before resuming")
     return failed

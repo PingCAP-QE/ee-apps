@@ -408,25 +408,6 @@ def test_failed_range_between_bill_days_must_finish_before_pending_drain(daily_c
     assert _pending(engine) == []
 
 
-def test_malformed_date_named_range_fails_closed_with_a_controlled_status(daily_cli, capsys):
-    engine, sdk = daily_cli
-    assert cli.main(["sync-tencent-billing-summary", "--daily-attribution"]) == 0
-    capsys.readouterr()
-    name = f"sync_tencent_billing_summary:tencent:{ACCOUNT_ID}:range:2026-09-14:2026-09-14"
-    with engine.begin() as connection:
-        daily_attribution.enqueue_days(connection, "tencent", ACCOUNT_ID, [DAY])
-        connection.execute(text("""
-            INSERT INTO cost_job_state(job_name, watermark_json, last_status, updated_at)
-            VALUES (:name, '[]', 'succeeded', CURRENT_TIMESTAMP)
-        """), {"name": name})
-    with pytest.raises(RuntimeError, match="range raw import state is malformed"):
-        cli.main(["sync-tencent-billing-summary", "--daily-attribution"])
-    assert len(_pending(engine)) == 1 and sdk["calls"] == [0, 2]
-    with engine.connect() as connection:
-        assert connection.execute(text("SELECT watermark_json FROM cost_job_state WHERE job_name=:name"),
-                                  {"name": name}).scalar_one() == "[]"
-
-
 def _pending(engine):
     with engine.connect() as connection:
         return connection.execute(text("""

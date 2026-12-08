@@ -284,15 +284,10 @@ def _require_complete_range_inputs(connection: Connection, *, account_id: str) -
         "prefix": prefix, "prefix_length": len(prefix),
     }).mappings()
     for row in ranges:
-        try:
-            watermark = state_store._parse_watermark(row["watermark_json"])
-            range_end = date.fromisoformat(row["job_name"].rsplit(":", 1)[1])
-            completed = watermark.get("last_completed_bill_day")
-            completed = date.fromisoformat(str(completed)) if completed else None
-        except (TypeError, ValueError):
-            raise RuntimeError(
-                f"Tencent range raw import state is malformed: {row['job_name']}; inspect before resuming"
-            ) from None
+        watermark = state_store._parse_watermark(row["watermark_json"])
+        range_end = date.fromisoformat(row["job_name"].rsplit(":", 1)[1])
+        completed = watermark.get("last_completed_bill_day")
+        completed = date.fromisoformat(str(completed)) if completed else None
         if (row["last_status"] not in ("succeeded", "failed")
                 or watermark.get("account_id") not in (None, account_id)
                 or watermark.get("inflight_bill_day")

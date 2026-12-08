@@ -47,6 +47,15 @@ def _publication(engine):
         """)).one()
 
 
+def _assert_candidate(engine, version):
+    with engine.connect() as connection:
+        amounts = connection.execute(text("""
+            SELECT COUNT(*), SUM(list_cost), SUM(effective_cost), SUM(credit_amount), SUM(net_cost)
+            FROM cost_resource_serving_daily WHERE materialization_version=:version
+        """), {"version": version}).one()
+    assert amounts == (1001, 2002, 1501.5, -250.25, 1251.25)
+
+
 @pytest.mark.parametrize("batch_size", (7, 1000, 5000))
 def test_generated_candidate_commits_bounded_transactions_before_complete_publication(
     serving_engine, batch_size,
@@ -77,12 +86,7 @@ def test_generated_candidate_commits_bounded_transactions_before_complete_public
     assert sum(transactions) == 1001
     assert summary.rows_written == 1001 and summary.windows_published == 1
     assert _publication(engine) == (summary.materialization_version, "CNY", 1001, 2002)
-    with engine.connect() as connection:
-        amounts = connection.execute(text("""
-            SELECT COUNT(*), SUM(list_cost), SUM(effective_cost), SUM(credit_amount), SUM(net_cost)
-            FROM cost_resource_serving_daily WHERE materialization_version=:version
-        """), {"version": summary.materialization_version}).one()
-    assert amounts == (1001, 2002, 1501.5, -250.25, 1251.25)
+    _assert_candidate(engine, summary.materialization_version)
 
 
 @pytest.mark.parametrize("fault", ("lost_ack", "rolled_back", "exhausted"))
@@ -149,12 +153,7 @@ def test_materialization_recovers_transaction_faults_without_duplicate_money(
 
     assert result.rows_written == 1001 and result.windows_published == 1
     assert _publication(engine) == (result.materialization_version, "CNY", 1001, 2002)
-    with engine.connect() as connection:
-        actual = connection.execute(text("""
-            SELECT COUNT(*), SUM(list_cost), SUM(effective_cost), SUM(credit_amount), SUM(net_cost)
-            FROM cost_resource_serving_daily WHERE materialization_version=:version
-        """), {"version": result.materialization_version}).one()
-    assert actual == (1001, 2002, 1501.5, -250.25, 1251.25)
+    _assert_candidate(engine, result.materialization_version)
 
 
 def test_failed_private_candidate_is_cleaned_without_changing_active_or_foreign_rows(serving_engine):
@@ -254,11 +253,7 @@ def test_uncertain_publication_commit_never_cleans_the_now_active_candidate(serv
         )
     publication = _publication(engine)
     assert publication[0] != "old" and publication[1:] == ("CNY", 1001, 2002)
-    with engine.connect() as connection:
-        assert connection.execute(text("""
-            SELECT COUNT(*), SUM(list_cost), SUM(effective_cost), SUM(credit_amount), SUM(net_cost)
-            FROM cost_resource_serving_daily WHERE materialization_version=:version
-        """), {"version": publication[0]}).one() == (1001, 2002, 1501.5, -250.25, 1251.25)
+    _assert_candidate(engine, publication[0])
 
 
 def test_private_candidate_checks_stored_money_before_switching_pointer(serving_engine):

@@ -11,21 +11,18 @@ resource serving reads `cost_attribution_daily` and publishes only `basis_key =
 
 ## Current native staging recovery
 
-For normal job-owned database transactions, automatically generated private serving candidates
-commit at most 1,000 rows per write transaction. The caller's INSERT batch size can reduce that
-bound; it cannot increase it. `common/db_batch.py` holds this policy value and the existing
-400-ID cleanup limit. Raw resource-ledger replacement still defaults to one atomic scope:
-its bounded transaction mode is explicitly opt-in, not activated in other production callers by
-this change. Wide raw resource JSON retains its existing 10-row statement cap rather than forcing
-that round-trip cost onto every serving row.
+Generated-private serving candidates commit at most 1,000 rows per job-owned transaction;
+smaller INSERT batches can reduce but not increase that bound. `common/db_batch.py` shares this
+policy and the 400-ID cleanup limit. Raw-ledger bounded replacement remains opt-in; wide raw JSON
+keeps its existing 10-row statement cap.
 
 A candidate must initially be unreferenced and empty for its exact basis/vendor/account/day.
 Retries reuse frozen input. Once an INSERT was acknowledged, only positive private-version
 count readback can confirm its COMMIT; a missing count is not proof of rollback. Abandon that
 candidate before publication rather than rewrite a chunk whose delayed COMMIT could append rows
 after validation. A late chunk may therefore leave unreferenced rows, never an active candidate.
-Complete generated conservation and
-committed-row count, currency, all four amounts, and detail-plus-fallback list conservation are checked before
+Generated and committed-row counts, currency, all four amounts, and detail-plus-fallback list
+conservation are checked before
 the existing atomic publication-pointer comparison/switch. No partially committed prefix is
 published. Explicit caller-supplied versions retain their single atomic replacement boundary;
 this is not a guarantee of bounded transactions for large explicit-version manual rebuilds.

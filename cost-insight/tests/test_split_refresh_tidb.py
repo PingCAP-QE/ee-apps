@@ -107,7 +107,7 @@ def tidb():
                     server.wait()
 
 
-def _create_tables(conn):
+def _create_tables(conn, *, extra_tables=()):
     # Reuse actual table DDL: JSON collation, DECIMAL precision, unique lineage
     # keys etc. matter for parity. Only execute DDL for the tables under test.
     project = Path(__file__).resolve().parents[1]
@@ -115,6 +115,8 @@ def _create_tables(conn):
         "cost_bq_export_summary_daily|cost_attribution_daily|cost_resource_serving_publication|"
         "cost_job_state|roster_employees|roster_groups|tcms_cost.resource_allocation"
     )
+    if extra_tables:
+        tables += "|" + "|".join(re.escape(table) for table in extra_tables)
     ddl = re.compile(rf"(?:CREATE TABLE (?:IF NOT EXISTS )?|ALTER TABLE )(?:{tables})\b")
     migrations = [
         *sorted((project / "sql").glob("*.sql")),

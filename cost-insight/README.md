@@ -427,15 +427,10 @@ For the configured Tencent CI account's coordinated scheduled import and recover
 cost-insight sync-tencent-billing-summary --daily-attribution
 ```
 
-This imports missing D+3 `BillDay` partitions, persists owed usage dates with raw completion,
-and retries pending attribution/native publication even when no new raw dates changed. Replace
-**the whole old import → JSON → allocator shell** with this command when separately activating
-the released image; do not retain a standalone allocator loop alongside it. The raw-only default
-and explicit dry-run/backfill ranges remain available, but ranges/dry-run cannot use this flag.
-Raw-only/manual ranges do not admit pending work; an authorized manual repair must allocate its
-returned usage dates separately after raw input completes. Known pre-activation gaps are not automatically admitted. See [scheduled recovery](docs/scheduled-import-recovery.md)
-for cutover/rollback and [Tencent billing import design](docs/tencent-billing-import-design.md)
-for D+5 verification and month-close behavior.
+This imports D+3 `BillDay` partitions and retries persisted attribution/publication work, even
+without newly changed raw dates. See [scheduled recovery](docs/scheduled-import-recovery.md) for
+activation, manual-mode boundaries, rollback and existing gaps; see
+[Tencent billing import design](docs/tencent-billing-import-design.md) for D+5 and month close.
 
 For an explicitly scoped manual allocation/repair only (not after the coordinated command),
 use the existing allocator below. Only historical scopes lacking stable ProductCode metadata in

@@ -1,11 +1,9 @@
 """Real TiDB recovery checks for bounded resource-serving publication."""
 
 import os
-import re
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from pymysql.err import OperationalError
@@ -40,22 +38,6 @@ EXPECTED_TOTALS = (
 )
 
 
-def _create_missing_serving_tables(connection) -> None:
-    project = Path(__file__).resolve().parents[1]
-    target = re.compile(
-        r"(?:CREATE TABLE (?:IF NOT EXISTS )?|ALTER TABLE )"
-        r"(?:cost_unmatched_resource_daily|cost_resource_serving_daily)\b"
-    )
-    for path in sorted((project / "sql").glob("*.sql")):
-        sql = "\n".join(
-            line for line in path.read_text().splitlines() if not line.lstrip().startswith("--")
-        )
-        for statement in sql.split(";"):
-            statement = statement.strip()
-            if target.match(statement):
-                connection.exec_driver_sql(re.sub(r" AFTER \w+", "", statement))
-
-
 def _hash(index: int, *, offset: int = 0) -> str:
     return f"{index + offset:064x}"
 
@@ -63,8 +45,9 @@ def _hash(index: int, *, offset: int = 0) -> str:
 @pytest.fixture
 def serving_tidb(tidb):
     with tidb.begin() as connection:
-        _create_tables(connection)
-        _create_missing_serving_tables(connection)
+        _create_tables(connection, extra_tables=(
+            "cost_resource_serving_daily", "cost_unmatched_resource_daily",
+        ))
         attribution = text("""
             INSERT INTO cost_attribution_daily (
               usage_date, vendor, account_id, service_name, service, project, target_branch,

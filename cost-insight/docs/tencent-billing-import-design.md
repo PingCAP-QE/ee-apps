@@ -186,25 +186,14 @@ partition's distinct usage dates and admits them to the existing `daily_attribut
 state. This includes a trailing empty final page and a D+5 increased-count replay; a count-only
 verification does not create work. Bill day and usage day are not interchangeable.
 
-The flag is for the configured Tencent CI account's complete scheduled run only. Explicit
-ranges/dry runs are rejected; the raw-only default, manual allocator, and meaning of
-`touched_usage_dates` remain unchanged. Pending work is retried even when a later import touches
-no dates. The coordinator checks the existing active-source registry and scheduled/canonical
-explicit-range raw states before draining and before each date. A running scope or
-`inflight_bill_day`, including one left by a failed manual range, defers publication until that
-unfinished BillDay resumes and completes. This is a readiness check, not a lock: retain the single-writer constraint and do
-not overlap manual raw imports with the schedule.
+The coordinator drains pending usage days even when the next import changes no dates. It
+requires an active source and complete raw input, including unfinished manual ranges. Each
+one-day allocation must report an actual published native window; acknowledgement checks that
+exact active version and the pending generation. Failed dates remain pending while siblings
+continue. Pagewise raw writes do not replace the last published serving version.
 
-Each one-day allocation reports its actual materializer result. A skipped/zero-window result
-cannot acknowledge work. Remove a pending generation only when that invocation published one
-native window and its exact version is still active for the account/day. Failures preserve the
-marker and do not stop independent dates. A month-close error after complete raw input still
-allows safe admitted work to drain, but the command remains nonzero.
-
-Pagewise writes may be visible in the internal source ledger while input is incomplete, but
-serving remains on the last published version. Activation replaces the entire old JSON-consuming
-allocation shell; an image bump alone is insufficient. See [scheduled recovery](scheduled-import-recovery.md)
-for cutover, rollback, canary checks, and the separate handling required for pre-activation gaps.
+See [scheduled recovery](scheduled-import-recovery.md) for supported modes, single-writer
+operation, activation, rollback and pre-activation gaps.
 
 ### Failure behavior
 

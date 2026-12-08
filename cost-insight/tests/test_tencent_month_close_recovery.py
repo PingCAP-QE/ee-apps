@@ -74,7 +74,7 @@ def test_official_close_does_not_reconcile_before_month_end_bill_day_is_complete
         engine.dispose()
 
 
-@pytest.mark.parametrize("hour,minute,expected_calls", ((10, 59, []), (11, 0, ["2026-11"])))
+@pytest.mark.parametrize("hour,minute,expected_calls", ((2, 0, []), (10, 59, []), (11, 0, ["2026-11"])))
 def test_month_close_keeps_the_existing_shanghai_official_time_boundary(hour, minute, expected_calls):
     engine = _engine()
     calls = []
@@ -84,7 +84,7 @@ def test_month_close_keeps_the_existing_shanghai_official_time_boundary(hour, mi
         return TencentBillMonthSummary("2026-11", Decimal(2), Decimal("1.5"))
 
     try:
-        _seed(engine, last="2026-11-30")
+        _seed(engine, first="2026-11-01", last="2026-11-30")
         run_sync_tencent_billing_summary(
             engine, settings=TencentBillingSettings(account_id=ACCOUNT_ID, earliest_bill_day=MONTH),
             now=datetime(2026, 12, 1, hour, minute, tzinfo=UTC),
@@ -92,6 +92,8 @@ def test_month_close_keeps_the_existing_shanghai_official_time_boundary(hour, mi
             fetch_month_summary=summary, sleep=lambda _: None,
         )
         assert calls == expected_calls
+        status = _saved(engine).get("reconciled_months", {}).get("2026-11", {}).get("status")
+        assert (status == "matched-real-cost-only") is bool(expected_calls)
     finally:
         engine.dispose()
 
@@ -256,7 +258,8 @@ def test_persistent_old_month_mismatch_does_not_starve_later_closed_months(later
         engine.dispose()
 
 
-def test_unresolved_mismatch_is_rechecked_and_only_a_real_match_clears_failure():
+@pytest.mark.parametrize("final_correction", ("local", "official"))
+def test_unresolved_mismatch_is_rechecked_and_only_a_real_match_clears_failure(final_correction):
     engine = _engine()
     calls = []
     ready = True
@@ -280,6 +283,7 @@ def test_unresolved_mismatch_is_rechecked_and_only_a_real_match_clears_failure()
         _seed(engine, last="2026-12-01")
         with pytest.raises(ValueError, match="month-close reconciliation failed"):
             run()
+        assert _saved(engine)["reconciled_months"]["2026-11"]["status"] == "mismatch"
         with pytest.raises(ValueError, match="month-close reconciliation failed"):
             run()
         assert calls == ["2026-11", "2026-11"]
@@ -289,6 +293,7 @@ def test_unresolved_mismatch_is_rechecked_and_only_a_real_match_clears_failure()
             connection.execute(text("UPDATE cost_bq_export_summary_daily SET list_cost=9"))
         with pytest.raises(ValueError, match="month-close reconciliation failed"):
             run()
+        assert calls == ["2026-11"] * 3
         with engine.begin() as connection:
             connection.execute(text("UPDATE cost_bq_export_summary_daily SET net_cost=2, effective_cost=2"))
         with pytest.raises(ValueError, match="month-close reconciliation failed"):
@@ -299,18 +304,28 @@ def test_unresolved_mismatch_is_rechecked_and_only_a_real_match_clears_failure()
             run()
         record = _saved(engine)["reconciled_months"]["2026-11"]
         assert record["status"] == "mismatch" and record["summary_ready"] is False
-        assert record["source_real_total_cost"] == "3"
+        assert record["source_real_total_cost"] == "3" and record["source_total_cost"] == "50"
 
-        # Upstream correction must be detected even though our raw net amount stays unchanged.
-        ready, official = True, Decimal(2)
+        # Becoming ready is not itself a monetary correction.
+        ready = True
+        with pytest.raises(ValueError, match="month-close reconciliation failed"):
+            run()
+        assert _saved(engine)["reconciled_months"]["2026-11"]["status"] == "mismatch"
+        assert calls == ["2026-11"] * 6
+
+        if final_correction == "local":
+            with engine.begin() as connection:
+                connection.execute(text("UPDATE cost_bq_export_summary_daily SET net_cost=3, effective_cost=3"))
+        else:
+            official = Decimal(2)  # Upstream correction, with no further local money change.
         run()
         record = _saved(engine)["reconciled_months"]["2026-11"]
         assert record["status"] == "matched-real-cost-only"
-        assert record["imported_net_cost"] == record["source_real_total_cost"] == "2"
+        assert record["imported_net_cost"] == record["source_real_total_cost"] == str(official)
         assert record["source_total_cost"] == "50" and record["imported_list_cost"] == "9"
-        assert len(calls) == 6
+        assert len(calls) == 7
         run()
-        assert len(calls) == 6  # Already matched months retain their existing cache semantics.
+        assert len(calls) == 7  # Already matched months retain their existing cache semantics.
     finally:
         engine.dispose()
 
