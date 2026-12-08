@@ -66,13 +66,13 @@ Logging and every request returns `404`.
 ```bash
 gcloud auth application-default login
 go run ./cmd/tekton-logs-bridge \
-  -project pingcap-testing-account \
+  -project example-project \
   -lookback 168h \
-  -allow-namespaces ee-cd
+  -allow-namespaces builds
 ```
 
 ```bash
-curl -s "localhost:8080/logs/ee-cd/<taskrun-pod>/step-build" | head
+curl -s "localhost:8080/logs/builds/<taskrun-pod>/step-build" | head
 ```
 
 ## Development
