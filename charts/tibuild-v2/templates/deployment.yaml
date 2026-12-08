@@ -41,6 +41,11 @@ spec:
           {{- end }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.server.webBasePath }}
+          env:
+            - name: TIBUILD_WEB_BASE_PATH
+              value: {{ . | quote }}
+          {{- end }}
           args:
             - -host=product
             - -http-port={{ .Values.service.port }}

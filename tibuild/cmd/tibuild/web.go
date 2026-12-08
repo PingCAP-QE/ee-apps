@@ -2,49 +2,47 @@ package main
 
 import (
 	"bytes"
+	"html"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const webDevBuildPath = "/web/api/v2/devbuilds"
-
-// serveWeb accepts the public /tibuild/ prefix locally and the stripped paths
-// forwarded by the Gateway. Browser API calls use the existing Goa transport.
-func serveWeb(api http.Handler, files fs.FS) http.Handler {
+// serveWeb hosts the same bundle behind a Gateway that strips the mount path
+// and on a local server that receives it intact.
+func serveWeb(api http.Handler, files fs.FS, basePath string) http.Handler {
+	if basePath == "" {
+		basePath = "/tibuild/"
+	}
+	mount := strings.TrimSuffix(path.Clean("/"+basePath), "/")
+	mountedAPI := http.StripPrefix(mount, api)
 	var index []byte
 	if files != nil {
 		index, _ = fs.ReadFile(files, "index.html")
+		baseURL := &url.URL{Path: mount + "/"}
+		baseElement := `<base href="` + html.EscapeString(baseURL.EscapedPath()) + `"`
+		index = bytes.Replace(index, []byte(`<base href="./"`), []byte(baseElement), 1)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/tibuild" {
+		if path == mount {
 			path = "/"
-		} else if strings.HasPrefix(path, "/tibuild/") {
-			path = strings.TrimPrefix(path, "/tibuild")
+		} else if strings.HasPrefix(path, mount+"/") {
+			path = strings.TrimPrefix(path, mount)
 		}
 
 		switch {
-		case strings.HasPrefix(path, "/web/api/"):
-			id, detail := strings.CutPrefix(path, webDevBuildPath+"/")
-			if path != webDevBuildPath && path != webDevBuildPath+"/capabilities" && !(detail && buildIDPath(id)) {
-				http.NotFound(w, r)
-				return
-			}
-			if r.Method != http.MethodGet {
-				methodNotAllowed(w, "GET")
-				return
-			}
-			request := r.Clone(r.Context())
-			request.URL.Path = strings.TrimPrefix(path, "/web")
-			request.URL.RawPath = ""
-			w.Header().Set("Cache-Control", "no-store")
-			api.ServeHTTP(w, request)
+		case len(index) > 0 && path != r.URL.Path && strings.HasPrefix(path, "/api/v2/") && isReadRequest(r):
+			// Local preview receives the full path. In production the Gateway
+			// removes the prefix before forwarding to the same API handlers.
+			mountedAPI.ServeHTTP(w, r)
 
 		case len(index) > 0 && strings.HasPrefix(path, "/assets/"):
-			if !isStaticRead(r) {
+			if !isReadRequest(r) {
 				methodNotAllowed(w, "GET, HEAD")
 				return
 			}
@@ -58,7 +56,7 @@ func serveWeb(api http.Handler, files fs.FS) http.Handler {
 			http.ServeFileFS(w, r, files, name)
 
 		case len(index) > 0 && isWebPage(path):
-			if !isStaticRead(r) {
+			if !isReadRequest(r) {
 				methodNotAllowed(w, "GET, HEAD")
 				return
 			}
@@ -88,7 +86,7 @@ func buildIDPath(value string) bool {
 	return err == nil && id > 0
 }
 
-func isStaticRead(r *http.Request) bool {
+func isReadRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet || r.Method == http.MethodHead
 }
 

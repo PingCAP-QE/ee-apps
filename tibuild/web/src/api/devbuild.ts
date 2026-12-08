@@ -1,4 +1,5 @@
 import createClient from "openapi-fetch";
+import { mountPath } from "../base";
 import type { components, operations, paths } from "./schema";
 
 export type DevBuild = components["schemas"]["DevBuild"];
@@ -6,7 +7,7 @@ export type BuildStatus = DevBuild["status"]["status"];
 export type PipelineStatus = components["schemas"]["TektonPipeline"]["status"];
 export type BuildQuery = NonNullable<operations["devbuild/list"]["parameters"]["query"]>;
 
-const api = createClient<paths>({ baseUrl: import.meta.env.BASE_URL + "web" });
+const api = createClient<paths>({ baseUrl: mountPath, cache: "no-store" });
 
 export class APIError extends Error {
   constructor(readonly status: number, message: string) {

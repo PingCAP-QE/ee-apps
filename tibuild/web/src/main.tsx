@@ -5,6 +5,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
 import { APIError } from "./api/devbuild";
+import { mountPath } from "./base";
 import { BuildDetail } from "./devbuild/BuildDetail";
 import { BuildList } from "./devbuild/BuildList";
 import "./styles.css";
@@ -53,9 +54,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <ThemeProvider theme={theme}>
       <CssBaseline />
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+        <BrowserRouter basename={mountPath}>
           <header className="app-header">
-            <a href="#main-content" className="skip-link">Skip to content</a>
+            <Link to="#main-content" reloadDocument className="skip-link">Skip to content</Link>
             <Link to="/builds" className="brand">
               <span className="brand-mark"><LayersOutlined fontSize="small" aria-hidden="true" /></span>
               TiBuild

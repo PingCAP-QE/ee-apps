@@ -152,6 +152,8 @@ affinity: {}
 server:
   enabled: true
   debug: false
+  # Public prefix for the web UI and its API requests. Empty uses /tibuild/.
+  webBasePath: ""
   config:
     secretName: ""
     secretKey: config.yaml

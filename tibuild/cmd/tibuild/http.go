@@ -118,7 +118,7 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
 		webFiles = os.DirFS(dir)
 	}
-	handler = serveWeb(handler, webFiles)
+	handler = serveWeb(handler, webFiles, os.Getenv("TIBUILD_WEB_BASE_PATH"))
 	if dbg {
 		// Log query and response bodies if debug logs are enabled.
 		handler = debug.HTTP()(handler)

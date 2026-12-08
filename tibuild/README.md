@@ -81,10 +81,17 @@ KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
 ```
 
 Open [the Go-served app](http://127.0.0.1:8080/tibuild/). The Skaffold build
-generates and packages the same assets into the Tibuild server image. The list
-and detail pages use the existing DevBuild reads through
-`/tibuild/web/api/v2/devbuilds`. Browser authentication for build creation,
+generates and packages the same assets into the Tibuild server image. The
+browser calls the existing Goa API under the mount path, for example
+`/tibuild/api/v2/devbuilds`. The Gateway strips the mount path before forwarding
+the request to `/api/v2/devbuilds`. Browser authentication for build creation,
 reruns, and an ownership-filtered list is pending.
+
+Set `TIBUILD_WEB_BASE_PATH` on the Go server, or `server.webBasePath` in the
+Helm chart, to use a different public folder such as `/engineering/tibuild/`.
+Configure the Gateway to strip the same prefix. The bundle can be reused
+as-is. Set `TIBUILD_WEB_BASE_PATH` when starting Vite to use the same folder in
+development.
 
 ## Worker deployment model
 
