@@ -130,6 +130,20 @@ metrics:
     enabled: false
     interval: 30s
     labels: {}
+    # TLS settings for the scrape of the operator's HTTPS metrics endpoint.
+    # The operator serves a self-signed certificate, so a local/dev scrape
+    # cannot verify it and the default skips verification. Where the
+    # certificate chains to a CA Prometheus trusts (cert-manager, or an
+    # internal CA published into the Prometheus namespace), set `ca` (a
+    # SecretOrConfigMap reference) and `insecureSkipVerify: false`: the
+    # endpoint carries the caller's ServiceAccount token as its bearer token.
+    tls:
+      insecureSkipVerify: true
+      # Expected SAN of the serving certificate, when Prometheus dials the
+      # Service by an address the certificate does not carry.
+      serverName: ""
+      # e.g. {secret: {name: mac-builder-operator-metrics-ca, key: ca.crt}}
+      ca: {}
 
 networkPolicy:
   enabled: false
