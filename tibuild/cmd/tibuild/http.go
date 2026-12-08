@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -113,6 +114,11 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
 	handler = identityHandler(handler)
+	var webFiles fs.FS
+	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
+		webFiles = os.DirFS(dir)
+	}
+	handler = serveWeb(handler, webFiles)
 	if dbg {
 		// Log query and response bodies if debug logs are enabled.
 		handler = debug.HTTP()(handler)
