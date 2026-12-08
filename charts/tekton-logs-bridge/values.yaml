@@ -1,0 +1,61 @@
+# Default values for tekton-logs-bridge.
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/pingcap-qe/ee-apps/tekton-logs-bridge
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  # Set iam.gke.io/gcp-service-account to the GSA that holds roles/logging.viewer.
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Flags passed to the binary. See tekton-logs-bridge/README.md.
+bridge:
+  # GCP project that holds the logs. Keep it explicit in the deployment values
+  # even though the default matches the cluster this chart is built for.
+  project: pingcap-testing-account
+  # Only search logs newer than this (Cloud Logging retention bounds the rest).
+  lookback: 168h
+  # Response size cap; 0 means unlimited.
+  maxBytes: 8388608
+  # Comma-separated namespaces the bridge may read; empty allows every namespace.
+  # Deployments should narrow this to the namespaces that actually run builds.
+  allowNamespaces: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

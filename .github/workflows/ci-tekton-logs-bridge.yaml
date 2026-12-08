@@ -1,0 +1,91 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Test and Build - tekton-logs-bridge
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ci-tekton-logs-bridge.yaml
+      - "tekton-logs-bridge/**/*.go"
+      - "tekton-logs-bridge/go.mod"
+      - "tekton-logs-bridge/go.sum"
+      - "tekton-logs-bridge/skaffold.yaml"
+      - "tekton-logs-bridge/charts/tekton-logs-bridge/**"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test and Build tekton-logs-bridge
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: "0"
+          fetch-tags: "true"
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tekton-logs-bridge/go.mod
+
+      - name: Cache Go modules
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Run tests
+        working-directory: tekton-logs-bridge
+        run: |
+          go test -race ./...
+
+      - name: Enforce coverage
+        working-directory: tekton-logs-bridge
+        run: |
+          # cmd/ is a thin flag-and-wire main; the logic lives in internal/.
+          go test -coverprofile=coverage.out ./internal/...
+          coverage=$(go tool cover -func=coverage.out | awk '$1 == "total:" { gsub("%", "", $3); print $3 }')
+          awk -v coverage="$coverage" 'BEGIN { if (coverage < 80) { printf "coverage %.1f%% is below 80%%\n", coverage; exit 1 } }'
+
+      - name: Run vet
+        working-directory: tekton-logs-bridge
+        run: |
+          go vet ./...
+
+      - name: Run builds
+        working-directory: tekton-logs-bridge
+        run: |
+          go build ./...
+
+      - name: Install Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.18.3
+
+      - name: Install kubeconform
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7
+
+      - name: Lint and render the chart
+        run: |
+          set -euo pipefail
+          chart=charts/tekton-logs-bridge
+          helm lint "$chart"
+          helm template release "$chart" --namespace tekton-pipelines > /tmp/release.yaml
+          kubeconform -strict -summary -ignore-missing-schemas /tmp/release.yaml
+          # The Dashboard contract is served on 8080; probes must hit /healthz.
+          grep -q 'containerPort: 8080' /tmp/release.yaml
+          [ "$(grep -c 'path: /healthz' /tmp/release.yaml)" -ge 2 ]
