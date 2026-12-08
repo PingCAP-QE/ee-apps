@@ -22,9 +22,8 @@ handling and the legacy `/tiup/*` contract, and
   - Golang & GOA(for design)
   - Database: ENT with TiDB/MySQL.
 + Frontend:
-  - [Create-React-App for framework](https://github.com/facebook/create-react-app)
-  - [Material-UI/MUI for components](https://github.com/mui-org/material-ui)
-  - [Axios for remote procedure call](https://github.com/axios/axios)
+  - React, TypeScript, Vite and MUI
+  - TanStack Query with TypeScript types generated from the Goa OpenAPI document
 + Deployments: Docker & Kubernetes
 + Some core dependencies:
   - [Github](https://github.com/google/go-github)
@@ -55,10 +54,43 @@ go generate -x ./...
 > can passing the `--config` option when run the server.
 
 ```bash
-go run ./cmd/server
+go run ./cmd/tibuild
 ```
 
-After waiting a few seconds, application is available and can be visited in the browser:[localhost:8080](http://localhost:8080/)
+### DevBuild web UI
+
+Run the Go service on port 8080. In a second terminal, run the following from
+the Tibuild directory with Node.js 24 installed.
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+Open [the Vite development server](http://127.0.0.1:5173/tibuild/web). Vite
+proxies DevBuild API reads to the local service. Set `TIBUILD_API_TARGET` if
+the service uses a different address.
+
+To test the production bundle directly on the Go service, run these commands
+from the Tibuild directory.
+
+```sh
+(cd web && npm ci && npm run build:ko)
+KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
+```
+
+Open [the Go-served app](http://127.0.0.1:8080/web). The list and detail share
+this entry point, for example `/web?build=42`. Skaffold packages the bundle
+into the Tibuild server image.
+
+Behind the Gateway, the browser derives the public folder from the page URL.
+For example, `/tibuild/web` calls `/tibuild/api/v2/devbuilds`. The Gateway
+strips the folder prefix to reach Go's `/web` and `/api/v2/devbuilds`.
+The same bundle also works under a different Gateway prefix. Set
+`TIBUILD_WEB_BASE_PATH` when starting Vite to test a different folder locally.
+Browser authentication for build creation, reruns, and an ownership-filtered
+list is pending.
 
 ## Worker deployment model
 

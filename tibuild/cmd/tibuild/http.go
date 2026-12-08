@@ -89,6 +89,9 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	check := health.Handler(health.NewChecker())
 	mux.Handle("GET", "/healthz", check)
 	mux.Handle("GET", "/livez", check)
+	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
+		mountWeb(mux, os.DirFS(dir))
+	}
 
 	var handler http.Handler = mux
 

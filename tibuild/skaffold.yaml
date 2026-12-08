@@ -7,6 +7,9 @@ build:
   platforms: ["linux/amd64", "linux/arm64"]
   artifacts:
     - image: exp-tibuild-v2
+      hooks:
+        before:
+          - command: ["sh", "-c", "cd web && npm ci && npm run build:ko"]
       ko:
         fromImage: gcr.io/distroless/static
         main: ./cmd/tibuild
@@ -15,6 +18,14 @@ build:
             - "**/*.go"
             - "go.mod"
             - "go.sum"
+            - "internal/service/gen/http/openapi3.yaml"
+            - "web/index.html"
+            - "web/package*.json"
+            - "web/tsconfig*.json"
+            - "web/vite.config.ts"
+            - "web/src/**"
+          ignore:
+            - "web/src/api/schema.d.ts"
         flags:
           - -trimpath # Ko build flags (optional)
           - -v

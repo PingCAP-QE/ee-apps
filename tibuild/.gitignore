@@ -19,3 +19,6 @@ venv/
 
 # Self configuration files
 config.yaml
+
+# Generated TiBuild UI assets packaged by ko
+/cmd/tibuild/kodata/

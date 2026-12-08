@@ -1,0 +1,146 @@
+import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
+import { Alert, Button, LinearProgress } from "@mui/material";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { APIError, getBuild, type DevBuild } from "../api/devbuild";
+import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
+import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
+
+export function BuildDetail({ buildID }: { buildID: string }) {
+  const id = Number(buildID);
+  const valid = /^\d+$/.test(buildID) && Number.isSafeInteger(id) && id > 0;
+  const [params] = useSearchParams();
+  const listParams = new URLSearchParams(params);
+  listParams.delete("build");
+  const query = useQuery({
+    queryKey: ["devbuild", id],
+    queryFn: ({ signal }) => getBuild(id, signal),
+    enabled: valid,
+    refetchInterval: ({ state }) => {
+      if (isActiveBuild(state.data?.status.status)) return state.error ? 30_000 : 5_000;
+      return false;
+    },
+  });
+  const build = query.data;
+  const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
+  return (
+    <>
+      <Link to={{ search: listParams.toString() }} className="back-link">
+        <ArrowBackRounded aria-hidden="true" fontSize="inherit" /> Development builds
+      </Link>
+      <div className="page-heading">
+        <div className="heading-with-status">
+          <h1>{missing ? "Build not found" : `Build #${id}`}</h1>
+          {build && !missing && <BuildStatusChip status={build.status.status} />}
+        </div>
+        {build && !missing && (
+          <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+        )}
+      </div>
+      {missing ? <p>The requested build could not be found.</p> : (
+        <>
+          {query.isPending && <LinearProgress aria-label="Loading build" />}
+          {query.isError && <LoadError error={query.error} retry={() => void query.refetch()} />}
+          {build && <BuildResults build={build} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function BuildResults({ build }: { build: DevBuild }) {
+  const { meta, spec, status } = build;
+  const pipelines = status.tektonStatus?.pipelines ?? [];
+  const pipelineLinks = [...new Set([status.pipelineViewURL, ...(status.pipelineViewURLs ?? [])])]
+    .filter((href) => externalURL(href));
+  const images = status.buildReport?.images ?? [];
+  const binaries = status.buildReport?.binaries ?? [];
+  const commit = spec.gitHash || status.buildReport?.gitHash;
+  const failed = status.status === "FAILURE" || status.status === "ERROR";
+
+  return (
+    <div className="build-detail">
+      <div className="build-results">
+        {(failed || status.errMsg) && <Alert severity={failed ? "error" : "warning"}>{status.errMsg || "The build failed. Open the pipeline run for details."}</Alert>}
+        <section className="detail-panel" aria-labelledby="pipeline-heading">
+          <h2 id="pipeline-heading">Pipeline runs</h2>
+          {pipelines.length > 0 && (
+            <ul className="detail-rows">
+              {pipelines.map((pipeline) => (
+                <li key={`${pipeline.namespace}/${pipeline.name}`}>
+                  <div className="pipeline-row">
+                    <code>{pipeline.name}</code>
+                    <Status {...(pipelineStatuses[pipeline.status] ?? { label: pipeline.status, tone: "default" })} />
+                  </div>
+                  <div className="row-meta">
+                    {pipeline.platform && <code>{pipeline.platform}</code>}
+                    {pipeline.startAt && <time dateTime={pipeline.startAt}>{formatTimestamp(pipeline.startAt)}</time>}
+                    <ExternalLink href={pipeline.url}>Open pipeline</ExternalLink>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!pipelines.some((pipeline) => externalURL(pipeline.url)) && pipelineLinks.map((url, index) => (
+            <ExternalLink key={url} href={url}>Open pipeline{pipelineLinks.length > 1 ? ` ${index + 1}` : ""}</ExternalLink>
+          ))}
+          {!pipelines.length && !pipelineLinks.length && (
+            <p className="muted">{isActiveBuild(status.status) ? "Waiting for pipeline runs." : "No pipeline runs reported."}</p>
+          )}
+        </section>
+        <section className="detail-panel" aria-labelledby="artifacts-heading">
+          <h2 id="artifacts-heading">Artifacts</h2>
+          {images.length > 0 && (
+            <>
+              <h3>Container images</h3>
+              <ul className="detail-rows">
+                {images.map((image, index) => (
+                  <li key={`${image.platform}/${image.url}/${index}`}>
+                    <span className="muted">{image.platform}</span>
+                    <CopyValue value={image.url} label="image reference" />
+                    {image.internalURL && <CopyValue value={image.internalURL} label="internal image reference" />}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {binaries.length > 0 && (
+            <>
+              <h3>Binary downloads</h3>
+              <ul className="detail-rows">
+                {binaries.map((binary, index) => (
+                  <li key={`${binary.platform}/${binary.url}/${index}`}>
+                    <div className="pipeline-row">
+                      <span>{binary.ociFile?.file || binary.component || "Binary artifact"}</span>
+                      <code>{binary.platform}</code>
+                    </div>
+                    <div className="row-meta">
+                      <ExternalLink href={binary.url}>Download</ExternalLink>
+                      <ExternalLink href={binary.sha256URL}>SHA256</ExternalLink>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {!images.length && !binaries.length && (
+            <p className="muted">{isActiveBuild(status.status) ? "Artifacts will appear when available." : "No artifacts available."}</p>
+          )}
+        </section>
+      </div>
+      <aside className="detail-panel" aria-labelledby="input-heading">
+        <h2 id="input-heading">Build input</h2>
+        <dl>
+          <dt>Product</dt><dd>{spec.product}</dd>
+          <dt>Git ref</dt><dd><code>{spec.gitRef}</code></dd>
+          {commit && <><dt>Commit</dt><dd><CopyValue value={commit} label="commit SHA" /></dd></>}
+          <dt>Edition</dt><dd>{spec.edition}</dd>
+          <dt>Platform</dt><dd><code>{spec.platform ?? "—"}</code></dd>
+          <dt>Created by</dt><dd>{meta.createdBy}</dd>
+          <dt>Created</dt><dd><time dateTime={meta.createdAt}>{formatTimestamp(meta.createdAt)}</time></dd>
+          <dt>Updated</dt><dd><time dateTime={meta.updatedAt}>{formatTimestamp(meta.updatedAt)}</time></dd>
+        </dl>
+      </aside>
+    </div>
+  );
+}
