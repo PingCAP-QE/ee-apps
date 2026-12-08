@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useSearchParams } from "react-router-dom";
-import { APIError } from "./api/devbuild";
+import { AccountMenu } from "./account/AccountMenu";
+import { APIError } from "./api/client";
 import { mountPath } from "./base";
 import { BuildDetail } from "./devbuild/BuildDetail";
 import { BuildList } from "./devbuild/BuildList";
@@ -68,6 +69,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
               TiBuild
             </Link>
             <nav aria-label="Main navigation"><Link className="app-nav-link" to="/web">DevBuilds</Link></nav>
+            <AccountMenu />
           </header>
           <main id="main-content">
             <Routes>

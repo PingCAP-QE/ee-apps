@@ -28,6 +28,24 @@ export function isActiveBuild(status?: BuildStatus) {
   return status === "PENDING" || status === "PROCESSING";
 }
 
+export function countBuildOutcomes(rows: readonly { status: { status: BuildStatus } }[]) {
+  let succeeded = 0;
+  let completed = 0;
+  for (const { status: { status } } of rows) {
+    switch (status) {
+      case "SUCCESS":
+        succeeded++;
+        completed++;
+        break;
+      case "FAILURE":
+      case "ERROR":
+        completed++;
+        break;
+    }
+  }
+  return { succeeded, completed };
+}
+
 export function formatTimestamp(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;

@@ -86,7 +86,7 @@ tekton:
 # Lark notifications (devbuild status changes). Disabled by default.
 lark:
   enabled: false
-  # Optional image sync form URL. Empty disables per-tag Sync shortcuts.
+  # Optional image sync form URL for per-image links in cards and build details.
   # Configure the full page URL in each environment; hotfix cards always omit it.
   image_sync_url: ""
   app_id: "cli_xxxxxxxxxxxxxxxx"
@@ -97,6 +97,9 @@ lark:
 
 # Devbuild request policy.
 devbuild:
+  # Optional Delivery Approval form URL for binary artifacts.
+  delivery_approval_url: ""
+
   # Repository namespaces a caller may name in a devbuild's `builderImg`. Only
   # the repository is matched; tags and digests are not restricted. A trailing
   # slash is optional and matching is case-insensitive.

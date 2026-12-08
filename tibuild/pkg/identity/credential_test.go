@@ -99,6 +99,34 @@ func TestCredentialMiddlewareLeavesNoPrincipalWhenVerificationFails(t *testing.T
 	}
 }
 
+func TestBrowserCredentialAppliesOnlyToReadsWithoutBearer(t *testing.T) {
+	cases := []struct {
+		method, bearer, want string
+	}{
+		{http.MethodGet, "", "alice@pingcap.com"},
+		{http.MethodGet, "machine-token", "serviceaccount:ee-cd:publisher"},
+		{http.MethodPost, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+tc.bearer, func(t *testing.T) {
+			middleware := NewCredentialMiddleware(Headers{}, Policy{}, Credentials{
+				BrowserOIDC:    stubSource{user: User{Email: "alice@pingcap.com"}},
+				ServiceAccount: stubSource{user: User{Email: "serviceaccount:ee-cd:publisher", Service: true}},
+			})
+			handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				user, _ := FromContext(r.Context())
+				if user.Email != tc.want {
+					t.Fatalf("principal = %q, want %q", user.Email, tc.want)
+				}
+			}))
+			request := requestWithToken(tc.bearer)
+			request.Method = tc.method
+			request.Header.Set(BrowserIDTokenHeader, "browser-token")
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+		})
+	}
+}
+
 func TestCredentialMiddlewareFallsBackToTheServiceIdentityWithoutToken(t *testing.T) {
 	middleware := NewCredentialMiddleware(Headers{}, Policy{
 		ServiceIdentity: "tibuild-v2@pingcap.com",
@@ -213,6 +241,34 @@ func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
 
 	if _, err := verifier.Verify(context.Background(), signed+"x"); err == nil {
 		t.Fatal("a tampered token verified")
+	}
+
+	browser, err := NewBrowserOIDCVerifier(context.Background(), server.URL, "browser-client", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := token.Claims.(jwt.MapClaims)
+	claims["email_verified"] = true
+	if machineToken, err := token.SignedString(key); err != nil {
+		t.Fatal(err)
+	} else if _, err := browser.Verify(context.Background(), machineToken); err == nil {
+		t.Fatal("a token with the machine audience verified as a browser token")
+	}
+	claims["aud"] = "browser-client"
+	claims["name"] = "Alice"
+	for _, verified := range []bool{false, true} {
+		claims["email_verified"] = verified
+		browserToken, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err := browser.Verify(context.Background(), browserToken)
+		if !verified && err == nil {
+			t.Fatal("an unverified email authenticated")
+		}
+		if verified && (err != nil || user.Name != "Alice" || user.Email != "alice@pingcap.com") {
+			t.Fatalf("browser profile = %+v, err = %v", user, err)
+		}
 	}
 }
 

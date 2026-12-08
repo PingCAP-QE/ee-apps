@@ -14,9 +14,11 @@ import (
 	"goa.design/clue/log"
 	goahttp "goa.design/goa/v3/http"
 
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/account"
 	artifact "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/artifact"
 	devbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	hotfix "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/hotfix"
+	accountsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/account/server"
 	artifactsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/artifact/server"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	hotfixsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/hotfix/server"
@@ -24,6 +26,7 @@ import (
 	tidbcloudsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/tidbcloud/server"
 	publish "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/publish"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/tidbcloud"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
@@ -79,6 +82,14 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	}
 
 	// Configure the mux.
+	accountsvr.Mount(mux, accountsvr.New(account.NewEndpoints(impl.Account{}), mux, dec, enc, errorHandler(ctx), nil))
+	listBuilds := devbuildServer.List
+	devbuildServer.List = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("scope") == "mine" {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		listBuilds.ServeHTTP(w, r)
+	})
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)
@@ -96,9 +107,8 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	var handler http.Handler = mux
 
 	// Authorization runs inside identity so that it sees the principal the
-	// middleware resolved. Both sit inside the Gateway, which remains the only
-	// authentication layer: this pair decides what a request may do here, not
-	// who it is.
+	// middleware resolved. TiBuild verifies caller credentials independently
+	// of the Gateway's routing policy.
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
 	handler = authz.LiveMiddleware(func() authz.Policy {
 		// Read on every request: mode and allow_principals are the values an
@@ -200,6 +210,13 @@ func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg con
 		credentials.OIDC = verifier
 		credentials.OIDCIssuer = cfg.Credentials.OIDC.Issuer
 	}
+	if browser := cfg.Credentials.BrowserOIDC; browser.Issuer != "" || browser.ClientID != "" {
+		verifier, err := identity.NewBrowserOIDCVerifier(ctx, browser.Issuer, browser.ClientID, nil)
+		if err != nil {
+			return nil, fmt.Errorf("configure browser OIDC credential verification: %w", err)
+		}
+		credentials.BrowserOIDC = verifier
+	}
 	if cfg.Credentials.ServiceAccount.Enabled {
 		restConfig, err := rest.InClusterConfig()
 		if err != nil {
@@ -212,7 +229,7 @@ func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg con
 		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client, cfg.Credentials.ServiceAccount.Audiences)
 	}
 
-	if credentials.OIDC == nil && credentials.ServiceAccount == nil {
+	if credentials.OIDC == nil && credentials.BrowserOIDC == nil && credentials.ServiceAccount == nil {
 		return identity.NewMiddleware(headerNames, policy), nil
 	}
 	return identity.NewCredentialMiddleware(headerNames, policy, credentials), nil
