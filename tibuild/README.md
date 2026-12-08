@@ -72,15 +72,16 @@ Open [the Vite development server](http://127.0.0.1:5173/tibuild/). Vite
 proxies DevBuild API reads to the local service. Set `TIBUILD_API_TARGET` if
 the service uses a different address.
 
-To test the production bundle with the Go service, run these commands from
-the Tibuild directory.
+To test the production bundle directly on the Go service, mount the app at
+the root so the browser can call the API at `/api/v2`. Run these commands
+from the Tibuild directory.
 
 ```sh
 (cd web && npm ci && npm run build:ko)
-KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
+TIBUILD_WEB_BASE_PATH=/ KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
 ```
 
-Open [the Go-served app](http://127.0.0.1:8080/tibuild/). The Skaffold build
+Open [the Go-served app](http://127.0.0.1:8080/builds). The Skaffold build
 generates and packages the same assets into the Tibuild server image. The
 browser calls the existing Goa API under the mount path, for example
 `/tibuild/api/v2/devbuilds`. The Gateway strips the mount path before forwarding

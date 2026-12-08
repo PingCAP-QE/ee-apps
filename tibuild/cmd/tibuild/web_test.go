@@ -65,14 +65,12 @@ func newWebTestAPI(service *webBuildService) http.Handler {
 }
 
 func TestWebRoutes(t *testing.T) {
-	const devBuildPath = "/api/v2/devbuilds"
-	service := &webBuildService{}
 	index := `<!doctype html><base href="/tibuild/"><title>TiBuild</title>`
 	files := fstest.MapFS{
 		"index.html":              {Data: []byte(`<!doctype html><base href="./"><title>TiBuild</title>`)},
 		"assets/index-fixture.js": {Data: []byte("export {};")},
 	}
-	handler := serveWeb(newWebTestAPI(service), files, "")
+	handler := serveWeb(http.NotFoundHandler(), files, "")
 	for _, prefix := range []string{"", "/tibuild"} {
 		for _, path := range []string{"/", "/builds", "/builds/42"} {
 			t.Run("page"+prefix+path, func(t *testing.T) {
@@ -92,38 +90,47 @@ func TestWebRoutes(t *testing.T) {
 		require.Equal(t, "export {};", response.Body.String())
 		require.Contains(t, response.Header().Get("Cache-Control"), "immutable")
 
-		response = requestWeb(handler, http.MethodGet, prefix+devBuildPath+"?q=branch%2Fmaster&page=2&product=tidb")
-		require.Equal(t, http.StatusOK, response.Code)
-		require.Contains(t, response.Header().Get("Content-Type"), "application/json")
-		require.Contains(t, response.Body.String(), `"id":42`)
-		require.Equal(t, 2, service.lastList.Page)
-		require.Equal(t, "branch/master", *service.lastList.Q)
-		require.Equal(t, "tidb", *service.lastList.Product)
-
-		response = requestWeb(handler, http.MethodGet, prefix+devBuildPath+"/42")
-		require.Equal(t, http.StatusOK, response.Code)
-		require.Contains(t, response.Body.String(), `"gitRef":"branch/master"`)
-		response = requestWeb(handler, http.MethodGet, prefix+devBuildPath+"/capabilities")
-		require.Equal(t, http.StatusOK, response.Code)
-		require.Contains(t, response.Body.String(), `"label":"TiDB"`)
-		response = requestWeb(handler, http.MethodGet, prefix+devBuildPath+"/404")
-		require.Equal(t, http.StatusNotFound, response.Code)
-		require.Contains(t, response.Header().Get("Content-Type"), "application/json")
-
-		for _, path := range []string{"/assets/missing.js", "/assets/", "/builds/new", "/builds/42/rerun", "/web" + devBuildPath} {
+		for _, path := range []string{"/assets/missing.js", "/assets/", "/builds/new", "/builds/42/rerun"} {
 			response = requestWeb(handler, http.MethodGet, prefix+path)
 			require.Equal(t, http.StatusNotFound, response.Code, prefix+path)
 			require.NotContains(t, response.Body.String(), index)
 		}
 	}
+}
 
+func TestWebPreservesExistingAPIRoutes(t *testing.T) {
+	const devBuildPath = "/api/v2/devbuilds"
+	service := &webBuildService{}
+	api := newWebTestAPI(service)
+	files := fstest.MapFS{"index.html": {Data: []byte(`<base href="./">`)}}
+	handler := serveWeb(api, files, "")
+
+	response := requestWeb(handler, http.MethodGet, devBuildPath+"?q=branch%2Fmaster&page=2&product=tidb")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Header().Get("Content-Type"), "application/json")
+	require.Contains(t, response.Body.String(), `"id":42`)
+	require.Equal(t, 2, service.lastList.Page)
+	require.Equal(t, "branch/master", *service.lastList.Q)
+	require.Equal(t, "tidb", *service.lastList.Product)
+
+	response = requestWeb(handler, http.MethodGet, devBuildPath+"/42")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Body.String(), `"gitRef":"branch/master"`)
+	response = requestWeb(handler, http.MethodGet, devBuildPath+"/capabilities")
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Contains(t, response.Body.String(), `"label":"TiDB"`)
+	response = requestWeb(handler, http.MethodGet, devBuildPath+"/404")
+	require.Equal(t, http.StatusNotFound, response.Code)
+	require.Contains(t, response.Header().Get("Content-Type"), "application/json")
+
+	require.Equal(t, http.StatusNotFound, requestWeb(handler, http.MethodGet, "/tibuild"+devBuildPath).Code)
+	require.Equal(t, http.StatusNotFound, requestWeb(handler, http.MethodGet, "/tibuild"+devBuildPath+"/42").Code)
 	require.Equal(t, http.StatusNoContent, requestWeb(handler, http.MethodGet, "/healthz").Code)
 	require.Equal(t, http.StatusNotFound, requestWeb(handler, http.MethodPost, "/tibuild"+devBuildPath).Code)
 	require.Equal(t, http.StatusNotFound, requestWeb(handler, http.MethodPost, "/tibuild"+devBuildPath+"/42/rerun").Code)
 
-	withoutAssets := serveWeb(newWebTestAPI(service), nil, "")
+	withoutAssets := serveWeb(api, nil, "")
 	require.Equal(t, http.StatusNotFound, requestWeb(withoutAssets, http.MethodGet, "/tibuild/builds/42").Code)
-	require.Equal(t, http.StatusNotFound, requestWeb(withoutAssets, http.MethodGet, "/tibuild"+devBuildPath+"/42").Code)
 	require.Equal(t, http.StatusOK, requestWeb(withoutAssets, http.MethodGet, devBuildPath+"/42").Code)
 }
 
@@ -149,9 +156,12 @@ func TestWebBuiltAssets(t *testing.T) {
 					require.NotEmpty(t, response.Body.Bytes())
 				}
 			}
-			response := requestWeb(handler, http.MethodGet, mount+"/api/v2/devbuilds/42")
+			response := requestWeb(handler, http.MethodGet, "/api/v2/devbuilds/42")
 			require.Equal(t, http.StatusOK, response.Code)
 			require.Contains(t, response.Body.String(), `"id":42`)
+			if mount != "" {
+				require.Equal(t, http.StatusNotFound, requestWeb(handler, http.MethodGet, mount+"/api/v2/devbuilds/42").Code)
+			}
 		})
 	}
 }

@@ -12,21 +12,22 @@ import (
 	"time"
 )
 
-// serveWeb hosts the same bundle behind a Gateway that strips the mount path
-// and on a local server that receives it intact.
-func serveWeb(api http.Handler, files fs.FS, basePath string) http.Handler {
+// serveWeb handles pages and static assets and passes other requests through.
+func serveWeb(next http.Handler, files fs.FS, basePath string) http.Handler {
+	if files == nil {
+		return next
+	}
+	index, err := fs.ReadFile(files, "index.html")
+	if err != nil || len(index) == 0 {
+		return next
+	}
 	if basePath == "" {
 		basePath = "/tibuild/"
 	}
 	mount := strings.TrimSuffix(path.Clean("/"+basePath), "/")
-	mountedAPI := http.StripPrefix(mount, api)
-	var index []byte
-	if files != nil {
-		index, _ = fs.ReadFile(files, "index.html")
-		baseURL := &url.URL{Path: mount + "/"}
-		baseElement := `<base href="` + html.EscapeString(baseURL.EscapedPath()) + `"`
-		index = bytes.Replace(index, []byte(`<base href="./"`), []byte(baseElement), 1)
-	}
+	baseURL := &url.URL{Path: mount + "/"}
+	baseElement := `<base href="` + html.EscapeString(baseURL.EscapedPath()) + `"`
+	index = bytes.Replace(index, []byte(`<base href="./"`), []byte(baseElement), 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		if path == mount {
@@ -36,12 +37,7 @@ func serveWeb(api http.Handler, files fs.FS, basePath string) http.Handler {
 		}
 
 		switch {
-		case len(index) > 0 && path != r.URL.Path && strings.HasPrefix(path, "/api/v2/") && isReadRequest(r):
-			// Local preview receives the full path. In production the Gateway
-			// removes the prefix before forwarding to the same API handlers.
-			mountedAPI.ServeHTTP(w, r)
-
-		case len(index) > 0 && strings.HasPrefix(path, "/assets/"):
+		case strings.HasPrefix(path, "/assets/"):
 			if !isReadRequest(r) {
 				methodNotAllowed(w, "GET, HEAD")
 				return
@@ -55,7 +51,7 @@ func serveWeb(api http.Handler, files fs.FS, basePath string) http.Handler {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			http.ServeFileFS(w, r, files, name)
 
-		case len(index) > 0 && isWebPage(path):
+		case isWebPage(path):
 			if !isReadRequest(r) {
 				methodNotAllowed(w, "GET, HEAD")
 				return
@@ -64,7 +60,7 @@ func serveWeb(api http.Handler, files fs.FS, basePath string) http.Handler {
 			http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
 
 		default:
-			api.ServeHTTP(w, r)
+			next.ServeHTTP(w, r)
 		}
 	})
 }
