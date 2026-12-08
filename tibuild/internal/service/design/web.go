@@ -6,14 +6,14 @@ import (
 	"strings"
 
 	"goa.design/goa/v3/codegen"
-	. "goa.design/goa/v3/dsl"
+	"goa.design/goa/v3/dsl"
 	"goa.design/goa/v3/eval"
 )
 
-var _ = Service("web", func() {
-	Meta("openapi:generate", "false")
-	Files("//web", "index.html")
-	Files("//assets/{*path}", "assets")
+var _ = dsl.Service("web", func() {
+	dsl.Meta("openapi:generate", "false")
+	dsl.Files("//web", "index.html")
+	dsl.Files("//assets/{*path}", "assets")
 })
 
 func init() {
