@@ -201,21 +201,13 @@ func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg con
 		ServiceName:     cfg.ServiceName,
 	}
 
-	credentials := identity.Credentials{}
-	if cfg.Credentials.OIDC.Issuer != "" {
-		verifier, err := identity.NewOIDCVerifier(ctx, cfg.Credentials.OIDC.Issuer, cfg.Credentials.OIDC.Audiences, nil)
+	var credentials identity.Credentials
+	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
+		var err error
+		credentials, err = identity.NewOIDCCredentials(ctx, oidc.Issuer, oidc.Audiences, oidc.BrowserClientID, nil)
 		if err != nil {
 			return nil, fmt.Errorf("configure OIDC credential verification: %w", err)
 		}
-		credentials.OIDC = verifier
-		credentials.OIDCIssuer = cfg.Credentials.OIDC.Issuer
-	}
-	if browser := cfg.Credentials.BrowserOIDC; browser.Issuer != "" || browser.ClientID != "" {
-		verifier, err := identity.NewBrowserOIDCVerifier(ctx, browser.Issuer, browser.ClientID, nil)
-		if err != nil {
-			return nil, fmt.Errorf("configure browser OIDC credential verification: %w", err)
-		}
-		credentials.BrowserOIDC = verifier
 	}
 	if cfg.Credentials.ServiceAccount.Enabled {
 		restConfig, err := rest.InClusterConfig()
@@ -229,8 +221,5 @@ func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg con
 		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client, cfg.Credentials.ServiceAccount.Audiences)
 	}
 
-	if credentials.OIDC == nil && credentials.BrowserOIDC == nil && credentials.ServiceAccount == nil {
-		return identity.NewMiddleware(headerNames, policy), nil
-	}
 	return identity.NewCredentialMiddleware(headerNames, policy, credentials), nil
 }

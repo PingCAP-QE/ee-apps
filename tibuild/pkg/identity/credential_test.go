@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,6 +115,9 @@ func TestBrowserCredentialAppliesOnlyToReadsWithoutBearer(t *testing.T) {
 				ServiceAccount: stubSource{user: User{Email: "serviceaccount:ee-cd:publisher", Service: true}},
 			})
 			handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(BrowserIDTokenHeader) != "" {
+					t.Fatal("browser ID token remained on the request after identity resolution")
+				}
 				user, _ := FromContext(r.Context())
 				if user.Email != tc.want {
 					t.Fatalf("principal = %q, want %q", user.Email, tc.want)
@@ -189,17 +193,19 @@ func TestServiceAccountVerifierAcceptsOnlyServiceAccounts(t *testing.T) {
 	}
 }
 
-func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
+func TestOIDCCredentialsShareIssuerKeysAndSeparatePolicies(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const keyID = "test-key"
+	var discoveryRequests, keyRequests atomic.Int32
 
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
+			discoveryRequests.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issuer":                                server.URL,
 				"jwks_uri":                              server.URL + "/keys",
@@ -208,6 +214,7 @@ func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
 				"subject_types_supported":               []string{"public"},
 			})
 		case "/keys":
+			keyRequests.Add(1)
 			_ = json.NewEncoder(w).Encode(gojose.JSONWebKeySet{Keys: []gojose.JSONWebKey{{
 				Key: &key.PublicKey, KeyID: keyID, Algorithm: "RS256", Use: "sig",
 			}}})
@@ -227,11 +234,12 @@ func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	verifier, err := NewOIDCVerifier(context.Background(), server.URL, []string{"tibuild-v2"}, server.Client())
+	ctx := context.Background()
+	credentials, err := NewOIDCCredentials(ctx, server.URL, []string{"tibuild-v2"}, "browser-client", server.Client())
 	if err != nil {
-		t.Fatalf("build verifier: %v", err)
+		t.Fatalf("build credentials: %v", err)
 	}
-	user, err := verifier.Verify(context.Background(), signed)
+	user, err := credentials.OIDC.Verify(ctx, signed)
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -239,19 +247,11 @@ func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
 		t.Fatalf("principal = %+v", user)
 	}
 
-	if _, err := verifier.Verify(context.Background(), signed+"x"); err == nil {
-		t.Fatal("a tampered token verified")
-	}
-
-	browser, err := NewBrowserOIDCVerifier(context.Background(), server.URL, "browser-client", server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
 	claims := token.Claims.(jwt.MapClaims)
 	claims["email_verified"] = true
 	if machineToken, err := token.SignedString(key); err != nil {
 		t.Fatal(err)
-	} else if _, err := browser.Verify(context.Background(), machineToken); err == nil {
+	} else if _, err := credentials.BrowserOIDC.Verify(ctx, machineToken); err == nil {
 		t.Fatal("a token with the machine audience verified as a browser token")
 	}
 	claims["aud"] = "browser-client"
@@ -262,13 +262,34 @@ func TestOIDCVerifierVerifiesAgainstTheIssuerKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		user, err := browser.Verify(context.Background(), browserToken)
+		if _, err := credentials.OIDC.Verify(ctx, browserToken); err == nil {
+			t.Fatal("a browser token verified as a machine token")
+		}
+		user, err := credentials.BrowserOIDC.Verify(ctx, browserToken)
 		if !verified && err == nil {
 			t.Fatal("an unverified email authenticated")
 		}
 		if verified && (err != nil || user.Name != "Alice" || user.Email != "alice@pingcap.com") {
 			t.Fatalf("browser profile = %+v, err = %v", user, err)
 		}
+	}
+
+	if discovery, keys := discoveryRequests.Load(), keyRequests.Load(); discovery != 1 || keys != 1 {
+		t.Fatalf("issuer requests: %d discovery, %d JWKS; want one of each", discovery, keys)
+	}
+	if _, err := credentials.OIDC.Verify(ctx, signed+"x"); err == nil {
+		t.Fatal("a tampered token verified")
+	}
+
+	machineOnly, err := NewOIDCCredentials(ctx, server.URL, []string{"tibuild-v2"}, "", server.Client())
+	if err != nil || machineOnly.BrowserOIDC != nil || machineOnly.OIDC == nil {
+		t.Fatalf("machine only credentials did not start: %v", err)
+	}
+	if _, err := machineOnly.OIDC.Verify(ctx, signed); err != nil {
+		t.Fatalf("machine token without browser OIDC: %v", err)
+	}
+	if _, err := NewOIDCCredentials(ctx, server.URL, []string{"tibuild-v2"}, "tibuild-v2", server.Client()); err == nil {
+		t.Fatal("overlapping machine and browser audiences accepted")
 	}
 }
 

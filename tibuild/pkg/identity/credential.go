@@ -49,14 +49,18 @@ type Credentials struct {
 func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credentials) func(http.Handler) http.Handler {
 	headers = withDefaultHeaders(headers)
 	return func(next http.Handler) http.Handler {
+		fallback := NewMiddleware(headers, policy)(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if user, ok := principalFromCredential(r, credentials); ok {
+			user, ok := principalFromCredential(r, credentials)
+			// The forwarded ID token is only needed by the verifier.
+			r.Header.Del(BrowserIDTokenHeader)
+			if ok {
 				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
 				return
 			}
 			// Fall back to the header/service-identity behaviour. Kept for
 			// deployments that have not configured credentials yet.
-			NewMiddleware(headers, policy)(next).ServeHTTP(w, r)
+			fallback.ServeHTTP(w, r)
 		})
 	}
 }

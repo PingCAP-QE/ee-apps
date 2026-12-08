@@ -34,8 +34,8 @@ identity_headers:
   user_email: "X-User-Email"
   user_name: "X-User-Name"
 
-# Authentication belongs to the Gateway. These two blocks decide whether this
-# process believes the identity headers and whether it authorizes mutations.
+# The Gateway authenticates its routes. TiBuild can also verify ID tokens and
+# use the resolved identity for authorization.
 identity:
   # Only enable after the Gateway strips client-supplied X-User-* headers and
   # injects verified claims. While false a header value is recorded for audit
@@ -49,6 +49,11 @@ identity:
   # identity normalizer.
   service_identity: ""
   service_name: ""
+  # credentials:
+  #   oidc:
+  #     issuer: https://accounts.google.com
+  #     audiences: [prow.tidb.net, prow.pingcap.net]
+  #     browser_client_id: "" # Optional OAuth client ID for Gateway browser sign-in.
 
 authorization:
   # off: legacy behaviour (every mutation allowed); observe: log what would be

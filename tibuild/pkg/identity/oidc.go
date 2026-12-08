@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -28,6 +29,40 @@ func NewOIDCVerifier(ctx context.Context, issuer string, audiences []string, cli
 	if len(audiences) == 0 {
 		return nil, fmt.Errorf("at least one audience is required")
 	}
+	provider, err := discoverOIDCProvider(ctx, issuer, client)
+	if err != nil {
+		return nil, err
+	}
+	return newOIDCVerifier(provider, audiences, false), nil
+}
+
+// NewOIDCCredentials shares discovery and the issuer's public-key cache while
+// building separate verifiers for machine and browser credentials.
+func NewOIDCCredentials(ctx context.Context, issuer string, audiences []string, browserClientID string, client *http.Client) (Credentials, error) {
+	if issuer == "" {
+		return Credentials{}, fmt.Errorf("OIDC issuer is required")
+	}
+	if len(audiences) == 0 && browserClientID == "" {
+		return Credentials{}, fmt.Errorf("OIDC requires machine audiences or a browser client ID")
+	}
+	if browserClientID != "" && slices.Contains(audiences, browserClientID) {
+		return Credentials{}, fmt.Errorf("browser client ID must be distinct from machine audiences")
+	}
+	provider, err := discoverOIDCProvider(ctx, issuer, client)
+	if err != nil {
+		return Credentials{}, err
+	}
+	credentials := Credentials{OIDCIssuer: issuer}
+	if len(audiences) > 0 {
+		credentials.OIDC = newOIDCVerifier(provider, audiences, false)
+	}
+	if browserClientID != "" {
+		credentials.BrowserOIDC = newOIDCVerifier(provider, []string{browserClientID}, true)
+	}
+	return credentials, nil
+}
+
+func discoverOIDCProvider(ctx context.Context, issuer string, client *http.Client) (*oidc.Provider, error) {
 	if client != nil {
 		ctx = oidc.ClientContext(ctx, client)
 	}
@@ -35,24 +70,15 @@ func NewOIDCVerifier(ctx context.Context, issuer string, audiences []string, cli
 	if err != nil {
 		return nil, fmt.Errorf("discover issuer %q: %w", issuer, err)
 	}
-	verifier := &OIDCVerifier{}
+	return provider, nil
+}
+
+func newOIDCVerifier(provider *oidc.Provider, audiences []string, requireVerifiedEmail bool) *OIDCVerifier {
+	verifier := &OIDCVerifier{requireVerifiedEmail: requireVerifiedEmail}
 	for _, audience := range audiences {
 		verifier.verifiers = append(verifier.verifiers, provider.Verifier(&oidc.Config{ClientID: audience}))
 	}
-	return verifier, nil
-}
-
-// NewBrowserOIDCVerifier accepts a human identity issued to the browser's OAuth client.
-func NewBrowserOIDCVerifier(ctx context.Context, issuer, clientID string, client *http.Client) (*OIDCVerifier, error) {
-	if issuer == "" || clientID == "" {
-		return nil, fmt.Errorf("browser OIDC requires an issuer and OAuth client ID")
-	}
-	verifier, err := NewOIDCVerifier(ctx, issuer, []string{clientID}, client)
-	if err != nil {
-		return nil, err
-	}
-	verifier.requireVerifiedEmail = true
-	return verifier, nil
+	return verifier
 }
 
 func isServiceAccountEmail(email string) bool {

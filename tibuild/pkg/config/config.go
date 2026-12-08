@@ -78,10 +78,8 @@ type Identity struct {
 
 // Credentials configures the service's ID token and TokenReview verifiers.
 type Credentials struct {
-	// OIDC verifies Google ID tokens on the machine bearer route.
+	// OIDC verifies Google ID tokens on the machine and browser routes.
 	OIDC OIDCCredential `yaml:"oidc,omitempty" json:"oidc,omitempty"`
-	// BrowserOIDC verifies ID tokens forwarded by the browser login policy.
-	BrowserOIDC BrowserOIDCCredential `yaml:"browser_oidc,omitempty" json:"browser_oidc,omitempty"`
 	// ServiceAccount verifies a pod's own token, which is how an in-cluster
 	// caller proves itself when it never passes through the Gateway.
 	ServiceAccount ServiceAccountCredential `yaml:"service_account,omitempty" json:"service_account,omitempty"`
@@ -92,14 +90,11 @@ type OIDCCredential struct {
 	// Issuer is the "iss" claim to expect, and the discovery document to read
 	// the keys from. Example: https://accounts.google.com.
 	Issuer string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
-	// Audiences are the accepted "aud" values. The Gateway validates the same
-	// ones, so a token accepted there is accepted here.
+	// Audiences are the accepted "aud" values for machine bearer tokens.
 	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
-}
-
-type BrowserOIDCCredential struct {
-	Issuer   string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
-	ClientID string `yaml:"client_id,omitempty" json:"client_id,omitempty"`
+	// BrowserClientID is the audience of the forwarded browser ID token.
+	// Omit it to disable browser identity verification.
+	BrowserClientID string `yaml:"browser_client_id,omitempty" json:"browser_client_id,omitempty"`
 }
 
 // ServiceAccountCredential configures TokenReview.
