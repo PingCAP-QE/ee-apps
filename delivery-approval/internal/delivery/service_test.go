@@ -29,7 +29,10 @@ func (f *fakeStore) GetRequest(context.Context, string) (*store.Request, error) 
 	if f.req == nil {
 		return nil, store.ErrNotFound
 	}
-	return f.req, nil
+	// Database reads return a snapshot; later writes must not mutate it.
+	req := *f.req
+	req.Files = append([]store.File(nil), f.req.Files...)
+	return &req, nil
 }
 func (f *fakeStore) ListByRequester(context.Context, string, int) ([]*store.Request, error) {
 	return nil, nil
