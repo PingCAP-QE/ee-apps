@@ -18,6 +18,19 @@ spec:
       scheme: https
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      {{- /* The operator serves a self-signed certificate, so the scrape cannot
+             verify it unless the CA is published to the Prometheus namespace.
+             Keep the permissive value here (local/dev), and let a deployment
+             that has a trusted CA turn verification on. The bearer token above
+             is the caller's ServiceAccount token: never send it to an endpoint
+             whose identity is unverified in production. */}}
       tlsConfig:
-        insecureSkipVerify: true
+        insecureSkipVerify: {{ .Values.metrics.serviceMonitor.tls.insecureSkipVerify }}
+        {{- with .Values.metrics.serviceMonitor.tls.serverName }}
+        serverName: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.metrics.serviceMonitor.tls.ca }}
+        ca:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
 {{- end }}
