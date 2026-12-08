@@ -43,8 +43,10 @@ export function BuildList() {
   }
 
   function buildLink(build: DevBuild) {
+    const detailParams = new URLSearchParams(params);
+    detailParams.set("build", String(build.id));
     return (
-      <Link to={`/builds/${build.id}`} state={{ from: params.toString() }} className="build-id">
+      <Link to={{ search: detailParams.toString() }} className="build-id">
         #{build.id}
       </Link>
     );

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,6 +89,9 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	check := health.Handler(health.NewChecker())
 	mux.Handle("GET", "/healthz", check)
 	mux.Handle("GET", "/livez", check)
+	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
+		mountWeb(mux, os.DirFS(dir))
+	}
 
 	var handler http.Handler = mux
 
@@ -114,11 +116,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
 	handler = identityHandler(handler)
-	var webFiles fs.FS
-	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
-		webFiles = os.DirFS(dir)
-	}
-	handler = serveWeb(handler, webFiles, os.Getenv("TIBUILD_WEB_BASE_PATH"))
 	if dbg {
 		// Log query and response bodies if debug logs are enabled.
 		handler = debug.HTTP()(handler)

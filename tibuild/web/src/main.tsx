@@ -3,7 +3,7 @@ import { createTheme, CssBaseline, ThemeProvider } from "@mui/material";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes, useSearchParams } from "react-router-dom";
 import { APIError } from "./api/devbuild";
 import { mountPath } from "./base";
 import { BuildDetail } from "./devbuild/BuildDetail";
@@ -49,6 +49,12 @@ const queryClient = new QueryClient({
   },
 });
 
+function DevBuildPage() {
+  const [params] = useSearchParams();
+  const build = params.get("build");
+  return build === null ? <BuildList /> : <BuildDetail buildID={build} />;
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ThemeProvider theme={theme}>
@@ -56,19 +62,17 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter basename={mountPath}>
           <header className="app-header">
-            <Link to="#main-content" reloadDocument className="skip-link">Skip to content</Link>
-            <Link to="/builds" className="brand">
+            <a href="#main-content" className="skip-link">Skip to content</a>
+            <Link to="/web" className="brand">
               <span className="brand-mark"><LayersOutlined fontSize="small" aria-hidden="true" /></span>
               TiBuild
             </Link>
-            <nav aria-label="Main navigation"><Link className="app-nav-link" to="/builds">DevBuilds</Link></nav>
+            <nav aria-label="Main navigation"><Link className="app-nav-link" to="/web">DevBuilds</Link></nav>
           </header>
           <main id="main-content">
             <Routes>
-              <Route index element={<Navigate to="/builds" replace />} />
-              <Route path="builds" element={<BuildList />} />
-              <Route path="builds/:id" element={<BuildDetail />} />
-              <Route path="*" element={<><h1>Page not found</h1><Link to="/builds">Development builds</Link></>} />
+              <Route path="web" element={<DevBuildPage />} />
+              <Route path="*" element={<><h1>Page not found</h1><Link to="/web">Development builds</Link></>} />
             </Routes>
           </main>
         </BrowserRouter>

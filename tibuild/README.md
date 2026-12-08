@@ -68,31 +68,29 @@ npm ci
 npm run dev
 ```
 
-Open [the Vite development server](http://127.0.0.1:5173/tibuild/). Vite
+Open [the Vite development server](http://127.0.0.1:5173/tibuild/web). Vite
 proxies DevBuild API reads to the local service. Set `TIBUILD_API_TARGET` if
 the service uses a different address.
 
-To test the production bundle directly on the Go service, mount the app at
-the root so the browser can call the API at `/api/v2`. Run these commands
+To test the production bundle directly on the Go service, run these commands
 from the Tibuild directory.
 
 ```sh
 (cd web && npm ci && npm run build:ko)
-TIBUILD_WEB_BASE_PATH=/ KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
+KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
 ```
 
-Open [the Go-served app](http://127.0.0.1:8080/builds). The Skaffold build
-generates and packages the same assets into the Tibuild server image. The
-browser calls the existing Goa API under the mount path, for example
-`/tibuild/api/v2/devbuilds`. The Gateway strips the mount path before forwarding
-the request to `/api/v2/devbuilds`. Browser authentication for build creation,
-reruns, and an ownership-filtered list is pending.
+Open [the Go-served app](http://127.0.0.1:8080/web). The list and detail share
+this entry point, for example `/web?build=42`. Skaffold packages the bundle
+into the Tibuild server image.
 
-Set `TIBUILD_WEB_BASE_PATH` on the Go server, or `server.webBasePath` in the
-Helm chart, to use a different public folder such as `/engineering/tibuild/`.
-Configure the Gateway to strip the same prefix. The bundle can be reused
-as-is. Set `TIBUILD_WEB_BASE_PATH` when starting Vite to use the same folder in
-development.
+Behind the Gateway, the browser derives the public folder from the page URL.
+For example, `/tibuild/web` calls `/tibuild/api/v2/devbuilds`. The Gateway
+strips the folder prefix to reach Go's `/web` and `/api/v2/devbuilds`.
+The same bundle also works under a different Gateway prefix. Set
+`TIBUILD_WEB_BASE_PATH` when starting Vite to test a different folder locally.
+Browser authentication for build creation, reruns, and an ownership-filtered
+list is pending.
 
 ## Worker deployment model
 

@@ -1,17 +1,17 @@
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import { Alert, Button, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { APIError, getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
 
-export function BuildDetail() {
-  const value = useParams().id ?? "";
-  const id = Number(value);
-  const valid = /^\d+$/.test(value) && Number.isSafeInteger(id) && id > 0;
-  const location = useLocation();
-  const from = typeof location.state?.from === "string" ? location.state.from : "";
+export function BuildDetail({ buildID }: { buildID: string }) {
+  const id = Number(buildID);
+  const valid = /^\d+$/.test(buildID) && Number.isSafeInteger(id) && id > 0;
+  const [params] = useSearchParams();
+  const listParams = new URLSearchParams(params);
+  listParams.delete("build");
   const query = useQuery({
     queryKey: ["devbuild", id],
     queryFn: ({ signal }) => getBuild(id, signal),
@@ -25,7 +25,7 @@ export function BuildDetail() {
   const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
   return (
     <>
-      <Link to={{ pathname: "/builds", search: from }} className="back-link">
+      <Link to={{ search: listParams.toString() }} className="back-link">
         <ArrowBackRounded aria-hidden="true" fontSize="inherit" /> Development builds
       </Link>
       <div className="page-heading">
