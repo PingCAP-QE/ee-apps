@@ -659,6 +659,29 @@ def test_cli_allocates_tencent_cost(monkeypatch) -> None:
     assert captured[0] == {"start_date": DAY, "end_date": DAY, "dry_run": True}
 
 
+def test_allocator_exposes_its_actual_publication_without_changing_manual_summary():
+    engine = _engine()
+    publications = []
+    try:
+        summary = run_allocate_tencent_ci_cost(
+            engine, start_date=DAY, end_date=DAY, on_materialized=publications.append,
+        )
+        assert summary.days_processed == 1 and summary.rows_written == 3
+        assert set(vars(summary)) == {
+            "start_date", "end_date", "days_processed", "rows_written", "dry_run",
+        }
+        assert len(publications) == 1 and publications[0].windows_published == 1
+        with engine.connect() as connection:
+            actual = connection.execute(text("""
+                SELECT active_materialization_version, total_list_cost, currency
+                FROM cost_resource_serving_publication
+                WHERE vendor='tencent' AND account_id=:account
+            """), {"account": ACCOUNT_ID}).one()
+        assert actual == (publications[0].materialization_version, 110, "CNY")
+    finally:
+        engine.dispose()
+
+
 def _register_mysql_functions(connection) -> None:
     raw = connection.connection.driver_connection
     raw.create_function("CONCAT", -1, lambda *values: "".join("" if value is None else str(value) for value in values))

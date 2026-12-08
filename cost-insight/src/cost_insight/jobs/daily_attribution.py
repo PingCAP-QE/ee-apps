@@ -42,11 +42,15 @@ def drain_days(
     engine,
     vendor: str,
     account: str,
-    refresh: Callable[[date], None],
+    refresh: Callable[[date], object],
     *,
     yield_on_failure: bool = False,
 ) -> list[date]:
-    """Only acknowledge complete publications; optionally yield to sibling projects."""
+    """A string result is the just-published version (an empty string cannot ACK).
+
+    Non-string legacy results require only the existing pointer/generation proof.
+    Callbacks must not return unrelated status/job-id strings as their result.
+    """
     prefix = _prefix(vendor, account)
     with engine.connect() as connection:
         pending = list(
@@ -71,7 +75,8 @@ def drain_days(
         day = date.fromisoformat(name.removeprefix(prefix))
         stamp = (json.loads(raw) if isinstance(raw, str) else raw)["generation"]
         try:
-            refresh(day)
+            result = refresh(day)
+            expected_version = result if isinstance(result, str) else None
             with engine.begin() as connection:
                 generation = (
                     "json_extract(watermark_json, '$.generation')"
@@ -83,13 +88,16 @@ def drain_days(
                     WHERE job_name=:name AND last_status='pending' AND {generation}=:stamp
                       AND EXISTS (SELECT 1 FROM cost_resource_serving_publication
                         WHERE basis_key='native' AND vendor=:vendor AND account_id=:account
-                          AND usage_date=:day AND active_materialization_version <> '')"""),
-                    {"name": name, "stamp": stamp, "vendor": vendor, "account": account, "day": day},
+                          AND usage_date=:day AND active_materialization_version <> ''
+                          AND (:expected_version IS NULL
+                               OR active_materialization_version=:expected_version))"""),
+                    {"name": name, "stamp": stamp, "vendor": vendor, "account": account,
+                     "day": day, "expected_version": expected_version},
                 )
                 if deleted.rowcount != 1:
-                    LOG.warning("Refusing acknowledgement for %s/%s/%s: new generation or no native pointer",
+                    LOG.warning("Refusing acknowledgement for %s/%s/%s: generation or publication changed",
                                 vendor, account, day)
-                    raise RuntimeError("Attribution generation changed or native publication is missing")
+                    raise RuntimeError("Attribution generation or native publication changed")
         except Exception as exc:  # noqa: BLE001 - keep the failed day, allow independent work
             # Do not repeat SQL text / bound billing rows in the scheduler log.
             LOG.error(

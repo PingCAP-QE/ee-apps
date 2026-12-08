@@ -26,7 +26,7 @@ from cost_insight.jobs.aws_split_cost_shadow import (
 )
 from cost_insight.jobs.bootstrap_gcs_cache_last_seen import run_bootstrap_gcs_cache_last_seen
 from cost_insight.jobs.cleanup_gcs_cache import run_cleanup_gcs_cache
-from cost_insight.jobs.cost_sources import list_active_cost_sources
+from cost_insight.jobs.cost_sources import get_cost_source, list_active_cost_sources
 from cost_insight.jobs.daily_attribution import drain_days
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
 from cost_insight.jobs.refresh_attribution_daily import (
@@ -66,7 +66,10 @@ from cost_insight.jobs.sync_gcs_cache_last_seen import (
     run_sync_gcs_cache_last_seen,
     run_tracked_sync_gcs_cache_last_seen,
 )
-from cost_insight.jobs.sync_tencent_billing_summary import run_sync_tencent_billing_summary
+from cost_insight.jobs.sync_tencent_billing_summary import (
+    require_complete_tencent_raw_input,
+    run_sync_tencent_billing_summary,
+)
 from cost_insight.jobs.sync_warehouse_billing_summary import (
     WarehouseAccountFailures,
     run_scheduled_azure,
@@ -186,6 +189,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync_tencent_summary.add_argument("--bill-day-start", type=_parse_date, default=None)
     sync_tencent_summary.add_argument("--bill-day-end", type=_parse_date, default=None)
     sync_tencent_summary.add_argument("--dry-run", action="store_true")
+    sync_tencent_summary.add_argument(
+        "--daily-attribution", action="store_true",
+        help="Publish pending Tencent CI usage days after the complete scheduled import",
+    )
 
     allocate_tencent_ci = subparsers.add_parser(
         "allocate-tencent-ci-cost",
@@ -808,21 +815,45 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine.dispose()
 
     if args.command == "sync-tencent-billing-summary":
+        if args.daily_attribution and (
+            args.dry_run or args.bill_day_start is not None or args.bill_day_end is not None
+        ):
+            raise ValueError("--daily-attribution requires a complete scheduled Tencent import")
+        if args.daily_attribution and settings.tencent_billing.account_id != _TENCENT_CI_SOURCE[1]:
+            raise ValueError("--daily-attribution requires the configured Tencent CI account")
         if (args.bill_day_start is None) != (args.bill_day_end is None):
             raise ValueError("--bill-day-start and --bill-day-end must be set together")
         if args.dry_run and args.bill_day_start is None:
             raise ValueError("--dry-run requires --bill-day-start and --bill-day-end")
         engine = build_engine(settings)
         try:
-            summary = run_sync_tencent_billing_summary(
-                engine,
-                settings=settings.tencent_billing,
-                bill_day_start=args.bill_day_start,
-                bill_day_end=args.bill_day_end,
-                dry_run=args.dry_run,
+            try:
+                summary = run_sync_tencent_billing_summary(
+                    engine,
+                    settings=settings.tencent_billing,
+                    bill_day_start=args.bill_day_start,
+                    bill_day_end=args.bill_day_end,
+                    dry_run=args.dry_run,
+                    **({"queue_attribution": True} if args.daily_attribution else {}),
+                )
+            except Exception:
+                if args.daily_attribution:
+                    try:
+                        _drain_tencent_attribution(engine, settings.tencent_billing.account_id)
+                    except Exception as exc:  # noqa: BLE001 - preserve the original importer error
+                        logging.getLogger(__name__).error(
+                            "Tencent pending recovery deferred (%s)", type(exc).__name__,
+                        )
+                raise
+            failed = (
+                _drain_tencent_attribution(engine, settings.tencent_billing.account_id)
+                if args.daily_attribution else []
             )
-            print(json.dumps(_summary_to_json(summary), indent=2, sort_keys=True))
-            return 0
+            result = _summary_to_json(summary)
+            if args.daily_attribution:
+                result["failed_usage_dates"] = [day.isoformat() for day in failed]
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return int(bool(failed))
         finally:
             engine.dispose()
 
@@ -1341,6 +1372,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     raise AssertionError(f"Unhandled command: {args.command}")  # pragma: no cover
+
+
+def _drain_tencent_attribution(engine, account: str) -> list[date]:
+    def require_complete_raw() -> None:
+        with engine.connect() as connection:
+            source = get_cost_source(connection, vendor="tencent", account_id=account)
+            if source is None or not source.is_active:
+                raise ValueError(f"Cost source tencent/{account} is inactive or missing")
+            require_complete_tencent_raw_input(connection, account_id=account)
+
+    def refresh(day: date) -> str:
+        require_complete_raw()
+        publications = []
+        run_allocate_tencent_ci_cost(
+            engine, start_date=day, end_date=day, on_materialized=publications.append,
+        )
+        if (len(publications) != 1 or publications[0].windows_published != 1
+                or publications[0].dry_run or not publications[0].materialization_version):
+            raise RuntimeError("Tencent refresh did not publish its current native window")
+        return publications[0].materialization_version
+
+    require_complete_raw()
+    return drain_days(engine, "tencent", account, refresh)
 
 
 def _parse_date(value: str) -> date:

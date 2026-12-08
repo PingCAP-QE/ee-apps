@@ -421,13 +421,21 @@ cost-insight sync-tencent-billing-summary \
   --dry-run
 ```
 
-The scheduled command imports the next D+3 `BillDay`; explicit ranges are for dry-run,
-backfill, or repair. See [Tencent billing import design](docs/tencent-billing-import-design.md)
-for the D+5 verification and month-close reconciliation behavior.
+For the configured Tencent CI account's coordinated scheduled import and recovery:
 
-Allocate the CI account separately after import. Historical rows need reimporting first so
-`vendor_tags_json` contains the stable ProductCode metadata and `project` is populated from
-the billing-time `project` label or, when absent, `service`. Allocation preserves each cloud
+```bash
+cost-insight sync-tencent-billing-summary --daily-attribution
+```
+
+This imports D+3 `BillDay` partitions and retries persisted attribution/publication work, even
+without newly changed raw dates. See [scheduled recovery](docs/scheduled-import-recovery.md) for
+activation, manual-mode boundaries, rollback and existing gaps; see
+[Tencent billing import design](docs/tencent-billing-import-design.md) for D+5 and month close.
+
+For an explicitly scoped manual allocation/repair only (not after the coordinated command),
+use the existing allocator below. Only historical scopes lacking stable ProductCode metadata in
+`vendor_tags_json` or billing-time `project` (falling back to `service`) need a separately approved
+raw reimport first; otherwise reuse completed raw input. Allocation preserves each cloud
 service and Project, and resource serving projects the daily build weights back onto the
 original Tencent resource IDs and labels.
 

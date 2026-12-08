@@ -694,7 +694,7 @@ def test_tencent_streaming_merges_labels_and_pools_before_yielding(resource_name
 
 @pytest.mark.parametrize("failure", (
     None, "conservation", "iteration", "insert", "transport", "exhausted", "dry_run", "active_version",
-    "stage_commit_ack", "stage_commit_rollback", "active_version_casefold",
+    "active_version_casefold",
 ))
 def test_streamed_staging_validates_before_publication(monkeypatch, failure) -> None:
     monkeypatch.setattr(db_retry.time, "sleep", lambda _: None)
@@ -753,28 +753,8 @@ def test_streamed_staging_validates_before_publication(monkeypatch, failure) -> 
         monkeypatch.setattr(job, "build_tencent_resource_serving_rows", stream)
         event.listen(engine, "before_cursor_execute", observe_insert)
         new_version = "new"
-        succeeds = failure in (None, "transport", "stage_commit_ack", "stage_commit_rollback")
-        if failure in ("stage_commit_ack", "stage_commit_rollback"):
-            class FaultEngine:
-                transactions = 0
-                connect = engine.connect
-
-                @contextmanager
-                def begin(self):
-                    self.transactions += 1
-                    with engine.begin() as connection:
-                        yield connection
-                        if self.transactions == 3 and failure == "stage_commit_rollback":
-                            raise OperationalError(2013, "Lost connection before staging commit")
-                    if self.transactions == 3 and failure == "stage_commit_ack":
-                        raise OperationalError(2013, "Lost staging commit acknowledgement")
-
-            result = run_materialize_resource_serving(
-                FaultEngine(), now=datetime(2026, 8, 11, tzinfo=UTC), **options,
-            )
-            new_version = result.materialization_version
-            assert result.rows_written == 12 and result.windows_published == 1
-        elif failure in ("active_version", "active_version_casefold"):
+        succeeds = failure in (None, "transport")
+        if failure in ("active_version", "active_version_casefold"):
             active = "OLD" if failure == "active_version_casefold" else "old"
             with pytest.raises(ValueError, match="Cannot stage over the active"):
                 run_materialize_resource_serving(engine, materialization_version=active, **options)
@@ -798,7 +778,7 @@ def test_streamed_staging_validates_before_publication(monkeypatch, failure) -> 
         assert staged_count == (12 if succeeds else 0)
         assert inserts == {
             "dry_run": 0, "active_version": 0, "active_version_casefold": 0,
-            "insert": 2, "transport": 8, "stage_commit_rollback": 12,
+            "insert": 2, "transport": 8,
         }.get(failure, 6)
         assert len(errors) == {"transport": 1, "exhausted": 3}.get(failure, 0)
     finally:

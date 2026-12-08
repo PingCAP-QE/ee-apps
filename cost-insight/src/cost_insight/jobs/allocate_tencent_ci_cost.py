@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -16,7 +17,10 @@ from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import TENCENT_CI_SOURCE
 from cost_insight.common.row_utils import bind_decimal_rows, tencent_ci_pool_key
-from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
+from cost_insight.jobs.materialize_resource_serving import (
+    MaterializeResourceServingSummary,
+    run_materialize_resource_serving,
+)
 from cost_insight.jobs.refresh_attribution_daily import (
     _DELETE_ATTRIBUTION_DAILY,
     _INSERT_ATTRIBUTION_DAILY_FROM_SUMMARY,
@@ -45,6 +49,7 @@ def run_allocate_tencent_ci_cost(
     start_date: date,
     end_date: date,
     dry_run: bool = False,
+    on_materialized: Callable[[MaterializeResourceServingSummary], None] | None = None,
 ) -> TencentCiAllocationSummary:
     """Replace the Tencent CI account's attribution one Beijing day at a time."""
     if start_date > end_date:
@@ -80,13 +85,15 @@ def run_allocate_tencent_ci_cost(
                         if connection.dialect.name == "sqlite"
                         else shared_rows,
                     )
-            run_materialize_resource_serving(
+            publication = run_materialize_resource_serving(
                 engine,
                 start_date=current,
                 end_date=current,
                 vendor=VENDOR,
                 account_id=ACCOUNT_ID,
             )
+            if on_materialized is not None:
+                on_materialized(publication)
             rows_written += len(shared_rows)
         days_processed += 1
         current += timedelta(days=1)

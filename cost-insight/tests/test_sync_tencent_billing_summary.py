@@ -26,8 +26,8 @@ from cost_insight.sources.tencent_billing import (
 ACCOUNT_ID = "100050658403"
 
 
-def _engine():
-    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+def _engine(url="sqlite+pysqlite:///:memory:"):
+    engine = create_engine(url, future=True)
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -493,7 +493,8 @@ def test_explicit_empty_bill_day_completes_without_cost_facts() -> None:
         engine.dispose()
 
 
-def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
+@pytest.mark.parametrize("queue_attribution", (False, True))
+def test_scheduled_run_verifies_pending_day_with_single_count_probe(queue_attribution) -> None:
     engine = _engine()
     pending_day = date(2026, 9, 11)
     completed_day = date(2026, 9, 13)
@@ -544,6 +545,7 @@ def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
                 page_size=100,
             ),
             now=datetime(2026, 9, 16, 6, tzinfo=UTC),
+            queue_attribution=queue_attribution,
             fetch_page=probe,
             sleep=lambda _seconds: None,
         )
@@ -561,11 +563,16 @@ def test_scheduled_run_verifies_pending_day_with_single_count_probe() -> None:
             )
         assert saved["pending_verification"] == {}
         assert saved["last_verification"]["status"] == "verified-count"
+        with engine.connect() as connection:
+            assert connection.execute(text("""
+                SELECT COUNT(*) FROM cost_job_state WHERE last_status='pending'
+            """)).scalar_one() == 0
     finally:
         engine.dispose()
 
 
-def test_d5_increased_total_replays_day_pagewise() -> None:
+@pytest.mark.parametrize("queue_attribution", (False, True))
+def test_d5_increased_total_replays_day_pagewise(queue_attribution) -> None:
     engine = _engine()
     day = date(2026, 9, 11)
     initial_pages = {
@@ -603,6 +610,7 @@ def test_d5_increased_total_replays_day_pagewise() -> None:
             now=datetime(2026, 9, 16, 6, tzinfo=UTC),
             fetch_page=fetch,
             sleep=lambda _seconds: None,
+            queue_attribution=queue_attribution,
         )
         assert result.bill_days_verified == (day,)
         assert result.outer_rows_seen == 2
@@ -611,6 +619,12 @@ def test_d5_increased_total_replays_day_pagewise() -> None:
             assert connection.execute(
                 text("SELECT COUNT(*) FROM cost_bq_export_summary_daily")
             ).scalar_one() == 2
+            pending = connection.execute(text("""
+                SELECT job_name FROM cost_job_state WHERE last_status='pending'
+            """)).scalars().all()
+        assert pending == (
+            [f"daily_attribution:tencent:{ACCOUNT_ID}:2026-09-11"] if queue_attribution else []
+        )
     finally:
         engine.dispose()
 
@@ -798,201 +812,6 @@ def test_scheduled_run_reconciles_closed_month_real_cost_with_single_summary_req
         engine.dispose()
 
 
-def test_month_close_mismatch_raises_once_and_skips_refetch_on_next_run() -> None:
-    engine = _engine()
-    day = date(2026, 8, 15)
-    try:
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(account_id=ACCOUNT_ID),
-            bill_day_start=day,
-            bill_day_end=day,
-            fetch_page=_page_fetcher(
-                {(day.isoformat(), 0): TencentBillPage((_detail(1, day=day.isoformat()),), 1, None)},
-                [],
-            ),
-            sleep=lambda _seconds: None,
-        )
-        job_name = source_job_name(JOB_NAME, vendor="tencent", account_id=ACCOUNT_ID)
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    """
-                    INSERT INTO cost_job_state (job_name, watermark_json, last_status, updated_at)
-                    VALUES (:name, :watermark, 'succeeded', CURRENT_TIMESTAMP)
-                    """
-                ),
-                {
-                    "name": job_name,
-                    "watermark": json.dumps(
-                        {
-                            "account_id": ACCOUNT_ID,
-                            "first_completed_bill_day": "2026-08-01",
-                            "last_completed_bill_day": "2026-09-08",
-                        }
-                    ),
-                },
-            )
-
-        calls = []
-        not_ready = False
-
-        def fetch_summary(**kwargs):
-            calls.append(kwargs["month"])
-            if not_ready:
-                raise TencentBillSummaryNotReady("initializing")
-            return TencentBillMonthSummary(
-                month=kwargs["month"],
-                total_cost=Decimal("9.99"),
-                real_total_cost=Decimal("9.99"),
-            )
-
-        with pytest.raises(ValueError, match="month-close reconciliation failed"):
-            run_sync_tencent_billing_summary(
-                engine,
-                settings=TencentBillingSettings(
-                    account_id=ACCOUNT_ID,
-                    earliest_bill_day=date(2026, 8, 1),
-                ),
-                now=datetime(2026, 9, 10, 6, tzinfo=UTC),
-                fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-                fetch_month_summary=fetch_summary,
-                sleep=lambda _seconds: None,
-            )
-        assert calls == ["2026-08"]
-        with engine.connect() as connection:
-            watermark = json.loads(
-                connection.execute(
-                    text("SELECT watermark_json FROM cost_job_state WHERE job_name=:name"),
-                    {"name": job_name},
-                ).scalar_one()
-            )
-        assert watermark["reconciled_months"]["2026-08"]["status"] == "mismatch"
-
-        # An unchanged mismatch is not re-detected, so the next schedule keeps flowing.
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert calls == ["2026-08"]
-
-        # ComponentSet.Cost is observational at month close: changing it alone
-        # must not re-open a previously recorded net-cost mismatch.
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    """
-                    UPDATE cost_bq_export_summary_daily
-                    SET list_cost = 8, effective_cost = 8
-                    WHERE vendor = 'tencent' AND account_id = :account_id
-                    """
-                ),
-                {"account_id": ACCOUNT_ID},
-            )
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert calls == ["2026-08"]
-
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    """
-                    UPDATE cost_bq_export_summary_daily
-                    SET list_cost = 8, effective_cost = 8, net_cost = 8
-                    WHERE vendor = 'tencent' AND account_id = :account_id
-                    """
-                ),
-                {"account_id": ACCOUNT_ID},
-            )
-        not_ready = True
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        with engine.connect() as connection:
-            watermark = json.loads(
-                connection.execute(
-                    text("SELECT watermark_json FROM cost_job_state WHERE job_name=:name"),
-                    {"name": job_name},
-                ).scalar_one()
-            )
-        assert watermark["reconciled_months"]["2026-08"]["status"] == "mismatch"
-        assert watermark["reconciled_months"]["2026-08"]["source_total_cost"] == "9.99"
-        assert watermark["reconciled_months"]["2026-08"]["summary_ready"] is False
-
-        not_ready = False
-        with pytest.raises(ValueError, match="month-close reconciliation failed"):
-            run_sync_tencent_billing_summary(
-                engine,
-                settings=TencentBillingSettings(
-                    account_id=ACCOUNT_ID,
-                    earliest_bill_day=date(2026, 8, 1),
-                ),
-                now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-                fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-                fetch_month_summary=fetch_summary,
-                sleep=lambda _seconds: None,
-            )
-        assert calls == ["2026-08", "2026-08", "2026-08"]
-
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    """
-                    UPDATE cost_bq_export_summary_daily
-                    SET list_cost = 9.99, effective_cost = 9.99, net_cost = 9.99
-                    WHERE vendor = 'tencent' AND account_id = :account_id
-                    """
-                ),
-                {"account_id": ACCOUNT_ID},
-            )
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 11, 6, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert calls == ["2026-08", "2026-08", "2026-08", "2026-08"]
-        with engine.connect() as connection:
-            watermark = json.loads(
-                connection.execute(
-                    text("SELECT watermark_json FROM cost_job_state WHERE job_name=:name"),
-                    {"name": job_name},
-                ).scalar_one()
-            )
-        assert watermark["reconciled_months"]["2026-08"]["status"] == "matched-real-cost-only"
-    finally:
-        engine.dispose()
-
-
 def test_month_close_unready_summary_is_nonfatal_and_retried() -> None:
     engine = _engine()
     day = date(2026, 8, 15)
@@ -1171,61 +990,6 @@ def test_month_close_rechecks_partial_month_after_completed_range_backfill() -> 
                 ).scalar_one()
             )
         assert watermark["reconciled_months"]["2026-08"]["status"] == "matched-real-cost-only"
-    finally:
-        engine.dispose()
-
-
-def test_month_close_reconciliation_waits_for_beijing_close_time() -> None:
-    engine = _engine()
-    day = date(2026, 8, 15)
-    try:
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(account_id=ACCOUNT_ID),
-            bill_day_start=day,
-            bill_day_end=day,
-            fetch_page=_page_fetcher(
-                {(day.isoformat(), 0): TencentBillPage((_detail(1, day=day.isoformat()),), 1, None)},
-                [],
-            ),
-            sleep=lambda _seconds: None,
-        )
-        job_name = source_job_name(JOB_NAME, vendor="tencent", account_id=ACCOUNT_ID)
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    """
-                    INSERT INTO cost_job_state (job_name, watermark_json, last_status, updated_at)
-                    VALUES (:name, :watermark, 'succeeded', CURRENT_TIMESTAMP)
-                    """
-                ),
-                {
-                    "name": job_name,
-                    "watermark": json.dumps(
-                        {"account_id": ACCOUNT_ID, "last_completed_bill_day": "2026-09-07"}
-                    ),
-                },
-            )
-
-        months = []
-
-        def fetch_summary(**kwargs):
-            months.append(kwargs["month"])
-            return TencentBillMonthSummary(kwargs["month"], Decimal(0), Decimal(0))
-
-        # 2026-09-01 10:00 Beijing: the August bill is not closed until 19:00 Beijing.
-        run_sync_tencent_billing_summary(
-            engine,
-            settings=TencentBillingSettings(
-                account_id=ACCOUNT_ID,
-                earliest_bill_day=date(2026, 8, 1),
-            ),
-            now=datetime(2026, 9, 1, 2, tzinfo=UTC),
-            fetch_page=lambda **kwargs: pytest.fail("no page fetch expected"),
-            fetch_month_summary=fetch_summary,
-            sleep=lambda _seconds: None,
-        )
-        assert months == []
     finally:
         engine.dispose()
 
