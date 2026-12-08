@@ -86,6 +86,8 @@ jobs:
               - 'github-token-broker/**'
             delivery-approval:
               - 'delivery-approval/**'
+            tekton-logs-bridge:
+              - 'tekton-logs-bridge/**'
             authzd:
               - 'authzd/**'
 
@@ -157,6 +159,11 @@ jobs:
       - name: Publish image - delivery-approval
         if: steps.changes.outputs.delivery-approval == 'true'
         working-directory: delivery-approval
+        run: |
+          skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
+      - name: Publish image - tekton-logs-bridge
+        if: steps.changes.outputs.tekton-logs-bridge == 'true'
+        working-directory: tekton-logs-bridge
         run: |
           skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
       - name: Publish image - authzd

@@ -1,0 +1,3 @@
+.DS_Store
+# Patterns to ignore when building packages.
+*.tgz

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: tekton-logs-bridge
+description: Cloud Logging backend for the Tekton Dashboard --external-logs contract
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

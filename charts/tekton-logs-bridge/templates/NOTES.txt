@@ -1,0 +1,13 @@
+1. Point the Dashboard at the bridge (TektonConfig, not the Deployment):
+
+   spec:
+     dashboard:
+       external-logs: http://{{ include "tekton-logs-bridge.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/logs
+
+2. Verify a finished run still shows logs after its pod is gone:
+
+   kubectl -n <namespace> port-forward svc/{{ include "tekton-logs-bridge.fullname" . }} 8080:{{ .Values.service.port }}
+   curl -s localhost:8080/logs/<namespace>/<pod>/<container> | head
+
+   A 404 means either the run predates WORKLOAD log collection or the name is
+   wrong; a 403 means -allow-namespaces does not include the namespace.
