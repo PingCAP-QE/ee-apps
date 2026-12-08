@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ssl
+
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine, make_url
 
@@ -43,4 +45,11 @@ def _build_connect_args(database: DatabaseSettings) -> dict[str, object]:
     }
     if database.ssl_ca:
         args["ssl"] = {"ca": database.ssl_ca}
+    elif database.ssl_mode != "disabled":
+        # PyMySQL only starts a TLS handshake when it is handed an SSL context,
+        # and a dict without "ca" would encrypt but skip certificate and
+        # hostname verification. The default context verifies the server
+        # against the system trust store (the image ships
+        # /etc/ssl/certs/ca-certificates.crt).
+        args["ssl"] = ssl.create_default_context()
     return args

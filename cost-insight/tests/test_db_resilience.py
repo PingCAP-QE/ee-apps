@@ -383,6 +383,7 @@ def test_database_timeouts_are_bounded(name, value):
 
 def test_database_timeout_overrides_preserve_pre_ping_and_sqlite(monkeypatch):
     settings = load_settings({"COST_INSIGHT_DB_URL": "mysql+pymysql://user:pass@host/db",
+        "COST_INSIGHT_TIDB_SSL_MODE": "disabled",
         "COST_INSIGHT_DB_CONNECT_TIMEOUT_SECONDS": "20", "COST_INSIGHT_DB_READ_TIMEOUT_SECONDS": "900",
         "COST_INSIGHT_DB_WRITE_TIMEOUT_SECONDS": "1200"})
     create = Mock()
