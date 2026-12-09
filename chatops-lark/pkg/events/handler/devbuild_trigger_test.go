@@ -115,6 +115,38 @@ func TestRunCommandDevbuildTriggerUsesV2RequestAndIgnoresPushGCR(t *testing.T) {
 	}
 }
 
+func TestRunCommandDevbuildTriggerOmitsVersionWithoutFlag(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Request map[string]json.RawMessage `json:"request"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Request == nil {
+			t.Error("request body should contain a request object")
+		}
+		if _, ok := body.Request["version"]; ok {
+			t.Errorf("request without the version flag sent a version: %s", body.Request["version"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":123}`))
+	}))
+	defer server.Close()
+
+	ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/api/v2/devbuilds")
+	ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
+	message, err := runCommandDevbuildTrigger(ctx, []string{"--product", "tidb", "--gitRef", "branch/master"})
+	if err != nil {
+		t.Fatalf("runCommandDevbuildTrigger() error = %v", err)
+	}
+	if message != "build id is 123" {
+		t.Errorf("runCommandDevbuildTrigger() = %q, want %q", message, "build id is 123")
+	}
+}
+
 func TestParseCommandDevbuildTrigger(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -123,7 +155,7 @@ func TestParseCommandDevbuildTrigger(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name: "basic usage with required flags",
+			name: "legacy usage with version",
 			args: []string{"-product", "tidb", "-version", "v6.1.0", "-gitRef", "master"},
 			expected: &triggerParams{
 				product:    "tidb",
@@ -148,10 +180,14 @@ func TestParseCommandDevbuildTrigger(t *testing.T) {
 			wantErr:  true,
 		},
 		{
-			name:     "missing version flag",
-			args:     []string{"-product", "tidb", "-gitRef", "master"}, // missing version
-			expected: nil,
-			wantErr:  true,
+			name: "required flags without version",
+			args: []string{"--product", "tidb", "--gitRef", "master"},
+			expected: &triggerParams{
+				product: "tidb",
+				gitRef:  "master",
+				edition: "community",
+				engine:  "tekton",
+			},
 		},
 		{
 			name:     "missing gitRef flag",

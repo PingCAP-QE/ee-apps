@@ -17,18 +17,16 @@ Subcommands:
   trigger [options]  - Trigger a new dev build
 
 Examples:
-  /devbuild trigger --product tidb --version v6.5.0 --gitRef branch/master -e enterprise
-  /devbuild trigger --product tikv --version v6.5.0 --gitRef branch/master --features failpoint
-  /devbuild trigger --product tiflash --version v6.5.0 --gitRef branch/master
+  /devbuild trigger --product tidb --gitRef branch/master -e enterprise
+  /devbuild trigger --product tikv --gitRef branch/master --features failpoint
+  /devbuild trigger --product tiflash --gitRef branch/master
 
 Serverless products: tidb-cse, pd-cse, tidb-operator-cse, cassandra-on-mysql, qdrant-on-tidb.
 Serverless uses Tekton and linux (both architectures), linux/amd64 or linux/arm64.
-Example: /devbuild trigger --product tidb-cse --version v8.5.3 --gitRef branch/main-8.5-keyspace --platform linux
-The --version option is retained for compatibility; actual versions and tags are derived from Git.
+Example: /devbuild trigger --product tidb-cse --gitRef branch/main-8.5-keyspace --platform linux
 
 Required options for trigger:
   --product string          Product to build (tidb, tikv, pd, etc.)
-  --version string          Version to build (v1.2.3)
   --gitRef string           Git reference to build from (branch/<branch-name>, tag/<tag-name>, commit/<commit-sha> or pull/<number>)
 
 Optional options for trigger:
@@ -44,6 +42,7 @@ Optional options for trigger:
   --builderImg string       Docker image for builder
   --targetImg string        Target image
   --engine string           Pipeline engine (tekton, default: tekton)
+  --version string          Deprecated compatibility metadata. Build versions and tags come from Git.
 
 Use '/devbuild --help' or '/devbuild -h' to see this message.
 `
