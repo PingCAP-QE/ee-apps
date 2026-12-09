@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import json
+import socket
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from threading import Event
 
@@ -21,6 +27,56 @@ from ci_dashboard.api.main import create_app
 from ci_dashboard.api.routes import utilization
 
 CLIENT_ID = "dashboard-test.apps.googleusercontent.com"
+API_KEY = "A" * 43
+API_KEY_HEADER = "X-CI-Dashboard-API-Key"
+FLAKY_API_PATHS = (
+    "/api/v1/flaky/trend", "/api/v1/flaky/composition",
+    "/api/v1/flaky/distinct-case-counts", "/api/v1/flaky/case-flow-v2",
+    "/api/v1/flaky/issue-weekly-rates", "/api/v1/flaky/top-cases",
+    "/api/v1/flaky/top-jobs", "/api/v1/flaky/period-comparison",
+    "/api/v1/pages/flaky", "/api/v1/pages/flaky/distinct_flaky_case_counts",
+    "/api/v1/pages/flaky/issue_sections", "/api/v1/pages/flaky/issue_case_rates",
+    "/api/v1/pages/flaky/chart_sections", "/api/v1/pages/flaky/top_jobs",
+    "/api/v1/pages/flaky/failure_category_share", "/api/v1/pages/flaky/failure_category_trend",
+    "/api/v1/pages/flaky/period_comparison",
+)
+
+
+@pytest.fixture()
+def api_key_settings(monkeypatch):
+    record = {
+        "client_id": "flaky", "allowed_paths": list(FLAKY_API_PATHS),
+        "keys": [{"sha256": sha256(API_KEY.encode()).hexdigest(),
+                  "expires_at": "2099-01-01T00:00:00Z"}],
+    }
+
+    def configure(records):
+        monkeypatch.setenv("CI_DASHBOARD_API_CLIENTS_JSON", json.dumps(records))
+        auth.get_api_clients.cache_clear()
+
+    configure([record])
+    return record, configure
+
+
+def test_api_key_can_read_flaky_without_personal_login(
+    secured_app, sqlite_engine, monkeypatch,
+):
+    key = "A" * 43  # Deliberately non-secret fixture; never a deployed credential.
+    monkeypatch.setenv("CI_DASHBOARD_API_CLIENTS_JSON", json.dumps([{
+        "client_id": "flaky",
+        "allowed_paths": ["/api/v1/flaky/trend"],
+        "keys": [{"sha256": sha256(key.encode()).hexdigest(), "expires_at": "2099-01-01T00:00:00Z"}],
+    }]))
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    with TestClient(secured_app) as client:
+        assert client.get("/api/v1/flaky/trend").status_code == 401
+        response = client.get(
+            "/api/v1/flaky/trend?start_date=2026-01-01&end_date=2026-01-03",
+            headers={"X-CI-Dashboard-API-Key": key},
+        )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert secured_app.state.certificate_requests == []
 
 
 @pytest.fixture(scope="module")
@@ -687,3 +743,279 @@ def test_probes_are_available_without_identity(secured_app, sqlite_engine, monke
         for path in auth.PROBE_PATHS:
             assert client.get(path).status_code == 200
     assert secured_app.state.certificate_requests == []
+
+
+@pytest.mark.parametrize("path", FLAKY_API_PATHS)
+def test_api_key_reads_full_flaky_data_with_existing_query_contract(
+    secured_app, api_key_settings, sqlite_engine, token, path,
+):
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    params = {"start_date": "2026-01-01", "end_date": "2026-01-03"}
+    if path == "/api/v1/flaky/period-comparison":
+        params = {"period_a_start": "2026-01-01", "period_a_end": "2026-01-03",
+                  "period_b_start": "2026-01-04", "period_b_end": "2026-01-06"}
+    with TestClient(secured_app) as client:
+        response = client.get(path, params=params, headers={API_KEY_HEADER: API_KEY})
+        assert response.status_code == 200
+        assert secured_app.state.certificate_requests == []
+        company = client.get(path, params=params, headers={auth.ID_TOKEN_HEADER: token()})
+    assert company.status_code == 200
+    assert response.json() == company.json()
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("headers", [
+    {API_KEY_HEADER: ""}, {API_KEY_HEADER: "A" * 42}, {API_KEY_HEADER: "A" * 44},
+    {API_KEY_HEADER: " A" + "A" * 41}, {API_KEY_HEADER: "A" * 42 + ","},
+    {API_KEY_HEADER: "B" * 43}, {API_KEY_HEADER: "A" * 16385},
+    [(API_KEY_HEADER, API_KEY), (API_KEY_HEADER.lower(), API_KEY)],
+])
+def test_invalid_api_key_cannot_fall_back_to_company_identity(
+    secured_app, api_key_settings, token, headers,
+):
+    secured_app.dependency_overrides[get_engine] = lambda: pytest.fail("authentication reached DB")
+    pairs = list(headers.items()) if isinstance(headers, dict) else headers
+    pairs.append((auth.ID_TOKEN_HEADER, token()))
+    with TestClient(secured_app) as client:
+        response = client.get("/api/v1/flaky/top-jobs?limit=invalid", headers=pairs)
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "private, no-store"
+    assert secured_app.state.certificate_requests == []
+
+
+@pytest.mark.parametrize("path", [
+    "/api/v1/pages/cost", "/api/v1/pages/overview", "/api/v1/filters/jobs",
+    "/api/v1/status/freshness", "/api/v1/utilization/access", "/api/v1/utilization/daily",
+    "/", "/assets/app.js", "/docs", "/openapi.json", "/unknown",
+    "/api/v1/flaky/trend/", "/api/v1/flaky//trend", "/api/v1/flaky%2Ftrend",
+    "/api/v1/flaky/%74rend", "/api/v1/flaky/%2e%2e/flaky/trend",
+])
+def test_api_key_cannot_expand_endpoint_scope_or_redirect_into_it(
+    secured_app, api_key_settings, token, path,
+):
+    secured_app.dependency_overrides[get_engine] = lambda: pytest.fail("denied request reached DB")
+    with TestClient(secured_app, follow_redirects=False) as client:
+        response = client.get(path, headers={API_KEY_HEADER: API_KEY, auth.ID_TOKEN_HEADER: token()})
+    assert response.status_code == 403
+    assert "location" not in response.headers
+    assert response.headers["cache-control"] == "private, no-store"
+    assert secured_app.state.certificate_requests == []
+
+
+@pytest.mark.parametrize("method", ["HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_api_key_is_get_only_before_routing(secured_app, api_key_settings, method):
+    secured_app.dependency_overrides[get_engine] = lambda: pytest.fail("denied request reached DB")
+    with TestClient(secured_app) as client:
+        response = client.request(method, "/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY})
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("raw", [None, "[]"])
+def test_missing_or_revoked_api_key_configuration_is_not_anonymous(secured_app, monkeypatch, raw):
+    if raw is not None:
+        monkeypatch.setenv("CI_DASHBOARD_API_CLIENTS_JSON", raw)
+    with TestClient(secured_app) as client:
+        response = client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("field,value", [
+    ("client_id", ""), ("client_id", "x" * 65), ("client_id", "bad\nname"),
+    ("client_id", 123), ("client_id", "中文"), ("unknown", "secret-config-value"),
+    ("allowed_paths", []), ("allowed_paths", "/api/v1/flaky/trend"),
+    ("allowed_paths", ["/api/v1/pages/cost"]), ("allowed_paths", ["/api/v1/utilization/daily"]),
+    ("allowed_paths", ["/api/v1/flaky/*"]), ("allowed_paths", ["/api/v1/pages/flaky/{section}"]),
+    ("allowed_paths", ["/api/v1/flaky/unknown"]), ("allowed_paths", [False]),
+    ("keys", []), ("keys", {}), ("keys", [None]),
+])
+def test_invalid_api_client_configuration_fails_closed(
+    secured_app, api_key_settings, field, value,
+):
+    record, configure = api_key_settings
+    record[field] = value
+    configure([record])
+    secured_app.dependency_overrides[get_engine] = lambda: pytest.fail("bad config reached DB")
+    with TestClient(secured_app) as client:
+        response = client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY})
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("sha256", "g" * 64), ("sha256", "A" * 64), ("sha256", 123),
+    ("expires_at", "2099-02-30T00:00:00Z"), ("expires_at", "2099-01-01"),
+    ("expires_at", "2099-01-01T00:00:00"), ("expires_at", "2099-01-01T00:00:00+01:00"),
+    ("expires_at", 9999999999), ("extra", True),
+])
+def test_invalid_key_metadata_fails_closed(secured_app, api_key_settings, field, value):
+    record, configure = api_key_settings
+    record["keys"][0][field] = value
+    configure([record])
+    with TestClient(secured_app) as client:
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 503
+
+
+@pytest.mark.parametrize("raw", ["", "{", "null", "true", "1", "{}", '"text"', "[null]"])
+def test_malformed_api_configuration_does_not_take_down_google_or_readiness(
+    secured_app, sqlite_engine, monkeypatch, token, caplog, raw,
+):
+    monkeypatch.setenv("CI_DASHBOARD_API_CLIENTS_JSON", raw)
+    monkeypatch.setattr("ci_dashboard.api.main.get_engine", lambda: sqlite_engine)
+    with caplog.at_level("ERROR", logger="ci_dashboard.api.auth"), TestClient(secured_app) as client:
+        for _ in range(2):
+            response = client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY})
+            assert response.status_code == 503
+        assert client.get("/api/auth-check", headers={auth.ID_TOKEN_HEADER: token()}).status_code == 200
+        assert client.get("/readyz").status_code == 200
+        assert client.get("/livez").status_code == 200
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert errors == ["Missing or invalid authentication configuration: CI_DASHBOARD_API_CLIENTS_JSON"]
+
+
+@pytest.mark.parametrize("duplicate", ["client_id", "digest", "json_field", "three_keys"])
+def test_ambiguous_or_excess_rotation_configuration_is_rejected(
+    secured_app, api_key_settings, monkeypatch, duplicate,
+):
+    record, configure = api_key_settings
+    other = {**record, "client_id": "other", "keys": [dict(record["keys"][0])]}
+    if duplicate == "client_id":
+        other["client_id"] = record["client_id"]
+        other["keys"][0]["sha256"] = sha256(b"B" * 43).hexdigest()
+    if duplicate in {"client_id", "digest"}:
+        configure([record, other])
+    elif duplicate == "three_keys":
+        record["keys"] = [record["keys"][0],
+                          {**record["keys"][0], "sha256": sha256(b"B" * 43).hexdigest()},
+                          {**record["keys"][0], "sha256": sha256(b"C" * 43).hexdigest()}]
+        configure([record])
+    else:
+        raw = json.dumps([record]).replace('"client_id": "flaky"', '"client_id": "bad", "client_id": "flaky"')
+        monkeypatch.setenv("CI_DASHBOARD_API_CLIENTS_JSON", raw)
+        auth.get_api_clients.cache_clear()
+    with TestClient(secured_app) as client:
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 503
+
+
+@pytest.mark.parametrize("offset,status", [(-1, 200), (0, 401), (1, 401)])
+def test_api_key_expiry_checked_on_each_request_with_cached_config(
+    secured_app, api_key_settings, sqlite_engine, monkeypatch, offset, status,
+):
+    record, configure = api_key_settings
+    record["keys"][0]["expires_at"] = "2030-01-01T00:00:00Z"
+    configure([record])
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    monkeypatch.setattr(auth.time, "time", lambda: 1893455999)
+    with TestClient(secured_app) as client:
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 200
+        monkeypatch.setattr(auth.time, "time", lambda: 1893456000 + offset)
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == status
+
+
+def test_key_rotation_and_client_permissions_do_not_merge(secured_app, api_key_settings, sqlite_engine):
+    record, configure = api_key_settings
+    record["allowed_paths"] = ["/api/v1/flaky/trend"]
+    second_key = "B" * 43
+    record["keys"].append({**record["keys"][0], "sha256": sha256(second_key.encode()).hexdigest()})
+    other_key = "C" * 43
+    other = {"client_id": "other", "allowed_paths": ["/api/v1/flaky/composition"],
+             "keys": [{**record["keys"][0], "sha256": sha256(other_key.encode()).hexdigest()}]}
+    configure([record, other])
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    with TestClient(secured_app) as client:
+        for key in (API_KEY, second_key):
+            assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: key}).status_code == 200
+            assert client.get("/api/v1/flaky/composition", headers={API_KEY_HEADER: key}).status_code == 403
+        assert client.get("/api/v1/flaky/composition", headers={API_KEY_HEADER: other_key}).status_code == 200
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: other_key}).status_code == 403
+        record["keys"].pop(0)
+        configure([record, other])  # New process configuration after an operator restart.
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 401
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: second_key}).status_code == 200
+
+
+def test_key_identity_is_audited_without_secrets_or_google_impersonation(
+    secured_app, api_key_settings, sqlite_engine, caplog, token, monkeypatch,
+):
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS", "employee@pingcap.com")
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    with caplog.at_level("INFO", logger="ci_dashboard.api.auth"), TestClient(secured_app) as client:
+        assert client.get("/api/v1/flaky/trend?repo=private-query", headers={API_KEY_HEADER: API_KEY}).status_code == 200
+        assert client.get("/api/v1/utilization/daily", headers={API_KEY_HEADER: API_KEY, auth.ID_TOKEN_HEADER: token()}).status_code == 403
+        assert client.get("/unknown-private-path", headers={API_KEY_HEADER: "B" * 43}).status_code == 401
+    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "ci_dashboard.api.auth"]
+    assert [r["client_id"] for r in records] == ["flaky", "flaky", None]
+    assert [r["result"] for r in records] == ["allow", "deny", "deny"]
+    assert records[-1]["path"] == "<unregistered>"
+    for sensitive in (API_KEY, "B" * 43, sha256(API_KEY.encode()).hexdigest(), "private-query", "unknown-private-path"):
+        assert sensitive not in caplog.text
+
+
+def test_query_cookie_and_claimed_client_id_are_not_api_credentials(secured_app, api_key_settings):
+    with TestClient(secured_app) as client:
+        response = client.get("/api/v1/flaky/trend", params={"api_key": API_KEY},
+                              headers={"Cookie": f"api_key={API_KEY}", "X-API-Client-ID": "flaky"})
+    assert response.status_code == 401
+
+
+def test_uvicorn_emits_api_key_audit_without_test_logging_configuration(api_key_settings):
+    record, _ = api_key_settings
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "ci_dashboard.api.main:app", "--host", "127.0.0.1",
+         "--port", str(port)],
+        env={"PYTHONPATH": str(Path(auth.__file__).parents[2]),
+             "CI_DASHBOARD_API_CLIENTS_JSON": json.dumps([record])},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                pytest.fail("test API server exited before accepting requests")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            pytest.fail("test API server did not start")
+        response = httpx.get(
+            f"http://127.0.0.1:{port}/api/v1/pages/cost?repo=private-query&api_key={API_KEY}",
+            headers={API_KEY_HEADER: API_KEY}, timeout=5,
+        )
+        assert response.status_code == 403
+    finally:
+        process.terminate()
+        try:
+            output, _ = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            output, _ = process.communicate(timeout=5)
+    assert '"auth_type": "api_key"' in output
+    assert '"client_id": "flaky"' in output
+    assert 'GET /api/v1/pages/cost HTTP/1.1' in output
+    assert "private-query" not in output
+    assert API_KEY not in output
+
+
+def test_api_key_unhandled_business_errors_are_still_private(secured_app, api_key_settings):
+    def broken_database():
+        raise RuntimeError("private internal error")
+
+    secured_app.dependency_overrides[get_engine] = broken_database
+    with TestClient(secured_app, raise_server_exceptions=False) as client:
+        response = client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY})
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "private, no-store"
+    assert "private internal error" not in response.text
+
+
+def test_api_key_business_validation_errors_are_still_private(secured_app, api_key_settings, sqlite_engine):
+    secured_app.dependency_overrides[get_engine] = lambda: sqlite_engine
+    with TestClient(secured_app) as client:
+        response = client.get("/api/v1/flaky/top-jobs?limit=not-an-integer", headers={API_KEY_HEADER: API_KEY})
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "private, no-store"

@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from ci_dashboard import __version__
+from ci_dashboard.common.logging import configure_logging
 from ci_dashboard.api.auth import CompanyIdentityMiddleware, get_identity_verifier
 from ci_dashboard.api.dependencies import get_engine
 from ci_dashboard.api.routes.builds import router as builds_router
@@ -125,7 +126,17 @@ def _attach_frontend(app: FastAPI) -> None:
         return HTMLResponse(content, headers=headers)
 
 
+def _redact_access_query(record: logging.LogRecord) -> bool:
+    # Uvicorn supplies (client, method, target, version, status); retain metadata, not query values.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+    return True
+
+
 def create_app() -> FastAPI:
+    configure_logging(os.environ.get("CI_DASHBOARD_LOG_LEVEL", "INFO"))
+    logging.getLogger("uvicorn.access").addFilter(_redact_access_query)
     app = FastAPI(title="CI Dashboard", version=__version__)
     app.add_middleware(CompanyIdentityMiddleware)
 
