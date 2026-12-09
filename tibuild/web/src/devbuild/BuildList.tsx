@@ -1,26 +1,31 @@
-import { useQuery } from "@tanstack/react-query";
-import ClearRounded from "@mui/icons-material/ClearRounded";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import SearchRounded from "@mui/icons-material/SearchRounded";
-import { Alert, Button, IconButton, InputAdornment, LinearProgress, MenuItem, TextField, ToggleButton, ToggleButtonGroup } from "@mui/material";
-import { Link, useSearchParams } from "react-router-dom";
+import { Alert, Button, InputAdornment, LinearProgress, MenuItem, Pagination, PaginationItem, TextField, ToggleButton, ToggleButtonGroup } from "@mui/material";
 import type { FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
 import { listBuilds, listProducts, type DevBuild } from "../api/devbuild";
+import { BuildFilter } from "./BuildFilter";
 import { BuildSuccessRate } from "./BuildSuccessRate";
+import { BuildTable } from "./BuildTable";
 import { BuildStatusChip, LoadError } from "./BuildUI";
+import type { Direction } from "./buildColumns";
 import { buildStatuses, formatTimestamp, isActiveBuild, parseBuildStatus } from "./display";
 
 const pageSize = 30;
+const statusOptions = Object.entries(buildStatuses).map(([value, { label }]) => ({ value, label }));
 
 export function BuildList() {
   const [params, setParams] = useSearchParams();
+  const queryClient = useQueryClient();
   const account = useAccount();
   const scope = params.get("scope") === "all" ? "all" : "mine";
   const createdBy = scope === "all" ? params.get("createdBy") ?? "" : "";
   const search = params.get("q") ?? "";
   const status = parseBuildStatus(params.get("status"));
   const product = params.get("product") ?? "";
+  const direction = params.get("direction") === "asc" ? "asc" : "desc";
   const requestedPage = Number(params.get("page"));
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const choices = useQuery({
@@ -29,16 +34,27 @@ export function BuildList() {
     staleTime: 5 * 60_000,
   });
   const labels = new Map(choices.data?.map(({ id, label }) => [id, label]));
+  const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
+  if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
+
+  const listKey = ["devbuilds", {
+    scope, createdBy, search, status, product, direction, account: scope === "mine" ? account.data?.email : undefined,
+  }] as const;
   const builds = useQuery({
-    queryKey: ["devbuilds", { page, scope, createdBy, search, status, product, account: scope === "mine" ? account.data?.email : undefined }],
+    queryKey: [...listKey, page],
     queryFn: ({ signal }) => listBuilds({
       page, pageSize, scope, createdBy: createdBy || undefined, q: search || undefined, status, product: product || undefined,
+      sort: "createdAt", direction,
     }, signal),
     enabled: scope === "all" || account.isSuccess,
     refetchInterval: ({ state }) => state.data?.some((build) => isActiveBuild(build.status.status)) ? 10_000 : false,
   });
   const rows = builds.data ?? [];
   const accountRequired = scope === "mine" && account.isError;
+  const cachedPages = queryClient.getQueriesData<DevBuild[]>({ queryKey: listKey });
+  const lastKnownPage = cachedPages.reduce((last, [key, data]) => data?.length ? Math.max(last, Number(key[2])) : last, page);
+  const knownEmptyNextPage = cachedPages.some(([key, data]) => key[2] === page + 1 && data?.length === 0);
+  const canGoNext = rows.length === pageSize && !knownEmptyNextPage;
 
   function update(filters: Record<string, string>) {
     const next = new URLSearchParams(params);
@@ -50,10 +66,18 @@ export function BuildList() {
     if (next.toString() !== params.toString()) setParams(next);
   }
 
+  function goToPage(next: number) {
+    update({ page: next === 1 ? "" : String(next) });
+  }
+
+  function sort(next: Direction) {
+    if (next !== direction) update({ direction: next === "asc" ? next : "" });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    update({ q: String(form.get("q") ?? "").trim(), createdBy: String(form.get("createdBy") ?? "").trim() });
+    update({ q: String(form.get("q") ?? "").trim() });
   }
 
   function creatorFilter(creator: string) {
@@ -67,64 +91,57 @@ export function BuildList() {
   function buildLink(build: DevBuild) {
     const detailParams = new URLSearchParams(params);
     detailParams.set("build", String(build.id));
-    return (
-      <Link to={{ search: detailParams.toString() }} className="build-id">
-        #{build.id}
-      </Link>
-    );
+    return <Link to={{ search: detailParams.toString() }} className="build-id">#{build.id}</Link>;
   }
+
+  const filters = {
+    product: <BuildFilter label="Product" value={product} options={productOptions} anyLabel="Any product" onChange={(value) => update({ product: value })} />,
+    status: <BuildFilter label="Status" value={status ?? ""} options={statusOptions} anyLabel="Any status" onChange={(value) => update({ status: value })} />,
+    creator: <BuildFilter label="Created by" value={createdBy} disabled={scope === "mine"} onChange={(value) => update({ createdBy: value })} />,
+  };
 
   return (
     <>
       <div className="page-heading"><h1>Development builds</h1></div>
       <BuildSuccessRate rows={accountRequired ? undefined : builds.data} />
-      <ToggleButtonGroup
-        className="build-scope"
-        value={scope}
-        exclusive
-        size="small"
-        aria-label="Build scope"
-        onChange={(_, next) => {
-          if (next) update({ scope: next === "all" ? "all" : "", createdBy: "" });
-        }}
-      >
-        <ToggleButton value="mine">My builds</ToggleButton>
-        <ToggleButton value="all">All builds</ToggleButton>
-      </ToggleButtonGroup>
-      <form className="build-filters" onSubmit={submit}>
-        <div className="build-search">
+      <div className="build-toolbar">
+        <ToggleButtonGroup
+          className="build-scope"
+          value={scope}
+          exclusive
+          size="small"
+          aria-label="Build scope"
+          onChange={(_, next) => {
+            if (next) update({ scope: next === "all" ? "all" : "", createdBy: "" });
+          }}
+        >
+          <ToggleButton value="mine">My builds</ToggleButton>
+          <ToggleButton value="all">All builds</ToggleButton>
+        </ToggleButtonGroup>
+        <form className="build-search" onSubmit={submit}>
           <TextField key={search} defaultValue={search} name="q" type="search" placeholder="Build ID, Git ref, or creator" size="small" fullWidth
             slotProps={{
               htmlInput: { "aria-label": "Search builds" },
               input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small" /></InputAdornment> },
             }}
           />
-          <Button type="submit" variant="outlined" title={scope === "all" ? "Apply search and creator filters" : undefined}>Search</Button>
+          <Button type="submit" variant="outlined">Search</Button>
+        </form>
+      </div>
+      <div className="build-list-controls">
+        <div className="mobile-build-controls">
+          <span>Product {filters.product}</span>
+          <span>Status {filters.status}</span>
+          {scope === "all" && <span>Created by {filters.creator}</span>}
+          <TextField select label="Sort by created" value={direction} size="small" onChange={(event) => sort(event.target.value as Direction)}>
+            <MenuItem value="desc">Newest first</MenuItem>
+            <MenuItem value="asc">Oldest first</MenuItem>
+          </TextField>
         </div>
-        {scope === "all" && (
-          <TextField key={createdBy} className="creator-field" defaultValue={createdBy} name="createdBy" label="Created by"
-            placeholder="name@example.com" size="small"
-            slotProps={{
-              inputLabel: { shrink: true },
-              input: { endAdornment: createdBy && (
-                <InputAdornment position="end">
-                  <IconButton aria-label="Clear creator filter" size="small" edge="end" onClick={() => update({ createdBy: "" })}><ClearRounded fontSize="small" /></IconButton>
-                </InputAdornment>
-              ) },
-            }}
-          />
+        {(search || status || product || createdBy) && (
+          <Button onClick={() => update({ q: "", status: "", product: "", createdBy: "" })}>Clear filters</Button>
         )}
-        <TextField select label="Status" value={status ?? ""} size="small" slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }} onChange={(event) => update({ status: event.target.value })}>
-          <MenuItem value="">All statuses</MenuItem>
-          {Object.entries(buildStatuses).map(([value, { label }]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-        </TextField>
-        <TextField select label="Product" value={product} size="small" slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }} onChange={(event) => update({ product: event.target.value })}>
-          <MenuItem value="">All products</MenuItem>
-          {product && !labels.has(product) && <MenuItem value={product}>{product}</MenuItem>}
-          {choices.data?.map(({ id, label }) => <MenuItem key={id} value={id}>{label}</MenuItem>)}
-        </TextField>
-        {(search || status || product) && <Button onClick={() => setParams(scope === "all" ? { scope } : {})}>Clear filters</Button>}
-      </form>
+      </div>
       {choices.isError && <p className="muted" role="status">Product filters are unavailable. <Button size="small" onClick={() => void choices.refetch()}>Retry</Button></p>}
       {accountRequired && (
         <Alert severity="error" action={
@@ -135,50 +152,53 @@ export function BuildList() {
           Could not verify your account to load your builds.
         </Alert>
       )}
-      {!accountRequired && builds.isPending && <LinearProgress aria-label="Loading builds" />}
-      {!accountRequired && builds.isError && <LoadError error={builds.error} retry={() => void builds.refetch()} />}
-      {!accountRequired && builds.data && (
-        <section className="build-list" aria-label="Build results">
-          {rows.length ? (
+      {!accountRequired && (
+        <section className="build-list" aria-label="Build results" aria-busy={builds.isPending}>
+          <BuildTable rows={rows} direction={direction} onSort={sort} filters={filters} productLabels={labels}
+            buildLink={buildLink} creatorLink={creatorFilter}
+          />
+          {builds.isPending && <LinearProgress aria-label="Loading builds" />}
+          {builds.isError && <LoadError error={builds.error} retry={() => void builds.refetch()} />}
+          {builds.data && (
             <>
-              <table className="desktop-table">
-                <thead>
-                  <tr><th scope="col">Build / Git ref</th><th scope="col">Product</th><th scope="col">Status</th><th scope="col">Platform</th><th scope="col">Created</th></tr>
-                </thead>
-                <tbody>
+              {rows.length ? (
+                <ul className="mobile-cards">
                   {rows.map((build) => (
-                    <tr key={build.id}>
-                      <td>{buildLink(build)}<code className="git-ref">{build.spec.gitRef}</code></td>
-                      <td>{labels.get(build.spec.product) ?? build.spec.product}</td>
-                      <td><BuildStatusChip status={build.status.status} /></td>
-                      <td><code>{build.spec.platform ?? "—"}</code></td>
-                      <td><time dateTime={build.meta.createdAt}>{formatTimestamp(build.meta.createdAt)}</time>{creatorFilter(build.meta.createdBy)}</td>
-                    </tr>
+                    <li key={build.id}>
+                      <div className="mobile-card-heading">{buildLink(build)}<BuildStatusChip status={build.status.status} /></div>
+                      <code className="git-ref">{build.spec.gitRef}</code>
+                      <div className="mobile-card-meta">
+                        <span>{labels.get(build.spec.product) ?? build.spec.product}</span>
+                        <code>{build.spec.platform ?? "—"}</code>
+                        <time dateTime={build.meta.createdAt}>{formatTimestamp(build.meta.createdAt)}</time>
+                      </div>
+                      {creatorFilter(build.meta.createdBy)}
+                    </li>
                   ))}
-                </tbody>
-              </table>
-              <ul className="mobile-cards">
-                {rows.map((build) => (
-                  <li key={build.id}>
-                    <div className="mobile-card-heading">{buildLink(build)}<BuildStatusChip status={build.status.status} /></div>
-                    <code className="git-ref">{build.spec.gitRef}</code>
-                    <div className="mobile-card-meta">
-                      <span>{labels.get(build.spec.product) ?? build.spec.product}</span>
-                      <code>{build.spec.platform ?? "—"}</code>
-                      <time dateTime={build.meta.createdAt}>{formatTimestamp(build.meta.createdAt)}</time>
-                    </div>
-                    {creatorFilter(build.meta.createdBy)}
-                  </li>
-                ))}
-              </ul>
+                </ul>
+              ) : <p className="empty-state" role="status">No builds found.</p>}
+              {(rows.length > 0 || page > 1) && (
+                <div className="build-pagination">
+                  {rows.length > 0 && <span>Showing {(page - 1) * pageSize + 1}–{(page - 1) * pageSize + rows.length}</span>}
+                  <Pagination
+                    aria-label="Build pages"
+                    count={lastKnownPage}
+                    page={page}
+                    siblingCount={1}
+                    size="small"
+                    shape="rounded"
+                    color="primary"
+                    getItemAriaLabel={(type, number, selected) => type === "page"
+                      ? `${selected ? "Current page" : "Go to page"} ${number}`
+                      : type === "previous" ? "Previous page" : "Next page"}
+                    onChange={(_, next) => goToPage(next)}
+                    renderItem={(item) => item.type === "next"
+                      ? <PaginationItem {...item} disabled={!canGoNext} onClick={() => goToPage(page + 1)} />
+                      : <PaginationItem {...item} />}
+                  />
+                </div>
+              )}
             </>
-          ) : <p className="empty-state" role="status">No builds found.</p>}
-          {(page > 1 || rows.length === pageSize) && (
-            <nav className="build-pagination" aria-label="Build pages">
-              <Button disabled={page === 1} onClick={() => update({ page: page === 2 ? "" : String(page - 1) })}>Previous</Button>
-              <span>Page {page}</span>
-              <Button disabled={rows.length < pageSize} onClick={() => update({ page: String(page + 1) })}>Next</Button>
-            </nav>
           )}
         </section>
       )}
