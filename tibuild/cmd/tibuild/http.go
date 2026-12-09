@@ -90,6 +90,11 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		}
 		listBuilds.ServeHTTP(w, r)
 	})
+	capabilities := devbuildServer.Capabilities
+	devbuildServer.Capabilities = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		capabilities.ServeHTTP(w, r)
+	})
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)

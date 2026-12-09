@@ -278,3 +278,36 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
   .app-header { gap: 16px; }
   .account-label { display: none; }
 }
+
+.MuiDrawer-paper.create-build-drawer { width: min(100%, 505px); }
+.create-build-form { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.create-build-heading, .create-build-actions {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 24px;
+}
+.create-build-heading { justify-content: space-between; border-bottom: 1px solid var(--mui-palette-divider); }
+.create-build-heading h2 { margin: 0; font-size: 1.4rem; }
+.create-build-fields { overflow: auto; display: grid; gap: 18px; align-content: start; flex: 1; padding: 24px; }
+.create-build-selects, .create-build-ref { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 12px; }
+.create-build-targets {
+  padding: 10px 12px;
+  background: var(--mui-palette-background-default);
+  border: 1px solid var(--mui-palette-divider);
+  border-radius: 8px;
+  font-size: .8rem;
+}
+.create-build-targets > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.create-build-targets .MuiChip-root { font-family: var(--mono); }
+.create-build-advanced.MuiButton-root { padding-inline: 0; justify-content: space-between; width: 100%; }
+.create-build-advanced .expanded { transform: rotate(180deg); }
+.create-build-advanced-fields { display: grid; gap: 18px; padding: 12px 0 5px; }
+.create-build-actions { justify-content: flex-end; border-top: 1px solid var(--mui-palette-divider); }
+.create-build-success { margin-bottom: 14px; }
+
+@media (max-width: 480px) {
+  .create-build-heading, .create-build-actions { padding-inline: 16px; }
+  .create-build-fields { padding: 20px 16px; }
+}

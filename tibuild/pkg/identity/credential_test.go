@@ -363,3 +363,44 @@ func TestServiceAccountVerifierAcceptsAnyConfiguredAudience(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserCreateRequiresVerifiedBrowserIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, bearer string
+		source              CredentialSource
+		wantStatus          int
+	}{
+		{name: "verified", token: "valid", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusNoContent},
+		{name: "missing", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusUnauthorized},
+		{name: "invalid", token: "invalid", source: stubSource{err: ErrNotAuthenticated}, wantStatus: http.StatusUnauthorized},
+		{name: "no verifier", token: "valid", wantStatus: http.StatusUnauthorized},
+		{name: "mixed credentials", token: "valid", bearer: "Bearer machine", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := NewCredentialMiddleware(Headers{}, Policy{
+				TrustHeaders: true, ServiceIdentity: "service@pingcap.com",
+			}, Credentials{
+				BrowserOIDC: tc.source, ServiceAccount: stubSource{user: User{Service: true}},
+			})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, ok := FromContext(r.Context())
+				if !ok || !user.Browser || user.Email != "alice@pingcap.com" {
+					t.Fatalf("principal = %+v (present=%v), want verified browser user", user, ok)
+				}
+				if r.Header.Get(BrowserIDTokenHeader) != "" {
+					t.Fatal("forwarded browser ID token remained on request")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			r := httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil)
+			r.Header.Set(BrowserClientHeader, "web")
+			r.Header.Set(BrowserIDTokenHeader, tc.token)
+			r.Header.Set("Authorization", tc.bearer)
+			r.Header.Set("X-User-Email", "impersonated@pingcap.com")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", w.Code, tc.wantStatus)
+			}
+		})
+	}
+}

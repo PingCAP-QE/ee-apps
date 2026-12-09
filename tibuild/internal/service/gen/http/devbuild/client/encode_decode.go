@@ -864,14 +864,55 @@ func unmarshalDevBuildPermissionsResponseToDevbuildDevBuildPermissions(v *DevBui
 // type *DevBuildProductCapabilityResponseBody.
 func unmarshalDevBuildProductCapabilityResponseBodyToDevbuildDevBuildProductCapability(v *DevBuildProductCapabilityResponseBody) *devbuild.DevBuildProductCapability {
 	res := &devbuild.DevBuildProductCapability{
-		ID:              *v.ID,
-		Label:           *v.Label,
-		DefaultEdition:  *v.DefaultEdition,
-		DefaultPlatform: *v.DefaultPlatform,
+		ID:                *v.ID,
+		Label:             *v.Label,
+		DefaultEdition:    *v.DefaultEdition,
+		DefaultPlatform:   *v.DefaultPlatform,
+		DefaultRepository: v.DefaultRepository,
 	}
 	res.Editions = make([]string, len(v.Editions))
 	for i, val := range v.Editions {
 		res.Editions[i] = val
+	}
+	res.Platforms = make([]string, len(v.Platforms))
+	for i, val := range v.Platforms {
+		res.Platforms[i] = val
+	}
+	if v.Repositories != nil {
+		res.Repositories = make([]string, len(v.Repositories))
+		for i, val := range v.Repositories {
+			res.Repositories[i] = val
+		}
+	}
+	if v.PluginEditions != nil {
+		res.PluginEditions = make([]string, len(v.PluginEditions))
+		for i, val := range v.PluginEditions {
+			res.PluginEditions[i] = val
+		}
+	}
+	if v.BuilderImages != nil {
+		res.BuilderImages = make([]*devbuild.DevBuildBuilderImage, len(v.BuilderImages))
+		for i, val := range v.BuilderImages {
+			if val == nil {
+				res.BuilderImages[i] = nil
+				continue
+			}
+			res.BuilderImages[i] = unmarshalDevBuildBuilderImageResponseBodyToDevbuildDevBuildBuilderImage(val)
+		}
+	}
+
+	return res
+}
+
+// unmarshalDevBuildBuilderImageResponseBodyToDevbuildDevBuildBuilderImage
+// builds a value of type *devbuild.DevBuildBuilderImage from a value of type
+// *DevBuildBuilderImageResponseBody.
+func unmarshalDevBuildBuilderImageResponseBodyToDevbuildDevBuildBuilderImage(v *DevBuildBuilderImageResponseBody) *devbuild.DevBuildBuilderImage {
+	if v == nil {
+		return nil
+	}
+	res := &devbuild.DevBuildBuilderImage{
+		Image: *v.Image,
 	}
 	res.Platforms = make([]string, len(v.Platforms))
 	for i, val := range v.Platforms {

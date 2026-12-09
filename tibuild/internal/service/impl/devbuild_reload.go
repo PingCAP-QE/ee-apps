@@ -18,7 +18,7 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	// Update product repo and image mirror maps.
 	s.productRepoMap = cfg.ProductRepoMap
 	s.imageMirrorURLMap = cfg.ImageMirrorURLMap
-	// Update the builder image allowlist (empty disables the check).
+	// Update the builder image allowlist (empty disallows overrides).
 	s.builderImageAllowlist = cfg.DevBuild.BuilderImageAllowedRepositories
 
 	// Update the githubRepo allowlist. The watcher validates the revision before
@@ -34,6 +34,7 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	// reloaded configuration so observe -> enforce (and the rollback) does not
 	// need a restart.
 	s.setAuthorizationMode(cfg.Authorization.Mode)
+	s.browserCreate.Store(&cfg.DevBuild.BrowserCreate)
 
 	// Update Tekton dashboard URLs used for server-side API calls and user-facing links.
 	s.dashboardAPIURL = cfg.Tekton.APIBaseURL()

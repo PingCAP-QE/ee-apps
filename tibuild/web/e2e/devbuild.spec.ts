@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { components } from "../src/api/schema";
 
 // Adapted from the EE Portal DevBuild case to exercise the standalone routes.
@@ -264,4 +264,134 @@ test("column menus pin, size, hide and restore columns", async ({ page }, testIn
   await expect(table.locator("th").first()).toHaveAttribute("data-build-column", "build");
   await expect(table.locator('th[data-build-column="status"]')).toBeVisible();
   await expect(table.locator("col").nth(1)).toHaveAttribute("style", "width: 150px;");
+});
+
+const approvedBuilder = `ghcr.io/pingcap-qe/ci/builder@sha256:${"a".repeat(64)}`;
+const createCapabilities = {
+  canCreate: true,
+  products: [{
+    id: "tidb", label: "TiDB", editions: ["community", "enterprise"], platforms: ["linux", "linux/amd64"],
+    defaultEdition: "community", defaultPlatform: "linux", defaultRepository: "pingcap/tidb",
+    repositories: ["pingcap/tidb", "pingcap-qe/tidb"], pluginEditions: ["enterprise"],
+    builderImages: [{ image: approvedBuilder, platforms: ["linux/amd64"] }],
+  }],
+  pipelineEngines: ["tekton"], defaultPipelineEngine: "tekton",
+};
+
+async function mockCreate(page: Page, respond: (route: Route) => Promise<void>) {
+  await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
+  await page.route("**/api/v2/devbuilds", (route) => {
+    if (route.request().method() === "POST") return respond(route);
+    return route.fallback();
+  });
+  await page.goto("web");
+  await page.getByRole("button", { name: "New build" }).click();
+  return page.getByRole("dialog", { name: "New development build" });
+}
+
+async function chooseTiDB(dialog: Locator) {
+  await dialog.getByRole("combobox", { name: /Product/ }).fill("TiDB");
+  await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
+}
+
+test("validates dependent create inputs before submitting and opens the new build", async ({ page, baseURL }) => {
+  const submitted: unknown[] = [];
+  const dialog = await mockCreate(page, async (route) => {
+    expect(new URL(route.request().url()).pathname).toBe(new URL("api/v2/devbuilds", baseURL).pathname);
+    expect(route.request().headers()["x-tibuild-client"]).toBe("web");
+    const body = route.request().postDataJSON();
+    submitted.push(body);
+    const created = { ...build, id: 1042, spec: { ...build.spec, ...body.request }, status: { status: "PENDING" } };
+    await page.route("**/api/v2/devbuilds/1042", (detail) => detail.fulfill({ json: created }));
+    await route.fulfill({ status: 201, json: created });
+  });
+  const create = dialog.getByRole("button", { name: "Create build", exact: true });
+  const ref = dialog.getByRole("textbox", { name: /Git ref/ });
+  await create.click();
+  await expect(dialog.getByText("Choose a product.")).toBeVisible();
+  await expect(ref).toHaveAttribute("aria-invalid", "true");
+  await chooseTiDB(dialog);
+
+  await dialog.getByRole("combobox", { name: "Ref type" }).click();
+  await page.getByRole("option", { name: "Pull request" }).click();
+  await ref.fill("0");
+  await create.click();
+  await expect(dialog.getByText("Enter a valid positive pull request number.")).toBeVisible();
+  await ref.fill("11851");
+  await dialog.getByRole("button", { name: "Advanced options" }).click();
+  const repository = dialog.getByRole("combobox", { name: "GitHub repository" });
+  await expect(repository).toHaveText("pingcap/tidb · Default");
+  await repository.click();
+  await page.getByRole("option", { name: "pingcap-qe/tidb" }).click();
+  await expect(ref).toHaveValue("");
+  await ref.fill("pull/11851");
+
+  const version = dialog.getByRole("textbox", { name: /Requested version/ });
+  await version.fill("a".repeat(129));
+  await create.click();
+  await expect(dialog.getByText("Use at most 128 characters with no control characters.")).toBeVisible();
+  await expect(version).toBeFocused();
+  expect(submitted).toHaveLength(0);
+  await version.fill("  v8.5.0-test.1  ");
+  await dialog.getByRole("combobox", { name: /Edition/ }).click();
+  await page.getByRole("option", { name: "Enterprise" }).click();
+  const plugin = dialog.getByRole("textbox", { name: /Enterprise plugin/ });
+  await plugin.fill("pull/42");
+  await create.click();
+  await expect(plugin).toHaveAttribute("aria-invalid", "true");
+  await plugin.fill("branch/master");
+
+  const builder = dialog.getByRole("combobox", { name: "Builder image" });
+  await expect(builder).toHaveText("Automatic (product default)");
+  await builder.click();
+  await expect(page.getByRole("option", { name: approvedBuilder })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("combobox", { name: /Platform/ }).click();
+  await page.getByRole("option", { name: "Linux · amd64", exact: true }).click();
+  await builder.click();
+  await page.getByRole("option", { name: approvedBuilder }).click();
+  await create.click();
+
+  await expect(page).toHaveURL(/\?build=1042$/);
+  await expect(page.getByRole("heading", { name: "Build #1042" })).toBeVisible();
+  await expect(page.getByText("Build request submitted.")).toBeVisible();
+  await expect(page.getByText("v8.5.0-test.1", { exact: true })).toBeVisible();
+  expect(submitted).toEqual([{ request: {
+    product: "tidb", edition: "enterprise", platform: "linux/amd64", gitRef: "pull/11851",
+    githubRepo: "pingcap-qe/tidb", version: "v8.5.0-test.1", pluginGitRef: "branch/master", builderImg: approvedBuilder,
+  } }]);
+});
+
+test("retains input for a field error and blocks duplicate submissions on an uncertain response", async ({ page }) => {
+  let submissions = 0;
+  const dialog = await mockCreate(page, async (route) => {
+    submissions++;
+    await route.fulfill(submissions === 1
+      ? { status: 400, json: { code: 400, field: "gitRef", message: "This branch does not exist." } }
+      : { status: 502, body: "Bad Gateway" });
+  });
+  await chooseTiDB(dialog);
+  const ref = dialog.getByRole("textbox", { name: /Git ref/ });
+  const create = dialog.getByRole("button", { name: "Create build", exact: true });
+  await ref.fill("missing-branch");
+  await create.click();
+  await expect(dialog.getByText("This branch does not exist.")).toBeVisible();
+  await expect(ref).toHaveValue("missing-branch");
+  await ref.fill("master");
+  await create.click();
+  await expect(dialog.getByText("The build may have been created.", { exact: false })).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "Check My builds" })).toBeVisible();
+  await expect(create).toBeDisabled();
+  await ref.press("Enter");
+  expect(submissions).toBe(2);
+});
+
+test("returns a sign-in action when a create request redirects", async ({ page }) => {
+  const dialog = await mockCreate(page, (route) => route.fulfill({ status: 302, headers: { location: "./login" } }));
+  await chooseTiDB(dialog);
+  const ref = dialog.getByRole("textbox", { name: /Git ref/ });
+  await ref.fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect(dialog.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(ref).toHaveValue("master");
 });

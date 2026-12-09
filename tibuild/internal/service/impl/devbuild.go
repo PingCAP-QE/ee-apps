@@ -52,6 +52,7 @@ type devbuildsrvc struct {
 	// same contract authz.LiveMiddleware gives the HTTP layer.
 	authorizationMode atomic.Pointer[string]
 	artifactLinks     atomic.Pointer[devbuildArtifactLinks]
+	browserCreate     atomic.Pointer[config.BrowserDevBuildCreate]
 	httpClient        *http.Client
 	larkNotifier      *LarkNotifier
 }
@@ -105,6 +106,7 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	srvc.repoAllowlist.Store(&allowlist)
 	srvc.setAuthorizationMode(cfg.Authorization.Mode)
 	srvc.configureArtifactLinks(cfg)
+	srvc.browserCreate.Store(&cfg.DevBuild.BrowserCreate)
 
 	// Register Lark notification hook if enabled
 	if cfg.Lark.Enabled && cfg.Lark.AppID != "" && cfg.Lark.AppSecret != "" {
@@ -205,7 +207,7 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 
 // Capabilities lists the products currently configured by the service. Portal
 // defaults are deliberately conservative and do not change legacy API support.
-func (s *devbuildsrvc) Capabilities(context.Context) (*devbuild.DevBuildCapabilities, error) {
+func (s *devbuildsrvc) Capabilities(ctx context.Context) (*devbuild.DevBuildCapabilities, error) {
 	products := make([]string, 0, len(s.productRepoMap))
 	for product := range s.productRepoMap {
 		products = append(products, product)
@@ -215,19 +217,15 @@ func (s *devbuildsrvc) Capabilities(context.Context) (*devbuild.DevBuildCapabili
 		PipelineEngines:       []string{tektonEngine},
 		DefaultPipelineEngine: tektonEngine,
 	}
+	var browser *config.BrowserDevBuildCreate
+	if user, ok := identity.FromContext(ctx); ok && user.Browser {
+		browser = s.browserCreate.Load()
+	}
+	if browser != nil && browser.Enabled {
+		result.CanCreate = new(true)
+	}
 	for _, product := range products {
-		capability, ok := productBuildCapabilities[product]
-		if !ok {
-			capability = productBuildCapability{Platforms: supportedPlatforms, Editions: []string{"community"}, PipelineEngines: []string{tektonEngine}}
-		}
-		result.Products = append(result.Products, &devbuild.DevBuildProductCapability{
-			ID:              product,
-			Label:           productLabel(product),
-			Editions:        capability.Editions,
-			Platforms:       capability.Platforms,
-			DefaultEdition:  capability.Editions[0],
-			DefaultPlatform: "linux",
-		})
+		result.Products = append(result.Products, s.productCapability(product, browser))
 	}
 	return result, nil
 }
@@ -240,12 +238,18 @@ var supportedPlatforms = []string{"linux", "linux/amd64", "linux/arm64", "darwin
 // Create and trigger devbuild
 func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.create")
+	user, authenticated := identity.FromContext(ctx)
+	if authenticated && user.Browser {
+		if err := s.validateBrowserCreate(p); err != nil {
+			return nil, err
+		}
+	}
 	// A principal that represents a person is authoritative: a caller may not
 	// record a colleague as the creator. Automation carries no person, so it
 	// keeps the createdBy the caller supplied (the human the CI request was for);
 	// that value is display and paging data — the ownership rules read the
 	// authenticated principal, never the payload.
-	if user, ok := identity.FromContext(ctx); ok && !user.Service && user.Email != "" {
+	if authenticated && !user.Service && user.Email != "" {
 		if p.CreatedBy != nil && !strings.EqualFold(*p.CreatedBy, user.Email) {
 			s.logger.Warn().
 				Str("claimed_created_by", *p.CreatedBy).

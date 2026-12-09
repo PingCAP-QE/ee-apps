@@ -26,6 +26,8 @@ type User struct {
 	// person. It is set for the configured service identity and never for
 	// values read from request headers.
 	Service bool
+	// Browser is set only after verifying the Gateway-forwarded browser ID token.
+	Browser bool
 }
 
 // Policy decides whether identity headers may be trusted.

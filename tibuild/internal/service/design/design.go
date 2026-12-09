@@ -339,6 +339,7 @@ var DevBuildCapabilities = Type("DevBuildCapabilities", func() {
 	Attribute("products", ArrayOf(DevBuildProductCapability))
 	Attribute("pipelineEngines", ArrayOf(String))
 	Attribute("defaultPipelineEngine", String)
+	Attribute("canCreate", Boolean, "Whether the signed-in browser user can create a DevBuild")
 	Required("products", "pipelineEngines", "defaultPipelineEngine")
 })
 
@@ -349,7 +350,17 @@ var DevBuildProductCapability = Type("DevBuildProductCapability", func() {
 	Attribute("platforms", ArrayOf(String))
 	Attribute("defaultEdition", String)
 	Attribute("defaultPlatform", String)
+	Attribute("defaultRepository", String)
+	Attribute("repositories", ArrayOf(String))
+	Attribute("pluginEditions", ArrayOf(String))
+	Attribute("builderImages", ArrayOf(DevBuildBuilderImage))
 	Required("id", "label", "editions", "platforms", "defaultEdition", "defaultPlatform")
+})
+
+var DevBuildBuilderImage = Type("DevBuildBuilderImage", func() {
+	Attribute("image", String)
+	Attribute("platforms", ArrayOf(String))
+	Required("image", "platforms")
 })
 
 var DevBuildMeta = Type("DevBuildMeta", func() {
@@ -524,6 +535,7 @@ var HTTPErrorInternalServerError = Type("HTTPErrorInternalServerError", func() {
 var DevBuildBadRequestError = Type("DevBuildBadRequestError", func() {
 	Attribute("code", Int)
 	Attribute("message", String)
+	Attribute("field", String, "Input field associated with this validation error")
 	Required("code", "message")
 })
 

@@ -19,6 +19,14 @@ type CredentialSource interface {
 // BrowserIDTokenHeader carries the ID token from the Gateway browser policy.
 const BrowserIDTokenHeader = "X-Tibuild-Id-Token"
 
+// BrowserClientHeader selects the cookie-authenticated route. It carries no identity.
+const BrowserClientHeader = "X-Tibuild-Client"
+
+func IsBrowserCreateRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/v2/devbuilds" &&
+		r.Header.Get(BrowserClientHeader) == "web"
+}
+
 // Credentials configures how signed tokens are authenticated.
 type Credentials struct {
 	// OIDC verifies tokens from one issuer.
@@ -27,7 +35,7 @@ type Credentials struct {
 	// "iss" claim the identity provider stamps; comparing it is not a trust
 	// decision, only a choice of verifier.
 	OIDCIssuer string
-	// BrowserOIDC verifies the forwarded browser token for reads only.
+	// BrowserOIDC verifies the forwarded browser token for reads and browser DevBuild creation.
 	BrowserOIDC CredentialSource
 	// ServiceAccount verifies everything else with a TokenReview, which is what
 	// tells a pod's token apart from a random string.
@@ -39,13 +47,14 @@ type Credentials struct {
 //
 // Order:
 //  1. a bearer token verified by Credentials;
-//  2. a forwarded browser ID token on GET requests without bearer credentials;
+//  2. a forwarded browser ID token on reads without bearer credentials;
 //  3. the identity headers, only when Policy.TrustHeaders is set;
 //  4. Policy.ServiceIdentity.
 //
 // A request with none of them ends up with no principal, which authorization
 // sees as hasPrincipal=false. That is the state a direct ClusterIP caller used to
 // reach: nothing proved who it was.
+// Browser create requests require a verified browser credential with no fallback.
 func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credentials) func(http.Handler) http.Handler {
 	headers = withDefaultHeaders(headers)
 	return func(next http.Handler) http.Handler {
@@ -54,6 +63,12 @@ func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credent
 			user, ok := principalFromCredential(r, credentials)
 			// The forwarded ID token is only needed by the verifier.
 			r.Header.Del(BrowserIDTokenHeader)
+			if IsBrowserCreateRequest(r) && !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"code":401,"message":"Sign in to create a development build."}`))
+				return
+			}
 			if ok {
 				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
 				return
@@ -66,17 +81,18 @@ func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credent
 }
 
 func principalFromCredential(r *http.Request, credentials Credentials) (User, bool) {
+	if IsBrowserCreateRequest(r) {
+		if r.Header.Get("Authorization") != "" {
+			return User{}, false
+		}
+		return browserPrincipal(r, credentials.BrowserOIDC)
+	}
 	raw, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		if credentials.BrowserOIDC == nil || r.Method != http.MethodGet {
+		if r.Method != http.MethodGet {
 			return User{}, false
 		}
-		raw := r.Header.Get(BrowserIDTokenHeader)
-		if raw == "" {
-			return User{}, false
-		}
-		user, err := credentials.BrowserOIDC.Verify(r.Context(), raw)
-		return user, err == nil
+		return browserPrincipal(r, credentials.BrowserOIDC)
 	}
 	source := credentials.ServiceAccount
 	if credentials.OIDC != nil && credentials.OIDCIssuer != "" {
@@ -91,6 +107,19 @@ func principalFromCredential(r *http.Request, credentials Credentials) (User, bo
 	if err != nil {
 		return User{}, false
 	}
+	return user, true
+}
+
+func browserPrincipal(r *http.Request, source CredentialSource) (User, bool) {
+	token := r.Header.Get(BrowserIDTokenHeader)
+	if source == nil || token == "" {
+		return User{}, false
+	}
+	user, err := source.Verify(r.Context(), token)
+	if err != nil || user.Service || user.Email == "" {
+		return User{}, false
+	}
+	user.Browser = true
 	return user, true
 }
 

@@ -106,7 +106,7 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 func (s *devbuildsrvc) refResolutionError(err error, repo, ref string) error {
 	var notFound *gitRefNotFoundError
 	if errors.As(err, &notFound) {
-		return &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: notFound.Error()}
+		return browserFieldError("gitRef", notFound.Error())
 	}
 
 	s.logger.Err(err).Str("github_repo", repo).Str("git_ref", ref).Msg("failed to resolve devbuild git ref")

@@ -150,6 +150,8 @@ func (a Authorization) Validate() error {
 
 // DevBuild configures the devbuild request policy.
 type DevBuild struct {
+	BrowserCreate BrowserDevBuildCreate `yaml:"browser_create,omitempty" json:"browser_create,omitempty"`
+
 	// DeliveryApprovalURL is the form URL for requesting binary downloads.
 	// An empty value hides approval links on build details.
 	DeliveryApprovalURL string `yaml:"delivery_approval_url,omitempty" json:"delivery_approval_url,omitempty"`
@@ -178,6 +180,19 @@ type DevBuild struct {
 	// default repository is accepted; every other explicit repository is
 	// rejected. Hot-reloadable: changes take effect without a restart.
 	GithubRepoAllowlist []string `yaml:"github_repo_allowlist,omitempty" json:"github_repo_allowlist,omitempty"`
+}
+
+// BrowserDevBuildCreate enables browser creation and lists additional options
+// that the product's Tekton triggers support.
+type BrowserDevBuildCreate struct {
+	Enabled       bool                             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Repositories  map[string][]string              `yaml:"repositories,omitempty" json:"repositories,omitempty"`
+	BuilderImages map[string][]BrowserBuilderImage `yaml:"builder_images,omitempty" json:"builder_images,omitempty"`
+}
+
+type BrowserBuilderImage struct {
+	Image     string   `yaml:"image" json:"image"`
+	Platforms []string `yaml:"platforms" json:"platforms"`
 }
 
 // Tidbcloud configures the TiDB Cloud ops and TCMS integrations.

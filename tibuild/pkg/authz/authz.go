@@ -208,6 +208,11 @@ func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 			p.Mode = mode
 		}
 		principal, has := identity.FromContext(r.Context())
+		if has && principal.Browser && identity.IsBrowserCreateRequest(r) {
+			// The create service checks the browser feature setting and request fields.
+			next.ServeHTTP(w, r)
+			return
+		}
 		action := ActionForMethod(r.Method)
 		decision := p.Decide(principal, has, action)
 		if !decision.Allowed {

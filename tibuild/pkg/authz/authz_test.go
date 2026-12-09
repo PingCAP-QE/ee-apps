@@ -198,3 +198,31 @@ func TestLiveMiddlewareReadsThePolicyPerRequest(t *testing.T) {
 	current = Policy{Mode: ModeEnforce, AllowPrincipals: []string{"serviceaccount:chatops-lark:chatops-lark"}}
 	assert.Equal(t, http.StatusNoContent, request(), "the new allowlist applies without rebuilding the handler")
 }
+
+func TestBrowserWriteExceptionOnlyAppliesToMarkedCreate(t *testing.T) {
+	handler := LiveMiddleware(func() Policy {
+		return Policy{Mode: ModeEnforce, AllowPrincipals: []string{"serviceaccount:ee-cd:publisher"}}
+	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	browser := identity.User{Email: "alice@pingcap.com", Browser: true}
+	for _, tc := range []struct {
+		name, path, marker string
+		user               identity.User
+		status             int
+	}{
+		{"browser create", "/api/v2/devbuilds", "web", browser, http.StatusNoContent},
+		{"unmarked create", "/api/v2/devbuilds", "", browser, http.StatusForbidden},
+		{"browser rerun", "/api/v2/devbuilds/42/rerun", "web", browser, http.StatusForbidden},
+		{"asserted identity", "/api/v2/devbuilds", "web", identity.User{Email: "alice@pingcap.com"}, http.StatusForbidden},
+		{"machine write", "/api/v2/devbuilds", "", identity.User{Email: "serviceaccount:ee-cd:publisher", Service: true}, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			r.Header.Set(identity.BrowserClientHeader, tc.marker)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r.WithContext(identity.WithUser(r.Context(), tc.user)))
+			assert.Equal(t, tc.status, w.Code)
+		})
+	}
+}
