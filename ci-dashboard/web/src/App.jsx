@@ -52,6 +52,7 @@ const REPO_OPTIONS = [
 const UTILIZATION_ACCOUNTS = [
   { account_id: DEFAULT_UTILIZATION_ACCOUNT, label: "Tencent CICD", vendor: "tencent" },
   { account_id: "946646677266", label: "AWS qa-infra-dev", vendor: "aws" },
+  { account_id: "aaa5414d-7537-4e24-99bd-a7a841221810", label: "Azure Dev", vendor: "azure" },
 ];
 
 export default function App() {

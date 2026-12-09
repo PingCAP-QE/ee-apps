@@ -40,7 +40,8 @@ function mountUtilization(entry = "/utilization", options) {
 
 const tencentAccount = { account_id: "100050658403", label: "Tencent CICD", vendor: "tencent" };
 const awsAccount = { account_id: "946646677266", label: "AWS qa-infra-dev", vendor: "aws" };
-const accounts = [tencentAccount, awsAccount];
+const azureAccount = { account_id: "aaa5414d-7537-4e24-99bd-a7a841221810", label: "Azure Dev", vendor: "azure" };
+const accounts = [tencentAccount, awsAccount, azureAccount];
 const accessUrl = "/api/v1/utilization/access";
 const statusUrl = `/api/v1/utilization/status?account_id=${tencentAccount.account_id}`;
 const jsonResponse = (data) => ({ ok: true, json: async () => data });
@@ -96,6 +97,57 @@ function response(url, machine = machineData, workload = workloadData, status = 
     : parsed.pathname.endsWith("/machine-report") ? reportData
     : parsed.searchParams.get("kind") === "machine" ? machine : workload);
 }
+
+test("Azure account reuses machine views without Tencent screening, workloads, or metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let renderer;
+  const machineId = `/subscriptions/${azureAccount.account_id}/resourcegroups/ci/providers/microsoft.compute/virtualmachines/vm-a`;
+  const metrics = { cpu: { avg: 0, peak: 0, sample_minutes: null, observed_days: 1 },
+    memory: { avg: 14, peak: 14, sample_minutes: null, observed_days: 1 } };
+  const azureStatus = { ...azureAccount, accounts, version: 3, available: true, configured: true,
+    machine_window: readyStatus.machine_window, machine_report_window: readyStatus.machine_report_window,
+    candidate_machine_days: 3, complete_machine_days: 1, partial_machine_days: 1, missing_machine_days: 1,
+    task_backlog: { pending: 0, running: 0, retry: 1 }, latest_machine_usage_date: "2026-11-23" };
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed);
+    if (parsed.pathname.endsWith("/machine-report")) return jsonResponse({
+      ...reportData, items: [{ machine_id: machineId, region: "westus3", cluster_id: "", resource_class: "azure_vm", metrics, status: null }],
+      metrics: { cpu: { avg: 0, machines: 1 }, memory: { avg: 14, machines: 1 } },
+    });
+    return response(url, { ...machineData, has_more: false, items: [{ ...machineData.items[0], machine_id: machineId,
+      region: "westus3", cluster_id: "", resource_class: "azure_vm", metrics, review_candidate: false, focus_candidate: false }] }, {}, azureStatus);
+  };
+  try {
+    await act(async () => { renderer = mountUtilization(`/utilization?account_id=${azureAccount.account_id}&resource_class=azure_vm&cluster_id=old&label_key=repo&label_value=x&group_by=repo`); });
+    const content = text(renderer.root.findByType("main"));
+    assert.match(content, /billing candidates/i);
+    assert.match(content, /available-memory complement/i);
+    assert.match(content, /billed compute.*approximate/i);
+    assert.match(content, /equal.*observed.*day|observed.*day.*equal/i);
+    assert.doesNotMatch(content, /Focus only|Screening signals|How screening|Low CPU|Pod collection|Maintenance:|No cluster \(CVM\)/);
+    assert.equal(machineMetadataButtons(renderer).length, 0);
+    assert.match(text(machineTable(renderer)), /0\.0%.*0\.0%.*14\.0%.*14\.0%/);
+    assert.equal(field(renderer, "Account").props.value, azureAccount.account_id);
+    assert.equal(field(renderer, "Machine class").props.value, "azure_vm");
+    assert.deepEqual(field(renderer, "Machine class").findAllByType("option").map((node) => node.props.value), ["", "azure_vm", "azure_vmss"]);
+    assert.equal(renderer.root.findAllByType("label").some((node) => text(node).startsWith("Cluster ID")), false);
+    const dot = renderer.root.findAll((node) => node.type === "circle" && node.props.role === "button")[0];
+    assert.ok(dot, "reuse existing average scatter without screening");
+    await act(async () => dot.props.onClick());
+    assert.ok(requests.every((url) => !url.pathname.endsWith("/machine-metadata") && url.searchParams.get("kind") !== "workload"));
+    const daily = requests.filter((url) => url.pathname.endsWith("/daily"));
+    assert.ok(daily.every((url) => url.searchParams.get("include_review_summary") !== "true" && url.searchParams.get("focus_only") !== "true"));
+    assert.ok(daily.every((url) => !url.searchParams.get("cluster_id") && !url.searchParams.has("label_key") && !url.searchParams.has("group_by")));
+    await act(async () => field(renderer, "Machine class").props.onChange({ target: { value: "azure_vmss" } }));
+    assert.equal(field(renderer, "Machine class").props.value, "azure_vmss");
+    assert.equal(requests.at(-1).searchParams.get("resource_class"), "azure_vmss");
+  } finally {
+    await act(async () => renderer?.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
 
 for (const reason of ["disabled", "missing_schema", "database_unavailable", "unconfigured", "legacy_backend"]) {
   test(`${reason} is informative, queries only status, and preserves other App routes`, async () => {
@@ -506,7 +558,7 @@ test("switching fleets clears detail scope and stale responses, and AWS renders 
     const dateQuery = `start_date=${dates.start_date}&end_date=${dates.end_date}`;
     await act(async () => { renderer = mountUtilization(`/utilization?${dateQuery}&machine_id=old-node&region=old-region&cluster_id=old-cluster&resource_class=tke_native&label_key=repo&label_value=old-repo&group_by=repo`); });
     assert.deepEqual(field(renderer, "Account").findAllByType("option").map(text), [
-      `Tencent CICD · ${tencentId}`, `AWS qa-infra-dev · ${awsId}`,
+      `Tencent CICD · ${tencentId}`, `AWS qa-infra-dev · ${awsId}`, `Azure Dev · ${azureAccount.account_id}`,
     ]);
     await act(async () => renderer.root.findByProps({ className: "utilization-report__dot" }).props.onClick());
     assert.match(content(), /Machine daily detail · np-actual-machine/);
@@ -879,7 +931,7 @@ test("unsupported Tencent regions do not produce a misleading monitoring link", 
   }
 });
 
-for (const account of accounts) {
+for (const account of [tencentAccount, awsAccount]) {
   test(`${account.vendor} uses its own review badge label and only marks API candidates`, async () => {
     const originalFetch = globalThis.fetch;
     let renderer;
@@ -967,7 +1019,7 @@ test("machine Load more keeps prior rows visible and appends the next API page",
   }
 });
 
-for (const account of accounts) {
+for (const account of [tencentAccount, awsAccount]) {
   test(`${account.vendor} focus filter resets accumulated pages, ignores stale responses, and preserves all-scope summaries`, async () => {
     const originalFetch = globalThis.fetch;
     const requests = [];

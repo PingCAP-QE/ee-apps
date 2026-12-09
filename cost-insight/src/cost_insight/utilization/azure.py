@@ -1,0 +1,325 @@
+"""Bounded Azure billing candidates and native FULL daily platform metrics.
+
+Billing date timezone is an explicit evidence gate, not inferred from FOCUS or
+BigQuery dataset location. Nothing in this module enables or schedules collection.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from google.cloud import bigquery
+
+from cost_insight.common.bigquery import build_billing_bigquery_client
+from cost_insight.sources.azure_billing_export import (
+    azure_warehouse_tables,
+    build_azure_warehouse_relation,
+)
+from cost_insight.sources.warehouse_billing_export import AZURE_MAX_BYTES, _query_rows, _snapshot
+from cost_insight.utilization import policy
+
+LOG = logging.getLogger(__name__)
+ACCOUNT_ID = "aaa5414d-7537-4e24-99bd-a7a841221810"
+TENANT_ID = "6c865c34-8ff8-4792-bbca-8c9d15efb29d"
+CONTRACT = "azure-vm-native-daily-v1"
+MAX_CANDIDATES = 5_000
+MAX_BATCH = 3  # Only a three-resource Batch has independent source validation.
+MAX_RESPONSE_BYTES = 1024**2
+MAX_SOURCE_ROWS = 50_000
+BILLING_TABLE = "warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_*"
+NAMESPACES = {"azure_vm": "Microsoft.Compute/virtualMachines",
+              "azure_vmss": "microsoft.compute/virtualmachinescalesets/virtualmachines"}
+REGIONS = {"US West 3": "westus3"}
+# Exact (meterName, meterSubCategory, additionalInfo.ServiceType) from the retained
+# billing-inventory.json selected_billing_details, read-only probe 2026-12-09.
+# shortcut: only these observed non-confidential compute components are admitted;
+# expand after source evidence, never infer a new component from its SKU spelling.
+_BASE_COMPUTE_METERS = {
+    "41479ebc-f66f-5da2-96ce-7d0a8bced506": ("E192is v6", "Virtual Machines Esv6 Series", "Standard_E192is_v6"),
+    "7aec3132-a70a-59a3-9732-90cc3568ef20": ("D4s v6", "Virtual Machines Dsv6 Series", "Standard_D4s_v6"),
+    "9d424300-ccf8-5719-bf47-c18596da5b52": ("D2s v6", "Virtual Machines Dsv6 Series", "Standard_D2s_v6"),
+    "f58ef946-550f-5494-8907-99d9aa61ef88": ("Standard_E192s_v7", "Virtual Machines Esv7-series Linux", "Standard_E192s_v7"),
+}
+_ID_PREFIX = rf"/subscriptions/{ACCOUNT_ID}/resourcegroups/[a-z0-9_.()-]+/providers/microsoft\.compute/"
+_ID_PATTERNS = {
+    "azure_vm": re.compile(_ID_PREFIX + r"virtualmachines/[a-z0-9_.()-]+"),
+    "azure_vmss": re.compile(_ID_PREFIX + r"virtualmachinescalesets/[a-z0-9_.()-]+/virtualmachines/(0|[1-9][0-9]*)"),
+}
+
+
+def validate_identity(region, machine_id, resource_class) -> None:
+    pattern = _ID_PATTERNS.get(resource_class)
+    if (region not in REGIONS.values() or not isinstance(machine_id, str) or len(machine_id) > 255
+            or pattern is None or not pattern.fullmatch(machine_id)):
+        raise ValueError("Azure identity must be a verified regional, lowercase full machine ARM ID")
+
+
+def _window(day):
+    if type(day) is not date:
+        raise ValueError("Azure usage day must be a date")
+    start = policy.day_start(day).replace(tzinfo=UTC)
+    return tuple(t.isoformat().replace("+00:00", "Z") for t in (start, start + timedelta(days=1)))
+
+
+def validate_profile(profile, *, enabled=False) -> dict:
+    if not isinstance(profile, dict):
+        raise ValueError("Azure profile must be an object")  # noqa: TRY004 -- public schema validation
+    if set(profile) - {"account_id", "tenant_id", "cloud", "credential", "billing_timezone",
+                       "billing_evidence_reference", "metric_evidence_reference", "replay_days"}:
+        raise ValueError("Azure profile accepts only non-secret source-contract fields")
+    result = {**profile, "replay_days": profile.get("replay_days", 2)}
+    if (result.get("account_id") != ACCOUNT_ID or result.get("tenant_id") != TENANT_ID
+            or result.get("cloud") != "AzureCloud"
+            or result.get("credential") not in ("cli", "workload_identity")):
+        raise ValueError("Azure profile requires the verified subscription, tenant, cloud and explicit credential")
+    if (type(result["replay_days"]) is not int or not 2 <= result["replay_days"] <= 90):
+        raise ValueError("Azure replay_days must be 2..90; expanding D-2 requires source evidence")
+    if result.get("billing_timezone") not in (None, "UTC", "Asia/Shanghai"):
+        raise ValueError("Azure billing timezone must be null, UTC or Asia/Shanghai")
+    for key in ("billing_evidence_reference", "metric_evidence_reference"):
+        if not isinstance(result.get(key), str) or len(result[key]) > 2048:
+            raise ValueError(f"Azure {key} must be a bounded string")
+    if not result["metric_evidence_reference"].strip():
+        raise ValueError("Azure metric evidence reference is required")
+    if enabled and (result.get("billing_timezone") is None
+                    or not result["billing_evidence_reference"].strip()):
+        raise ValueError("Azure billing timezone contract must be explicitly verified before reading")
+    return result
+
+
+def load_profile(path) -> dict:
+    return validate_profile(json.loads(Path(path).read_text()))
+
+
+def validate_day(day: date, *, now: datetime | None = None, replay_days=2) -> None:
+    if type(day) is not date or type(replay_days) is not int or not 2 <= replay_days <= 90:
+        raise ValueError("Azure usage day must be a date and replay_days must be 2..90")
+    age = (policy.usage_date(now or datetime.now(UTC)) - day).days
+    if not 2 <= age <= replay_days:
+        raise ValueError(f"Azure usage day must be D-2 through D-{replay_days} (Beijing dates)")
+
+
+def fetch_inventory(day: date, profile, *, client=None) -> dict:
+    profile = validate_profile(profile, enabled=True)
+    validate_day(day, replay_days=profile["replay_days"])
+    start = day - timedelta(days=1) if profile["billing_timezone"] == "UTC" else day
+    tables = azure_warehouse_tables(BILLING_TABLE, start, day)
+    relation = build_azure_warehouse_relation(BILLING_TABLE, start, day)
+    # Preserve raw components: DISTINCT would hide billing duplicates or VMSS instances.
+    sql = f"""
+SELECT CAST(SubscriptionId AS STRING) AS account_id, date, ResourceId AS resource_id,
+       quantity, unitOfMeasure, meterId, meterName, meterSubCategory,
+       COALESCE(NULLIF(location,''),NULLIF(resourceLocation,''),meterRegion) AS region,
+       chargeType, consumedService, meterCategory, additionalInfo
+FROM {relation}
+WHERE CAST(SubscriptionId AS STRING) = @account_id
+  AND LOWER(consumedService) = 'microsoft.compute' AND chargeType = 'Usage'
+  AND meterCategory = 'Virtual Machines' AND quantity > 0
+LIMIT {MAX_SOURCE_ROWS + 1}
+"""
+    client = client if client is not None else build_billing_bigquery_client()
+    snapshots = _snapshot(client, tables.values())
+    rows = _query_rows(client, sql, [
+        bigquery.ScalarQueryParameter("account_id", "STRING", ACCOUNT_ID),
+        bigquery.ScalarQueryParameter("earliest_usage_date", "DATE", start),
+        bigquery.ScalarQueryParameter("usage_end_date", "DATE", day),
+    ], label=f"azure-utilization/{day}", heartbeat=lambda: None,
+        snapshots=snapshots, maximum_bytes=AZURE_MAX_BYTES)
+    if len(rows) > MAX_SOURCE_ROWS:
+        raise ValueError("Azure billing source row cap reached; refusing a partial plan")
+    instances = _inventory_rows(rows, start, day, profile["billing_timezone"])
+    return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat(), "instances": instances,
+            "source_snapshots": snapshots, "source_dates": sorted({start.isoformat(), day.isoformat()}),
+            "provider_contract": CONTRACT}
+
+
+def _inventory_rows(rows, start, day, timezone):
+    identities, aggregates = {}, {}
+    for row in rows:
+        source_day = row["date"]
+        source_day = date.fromisoformat(source_day) if isinstance(source_day, str) else source_day
+        if (type(source_day) is not date or not start <= source_day <= day
+                or row["account_id"] != ACCOUNT_ID
+                or row["consumedService"].lower() != "microsoft.compute"
+                or row["chargeType"] != "Usage" or row["meterCategory"] != "Virtual Machines"):
+            raise ValueError("Azure billing returned an out-of-scope compute row")
+        subcategory, meter = row["meterSubCategory"], row["meterName"]
+        try:
+            quantity = Decimal(str(row["quantity"]))
+        except InvalidOperation as exc:
+            raise ValueError("Azure billing has invalid compute quantity") from exc
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError("Azure billing has invalid compute quantity")
+        try:
+            region = REGIONS[row["region"]]
+            info = json.loads(row["additionalInfo"] or "{}")
+        except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Azure billing has unknown region or invalid additionalInfo") from exc
+        if not isinstance(info, dict) or not isinstance(row["resource_id"], str):
+            raise ValueError("Azure billing has invalid machine identity evidence")  # noqa: TRY004
+        service_type = info.get("ServiceType")
+        if not isinstance(service_type, str):
+            raise ValueError("Azure billing has invalid ServiceType")  # noqa: TRY004
+        if (not isinstance(row["meterId"], str)
+                or _BASE_COMPUTE_METERS.get(row["meterId"]) != (meter, subcategory, service_type)):
+            raise ValueError("Azure billing contains an unknown or contradictory compute meter component")
+        machine_id = row["resource_id"].lower()
+        kind = "azure_vm"
+        if re.fullmatch(_ID_PREFIX + r"virtualmachinescalesets/[a-z0-9_.()-]+", machine_id):
+            parent = machine_id.rsplit("/", 1)[1]
+            vmname = info.get("VMName")
+            match = re.fullmatch(re.escape(parent) + r"_(0|[1-9][0-9]*)", vmname or "")
+            if not match or (info.get("VMSSName") and info["VMSSName"] != parent):
+                raise ValueError("Azure billing VMSS identity is not a verified numeric Uniform instance")
+            machine_id += "/virtualmachines/" + match[1]
+            kind = "azure_vmss"
+        elif info.get("VMName") and info["VMName"].lower() != machine_id.rsplit("/", 1)[-1]:
+            raise ValueError("Azure billing contains conflicting VM identity")
+        validate_identity(region, machine_id, kind)
+        identity = {"region": region, "machine_id": machine_id, "resource_class": kind,
+                    "billed_minutes": None, "memory_supported": True}
+        identities[machine_id] = identity
+        group = aggregates.setdefault(machine_id, {"quantity": Decimal(0), "components": set(),
+                                                    "seen": set(), "ambiguous": False})
+        component = (row["meterId"], meter, subcategory, service_type)
+        fingerprint = (source_day, component, row["unitOfMeasure"], quantity)
+        if fingerprint in group["seen"] or row["unitOfMeasure"] != "1 Hour":
+            group["ambiguous"] = True
+        group["seen"].add(fingerprint)
+        group["components"].add(component)
+        group["quantity"] += quantity
+    if not 1 <= len(identities) <= MAX_CANDIDATES:
+        raise ValueError(f"Azure inventory must contain 1..{MAX_CANDIDATES} machines")
+    for machine_id, group in aggregates.items():
+        # UTC source-day totals cannot be divided across the Beijing 8/16-hour boundary.
+        if timezone == "Asia/Shanghai" and not group["ambiguous"] and len(group["components"]) == 1:
+            minutes = int((group["quantity"] * 60).to_integral_value(rounding=ROUND_FLOOR))
+            if minutes <= 1440:
+                identities[machine_id]["billed_minutes"] = minutes
+    return [identities[key] for key in sorted(identities)]
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Azure metrics redirects are not permitted")
+
+
+class AzureReader:
+    """Read the independently verified regional FULL daily contract, not minute data."""
+
+    def __init__(self, profile=None, *, credential=None, opener=None):
+        self.profile = validate_profile(profile) if profile is not None else None
+        if credential is None:
+            if self.profile is None:
+                raise ValueError("Azure reader requires an explicit credential profile")
+            from azure.identity import AzureCliCredential, WorkloadIdentityCredential
+
+            if self.profile["credential"] == "cli":
+                credential = AzureCliCredential(tenant_id=TENANT_ID, process_timeout=30)
+            else:
+                credential = WorkloadIdentityCredential(tenant_id=TENANT_ID)
+        self.credential = credential
+        self.opener = opener if opener is not None else build_opener(_NoRedirect()).open
+
+    def daily(self, day, region, resource_class, machine_ids):
+        if not 1 <= len(machine_ids) <= MAX_BATCH or len(set(machine_ids)) != len(machine_ids):
+            raise ValueError("Azure daily Batch requires 1..3 unique machine IDs")
+        for machine_id in machine_ids:
+            validate_identity(region, machine_id, resource_class)
+        start, end = _window(day)
+        namespace = NAMESPACES[resource_class]
+        url = (f"https://{region}.metrics.monitor.azure.com/subscriptions/{ACCOUNT_ID}/metrics:getBatch?"
+               + urlencode({"api-version": "2023-10-01", "metricnamespace": namespace,
+                            "starttime": start, "endtime": end, "interval": "FULL",
+                            "aggregation": "average,minimum,maximum",
+                            "metricnames": "Percentage CPU,Available Memory Percentage"}))
+        token = self.credential.get_token("https://metrics.monitor.azure.com/.default").token
+        request = Request(url, data=json.dumps({"resourceids": list(machine_ids)}).encode(),
+                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                          method="POST")
+        with self.opener(request, timeout=30) as response:
+            if response.status != 200:
+                raise ValueError("Azure metrics HTTP request failed")
+            payload = response.read(MAX_RESPONSE_BYTES + 1)
+            LOG.info("Azure daily Batch region=%s machines=%d response_bytes=%d",
+                     region, len(machine_ids), len(payload))
+            if len(payload) > MAX_RESPONSE_BYTES:
+                raise ValueError("Azure metrics response exceeds byte budget")
+        try:
+            return _daily(json.loads(payload), set(machine_ids), region, namespace, start, end)
+        except (KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise ValueError("Azure metrics returned a malformed or error response") from exc
+
+
+def _daily(payload, expected, region, namespace, start, end):
+    if payload.get("error") or not isinstance(payload["values"], list):
+        raise ValueError("Azure metrics returned an error or invalid resource collection")
+    result = {}
+    for resource in payload["values"]:
+        machine_id = resource["resourceid"]
+        if (machine_id not in expected or machine_id in result
+                or resource["namespace"].lower() != namespace.lower()
+                or resource["resourceregion"] != region
+                or resource["starttime"] != start or resource["endtime"] != end
+                or resource["interval"] not in ("P1D", "FULL")
+                or resource.get("error") or resource.get("errorMessage")
+                or resource.get("errorCode", "Success") != "Success"):
+            raise ValueError("Azure metrics returned an invalid resource, status or daily window")
+        values = {}
+        for metric in resource["value"]:
+            name = metric["name"]["value"]
+            if (name not in ("Percentage CPU", "Available Memory Percentage") or name in values
+                    or metric["id"].lower() != f"{machine_id}/providers/microsoft.insights/metrics/{name}".lower()
+                    or metric.get("type", "").lower() != "microsoft.insights/metrics"
+                    or metric["unit"] != "Percent" or metric.get("error") or metric.get("errorMessage")
+                    or metric.get("errorCode", "Success") != "Success"):
+                raise ValueError("Azure metrics returned invalid metric identity, unit or status")
+            values[name] = _pair(metric["timeseries"], name, start)
+        if values.keys() != {"Percentage CPU", "Available Memory Percentage"}:
+            raise ValueError("Azure metrics omitted a requested metric")
+        cpu, memory = values["Percentage CPU"], values["Available Memory Percentage"]
+        result[machine_id] = {"cpu_avg_percent": cpu[0], "cpu_peak_percent": cpu[1],
+                              "memory_avg_percent": None if memory[0] is None else 100 - memory[0],
+                              "memory_peak_percent": None if memory[1] is None else 100 - memory[1]}
+    if result.keys() != expected:
+        raise ValueError("Azure metrics omitted requested resource IDs")
+    return result
+
+
+def _pair(series, name, start):
+    if not isinstance(series, list):
+        raise ValueError("Azure metrics timeseries must be an array")  # noqa: TRY004
+    if not series:
+        return None, None
+    if len(series) != 1 or series[0].get("metadatavalues"):
+        raise ValueError("Azure metrics must return one unfiltered daily series")
+    data = series[0]["data"]
+    if not isinstance(data, list):
+        raise ValueError("Azure metrics data must be an array")  # noqa: TRY004
+    if not data:
+        return None, None
+    if len(data) != 1 or data[0].get("timeStamp") != start:
+        raise ValueError("Azure metrics returned misaligned daily points")
+    point = data[0]
+    stats = [point.get(key) for key in ("minimum", "average", "maximum")]
+    if all(v is None for v in stats):
+        return None, None
+    for value in stats:
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)
+                                  or not 0 <= value <= 100):
+            raise ValueError("Azure metrics returned invalid percent")
+    minimum, average, maximum = stats
+    peak = maximum if name == "Percentage CPU" else minimum
+    if average is None or peak is None:
+        raise ValueError("Azure metrics returned an incomplete daily pair")
+    if ((minimum is not None and minimum > average)
+            or (maximum is not None and maximum < average)):
+        raise ValueError("Azure metrics returned inconsistent daily statistics")
+    return average, peak

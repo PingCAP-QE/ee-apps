@@ -1,0 +1,10 @@
+{
+  "account_id": "aaa5414d-7537-4e24-99bd-a7a841221810",
+  "tenant_id": "6c865c34-8ff8-4792-bbca-8c9d15efb29d",
+  "cloud": "AzureCloud",
+  "credential": "workload_identity",
+  "billing_timezone": null,
+  "billing_evidence_reference": "",
+  "metric_evidence_reference": "docs/azure-resource-utilization-design.md#10",
+  "replay_days": 2
+}

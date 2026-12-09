@@ -33,7 +33,7 @@ function calendarDates({ start_date, end_date }) {
     new Date(start + i * DAY_MS).toISOString().slice(0, 10));
 }
 
-export default function MachineUtilizationReport({ dates, accountId, isAws, reasons }) {
+export default function MachineUtilizationReport({ dates, accountId, isAws, isAzure, reasons }) {
   const params = { ...dates, account_id: accountId };
   const report = useApiData("/api/v1/utilization/machine-report", params);
   const loading = report.loading || report.responseKey !== JSON.stringify(params);
@@ -45,12 +45,12 @@ export default function MachineUtilizationReport({ dates, accountId, isAws, reas
         <Panel title="Machine utilization overview" loading={loading} error={loading ? null : report.error}>
           <EmptyState message={reasons[data?.reason] || "The machine report is unavailable."} />
         </Panel>
-      ) : <ReportCharts data={data} accountId={accountId} isAws={isAws} reasons={reasons} />}
+      ) : <ReportCharts data={data} accountId={accountId} isAws={isAws} isAzure={isAzure} reasons={reasons} />}
     </section>
   );
 }
 
-function ReportCharts({ data, accountId, isAws, reasons }) {
+function ReportCharts({ data, accountId, isAws, isAzure, reasons }) {
   const [selectedKey, setSelectedKey] = useState("");
   const [showScreening, setShowScreening] = useState(false);
   const { items, start_date, end_date, uses_native_daily: usesNativeDaily } = data;
@@ -62,7 +62,9 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
 
   return (
     <>
-      <Panel title="Fleet averages" subtitle={`${formatDateRangeLabel(start_date, end_date)} · Each observed machine counts equally. ${isAws
+      <Panel title="Fleet averages" subtitle={`${formatDateRangeLabel(start_date, end_date)} · Each observed machine counts equally. ${isAzure
+        ? "Billing candidates include machines without measurements. Each metric averages observed native daily means equally per machine; missing values are excluded per metric, not weighted by billed duration."
+        : isAws
         ? "Each machine’s CPU mean averages its observed CloudWatch daily means. Missing observations are excluded; this is not capacity-weighted."
         : `${usesNativeDaily
           ? "For machines with older mean-only daily values, interval averages weight observed days equally. Other interval averages weight billed minutes or older observed minutes."
@@ -71,7 +73,7 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
           {Object.entries(METRICS).map(([key, label]) => (
             <StatCard key={key} label={`Fleet ${label} average`} value={pct(data.metrics[key]?.avg)}
               detail={isAws && key === "memory" ? "Not collected for this account"
-                : `${formatNumber(data.metrics[key]?.machines)} of ${formatNumber(items.length)} observed machines have ${label} measurements`}
+                : `${formatNumber(data.metrics[key]?.machines)} of ${formatNumber(items.length)} ${isAzure ? "billing candidates" : "observed machines"} have ${label} measurements`}
               tone={key === "memory" ? "teal" : "default"} />
           ))}
         </div>
@@ -80,6 +82,7 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
       {Boolean(items.length) && <>
         <Panel title="Interval average distribution" subtitle={isAws
           ? "Each observed EC2 machine counts once. Segment labels are machine counts."
+          : isAzure ? "Each billing candidate counts once per metric. Segment labels are candidate counts; N/A means no saved measurement for that metric."
           : "Each observed machine counts once per metric. Segment labels are machine counts. N/A means the machine has observations only for the other metric."}>
           {Object.entries(METRICS).filter(([key]) => !isAws || key === "cpu")
             .map(([key, label]) => <DistributionRow key={key} items={items} metric={key} label={label} />)}
@@ -88,7 +91,7 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
           </div>
         </Panel>
         {!isAws && <Panel title="CPU × Memory · machine averages" subtitle={`${formatNumber(paired.length)} machines plotted across ${selectedDays} selected Beijing ${selectedDays === 1 ? "day" : "days"}. Select a dot to show or hide its daily history. ${formatNumber(items.length - paired.length)} excluded for missing CPU or Memory.`}
-          actions={paired.length > 0 && <div className="segmented-control" role="group" aria-label="Color scatter dots by">
+          actions={!isAzure && paired.length > 0 && <div className="segmented-control" role="group" aria-label="Color scatter dots by">
             {[[false, "Average bands"], [true, "Screening signals"]].map(([screening, label]) => {
               const active = showScreening === screening;
               return <button key={label} type="button" aria-pressed={active}
@@ -97,7 +100,7 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
             })}
           </div>}>
           {paired.length ? <>
-            <ScatterPlot machines={paired} selectedKey={selectedKey} showScreening={showScreening}
+            <ScatterPlot machines={paired} selectedKey={selectedKey} showScreening={showScreening} isAzure={isAzure}
               onSelect={(key) => setSelectedKey((current) => current === key ? "" : key)} />
             <div className="chart-legend" aria-label={showScreening ? "Screening signals" : AVERAGE_LEGEND}>
               {showScreening ? Object.entries(SIGNALS).map(([key, [label, color]]) => (
@@ -110,20 +113,23 @@ function ReportCharts({ data, accountId, isAws, reasons }) {
               </>}
             </div>
             {!showScreening && <p className="utilization-report__rules">Bands use unrounded interval averages, not daily CPU peaks or screening signals.</p>}
-            <details className="utilization-report__rules">
+            {!isAzure && <details className="utilization-report__rules">
               <summary>How screening signals are assigned</summary>
               <p>Screening only, not a resize recommendation. A qualifying day has at least 60 recorded minutes for each metric (billed or observed, depending on the data). Limited samples means fewer than 70% of the selected days qualify; billed minutes do not measure monitoring coverage.</p>
               {usesNativeDaily && <p>Machines with older mean-only daily values are also marked Limited samples because those values lack peak and duration.</p>}
               <p>Recurring peaks: one metric reaches 85% on at least three qualifying days. High load additionally requires at least three qualifying days with a daily mean of 65% or more for either metric. Low-load candidates have CPU peaks below 25% and Memory peaks below 40% on at least 80% of qualifying days (at least three days, or all days for a shorter range), with no saved peak of 85% or more.</p>
-            </details>
+            </details>}
           </> : <EmptyState message="No machines have both CPU and Memory observations for these dates." />}
         </Panel>}
         {selected && <Panel title={`Machine daily detail · ${machineLabel(selected)}`}
-          subtitle="Solid: daily mean · Dashed: recorded daily peak · Gaps: unavailable values. Duration can be billed runtime or older observation minutes.">
+          subtitle={isAzure ? "Solid: native daily mean · Dashed: native daily peak · Memory: available-memory complement. Billed compute duration is approximate; unknown is N/A, not uptime or monitoring coverage."
+            : "Solid: daily mean · Dashed: recorded daily peak · Gaps: unavailable values. Duration can be billed runtime or older observation minutes."}>
           <MachineTrend machine={selected} dates={dates} accountId={accountId} reasons={reasons} />
         </Panel>}
         <Panel title={isAws ? "Fleet daily CPU trend" : "Fleet daily utilization trend"}
-          subtitle={isAws
+          subtitle={isAzure
+            ? "Beijing dates · Each metric averages observed machines equally. Billing candidates without that metric are excluded, not zero. Gaps mean no observation."
+            : isAws
             ? "Beijing dates · Each day averages the CloudWatch daily CPU means of machines observed that day, weighted equally. Gaps mean no observation."
             : usesNativeDaily
               ? "Beijing dates · On dates with older mean-only daily values, observed machines count equally per metric. On other dates, each metric is weighted by billed minutes or older observed minutes. Gaps mean no observation."
@@ -168,7 +174,7 @@ function DistributionRow({ items, metric, label }) {
   );
 }
 
-function ScatterPlot({ machines, selectedKey, showScreening, onSelect }) {
+function ScatterPlot({ machines, selectedKey, showScreening, isAzure, onSelect }) {
   const maxValue = Math.max(...machines.map(maxAverage));
   const max = Math.max(100, Math.ceil(maxValue / 100) * 100);
   const x = (value) => 63 + 574 * value / max;
@@ -181,12 +187,12 @@ function ScatterPlot({ machines, selectedKey, showScreening, onSelect }) {
     : maxAverage(a) - maxAverage(b));
   function dot(machine, active = false) {
     const { metrics, status } = machine;
-    const [screeningLabel, screeningColor] = SIGNALS[status];
+    const [screeningLabel, screeningColor] = isAzure ? [] : SIGNALS[status];
     const band = averageBandIndex(maxAverage(machine));
     const color = showScreening ? screeningColor : SCATTER_BAND_COLORS[band];
     const hollow = showScreening ? status === "thin" : hollowAverageBand(band);
     const bandTip = showScreening ? "" : ` · Average band: ${BANDS[band][0]}`;
-    const tip = `${machineLabel(machine)} · CPU ${pct(metrics.cpu.avg)} · Memory ${pct(metrics.memory.avg)}${bandTip} · Screening: ${screeningLabel}`;
+    const tip = `${machineLabel(machine)} · CPU ${pct(metrics.cpu.avg)} · Memory ${pct(metrics.memory.avg)}${bandTip}${isAzure ? "" : ` · Screening: ${screeningLabel}`}`;
     return (
       <circle key={machineKey(machine)} cx={x(metrics.cpu.avg)} cy={y(metrics.memory.avg)}
         r={active ? 7 : machines.length > 250 ? 3 : 5} fill={hollow ? (showScreening ? "white" : "transparent") : color}
@@ -204,7 +210,7 @@ function ScatterPlot({ machines, selectedKey, showScreening, onSelect }) {
   }
   return (
     <svg className="utilization-report__scatter" viewBox="0 0 665 333" role="group" aria-label="CPU and Memory interval averages by machine">
-      {zones.map(([left, bottom, right, top, fill]) => <rect key={`${left}:${bottom}`} x={x(left)} y={y(top)} width={x(right) - x(left)} height={y(bottom) - y(top)} fill={fill} />)}
+      {!isAzure && zones.map(([left, bottom, right, top, fill]) => <rect key={`${left}:${bottom}`} x={x(left)} y={y(top)} width={x(right) - x(left)} height={y(bottom) - y(top)} fill={fill} />)}
       {ticks.map((tick) => <g key={tick}>
         <line x1={x(0)} x2={x(max)} y1={y(tick)} y2={y(tick)} stroke="#dce5f0" />
         <line x1={x(tick)} x2={x(tick)} y1={y(max)} y2={y(0)} stroke="#dce5f0" />
@@ -213,9 +219,9 @@ function ScatterPlot({ machines, selectedKey, showScreening, onSelect }) {
       </g>)}
       <text x={x(0)} y="22">Memory average</text>
       <text x={x(max)} y="324" textAnchor="end">CPU average</text>
-      <text x={x(0) + 8} y={y(100) + 16}>Memory-heavy</text>
+      {!isAzure && <><text x={x(0) + 8} y={y(100) + 16}>Memory-heavy</text>
       <text x={x(0) + 8} y={y(0) - 10}>Both low</text>
-      <text x={x(100) - 8} y={y(0) - 10} textAnchor="end">CPU-heavy</text>
+      <text x={x(100) - 8} y={y(0) - 10} textAnchor="end">CPU-heavy</text></>}
       {dots.map((machine) => dot(machine))}
       {selected && dot(selected, true)}
     </svg>
@@ -285,7 +291,7 @@ function MachineMetricTrend({ machineId, rows, days, metric, summary }) {
     <div className="utilization-report__trend">
       <strong>{METRICS[metric]}</strong>
       {summary && <p>Interval mean {pct(summary.avg)} · peak {pct(summary.peak)} · Duration: {formatSampleDuration(summary.sample_minutes)}
-        {summary.valid_days != null && ` · Observed days: ${formatNumber(summary.valid_days)} (weighted equally)`}</p>}
+        {(summary.valid_days ?? summary.observed_days) != null && ` · Observed days: ${formatNumber(summary.valid_days ?? summary.observed_days)} (weighted equally)`}</p>}
       <TrendChart series={series} yFormatter={formatPercent} ariaLabel={`${machineId} · ${METRICS[metric]} daily trend`}
         yMax={utilizationAxisMax(series)} xLabelFormatter={shortDate}
         tooltipLabelFormatter={(date) => `${date} · Duration: ${formatSampleDuration(values.get(date)?.sample_minutes)}`} />
