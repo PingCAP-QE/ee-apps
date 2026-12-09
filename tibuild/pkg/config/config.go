@@ -186,6 +186,8 @@ type DevBuild struct {
 // that the product's Tekton triggers support.
 type BrowserDevBuildCreate struct {
 	Enabled       bool                             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	AuthzAddress  string                           `yaml:"authz_address,omitempty" json:"authz_address,omitempty"`
+	AuthzHost     string                           `yaml:"authz_host,omitempty" json:"authz_host,omitempty"`
 	Repositories  map[string][]string              `yaml:"repositories,omitempty" json:"repositories,omitempty"`
 	BuilderImages map[string][]BrowserBuilderImage `yaml:"builder_images,omitempty" json:"builder_images,omitempty"`
 }

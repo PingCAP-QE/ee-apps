@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/stretchr/testify/require"
@@ -19,11 +20,12 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	spec := devbuild.DevBuildSpec{
 		Product: "tidb", Edition: "community", Platform: "linux/amd64", GitRef: "branch/master",
 	}
-	_, err := env.service.Create(ctx, &devbuild.CreatePayload{Request: &spec})
+	authorizedCtx := authz.WithBrowserCreatePermission(ctx)
+	_, err := env.service.Create(authorizedCtx, &devbuild.CreatePayload{Request: &spec})
 	var forbidden *devbuild.DevBuildForbiddenError
 	require.ErrorAs(t, err, &forbidden)
 	require.Equal(t, http.StatusForbidden, forbidden.Code)
-	capabilities, err := env.service.Capabilities(ctx)
+	capabilities, err := env.service.Capabilities(authorizedCtx)
 	require.NoError(t, err)
 	require.Nil(t, capabilities.CanCreate)
 
@@ -39,6 +41,13 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 			},
 		},
 	})
+	capabilities, err = env.service.Capabilities(ctx)
+	require.NoError(t, err)
+	require.Nil(t, capabilities.CanCreate)
+	_, err = env.service.Create(ctx, &devbuild.CreatePayload{Request: &spec})
+	require.ErrorAs(t, err, &forbidden)
+	require.Equal(t, http.StatusForbidden, forbidden.Code)
+	ctx = authorizedCtx
 	capabilities, err = env.service.Capabilities(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, capabilities.CanCreate)

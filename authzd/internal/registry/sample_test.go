@@ -22,8 +22,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// Every TiBuild operation that can reach the machine route needs a rule before
 	// enforcement is considered; the count is pinned so a new operation without a
 	// rule is a deliberate change to this test, not an accidental gap.
-	if len(r.rules) != 45 {
-		t.Fatalf("routes = %d, want 45", len(r.rules))
+	if len(r.rules) != 95 {
+		t.Fatalf("routes = %d, want 95", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -56,6 +56,15 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// really needs staging, change this test in the same commit so the exception
 	// shows up in review.
 	for _, rule := range r.Rules() {
+		if rule.Route == "tibuild-v2-browser" && (rule.Method == "GET" || rule.Method == "HEAD" || rule.Method == "OPTIONS") {
+			if rule.Mode != "off" {
+				t.Errorf("browser read %s mode = %q, want off after Gateway OIDC", rule.ID, rule.Mode)
+			}
+			continue
+		}
+		if rule.Route == "tibuild-v2-browser" && (rule.Method != "POST" || rule.Path != "/tibuild/api/v2/devbuilds") {
+			t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
+		}
 		if rule.Mode != "enforce" {
 			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
 		}
@@ -183,6 +192,35 @@ func TestTiBuildHostnameAliases(t *testing.T) {
 			if _, ok := r.Match(request); ok {
 				t.Errorf("unregistered request matched: %+v", request)
 			}
+		}
+	}
+}
+
+func TestTiBuildBrowserCreateIsTheOnlyBrowserWrite(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
+		request := Request{Host: host, Route: "tibuild-v2-browser", Method: "POST", ExternalPath: "/tibuild/api/v2/devbuilds"}
+		match, ok := r.Match(request)
+		want := []Check{{Object: "capability:tibuild.devbuild.create", Relation: "create"}}
+		if !ok || match.Rule.Mode != "enforce" || !reflect.DeepEqual(match.Rule.Checks, want) {
+			t.Fatalf("%s create authorization = %+v, want the enforced create capability", host, match)
+		}
+		for _, path := range []string{"/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix", "/tibuild/web"} {
+			request.ExternalPath = path
+			if _, ok := r.Match(request); ok {
+				t.Errorf("unexpected browser write on %s %s", host, path)
+			}
+		}
+		request.Method, request.ExternalPath = "GET", "/tibuild/web"
+		if result, ok := r.Match(request); !ok || result.Rule.Mode != "off" {
+			t.Errorf("browser page should use the Gateway OIDC policy without an OpenFGA check: %+v", result)
 		}
 	}
 }

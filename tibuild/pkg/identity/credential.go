@@ -19,10 +19,18 @@ type CredentialSource interface {
 // BrowserIDTokenHeader carries the ID token from the Gateway browser policy.
 const BrowserIDTokenHeader = "X-Tibuild-Id-Token"
 
+type browserTokenKey struct{}
+
+// BrowserIDTokenFromContext returns the verified browser credential for an authzd check.
+func BrowserIDTokenFromContext(ctx context.Context) string {
+	token, _ := ctx.Value(browserTokenKey{}).(string)
+	return token
+}
+
 // BrowserClientHeader selects the cookie-authenticated route. It carries no identity.
 const BrowserClientHeader = "X-Tibuild-Client"
 
-func IsBrowserCreateRequest(r *http.Request) bool {
+func isBrowserCreateRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == "/api/v2/devbuilds" &&
 		r.Header.Get(BrowserClientHeader) == "web"
 }
@@ -62,15 +70,20 @@ func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credent
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, ok := principalFromCredential(r, credentials)
 			// The forwarded ID token is only needed by the verifier.
+			browserToken := r.Header.Get(BrowserIDTokenHeader)
 			r.Header.Del(BrowserIDTokenHeader)
-			if IsBrowserCreateRequest(r) && !ok {
+			if isBrowserCreateRequest(r) && !ok {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"code":401,"message":"Sign in to create a development build."}`))
 				return
 			}
 			if ok {
-				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+				ctx := WithUser(r.Context(), user)
+				if user.Browser {
+					ctx = context.WithValue(ctx, browserTokenKey{}, browserToken)
+				}
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			// Fall back to the header/service-identity behaviour. Kept for
@@ -81,7 +94,7 @@ func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credent
 }
 
 func principalFromCredential(r *http.Request, credentials Credentials) (User, bool) {
-	if IsBrowserCreateRequest(r) {
+	if isBrowserCreateRequest(r) {
 		if r.Header.Get("Authorization") != "" {
 			return User{}, false
 		}

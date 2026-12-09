@@ -389,6 +389,9 @@ func TestBrowserCreateRequiresVerifiedBrowserIdentity(t *testing.T) {
 				if r.Header.Get(BrowserIDTokenHeader) != "" {
 					t.Fatal("forwarded browser ID token remained on request")
 				}
+				if BrowserIDTokenFromContext(r.Context()) != tc.token {
+					t.Fatal("verified browser token was not available for authzd")
+				}
 				w.WriteHeader(http.StatusNoContent)
 			}))
 			r := httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil)

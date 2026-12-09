@@ -35,7 +35,6 @@ export function BuildList() {
     queryKey: ["devbuild-capabilities", account.data?.email],
     queryFn: ({ signal }) => getBuildCapabilities(signal),
     enabled: !account.isPending,
-    staleTime: 5 * 60_000,
   });
   const products = choices.data?.products ?? [];
   const canCreate = account.isSuccess && choices.data?.canCreate === true;

@@ -221,7 +221,7 @@ func (s *devbuildsrvc) Capabilities(ctx context.Context) (*devbuild.DevBuildCapa
 	if user, ok := identity.FromContext(ctx); ok && user.Browser {
 		browser = s.browserCreate.Load()
 	}
-	if browser != nil && browser.Enabled {
+	if browser != nil && browser.Enabled && authz.BrowserCreatePermitted(ctx) {
 		result.CanCreate = new(true)
 	}
 	for _, product := range products {
@@ -240,6 +240,9 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	s.logger.Info().Msgf("devbuild.create")
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
+		if !authz.BrowserCreatePermitted(ctx) {
+			return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Browser creation is not authorized."}
+		}
 		if err := s.validateBrowserCreate(p); err != nil {
 			return nil, err
 		}

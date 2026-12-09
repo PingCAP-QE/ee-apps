@@ -37,7 +37,7 @@ import (
 
 // handleHTTPServer starts configures and starts a HTTP server on the given
 // URL. It shuts down the server if any error is received in the error channel.
-func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
+func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, browserCreate func() config.BrowserDevBuildCreate, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -90,11 +90,20 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		}
 		listBuilds.ServeHTTP(w, r)
 	})
-	capabilities := devbuildServer.Capabilities
-	devbuildServer.Capabilities = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "private, no-store")
-		capabilities.ServeHTTP(w, r)
-	})
+	browserCfg := browserCreate()
+	checkPermission, authzdConn, err := authz.NewBrowserCreateCheck(browserCfg.AuthzAddress, browserCfg.AuthzHost)
+	if err != nil {
+		// A configuration error closes the browser create path while reads and
+		// existing machine clients remain available.
+		log.Printf(ctx, "browser DevBuild authorization could not be configured")
+	}
+	checkBrowserCreate := func(ctx context.Context) (bool, error) {
+		if checkPermission == nil || !browserCreate().Enabled {
+			return false, nil
+		}
+		return checkPermission(ctx)
+	}
+	devbuildServer.Capabilities = browserBuildCapabilities(devbuildServer.Capabilities, checkBrowserCreate)
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)
@@ -121,9 +130,10 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		// hot-reloaded. A captured copy would keep the old list until a restart.
 		current := authorization()
 		return authz.Policy{
-			Mode:            authz.Mode(current.Mode),
-			AllowPrincipals: current.AllowPrincipals,
-			Logger:          &authzLogger,
+			Mode:               authz.Mode(current.Mode),
+			AllowPrincipals:    current.AllowPrincipals,
+			CheckBrowserCreate: checkBrowserCreate,
+			Logger:             &authzLogger,
 		}
 	}, handler)
 	identityHandler, err := callerIdentity(ctx, identityHeaders, identityCfg)
@@ -157,6 +167,9 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	}
 
 	wg.Go(func() {
+		if authzdConn != nil {
+			defer authzdConn.Close()
+		}
 		// Start HTTP server in a separate goroutine.
 		go func() {
 			log.Printf(ctx, "HTTP server listening on %q", u.Host)
@@ -174,6 +187,21 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		if err != nil {
 			log.Printf(ctx, "failed to shutdown: %v", err)
 		}
+	})
+}
+
+// browserBuildCapabilities uses the create decision for the UI without
+// requiring create access to read the product capabilities.
+func browserBuildCapabilities(next http.Handler, check authz.BrowserCreateCheck) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if user, ok := identity.FromContext(r.Context()); ok && user.Browser {
+			allowed, err := check(r.Context())
+			if err == nil && allowed {
+				r = r.WithContext(authz.WithBrowserCreatePermission(r.Context()))
+			}
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
