@@ -83,14 +83,14 @@ func runContext(ctx context.Context, logger *slog.Logger, getenv func(string) st
 			verifiers[mode] = decision.Credential{Header: credential.Header, Verifier: verifier}
 			continue
 		}
-		var excludedAudience string
+		var excludedAudiences []string
 		opposite := map[string]string{"machine": "browser", "browser": "machine"}[mode]
 		if peer, ok := cfg.Credentials[opposite]; ok && peer.Issuer == credential.Issuer {
-			excludedAudience = peer.Audience
+			excludedAudiences = peer.AudienceValues()
 		}
 		verifier, err := identity.NewJWTVerifier(ctx, identity.JWTConfig{
-			ExcludedAudience: excludedAudience,
-			JWKSURL:          credential.JWKSURL, Issuer: credential.Issuer, Audience: credential.Audience,
+			ExcludedAudiences: excludedAudiences,
+			JWKSURL:           credential.JWKSURL, Issuer: credential.Issuer, Audiences: credential.AudienceValues(),
 			PrincipalPrefix: credential.PrincipalPrefix, SubjectClaim: credential.SubjectClaim,
 		})
 		if err != nil {

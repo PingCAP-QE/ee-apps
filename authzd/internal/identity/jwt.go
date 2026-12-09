@@ -21,12 +21,12 @@ type Principal struct {
 }
 
 type JWTConfig struct {
-	ExcludedAudience string
-	JWKSURL          string
-	Issuer           string
-	Audience         string
-	PrincipalPrefix  string
-	SubjectClaim     string
+	ExcludedAudiences []string
+	JWKSURL           string
+	Issuer            string
+	Audiences         []string
+	PrincipalPrefix   string
+	SubjectClaim      string
 }
 
 type JWTVerifier struct {
@@ -35,9 +35,19 @@ type JWTVerifier struct {
 }
 
 func NewJWTVerifier(ctx context.Context, cfg JWTConfig) (*JWTVerifier, error) {
-	if cfg.Issuer == "" || cfg.Audience == "" || cfg.PrincipalPrefix == "" {
+	if cfg.Issuer == "" || len(cfg.Audiences) == 0 || cfg.PrincipalPrefix == "" {
 		return nil, errors.New("issuer, audience, and principal prefix are required")
 	}
+	for _, audience := range cfg.Audiences {
+		if audience == "" || strings.TrimSpace(audience) != audience {
+			return nil, errors.New("audiences must contain nonempty values without surrounding whitespace")
+		}
+		if slices.Contains(cfg.ExcludedAudiences, audience) {
+			return nil, errors.New("accepted and excluded audiences must be distinct")
+		}
+	}
+	cfg.Audiences = slices.Clone(cfg.Audiences)
+	cfg.ExcludedAudiences = slices.Clone(cfg.ExcludedAudiences)
 	issuer, err := url.Parse(cfg.Issuer)
 	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
 		return nil, errors.New("issuer must be a trusted HTTPS URL without credentials or query parameters")
@@ -94,7 +104,6 @@ func (v *JWTVerifier) Verify(ctx context.Context, raw string) (Principal, error)
 	token, err := jwt.ParseString(raw,
 		jwt.WithKeySet(keys),
 		jwt.WithIssuer(v.config.Issuer),
-		jwt.WithAudience(v.config.Audience),
 		jwt.WithRequiredClaim("exp"),
 		jwt.WithRequiredClaim("sub"),
 	)
@@ -102,8 +111,18 @@ func (v *JWTVerifier) Verify(ctx context.Context, raw string) (Principal, error)
 		return Principal{}, errors.New("identity token validation failed")
 	}
 	audiences, _ := token.Audience()
-	if v.config.ExcludedAudience != "" && slices.Contains(audiences, v.config.ExcludedAudience) {
-		return Principal{}, errors.New("identity token spans browser and machine audiences")
+	// Signature, issuer, expiry and required claims have already been checked.
+	// Accept any configured audience, but never a token that also targets the
+	// opposite trust domain, even when one of its audiences is accepted here.
+	accepted := false
+	for _, audience := range audiences {
+		if slices.Contains(v.config.ExcludedAudiences, audience) {
+			return Principal{}, errors.New("identity token spans browser and machine audiences")
+		}
+		accepted = accepted || slices.Contains(v.config.Audiences, audience)
+	}
+	if !accepted {
+		return Principal{}, errors.New("identity token audience is not accepted")
 	}
 	value, ok := token.Field(v.config.SubjectClaim)
 	if !ok {

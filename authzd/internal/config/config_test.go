@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -68,6 +69,21 @@ func TestBrowserAndMachineTrustDomains(t *testing.T) {
 		{"distinct", func(b, m *Credential) {}, true},
 		{"shared header", func(b, m *Credential) { b.Header = "AUTHORIZATION" }, false},
 		{"shared token audience", func(b, m *Credential) { m.Audience = b.Audience }, false},
+		{"machine audience list", func(b, m *Credential) { m.Audience = ""; m.Audiences = []string{"prow.tidb.net", "prow.pingcap.net"} }, true},
+		{"overlap in machine list", func(b, m *Credential) { m.Audience = ""; m.Audiences = []string{"prow.tidb.net", b.Audience} }, false},
+		{"overlap in browser list", func(b, m *Credential) { b.Audience = ""; b.Audiences = []string{"other-browser", m.Audience} }, false},
+		{"overlapping lists", func(b, m *Credential) {
+			b.Audience = ""
+			m.Audience = ""
+			b.Audiences = []string{"browser", "shared"}
+			m.Audiences = []string{"machine", "shared"}
+		}, false},
+		{"disjoint lists", func(b, m *Credential) {
+			b.Audience = ""
+			m.Audience = ""
+			b.Audiences = []string{"browser-1", "browser-2"}
+			m.Audiences = []string{"prow.tidb.net", "prow.pingcap.net"}
+		}, true},
 		{"browser uses email", func(b, m *Credential) { b.SubjectClaim = "email" }, false},
 		{"browser as workload", func(b, m *Credential) { b.PrincipalPrefix = m.PrincipalPrefix }, false},
 		{"machine as user", func(b, m *Credential) { m.PrincipalPrefix = b.PrincipalPrefix }, false},
@@ -160,5 +176,47 @@ func TestLoadAcceptsAKubernetesCredentialMode(t *testing.T) {
 	base["AUTHZD_CREDENTIAL_MODES"] = `{"x":{"kind":"bogus","header":"authorization","principal_prefix":"workload:kubernetes/"}}`
 	if _, err := load(); err == nil {
 		t.Fatal("Load() accepted an unknown credential kind")
+	}
+}
+
+func TestLoadAudienceConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		audience  string
+		audiences []string
+		valid     bool
+		want      []string
+	}{
+		{name: "legacy scalar", audience: "prow.tidb.net", valid: true, want: []string{"prow.tidb.net"}},
+		{name: "migration list", audiences: []string{"prow.tidb.net", "prow.pingcap.net"}, valid: true, want: []string{"prow.tidb.net", "prow.pingcap.net"}},
+		{name: "missing"},
+		{name: "both forms", audience: "prow.tidb.net", audiences: []string{"prow.pingcap.net"}},
+		{name: "empty list entry", audiences: []string{"prow.tidb.net", ""}},
+		{name: "whitespace list entry", audiences: []string{"prow.tidb.net", " prow.pingcap.net"}},
+		{name: "whitespace scalar", audience: " "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credential := Credential{Header: "authorization", Issuer: "https://accounts.google.com", JWKSURL: "https://www.googleapis.com/oauth2/v3/certs", PrincipalPrefix: "workload:google/sub/", Audience: tc.audience, Audiences: tc.audiences}
+			raw, err := json.Marshal(map[string]Credential{"machine": credential})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(func(name string) string {
+				switch name {
+				case "AUTHZD_CREDENTIAL_MODES":
+					return string(raw)
+				case "AUTHZD_DECISION_MODE":
+					return "enforce"
+				default:
+					return "configured"
+				}
+			})
+			if (err == nil) != tc.valid {
+				t.Fatalf("Load() error = %v, want valid=%t", err, tc.valid)
+			}
+			if tc.valid && !reflect.DeepEqual(cfg.Credentials["machine"].AudienceValues(), tc.want) {
+				t.Fatalf("audiences = %v, want %v", cfg.Credentials["machine"].AudienceValues(), tc.want)
+			}
+		})
 	}
 }
