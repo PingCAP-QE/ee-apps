@@ -339,7 +339,6 @@ var DevBuildCapabilities = Type("DevBuildCapabilities", func() {
 	Attribute("products", ArrayOf(DevBuildProductCapability))
 	Attribute("pipelineEngines", ArrayOf(String))
 	Attribute("defaultPipelineEngine", String)
-	Attribute("canCreate", Boolean, "Whether the signed-in browser user can create a DevBuild")
 	Required("products", "pipelineEngines", "defaultPipelineEngine")
 })
 

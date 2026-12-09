@@ -100,8 +100,6 @@ type DevBuildCapabilities struct {
 	Products              []*DevBuildProductCapability
 	PipelineEngines       []string
 	DefaultPipelineEngine string
-	// Whether the signed-in browser user can create a DevBuild
-	CanCreate *bool
 }
 
 type DevBuildForbiddenError struct {

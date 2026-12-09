@@ -23,6 +23,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/predicate"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
@@ -221,9 +222,6 @@ func (s *devbuildsrvc) Capabilities(ctx context.Context) (*devbuild.DevBuildCapa
 	if user, ok := identity.FromContext(ctx); ok && user.Browser {
 		browser = s.browserCreate.Load()
 	}
-	if browser != nil && browser.Enabled && authz.BrowserCreatePermitted(ctx) {
-		result.CanCreate = new(true)
-	}
 	for _, product := range products {
 		result.Products = append(result.Products, s.productCapability(product, browser))
 	}
@@ -240,7 +238,7 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	s.logger.Info().Msgf("devbuild.create")
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
-		if !authz.BrowserCreatePermitted(ctx) {
+		if !devbuildauth.BrowserCreatePermitted(ctx) {
 			return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Browser creation is not authorized."}
 		}
 		if err := s.validateBrowserCreate(p); err != nil {

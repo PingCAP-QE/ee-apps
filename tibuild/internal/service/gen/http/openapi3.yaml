@@ -3977,10 +3977,6 @@ components:
         DevBuildCapabilities:
             type: object
             properties:
-                canCreate:
-                    type: boolean
-                    description: Whether the signed-in browser user can create a DevBuild
-                    example: true
                 defaultPipelineEngine:
                     type: string
                     example: Aut aut deleniti sint et placeat quis.

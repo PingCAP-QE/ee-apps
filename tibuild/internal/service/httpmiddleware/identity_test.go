@@ -1,4 +1,4 @@
-package main
+package httpmiddleware
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
 )
 
 type callerCredentialFunc func(context.Context, string) (identity.User, error)
@@ -49,22 +50,24 @@ func TestTiBuildCallerIdentityKeepsFallbackAndBrowserPolicyLocal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			handler := tibuildCallerMiddleware(config.IdentityHeaders{}, config.Identity{
+			mux := goahttp.NewMuxer()
+			mux.Use(tibuildCallerMiddleware(config.IdentityHeaders{}, config.Identity{
 				ServiceIdentity: "local@example.com",
-			}, credentials)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			}, credentials))
+			mux.Handle(tc.method, tc.path, func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				actor, ok := identity.FromContext(r.Context())
 				require.Equal(t, tc.email != "", ok)
 				require.Equal(t, tc.email, actor.Email)
 				require.Empty(t, r.Header.Get(browserIDTokenHeader))
 				w.WriteHeader(http.StatusNoContent)
-			}))
+			})
 			r := httptest.NewRequest(tc.method, tc.path, nil)
 			r.Header.Set("X-Tibuild-Client", tc.marker)
 			r.Header.Set("Authorization", tc.bearer)
 			r.Header.Set(browserIDTokenHeader, tc.browser)
 			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
+			mux.ServeHTTP(w, r)
 			require.Equal(t, tc.status, w.Code)
 			require.Equal(t, tc.status == http.StatusNoContent, called)
 		})

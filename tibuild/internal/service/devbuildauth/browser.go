@@ -1,4 +1,4 @@
-package authz
+package devbuildauth
 
 import (
 	"context"

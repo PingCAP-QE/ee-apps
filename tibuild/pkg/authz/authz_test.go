@@ -1,7 +1,6 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -199,38 +198,4 @@ func TestLiveMiddlewareReadsThePolicyPerRequest(t *testing.T) {
 
 	current = Policy{Mode: ModeEnforce, AllowPrincipals: []string{"serviceaccount:chatops-lark:chatops-lark"}}
 	assert.Equal(t, http.StatusNoContent, request(), "the new allowlist applies without rebuilding the handler")
-}
-
-func TestBrowserWriteRequiresAuthzdDecisionForCreate(t *testing.T) {
-	browser := identity.User{Email: "alice@pingcap.com", Browser: true}
-	for _, tc := range []struct {
-		name, path, marker string
-		user               identity.User
-		check              BrowserCreateCheck
-		status             int
-	}{
-		{"allowed create", "/api/v2/devbuilds", "web", browser, func(context.Context) (bool, error) { return true, nil }, http.StatusNoContent},
-		{"marked request denied by authzd", "/api/v2/devbuilds", "web", browser, func(context.Context) (bool, error) { return false, nil }, http.StatusForbidden},
-		{"authzd unavailable", "/api/v2/devbuilds", "web", browser, func(context.Context) (bool, error) { return false, errors.New("authzd down") }, http.StatusServiceUnavailable},
-		{"authzd not configured", "/api/v2/devbuilds", "web", browser, nil, http.StatusForbidden},
-		{"browser rerun", "/api/v2/devbuilds/42/rerun", "web", browser, func(context.Context) (bool, error) { return true, nil }, http.StatusForbidden},
-		{"asserted identity", "/api/v2/devbuilds", "web", identity.User{Email: "alice@pingcap.com"}, nil, http.StatusForbidden},
-		{"machine write", "/api/v2/devbuilds", "", identity.User{Email: "serviceaccount:ee-cd:publisher", Service: true}, nil, http.StatusNoContent},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler := Policy{
-				Mode:               ModeEnforce,
-				AllowPrincipals:    []string{"serviceaccount:ee-cd:publisher"},
-				CheckBrowserCreate: tc.check,
-			}.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, tc.user.Browser, BrowserCreatePermitted(r.Context()))
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			r := httptest.NewRequest(http.MethodPost, tc.path, nil)
-			r.Header.Set("X-Tibuild-Client", tc.marker)
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r.WithContext(identity.WithUser(r.Context(), tc.user)))
-			assert.Equal(t, tc.status, w.Code)
-		})
-	}
 }

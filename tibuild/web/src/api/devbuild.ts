@@ -31,7 +31,9 @@ export async function createBuild(request: CreateBuildRequest): Promise<DevBuild
   if (result.response.type === "opaqueredirect" || result.response.status >= 300 && result.response.status < 400) {
     throw new APIError(401, "Your session expired. Sign in again before submitting.");
   }
-  const build = read(result);
+  const build = read(result, result.response.status === 403
+    ? "You do not have permission to create a development build."
+    : undefined);
   if (!build || !Number.isSafeInteger(build.id) || build.id <= 0) {
     throw new Error("The server did not return a build ID.");
   }

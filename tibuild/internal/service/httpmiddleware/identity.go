@@ -1,4 +1,4 @@
-package main
+package httpmiddleware
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"k8s.io/client-go/kubernetes"
@@ -14,8 +15,10 @@ import (
 
 const browserIDTokenHeader = "X-Tibuild-Id-Token"
 
-// callerIdentity configures the shared verifiers and the TiBuild fallback.
-func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
+var devbuildCreatePattern = http.MethodPost + " " + devbuildsvr.CreateDevbuildPath()
+
+// CallerIdentity configures the shared verifiers and the TiBuild fallback.
+func CallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
 	var credentials identity.Credentials
 	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
 		var err error
@@ -53,9 +56,7 @@ func tibuildCallerMiddleware(headers config.IdentityHeaders, cfg config.Identity
 		return authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tibuildBrowserMode(r) == identity.BrowserRequired {
 				if user, ok := identity.FromContext(r.Context()); !ok || !user.Browser {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusUnauthorized)
-					_, _ = w.Write([]byte(`{"code":401,"message":"Sign in to create a development build."}`))
+					writeAuthorizationError(w, http.StatusUnauthorized, "Sign in to create a development build.")
 					return
 				}
 			}
@@ -65,8 +66,7 @@ func tibuildCallerMiddleware(headers config.IdentityHeaders, cfg config.Identity
 }
 
 func tibuildBrowserMode(r *http.Request) identity.BrowserMode {
-	if r.Method == http.MethodPost && r.URL.Path == "/api/v2/devbuilds" &&
-		r.Header.Get("X-Tibuild-Client") == "web" {
+	if r.Pattern == devbuildCreatePattern && r.Header.Get("X-Tibuild-Client") == "web" {
 		return identity.BrowserRequired
 	}
 	if r.Method == http.MethodGet {

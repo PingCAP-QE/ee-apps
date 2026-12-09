@@ -13,7 +13,7 @@ import (
 	"goa.design/clue/log"
 	goahttp "goa.design/goa/v3/http"
 
-	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/account"
 	artifact "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/artifact"
 	devbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
@@ -26,6 +26,7 @@ import (
 	tidbcloudsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/tidbcloud/server"
 	publish "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/publish"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/tidbcloud"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/httpmiddleware"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
@@ -45,17 +46,44 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		enc = goahttp.ResponseEncoder
 	)
 
-	// Build the service HTTP request multiplexer and mount debug and profiler
-	// endpoints in debug mode.
-	var mux goahttp.Muxer
-	{
-		mux = goahttp.NewMuxer()
-		if dbg {
-			// Mount pprof handlers for memory profiling under /debug/pprof.
-			debug.MountPprofHandlers(debug.Adapt(mux))
-			// Mount /debug endpoint to enable or disable debug logs at runtime.
-			debug.MountDebugLogEnabler(debug.Adapt(mux))
+	// Register middleware before mounting the Goa routes. Authorization reads
+	// the principal established by CallerIdentity.
+	mux := goahttp.NewMuxer()
+	mux.Use(log.HTTP(ctx))
+	if dbg {
+		mux.Use(debug.HTTP())
+	}
+
+	callerIdentity, err := httpmiddleware.CallerIdentity(ctx, identityHeaders, identityCfg)
+	if err != nil {
+		log.Fatalf(ctx, err, "cannot configure caller authentication")
+	}
+	mux.Use(callerIdentity)
+
+	browserCfg := browserCreate()
+	checkPermission, authzdConn, err := devbuildauth.NewBrowserCreateCheck(browserCfg.AuthzAddress, browserCfg.AuthzHost)
+	if err != nil {
+		log.Printf(ctx, "browser DevBuild authorization could not be configured")
+	}
+	checkBrowserCreate := func(ctx context.Context) (bool, error) {
+		if checkPermission == nil || !browserCreate().Enabled {
+			return false, nil
 		}
+		return checkPermission(ctx)
+	}
+	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
+	mux.Use(httpmiddleware.Authorization(func() authz.Policy {
+		current := authorization()
+		return authz.Policy{
+			Mode:            authz.Mode(current.Mode),
+			AllowPrincipals: current.AllowPrincipals,
+			Logger:          &authzLogger,
+		}
+	}, checkBrowserCreate))
+
+	if dbg {
+		debug.MountPprofHandlers(debug.Adapt(mux))
+		debug.MountDebugLogEnabler(debug.Adapt(mux))
 	}
 
 	// Wrap the endpoints with the transport specific layers. The generated
@@ -87,20 +115,11 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		}
 		listBuilds.ServeHTTP(w, r)
 	})
-	browserCfg := browserCreate()
-	checkPermission, authzdConn, err := authz.NewBrowserCreateCheck(browserCfg.AuthzAddress, browserCfg.AuthzHost)
-	if err != nil {
-		// A configuration error closes the browser create path while reads and
-		// existing machine clients remain available.
-		log.Printf(ctx, "browser DevBuild authorization could not be configured")
-	}
-	checkBrowserCreate := func(ctx context.Context) (bool, error) {
-		if checkPermission == nil || !browserCreate().Enabled {
-			return false, nil
-		}
-		return checkPermission(ctx)
-	}
-	devbuildServer.Capabilities = browserBuildCapabilities(devbuildServer.Capabilities, checkBrowserCreate)
+	capabilities := devbuildServer.Capabilities
+	devbuildServer.Capabilities = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		capabilities.ServeHTTP(w, r)
+	})
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)
@@ -115,38 +134,9 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		mountWeb(mux, os.DirFS(dir))
 	}
 
-	var handler http.Handler = mux
-
-	// Authorization runs inside identity so that it sees the principal the
-	// middleware resolved. TiBuild verifies caller credentials independently
-	// of the Gateway's routing policy.
-	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	handler = authz.LiveMiddleware(func() authz.Policy {
-		// Read on every request: mode and allow_principals are the values an
-		// operator changes while watching the log, and the configuration is
-		// hot-reloaded. A captured copy would keep the old list until a restart.
-		current := authorization()
-		return authz.Policy{
-			Mode:               authz.Mode(current.Mode),
-			AllowPrincipals:    current.AllowPrincipals,
-			CheckBrowserCreate: checkBrowserCreate,
-			Logger:             &authzLogger,
-		}
-	}, handler)
-	identityHandler, err := callerIdentity(ctx, identityHeaders, identityCfg)
-	if err != nil {
-		log.Fatalf(ctx, err, "cannot configure caller authentication")
-	}
-	handler = identityHandler(handler)
-	if dbg {
-		// Log query and response bodies if debug logs are enabled.
-		handler = debug.HTTP()(handler)
-	}
-	handler = log.HTTP(ctx)(handler)
-
 	// Start HTTP server using default configuration, change the code to
 	// configure the server as required by your service.
-	srv := &http.Server{Addr: u.Host, Handler: handler, ReadHeaderTimeout: time.Second * 60}
+	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: time.Second * 60}
 	for _, m := range artifactServer.Mounts {
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
@@ -184,21 +174,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		if err != nil {
 			log.Printf(ctx, "failed to shutdown: %v", err)
 		}
-	})
-}
-
-// browserBuildCapabilities uses the create decision for the UI without
-// requiring create access to read the product capabilities.
-func browserBuildCapabilities(next http.Handler, check authz.BrowserCreateCheck) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "private, no-store")
-		if user, ok := identity.FromContext(r.Context()); ok && user.Browser {
-			allowed, err := check(r.Context())
-			if err == nil && allowed {
-				r = r.WithContext(authz.WithBrowserCreatePermission(r.Context()))
-			}
-		}
-		next.ServeHTTP(w, r)
 	})
 }
 

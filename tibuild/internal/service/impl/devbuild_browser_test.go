@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/stretchr/testify/require"
 )
@@ -20,14 +20,11 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	spec := devbuild.DevBuildSpec{
 		Product: "tidb", Edition: "community", Platform: "linux/amd64", GitRef: "branch/master",
 	}
-	authorizedCtx := authz.WithBrowserCreatePermission(ctx)
+	authorizedCtx := devbuildauth.WithBrowserCreatePermission(ctx)
 	_, err := env.service.Create(authorizedCtx, &devbuild.CreatePayload{Request: &spec})
 	var forbidden *devbuild.DevBuildForbiddenError
 	require.ErrorAs(t, err, &forbidden)
 	require.Equal(t, http.StatusForbidden, forbidden.Code)
-	capabilities, err := env.service.Capabilities(authorizedCtx)
-	require.NoError(t, err)
-	require.Nil(t, capabilities.CanCreate)
 
 	env.service.browserCreate.Store(&config.BrowserDevBuildCreate{
 		Enabled: true,
@@ -41,23 +38,13 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 			},
 		},
 	})
-	capabilities, err = env.service.Capabilities(ctx)
-	require.NoError(t, err)
-	require.Nil(t, capabilities.CanCreate)
 	_, err = env.service.Create(ctx, &devbuild.CreatePayload{Request: &spec})
 	require.ErrorAs(t, err, &forbidden)
 	require.Equal(t, http.StatusForbidden, forbidden.Code)
 	ctx = authorizedCtx
-	capabilities, err = env.service.Capabilities(ctx)
-	require.NoError(t, err)
-	require.NotNil(t, capabilities.CanCreate)
-	require.True(t, *capabilities.CanCreate)
 	options := env.service.productCapability("tidb", env.service.browserCreate.Load())
 	require.Equal(t, []string{"pingcap/tidb", "pingcap/tidb-staging"}, options.Repositories)
 	require.Len(t, options.BuilderImages, 1)
-	machineCaps, err := env.service.Capabilities(t.Context())
-	require.NoError(t, err)
-	require.Nil(t, machineCaps.CanCreate)
 
 	for _, tc := range []struct {
 		name, field string

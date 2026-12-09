@@ -32,8 +32,6 @@ type CapabilitiesResponseBody struct {
 	Products              []*DevBuildProductCapabilityResponseBody `form:"products" json:"products" xml:"products"`
 	PipelineEngines       []string                                 `form:"pipelineEngines" json:"pipelineEngines" xml:"pipelineEngines"`
 	DefaultPipelineEngine string                                   `form:"defaultPipelineEngine" json:"defaultPipelineEngine" xml:"defaultPipelineEngine"`
-	// Whether the signed-in browser user can create a DevBuild
-	CanCreate *bool `form:"canCreate,omitempty" json:"canCreate,omitempty" xml:"canCreate,omitempty"`
 }
 
 // CreateResponseBody is the type of the "devbuild" service "create" endpoint
@@ -454,7 +452,6 @@ func NewListResponseBody(res []*devbuild.DevBuild) ListResponseBody {
 func NewCapabilitiesResponseBody(res *devbuild.DevBuildCapabilities) *CapabilitiesResponseBody {
 	body := &CapabilitiesResponseBody{
 		DefaultPipelineEngine: res.DefaultPipelineEngine,
-		CanCreate:             res.CanCreate,
 	}
 	if res.Products != nil {
 		body.Products = make([]*DevBuildProductCapabilityResponseBody, len(res.Products))

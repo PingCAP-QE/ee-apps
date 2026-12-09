@@ -1504,10 +1504,6 @@ definitions:
         title: DevBuildCapabilities
         type: object
         properties:
-            canCreate:
-                type: boolean
-                description: Whether the signed-in browser user can create a DevBuild
-                example: false
             defaultPipelineEngine:
                 type: string
                 example: Sed dicta quasi tempora optio.

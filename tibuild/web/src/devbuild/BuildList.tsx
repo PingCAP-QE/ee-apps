@@ -37,7 +37,6 @@ export function BuildList() {
     enabled: !account.isPending,
   });
   const products = choices.data?.products ?? [];
-  const canCreate = account.isSuccess && choices.data?.canCreate === true;
   const labels = new Map(products.map(({ id, label }) => [id, label]));
   const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
   if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
@@ -117,9 +116,9 @@ export function BuildList() {
     <>
       <div className="page-heading">
         <h1>Development builds</h1>
-        {canCreate && <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>}
+        <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>
       </div>
-      {creating && canCreate && <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild} />}
+      {creating && <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild} />}
       <BuildSuccessRate rows={accountRequired ? undefined : builds.data} />
       <div className="build-toolbar">
         <ToggleButtonGroup

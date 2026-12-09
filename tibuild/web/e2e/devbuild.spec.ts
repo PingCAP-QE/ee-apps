@@ -68,7 +68,7 @@ test.beforeEach(async ({ page, baseURL }) => {
   await mockAPI(page, baseURL);
 });
 
-test("opens the read-only list and detail, preserving search", async ({ page, baseURL }, testInfo) => {
+test("opens the list and detail, preserving search", async ({ page, baseURL }, testInfo) => {
   await page.goto("web");
   await expect(page).toHaveURL(`${baseURL}web`);
   const surface = page.locator(testInfo.project.name === "mobile" ? ".mobile-cards" : ".desktop-table");
@@ -97,7 +97,7 @@ test("opens the read-only list and detail, preserving search", async ({ page, ba
   await page.getByRole("link", { name: "Development builds" }).click();
   await expect(page).toHaveURL(`${baseURL}web?q=42&product=tidb`);
   await expect(search).toHaveValue("42");
-  await expect(page.getByRole("button", { name: "New build" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New build" })).toBeVisible();
 });
 
 test("opens a shared detail URL and handles a missing build", async ({ page }) => {
@@ -268,7 +268,6 @@ test("column menus pin, size, hide and restore columns", async ({ page }, testIn
 
 const approvedBuilder = `ghcr.io/pingcap-qe/ci/builder@sha256:${"a".repeat(64)}`;
 const createCapabilities = {
-  canCreate: true,
   products: [{
     id: "tidb", label: "TiDB", editions: ["community", "enterprise"], platforms: ["linux", "linux/amd64"],
     defaultEdition: "community", defaultPlatform: "linux", defaultRepository: "pingcap/tidb",
@@ -384,6 +383,19 @@ test("retains input for a field error and blocks duplicate submissions on an unc
   await expect(create).toBeDisabled();
   await ref.press("Enter");
   expect(submissions).toBe(2);
+});
+
+test("shows a permission error when the Gateway rejects creation", async ({ page }) => {
+  const dialog = await mockCreate(page, (route) => route.fulfill({ status: 403, body: "Forbidden" }));
+  await chooseTiDB(dialog);
+  const ref = dialog.getByRole("textbox", { name: /Git ref/ });
+  const create = dialog.getByRole("button", { name: "Create build", exact: true });
+  await ref.fill("master");
+  await create.click();
+  await expect(dialog.getByText("You do not have permission to create a development build.")).toBeVisible();
+  await expect(ref).toHaveValue("master");
+  await expect(create).toBeEnabled();
+  expect(new URL(page.url()).searchParams.has("build")).toBe(false);
 });
 
 test("returns a sign-in action when a create request redirects", async ({ page }) => {

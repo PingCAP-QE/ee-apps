@@ -79,8 +79,6 @@ type Policy struct {
 	// allows nobody: the check is fail-closed, so a missing configuration
 	// denies rather than opens.
 	AllowPrincipals []string
-	// CheckBrowserCreate checks the exact browser DevBuild create capability.
-	CheckBrowserCreate BrowserCreateCheck
 	// Logger records denied and would-be-denied decisions. Nil disables
 	// logging.
 	Logger *zerolog.Logger
@@ -183,8 +181,9 @@ func ActionForMethod(method string) Action {
 
 // Middleware applies a fixed policy to every request.
 //
-// It reads the principal set by the service identity middleware. A denied mutation answers 401 when no
-// principal was established and 403 when one was but may not mutate.
+// It reads the principal set by the service identity middleware. A denied
+// mutation answers 401 when no principal was established and 403 when one was
+// but may not mutate.
 func (p Policy) Middleware(next http.Handler) http.Handler {
 	return LiveMiddleware(func() Policy { return p }, next)
 }
@@ -211,24 +210,6 @@ func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 		principal, has := identity.FromContext(r.Context())
 		action := ActionForMethod(r.Method)
 		decision := p.Decide(principal, has, action)
-		if has && principal.Browser && action == ActionMutate {
-			decision = Decision{Enforced: true, Reason: "browser mutation is not authorized"}
-			if r.Method == http.MethodPost && r.URL.Path == "/api/v2/devbuilds" && p.CheckBrowserCreate != nil {
-				allowed, err := p.CheckBrowserCreate(r.Context())
-				if err != nil {
-					logger := p.logger()
-					logger.Warn().Msg("browser DevBuild authorization unavailable")
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = w.Write([]byte(`{"code":503,"message":"Build creation authorization is unavailable."}`))
-					return
-				}
-				decision.Allowed = allowed
-				if allowed {
-					r = r.WithContext(WithBrowserCreatePermission(r.Context()))
-				}
-			}
-		}
 		if !decision.Allowed {
 			logger := p.logger().With().
 				Str("method", r.Method).
