@@ -38,6 +38,14 @@ AUTHZD_OPENFGA_MODEL_ID=<pinned model ULID>
 AUTHZD_CREDENTIAL_MODES='{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}'
 ```
 
+JWT credential modes accept either the legacy `"audience": "value"` or
+`"audiences": ["prow.tidb.net", "prow.pingcap.net"]`. A token must target at
+least one configured audience; setting both forms or an empty audience is a
+configuration error. Browser and machine modes from the same issuer must have
+disjoint audience sets. A token containing an audience from the opposite mode
+is rejected even if it also contains an accepted audience. Keep both machine
+audiences during a hostname migration until all existing callers have moved.
+
 `AUTHZD_OPENFGA_API_TOKEN` is optional and should come from secret management.
 `AUTHZD_RESOURCE_CATALOG` may point to a trusted static JSON map for tests and
 local integration. It is not a TiBuild resolver or an authoritative production

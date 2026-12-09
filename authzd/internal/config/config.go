@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -14,12 +15,22 @@ type Credential struct {
 	// Kind selects how the token is verified: "jwt" (default) uses the issuer's
 	// published keys; "kubernetes" asks the API server with a TokenReview, which
 	// is what a ServiceAccount token needs.
-	Kind            string `json:"kind,omitempty"`
-	JWKSURL         string `json:"jwks_url"`
-	Issuer          string `json:"issuer"`
-	Audience        string `json:"audience"`
-	PrincipalPrefix string `json:"principal_prefix"`
-	SubjectClaim    string `json:"subject_claim,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	JWKSURL         string   `json:"jwks_url"`
+	Issuer          string   `json:"issuer"`
+	Audience        string   `json:"audience,omitempty"`
+	Audiences       []string `json:"audiences,omitempty"`
+	PrincipalPrefix string   `json:"principal_prefix"`
+	SubjectClaim    string   `json:"subject_claim,omitempty"`
+}
+
+// AudienceValues preserves the legacy single-audience configuration. Load
+// rejects configurations that set both forms, so neither silently wins.
+func (c Credential) AudienceValues() []string {
+	if c.Audience != "" {
+		return []string{c.Audience}
+	}
+	return slices.Clone(c.Audiences)
 }
 
 type Config struct {
@@ -79,8 +90,16 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		switch credential.Kind {
 		case "", "jwt":
-			if credential.JWKSURL == "" || credential.Issuer == "" || credential.Audience == "" {
+			if credential.JWKSURL == "" || credential.Issuer == "" || len(credential.AudienceValues()) == 0 {
 				return Config{}, fmt.Errorf("credential mode %q is incomplete", mode)
+			}
+			if credential.Audience != "" && len(credential.Audiences) > 0 {
+				return Config{}, fmt.Errorf("credential mode %q must set audience or audiences, not both", mode)
+			}
+			for _, audience := range credential.AudienceValues() {
+				if audience == "" || strings.TrimSpace(audience) != audience {
+					return Config{}, fmt.Errorf("credential mode %q has an invalid audience", mode)
+				}
 			}
 		case "kubernetes":
 			if !strings.HasPrefix(credential.PrincipalPrefix, "workload:") {
@@ -103,8 +122,12 @@ func Load(getenv func(string) string) (Config, error) {
 		if strings.EqualFold(browser.Header, machine.Header) {
 			return Config{}, errors.New("browser and machine modes require separate token headers")
 		}
-		if browser.Issuer == machine.Issuer && browser.Audience == machine.Audience {
-			return Config{}, errors.New("browser and machine modes from the same issuer require distinct audiences")
+		if browser.Issuer == machine.Issuer {
+			for _, audience := range browser.AudienceValues() {
+				if slices.Contains(machine.AudienceValues(), audience) {
+					return Config{}, errors.New("browser and machine modes from the same issuer require distinct audiences")
+				}
+			}
 		}
 	}
 	return cfg, nil

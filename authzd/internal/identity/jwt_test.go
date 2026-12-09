@@ -45,7 +45,7 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 	defer server.Close()
 
 	verifier, err := NewJWTVerifier(ctx, JWTConfig{
-		ExcludedAudience: "machine-client", JWKSURL: server.URL, Issuer: "https://issuer.example", Audience: "authzd-test",
+		ExcludedAudiences: []string{"machine-client", "machine-new"}, JWKSURL: server.URL, Issuer: "https://issuer.example", Audiences: []string{"authzd-test", "authzd-new"},
 		PrincipalPrefix: "user:https://issuer.example|", SubjectClaim: "sub",
 	})
 	if err != nil {
@@ -63,6 +63,12 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 		wantSubject string
 	}{
 		{name: "valid", issuer: "https://issuer.example", audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "new audience", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "new audience expired", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(-time.Minute), key: privateKey, wantErr: true},
+		{name: "new audience bad signature", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: mustRSAKey(t), wantErr: true},
+		{name: "both accepted audiences", issuer: "https://issuer.example", audience: []string{"authzd-test", "authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "missing audience", issuer: "https://issuer.example", expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
+		{name: "second excluded audience", issuer: "https://issuer.example", audience: []string{"authzd-new", "machine-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
 		{name: "dual audience", issuer: "https://issuer.example", audience: []string{"authzd-test", "machine-client"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
 		{name: "wrong issuer", issuer: "https://attacker.example", audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
 		{name: "wrong audience", issuer: "https://issuer.example", audience: []string{"other"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
@@ -123,17 +129,21 @@ func mustRSAKey(t *testing.T) *rsa.PrivateKey {
 func TestNewJWTVerifierRejectsIncompleteOrInsecureConfiguration(t *testing.T) {
 	base := JWTConfig{
 		JWKSURL: "https://issuer.example/jwks", Issuer: "https://issuer.example",
-		Audience: "authzd", PrincipalPrefix: "user:https://issuer.example|",
+		Audiences: []string{"authzd"}, PrincipalPrefix: "user:https://issuer.example|",
 	}
 	for _, tc := range []struct {
 		name   string
 		config JWTConfig
 	}{
-		{name: "missing issuer", config: JWTConfig{JWKSURL: base.JWKSURL, Audience: base.Audience, PrincipalPrefix: base.PrincipalPrefix}},
-		{name: "non-https issuer", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: "http://issuer.example", Audience: base.Audience, PrincipalPrefix: base.PrincipalPrefix}},
-		{name: "non-https remote JWKS", config: JWTConfig{JWKSURL: "http://issuer.example/jwks", Issuer: base.Issuer, Audience: base.Audience, PrincipalPrefix: base.PrincipalPrefix}},
-		{name: "JWKS URL contains query credentials", config: JWTConfig{JWKSURL: "https://issuer.example/jwks?token=secret", Issuer: base.Issuer, Audience: base.Audience, PrincipalPrefix: base.PrincipalPrefix}},
-		{name: "unsupported principal type", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audience: base.Audience, PrincipalPrefix: "admin:"}},
+		{name: "missing audiences", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "empty audience", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: []string{"authzd", ""}, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "whitespace audience", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: []string{" authzd"}, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "accepted excluded overlap", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: base.Audiences, ExcludedAudiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "missing issuer", config: JWTConfig{JWKSURL: base.JWKSURL, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "non-https issuer", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: "http://issuer.example", Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "non-https remote JWKS", config: JWTConfig{JWKSURL: "http://issuer.example/jwks", Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "JWKS URL contains query credentials", config: JWTConfig{JWKSURL: "https://issuer.example/jwks?token=secret", Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
+		{name: "unsupported principal type", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: "admin:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewJWTVerifier(context.Background(), tc.config); err == nil {
