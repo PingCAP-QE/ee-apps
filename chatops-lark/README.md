@@ -51,6 +51,10 @@ You can run it by following steps:
 error before any request is sent to TiBuild, including with `--dryrun`.
 Other engine values are also rejected locally; use the lowercase `tekton` value.
 
+Use `/devbuild trigger --product tidb --gitRef branch/master` to start a build.
+`--version` is optional and deprecated. Existing commands can still send it as
+request metadata. Build versions and tags come from Git.
+
 ## Deployment
 
 We are deploying the bot with GitOps using FluxCD, the manifest is in the [`chatops-lark` directory in `ee-ops`](https://github.com/PingCAP-QE/ee-ops/tree/main/apps/gcp/chatops-lark).
