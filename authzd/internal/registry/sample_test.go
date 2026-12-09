@@ -2,6 +2,8 @@ package registry
 
 import (
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -20,8 +22,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// Every TiBuild operation that can reach the machine route needs a rule before
 	// enforcement is considered; the count is pinned so a new operation without a
 	// rule is a deliberate change to this test, not an accidental gap.
-	if len(r.rules) != 23 {
-		t.Fatalf("routes = %d, want 23", len(r.rules))
+	if len(r.rules) != 45 {
+		t.Fatalf("routes = %d, want 45", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -115,6 +117,72 @@ func TestApprovedCapabilityVocabulary(t *testing.T) {
 	for name := range got {
 		if _, ok := want[name]; !ok {
 			t.Errorf("rule references capability %q, which is not in the approved vocabulary", name)
+		}
+	}
+}
+
+// Both public TiBuild hostnames must resolve to the same enforced permissions.
+// Exercise the real matcher so missing aliases and path precedence errors fail
+// before the registry is copied into the GitOps deployment.
+func TestTiBuildHostnameAliases(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, rule := range r.Rules() {
+		if rule.Route != "tibuild-v2-machine" {
+			continue
+		}
+		counts[rule.Host]++
+		if rule.Host != "prow.tidb.net" {
+			continue
+		}
+		t.Run(rule.ID, func(t *testing.T) {
+			parts := strings.Split(rule.Path, "/")
+			for i, part := range parts {
+				if strings.HasPrefix(part, "{") {
+					parts[i] = "42"
+				}
+			}
+			request := Request{Host: rule.Host, Route: rule.Route, Method: rule.Method, ExternalPath: strings.Join(parts, "/")}
+			oldMatch, ok := r.Match(request)
+			if !ok || oldMatch.Rule.ID != rule.ID {
+				t.Fatalf("old hostname did not select %s: %+v", rule.ID, oldMatch)
+			}
+			request.Host = "prow.pingcap.net"
+			newMatch, ok := r.Match(request)
+			if !ok || newMatch.Rule.ID != rule.ID+"-prow-pingcap-net" {
+				t.Fatalf("new hostname did not select the alias of %s: %+v", rule.ID, newMatch)
+			}
+			// Only the rule ID and hostname may differ; checks, enforcement,
+			// priority, route, method and path must stay identical.
+			newMatch.Rule.ID = oldMatch.Rule.ID
+			newMatch.Rule.Host = oldMatch.Rule.Host
+			if !reflect.DeepEqual(oldMatch, newMatch) {
+				t.Fatalf("hostname aliases differ: old=%+v new=%+v", oldMatch, newMatch)
+			}
+			request.Host = "unregistered.pingcap.net"
+			if _, ok := r.Match(request); ok {
+				t.Fatal("unregistered hostname matched a TiBuild rule")
+			}
+		})
+	}
+	if !reflect.DeepEqual(counts, map[string]int{"prow.tidb.net": 22, "prow.pingcap.net": 22}) {
+		t.Fatalf("TiBuild hostname coverage = %v, want 22 rules for each public hostname", counts)
+	}
+	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
+		for _, request := range []Request{
+			{Host: host, Route: "tibuild-v2-machine", Method: "GET", ExternalPath: "/tibuild/api/v2/not-registered"},
+			{Host: host, Route: "tibuild-v2-machine", Method: "DELETE", ExternalPath: "/tibuild/api/v2/devbuilds"},
+		} {
+			if _, ok := r.Match(request); ok {
+				t.Errorf("unregistered request matched: %+v", request)
+			}
 		}
 	}
 }
