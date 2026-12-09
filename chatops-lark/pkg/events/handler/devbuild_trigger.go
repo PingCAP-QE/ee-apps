@@ -37,7 +37,7 @@ type devbuildCreateRequest struct {
 type devbuildSpecInput struct {
 	Product           string `json:"product"`
 	Edition           string `json:"edition"`
-	Version           string `json:"version"`
+	Version           string `json:"version,omitempty"`
 	Platform          string `json:"platform,omitempty"`
 	GitRef            string `json:"gitRef"`
 	PluginGitRef      string `json:"pluginGitRef,omitempty"`
@@ -75,9 +75,6 @@ func (p triggerParams) Verify() error {
 	missingFlags := []string{}
 	if p.product == "" {
 		missingFlags = append(missingFlags, "--product")
-	}
-	if p.version == "" {
-		missingFlags = append(missingFlags, "--version")
 	}
 	if p.gitRef == "" {
 		missingFlags = append(missingFlags, "--gitRef")
@@ -168,10 +165,10 @@ func parseCommandDevbuildTrigger(args []string) (*triggerParams, error) {
 	{
 		// Required flags (previously positional arguments)
 		fs.StringVar(&ret.product, "product", "", "product to build (required)")
-		fs.StringVar(&ret.version, "version", "", "version to build (required)")
 		fs.StringVar(&ret.gitRef, "gitRef", "", "git reference to build from (required)")
 
 		// Optional flags
+		fs.StringVar(&ret.version, "version", "", "deprecated compatibility metadata")
 		fs.StringVar(&ret.edition, "e", "community", "default is community")
 		fs.StringVar(&ret.edition, "edition", "community", "default is community")
 		fs.StringVar(&ret.platform, "p", "", "platform to build, default is for all")
