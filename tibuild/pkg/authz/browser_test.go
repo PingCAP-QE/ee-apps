@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"github.com/stretchr/testify/require"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
@@ -55,8 +55,11 @@ func TestBrowserCreateCheckUsesTheGatewayCreateRule(t *testing.T) {
 			}), "prow.tidb.net")
 
 			// A capabilities GET must ask about the same POST capability as the Gateway.
-			handler := identity.NewCredentialMiddleware(identity.Headers{}, identity.Policy{}, identity.Credentials{
+			handler := identity.Middleware(identity.Credentials{
 				BrowserOIDC: testBrowserCredential{},
+			}, identity.HTTPOptions{
+				BrowserTokenHeader: "X-Tibuild-Id-Token",
+				BrowserMode:        func(*http.Request) identity.BrowserMode { return identity.BrowserAllowed },
 			})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				allowed, err := check(r.Context())
 				require.Equal(t, tc.allowed, allowed)
@@ -67,7 +70,7 @@ func TestBrowserCreateCheckUsesTheGatewayCreateRule(t *testing.T) {
 				}
 			}))
 			r := httptest.NewRequest(http.MethodGet, "/api/v2/devbuilds/capabilities", nil)
-			r.Header.Set(identity.BrowserIDTokenHeader, "test-token")
+			r.Header.Set("X-Tibuild-Id-Token", "test-token")
 			handler.ServeHTTP(httptest.NewRecorder(), r)
 		})
 	}

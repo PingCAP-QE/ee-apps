@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

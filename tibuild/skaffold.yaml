@@ -18,6 +18,7 @@ build:
             - "**/*.go"
             - "go.mod"
             - "go.sum"
+            - "../shared/go/identity"
             - "internal/service/gen/http/openapi3.yaml"
             - "web/index.html"
             - "web/package*.json"
@@ -44,6 +45,7 @@ build:
             - "**/*.go"
             - "go.mod"
             - "go.sum"
+            - "../shared/go/identity"
         flags:
           - -trimpath
           - -v

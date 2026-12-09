@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"goa.design/clue/log"
 	goahttp "goa.design/goa/v3/http"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/account"
 	artifact "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/artifact"
 	devbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
@@ -29,10 +29,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/rs/zerolog"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
 // handleHTTPServer starts configures and starts a HTTP server on the given
@@ -212,47 +209,4 @@ func errorHandler(logCtx context.Context) func(context.Context, http.ResponseWri
 	return func(ctx context.Context, w http.ResponseWriter, err error) {
 		log.Printf(logCtx, "ERROR: %s", err.Error())
 	}
-}
-
-// callerIdentity builds the middleware that resolves a principal.
-//
-// With credentials configured it verifies a bearer token first: a token from the
-// configured OIDC issuer is checked against that issuer's public keys, anything
-// else is offered to TokenReview, which is what tells a pod's service account
-// token apart from a string someone typed. Headers are only consulted when an
-// operator set TrustHeaders, and the service identity remains the last resort so
-// automation keeps working while credentials are being rolled out.
-func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
-	headerNames := identity.Headers{
-		UserID:    headers.UserID,
-		UserEmail: headers.UserEmail,
-		UserName:  headers.UserName,
-	}
-	policy := identity.Policy{
-		TrustHeaders:    cfg.TrustedHeaders,
-		ServiceIdentity: cfg.ServiceIdentity,
-		ServiceName:     cfg.ServiceName,
-	}
-
-	var credentials identity.Credentials
-	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
-		var err error
-		credentials, err = identity.NewOIDCCredentials(ctx, oidc.Issuer, oidc.Audiences, oidc.BrowserClientID, nil)
-		if err != nil {
-			return nil, fmt.Errorf("configure OIDC credential verification: %w", err)
-		}
-	}
-	if cfg.Credentials.ServiceAccount.Enabled {
-		restConfig, err := rest.InClusterConfig()
-		if err != nil {
-			return nil, fmt.Errorf("token review requires in-cluster configuration: %w", err)
-		}
-		client, err := kubernetes.NewForConfig(restConfig)
-		if err != nil {
-			return nil, fmt.Errorf("build kubernetes client for token review: %w", err)
-		}
-		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client, cfg.Credentials.ServiceAccount.Audiences)
-	}
-
-	return identity.NewCredentialMiddleware(headerNames, policy, credentials), nil
 }

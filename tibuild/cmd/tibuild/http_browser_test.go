@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/stretchr/testify/require"
 )
 

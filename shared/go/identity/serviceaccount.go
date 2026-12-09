@@ -3,11 +3,11 @@ package identity
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	authv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 )
 
 // ServiceAccountVerifier authenticates a pod's token with the Kubernetes
@@ -18,23 +18,28 @@ import (
 // parsing claims. The principal it produces names the namespace and service
 // account exactly, which is what a mutation allowlist can name.
 type ServiceAccountVerifier struct {
-	client    kubernetes.Interface
+	client    TokenReviewer
 	audiences []string
+}
+
+// TokenReviewer is implemented by a Kubernetes TokenReview client.
+type TokenReviewer interface {
+	Create(context.Context, *authv1.TokenReview, metav1.CreateOptions) (*authv1.TokenReview, error)
 }
 
 // NewServiceAccountVerifier returns a verifier. An empty audience list asks the
 // API server to accept the token's own audiences, which is what a token minted
 // without a bound audience needs; a bound token must be requested with the
 // audience it was minted for.
-func NewServiceAccountVerifier(client kubernetes.Interface, audiences []string) *ServiceAccountVerifier {
-	return &ServiceAccountVerifier{client: client, audiences: audiences}
+func NewServiceAccountVerifier(client TokenReviewer, audiences []string) *ServiceAccountVerifier {
+	return &ServiceAccountVerifier{client: client, audiences: slices.Clone(audiences)}
 }
 
 func (v *ServiceAccountVerifier) Verify(ctx context.Context, rawToken string) (User, error) {
 	review := &authv1.TokenReview{
 		Spec: authv1.TokenReviewSpec{Token: rawToken, Audiences: v.audiences},
 	}
-	response, err := v.client.AuthenticationV1().TokenReviews().Create(ctx, review, metav1.CreateOptions{})
+	response, err := v.client.Create(ctx, review, metav1.CreateOptions{})
 	if err != nil {
 		return User{}, fmt.Errorf("token review: %w", err)
 	}

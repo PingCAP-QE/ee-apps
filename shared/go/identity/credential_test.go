@@ -15,10 +15,16 @@ import (
 	gojose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 	authv1 "k8s.io/api/authentication/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+const browserTokenHeader = "X-Example-Oidc-Token"
+
+type tokenReviewerFunc func(context.Context, *authv1.TokenReview, metav1.CreateOptions) (*authv1.TokenReview, error)
+
+func (f tokenReviewerFunc) Create(ctx context.Context, review *authv1.TokenReview, opts metav1.CreateOptions) (*authv1.TokenReview, error) {
+	return f(ctx, review, opts)
+}
 
 type stubSource struct {
 	user User
@@ -30,32 +36,23 @@ func (s stubSource) Verify(context.Context, string) (User, error) {
 }
 
 func requestWithToken(token string) *http.Request {
-	request := httptest.NewRequest(http.MethodPost, "/tibuild/api/v2/devbuilds", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/projects", nil)
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	return request
 }
 
-// principalThrough runs one request through the middleware and returns the
-// principal it established, if any.
-func principalThrough(handler http.Handler, token string) (User, bool) {
-	var seen User
-	var ok bool
-	handler.ServeHTTP(httptest.NewRecorder(), requestWithToken(token))
-	return seen, ok
-}
-
 func TestCredentialMiddlewareUsesServiceAccountSourceForUnknownIssuer(t *testing.T) {
 	var seen User
 	var hasPrincipal bool
-	middleware := NewCredentialMiddleware(Headers{}, Policy{}, Credentials{
+	middleware := Middleware(Credentials{
 		ServiceAccount: stubSource{user: User{
 			ID:      "system:serviceaccount:chatops-lark:chatops-lark",
 			Email:   "serviceaccount:chatops-lark:chatops-lark",
 			Service: true,
 		}},
-	})
+	}, HTTPOptions{})
 	handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		seen, hasPrincipal = FromContext(r.Context())
 	}))
@@ -67,11 +64,11 @@ func TestCredentialMiddlewareUsesServiceAccountSourceForUnknownIssuer(t *testing
 }
 
 func TestCredentialMiddlewareRoutesTheOIDCIssuerToTheOIDCSource(t *testing.T) {
-	middleware := NewCredentialMiddleware(Headers{}, Policy{}, Credentials{
+	middleware := Middleware(Credentials{
 		OIDC:           stubSource{user: User{ID: "sub-1", Email: "alice@pingcap.com"}},
 		OIDCIssuer:     "https://accounts.example.com",
 		ServiceAccount: stubSource{user: User{ID: "wrong", Email: "wrong"}},
-	})
+	}, HTTPOptions{})
 	token := unsignedTokenWithIssuer(t, "https://accounts.example.com")
 
 	var seen User
@@ -86,12 +83,15 @@ func TestCredentialMiddlewareRoutesTheOIDCIssuerToTheOIDCSource(t *testing.T) {
 }
 
 func TestCredentialMiddlewareLeavesNoPrincipalWhenVerificationFails(t *testing.T) {
-	middleware := NewCredentialMiddleware(Headers{}, Policy{}, Credentials{
+	middleware := Middleware(Credentials{
 		ServiceAccount: stubSource{err: ErrNotAuthenticated},
-	})
+	}, HTTPOptions{})
 	hasPrincipal := true
 	handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, hasPrincipal = FromContext(r.Context())
+		if !CredentialPresented(r.Context()) {
+			t.Error("presented credential was not recorded")
+		}
 	}))
 	handler.ServeHTTP(httptest.NewRecorder(), requestWithToken("forged"))
 
@@ -110,12 +110,20 @@ func TestBrowserCredentialAppliesOnlyToReadsWithoutBearer(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+tc.bearer, func(t *testing.T) {
-			middleware := NewCredentialMiddleware(Headers{}, Policy{}, Credentials{
+			middleware := Middleware(Credentials{
 				BrowserOIDC:    stubSource{user: User{Email: "alice@pingcap.com"}},
 				ServiceAccount: stubSource{user: User{Email: "serviceaccount:ee-cd:publisher", Service: true}},
+			}, HTTPOptions{
+				BrowserTokenHeader: browserTokenHeader,
+				BrowserMode: func(r *http.Request) BrowserMode {
+					if r.Method == http.MethodGet {
+						return BrowserAllowed
+					}
+					return BrowserDisabled
+				},
 			})
 			handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				if r.Header.Get(BrowserIDTokenHeader) != "" {
+				if r.Header.Get(browserTokenHeader) != "" {
 					t.Fatal("browser ID token remained on the request after identity resolution")
 				}
 				user, _ := FromContext(r.Context())
@@ -125,26 +133,9 @@ func TestBrowserCredentialAppliesOnlyToReadsWithoutBearer(t *testing.T) {
 			}))
 			request := requestWithToken(tc.bearer)
 			request.Method = tc.method
-			request.Header.Set(BrowserIDTokenHeader, "browser-token")
+			request.Header.Set(browserTokenHeader, "browser-token")
 			handler.ServeHTTP(httptest.NewRecorder(), request)
 		})
-	}
-}
-
-func TestCredentialMiddlewareFallsBackToTheServiceIdentityWithoutToken(t *testing.T) {
-	middleware := NewCredentialMiddleware(Headers{}, Policy{
-		ServiceIdentity: "tibuild-v2@pingcap.com",
-		ServiceName:     "tibuild-v2",
-	}, Credentials{ServiceAccount: stubSource{err: ErrNotAuthenticated}})
-
-	var seen User
-	handler := middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		seen, _ = FromContext(r.Context())
-	}))
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if seen.Email != "tibuild-v2@pingcap.com" || !seen.Service {
-		t.Fatalf("principal = %+v, want the configured service identity", seen)
 	}
 }
 
@@ -165,9 +156,11 @@ func TestServiceAccountVerifierAcceptsOnlyServiceAccounts(t *testing.T) {
 		{name: "a node identity", authenticated: true, username: "system:node:gke-node-1", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := fake.NewSimpleClientset()
-			client.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, &authv1.TokenReview{
+			client := tokenReviewerFunc(func(_ context.Context, review *authv1.TokenReview, _ metav1.CreateOptions) (*authv1.TokenReview, error) {
+				if review.Spec.Token != "token" || len(review.Spec.Audiences) == 0 {
+					t.Fatal("verification did not send the token and configured audiences")
+				}
+				return &authv1.TokenReview{
 					Status: authv1.TokenReviewStatus{
 						Authenticated: tc.authenticated,
 						User:          authv1.UserInfo{Username: tc.username},
@@ -336,9 +329,11 @@ func TestServiceAccountVerifierAcceptsAnyConfiguredAudience(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := fake.NewSimpleClientset()
-			client.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-				return true, &authv1.TokenReview{
+			client := tokenReviewerFunc(func(_ context.Context, review *authv1.TokenReview, _ metav1.CreateOptions) (*authv1.TokenReview, error) {
+				if review.Spec.Token != "token" || len(review.Spec.Audiences) == 0 {
+					t.Fatal("verification did not send the token and configured audiences")
+				}
+				return &authv1.TokenReview{
 					Status: authv1.TokenReviewStatus{
 						Authenticated: true,
 						User:          authv1.UserInfo{Username: "system:serviceaccount:ee-cd:tibuild-publisher"},
@@ -364,45 +359,49 @@ func TestServiceAccountVerifierAcceptsAnyConfiguredAudience(t *testing.T) {
 	}
 }
 
-func TestBrowserCreateRequiresVerifiedBrowserIdentity(t *testing.T) {
+func TestRequiredBrowserCredentialOnlyAttachesVerifiedIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, bearer string
 		source              CredentialSource
-		wantStatus          int
+		wantIdentity        bool
 	}{
-		{name: "verified", token: "valid", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusNoContent},
-		{name: "missing", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusUnauthorized},
-		{name: "invalid", token: "invalid", source: stubSource{err: ErrNotAuthenticated}, wantStatus: http.StatusUnauthorized},
-		{name: "no verifier", token: "valid", wantStatus: http.StatusUnauthorized},
-		{name: "mixed credentials", token: "valid", bearer: "Bearer machine", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantStatus: http.StatusUnauthorized},
+		{name: "verified", token: "valid", source: stubSource{user: User{Email: "alice@pingcap.com"}}, wantIdentity: true},
+		{name: "missing", source: stubSource{user: User{Email: "alice@pingcap.com"}}},
+		{name: "invalid", token: "invalid", source: stubSource{err: ErrNotAuthenticated}},
+		{name: "no verifier", token: "valid"},
+		{name: "mixed credentials", token: "valid", bearer: "Bearer machine", source: stubSource{user: User{Email: "alice@pingcap.com"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := NewCredentialMiddleware(Headers{}, Policy{
-				TrustHeaders: true, ServiceIdentity: "service@pingcap.com",
-			}, Credentials{
+			handler := Middleware(Credentials{
 				BrowserOIDC: tc.source, ServiceAccount: stubSource{user: User{Service: true}},
+			}, HTTPOptions{
+				BrowserTokenHeader: browserTokenHeader,
+				BrowserMode:        func(*http.Request) BrowserMode { return BrowserRequired },
 			})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				user, ok := FromContext(r.Context())
-				if !ok || !user.Browser || user.Email != "alice@pingcap.com" {
-					t.Fatalf("principal = %+v (present=%v), want verified browser user", user, ok)
+				if ok != tc.wantIdentity || ok && (!user.Browser || user.Email != "alice@pingcap.com") {
+					t.Fatalf("principal = %+v (present=%v), want verified browser identity: %v", user, ok, tc.wantIdentity)
 				}
-				if r.Header.Get(BrowserIDTokenHeader) != "" {
+				if r.Header.Get(browserTokenHeader) != "" {
 					t.Fatal("forwarded browser ID token remained on request")
 				}
-				if BrowserIDTokenFromContext(r.Context()) != tc.token {
-					t.Fatal("verified browser token was not available for authzd")
+				token := BrowserIDTokenFromContext(r.Context())
+				if tc.wantIdentity && token != tc.token || !tc.wantIdentity && token != "" {
+					t.Fatal("only verified browser tokens should be available for authorization")
+				}
+				if CredentialPresented(r.Context()) != (tc.token != "" || tc.bearer != "") {
+					t.Fatal("credential presentation was recorded incorrectly")
 				}
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			r := httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil)
-			r.Header.Set(BrowserClientHeader, "web")
-			r.Header.Set(BrowserIDTokenHeader, tc.token)
+			r := httptest.NewRequest(http.MethodPost, "/api/projects", nil)
+			r.Header.Set(browserTokenHeader, tc.token)
 			r.Header.Set("Authorization", tc.bearer)
 			r.Header.Set("X-User-Email", "impersonated@pingcap.com")
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
-			if w.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d", w.Code, tc.wantStatus)
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want the application response", w.Code)
 			}
 		})
 	}

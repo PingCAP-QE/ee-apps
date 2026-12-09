@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/stretchr/testify/require"
 )
 
