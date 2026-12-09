@@ -291,7 +291,7 @@ func (s *publishsrvc) QueryPublishingStatus(ctx context.Context, p *publish.Quer
 
 // createTiUPUnit persists a unit and its per-target steps, seeding the
 // configured dependency edges (prod before staging by default).
-func (s *publishsrvc) createTiUPUnit(ctx context.Context, artifactURL, requestedBy, digest, sourceType string, artifactCreatedAt time.Time, plans []delivery.TiUPPlan) (*ent.PublishUnit, []*ent.PublishStep, error) {
+func (s *publishsrvc) createTiUPUnit(ctx context.Context, unitID, artifactURL, requestedBy, digest, sourceType string, artifactCreatedAt time.Time, plans []delivery.TiUPPlan) (*ent.PublishUnit, []*ent.PublishStep, error) {
 	mirrors, err := s.mirrorURLs()
 	if err != nil {
 		return nil, nil, err
@@ -313,7 +313,7 @@ func (s *publishsrvc) createTiUPUnit(ctx context.Context, artifactURL, requested
 
 	source, priority := publishSourceAndPriority(requestedBy)
 	unit, err := tx.PublishUnit.Create().
-		SetID(s.id()).
+		SetID(unitID).
 		SetKind(PublishKindTiUP).
 		SetArtifactURL(artifactURL).
 		SetDigest(digest).

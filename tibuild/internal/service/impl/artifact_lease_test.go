@@ -79,6 +79,20 @@ func TestClaimOneSetsLease(t *testing.T) {
 	require.Nil(t, next)
 }
 
+func TestClaimOneRecoversLostWriteResponse(t *testing.T) {
+	ctx := context.Background()
+	db := serverlessTestDB(t)
+	svc := newLeaseTestService(t, db, config.Worker{ID: "worker-a", Targets: []string{"*"}})
+	task := createLeaseTestTask(t, db, "docker.io", TaskStatusPending)
+	db.ImageSyncTask.Use(loseStoreMutationResponse)
+
+	claimed, err := svc.claimOne(ctx)
+	require.NoError(t, err)
+	require.Equal(t, task.ID, claimed.ID)
+	require.Equal(t, 1, claimed.Attempts)
+	require.Contains(t, claimed.ClaimedBy, "worker-a")
+}
+
 func TestClaimOneRespectsTargetsAndAvailability(t *testing.T) {
 	ctx := context.Background()
 	db := serverlessTestDB(t)

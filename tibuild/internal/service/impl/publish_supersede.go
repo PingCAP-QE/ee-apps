@@ -2,6 +2,7 @@ package impl
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -191,9 +192,31 @@ func (s *publishsrvc) supersedeTiUPUnit(
 		return nil, nil, false, s.formalConflict(ctx, channel, candidates[0], digest)
 	}
 
-	unit, steps, err := s.createTiUPUnit(ctx, artifactURL, requestedBy, digest, sourceType, artifactCreatedAt, plans)
+	unitID := s.id()
+	if requestedBy == "delivery-by-rules" && digest != "" {
+		unitID = tiupDeliveryUnitID(channel, digest)
+	}
+	unit, steps, err := s.createTiUPUnit(ctx, unitID, artifactURL, requestedBy, digest, sourceType, artifactCreatedAt, plans)
+	reused := err != nil
 	if err != nil {
-		return nil, nil, false, err
+		if !isStoreConnectionError(err) && !ent.IsConstraintError(err) {
+			return nil, nil, false, err
+		}
+		// A lost COMMIT response or a concurrent delivery may already have
+		// persisted the unit. Its primary key protects both cases, including
+		// a replay after the worker has made the unit terminal.
+		existing, err := confirmStoreWrite(ctx, err, func(ctx context.Context) (tiupCandidate, error) {
+			unit, err := s.db.PublishUnit.Get(ctx, unitID)
+			if err != nil {
+				return tiupCandidate{}, err
+			}
+			steps, err := s.db.PublishStep.Query().Where(entpublishstep.UnitID(unitID)).All(ctx)
+			return tiupCandidate{unit: unit, steps: steps}, err
+		})
+		if err != nil {
+			return nil, nil, false, err
+		}
+		unit, steps = existing.unit, existing.steps
 	}
 
 	for _, candidate := range candidates {
@@ -215,7 +238,16 @@ func (s *publishsrvc) supersedeTiUPUnit(
 				Msg("publish unit superseded")
 		}
 	}
-	return unit, steps, false, nil
+	return unit, steps, reused, nil
+}
+
+// tiupDeliveryUnitID identifies the automatic delivery of one artifact to one
+// channel. The existing publish_unit primary key enforces uniqueness.
+func tiupDeliveryUnitID(channel tiupChannel, digest string) string {
+	id := sha256.Sum256([]byte(fmt.Sprintf("tibuild/tiup-delivery/%q/%q/%q", channel.Targets, channel.Packages, digest)))
+	id[6] = (id[6] & 0x0f) | 0x80 // UUID version 8
+	id[8] = (id[8] & 0x3f) | 0x80 // RFC 9562 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16])
 }
 
 func tiupPlansHaveFormalVersion(plans []delivery.TiUPPlan) bool {

@@ -81,13 +81,20 @@ func (s *artifactsrvc) claimOne(ctx context.Context) (*ent.ImageSyncTask, error)
 			AddAttempts(1).
 			SetUpdatedAt(now).
 			Save(ctx)
+		readClaim := func(ctx context.Context) (*ent.ImageSyncTask, error) {
+			return s.db.ImageSyncTask.Query().
+				Where(entimagesynctask.ID(candidate.ID), entimagesynctask.ClaimedBy(token),
+					entimagesynctask.Status(TaskStatusProcessing), entimagesynctask.LeaseUntilGT(s.now())).
+				Only(ctx)
+		}
 		if err != nil {
+			if isStoreConnectionError(err) {
+				return confirmStoreWrite(ctx, err, readClaim)
+			}
 			return nil, err
 		}
 		if updated == 1 {
-			return s.db.ImageSyncTask.Query().
-				Where(entimagesynctask.ID(candidate.ID), entimagesynctask.ClaimedBy(token)).
-				Only(ctx)
+			return readClaim(ctx)
 		}
 	}
 

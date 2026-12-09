@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 )
 
 const (
@@ -29,15 +33,22 @@ const (
 // error escapes as an HTTP 500. Only use this for idempotent operations: the
 // first attempt may have reached the server before the connection died.
 func retryOnBadConn[T any](ctx context.Context, fn func(context.Context) (T, error)) (T, error) {
+	return retryStoreOperation(ctx, storeRetryAttempts, isBadConnError, fn)
+}
+
+func retryStoreOperation[T any](ctx context.Context, attempts int, retryable func(error) bool, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	var err error
-	for attempt := 0; attempt < storeRetryAttempts; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		var value T
 		value, err = fn(ctx)
-		if err == nil || !isBadConnError(err) {
+		if err == nil || !retryable(err) {
 			return value, err
 		}
-		if attempt == storeRetryAttempts-1 {
+		if attempt == attempts-1 {
 			break
 		}
 		select {
@@ -49,12 +60,35 @@ func retryOnBadConn[T any](ctx context.Context, fn func(context.Context) (T, err
 	return zero, err
 }
 
-// isBadConnError reports whether err means the pooled connection is stale.
+func isStoreConnectionError(err error) bool {
+	var netErr net.Error
+	return isBadConnError(err) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
+// confirmStoreWrite looks up the result by a key reserved before the write.
+// If the result is absent or cannot be verified, keep the write error.
+func confirmStoreWrite[T any](ctx context.Context, writeErr error, lookup func(context.Context) (T, error)) (T, error) {
+	var zero T
+	if ctx.Err() != nil {
+		return zero, writeErr
+	}
+	value, err := lookup(ctx)
+	if ent.IsNotFound(err) {
+		return zero, writeErr
+	}
+	if err != nil {
+		return zero, errors.Join(writeErr, err)
+	}
+	return value, nil
+}
+
+// isBadConnError reports a broken database connection.
 func isBadConnError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, mysql.ErrInvalidConn) {
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	// The mysql driver logs "unexpected EOF" from packets.go:58 and wraps it
