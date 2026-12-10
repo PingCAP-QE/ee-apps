@@ -2,7 +2,7 @@ module github.com/PingCAP-QE/ee-apps/delivery-approval
 
 go 1.25.8
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	entgo.io/ent v0.14.6
