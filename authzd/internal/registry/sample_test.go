@@ -53,20 +53,26 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// left in observe here is a second, easy-to-miss switch: the GCP deployment
 	// served observe rules while its global mode said enforce, and rebuilding the
 	// registry from this file would have silently stopped enforcing. If a route
-	// really needs staging, change this test in the same commit so the exception
-	// shows up in review.
+	// needs staging, pin the exception here. Browser reads intentionally
+	// observe while the OpenFGA read grants are being verified.
 	for _, rule := range r.Rules() {
-		if rule.Route == "tibuild-v2-browser" && (rule.Method == "GET" || rule.Method == "HEAD" || rule.Method == "OPTIONS") {
-			if rule.Mode != "off" {
-				t.Errorf("browser read %s mode = %q, want off after Gateway OIDC", rule.ID, rule.Mode)
+		wantMode := "enforce"
+		if rule.Route == "tibuild-v2-browser" {
+			switch rule.Method {
+			case "GET", "HEAD", "OPTIONS":
+				wantMode = "observe"
+				want := []Check{{Object: "capability:tibuild.devbuild.read", Relation: "read"}}
+				if !reflect.DeepEqual(rule.Checks, want) {
+					t.Errorf("browser read %s checks = %+v, want the read capability", rule.ID, rule.Checks)
+				}
+			default:
+				if rule.Method != "POST" || rule.Path != "/tibuild/api/v2/devbuilds" {
+					t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
+				}
 			}
-			continue
 		}
-		if rule.Route == "tibuild-v2-browser" && (rule.Method != "POST" || rule.Path != "/tibuild/api/v2/devbuilds") {
-			t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
-		}
-		if rule.Mode != "enforce" {
-			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
+		if rule.Mode != wantMode {
+			t.Errorf("sample route %s mode = %q, want %s", rule.ID, rule.Mode, wantMode)
 		}
 	}
 }
@@ -218,9 +224,12 @@ func TestTiBuildBrowserCreateIsTheOnlyBrowserWrite(t *testing.T) {
 				t.Errorf("unexpected browser write on %s %s", host, path)
 			}
 		}
-		request.Method, request.ExternalPath = "GET", "/tibuild/web"
-		if result, ok := r.Match(request); !ok || result.Rule.Mode != "off" {
-			t.Errorf("browser page should use the Gateway OIDC policy without an OpenFGA check: %+v", result)
+		request.Method = "GET"
+		for _, path := range []string{"/tibuild/web", "/tibuild/api/v2/devbuilds", "/tibuild/api/v2/devbuilds/42"} {
+			request.ExternalPath = path
+			if result, ok := r.Match(request); !ok || result.Rule.Mode != "observe" {
+				t.Errorf("%s %s authorization = %+v, want the observed read capability", host, path, result)
+			}
 		}
 	}
 }
