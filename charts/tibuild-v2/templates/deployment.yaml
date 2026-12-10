@@ -53,10 +53,20 @@ spec:
             {{- if .Values.server.metricsPort }}
             - -metrics-addr=:{{ .Values.server.metricsPort }}
             {{- end }}
+          {{- with .Values.service.browserCreatePort }}
+          env:
+            - name: TIBUILD_BROWSER_CREATE_PORT
+              value: {{ . | quote }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            {{- with .Values.service.browserCreatePort }}
+            - name: browser-create
+              containerPort: {{ . }}
+              protocol: TCP
+            {{- end }}
             {{- if .Values.server.metricsPort }}
             - name: metrics
               containerPort: {{ .Values.server.metricsPort }}

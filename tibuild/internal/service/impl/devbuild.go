@@ -23,7 +23,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/predicate"
-	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
@@ -53,7 +52,6 @@ type devbuildsrvc struct {
 	// same contract authz.LiveMiddleware gives the HTTP layer.
 	authorizationMode atomic.Pointer[string]
 	artifactLinks     atomic.Pointer[devbuildArtifactLinks]
-	browserCreate     atomic.Pointer[config.BrowserDevBuildCreate]
 	httpClient        *http.Client
 	larkNotifier      *LarkNotifier
 }
@@ -107,7 +105,6 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	srvc.repoAllowlist.Store(&allowlist)
 	srvc.setAuthorizationMode(cfg.Authorization.Mode)
 	srvc.configureArtifactLinks(cfg)
-	srvc.browserCreate.Store(&cfg.DevBuild.BrowserCreate)
 
 	// Register Lark notification hook if enabled
 	if cfg.Lark.Enabled && cfg.Lark.AppID != "" && cfg.Lark.AppSecret != "" {
@@ -206,9 +203,8 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 	return res, nil
 }
 
-// Capabilities lists the products currently configured by the service. Portal
-// defaults are deliberately conservative and do not change legacy API support.
-func (s *devbuildsrvc) Capabilities(ctx context.Context) (*devbuild.DevBuildCapabilities, error) {
+// Capabilities lists the configured products and options for the build form.
+func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabilities, error) {
 	products := make([]string, 0, len(s.productRepoMap))
 	for product := range s.productRepoMap {
 		products = append(products, product)
@@ -218,12 +214,8 @@ func (s *devbuildsrvc) Capabilities(ctx context.Context) (*devbuild.DevBuildCapa
 		PipelineEngines:       []string{tektonEngine},
 		DefaultPipelineEngine: tektonEngine,
 	}
-	var browser *config.BrowserDevBuildCreate
-	if user, ok := identity.FromContext(ctx); ok && user.Browser {
-		browser = s.browserCreate.Load()
-	}
 	for _, product := range products {
-		result.Products = append(result.Products, s.productCapability(product, browser))
+		result.Products = append(result.Products, s.productCapability(product))
 	}
 	return result, nil
 }
@@ -238,9 +230,6 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	s.logger.Info().Msgf("devbuild.create")
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
-		if !devbuildauth.BrowserCreatePermitted(ctx) {
-			return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Browser creation is not authorized."}
-		}
 		if err := s.validateBrowserCreate(p); err != nil {
 			return nil, err
 		}

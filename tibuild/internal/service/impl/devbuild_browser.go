@@ -9,10 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-func (s *devbuildsrvc) productCapability(product string, browser *config.BrowserDevBuildCreate) *devbuild.DevBuildProductCapability {
+func (s *devbuildsrvc) productCapability(product string) *devbuild.DevBuildProductCapability {
 	repo, exists := s.productRepoMap[product]
 	if !exists {
 		return nil
@@ -25,10 +24,6 @@ func (s *devbuildsrvc) productCapability(product string, browser *config.Browser
 		ID: product, Label: productLabel(product), Editions: capability.Editions,
 		Platforms: capability.Platforms, DefaultEdition: capability.Editions[0], DefaultPlatform: "linux",
 	}
-	if browser == nil || !browser.Enabled {
-		return out
-	}
-
 	switch product {
 	case "pd":
 		out.Editions = []string{"community", "nextgen"}
@@ -38,41 +33,10 @@ func (s *devbuildsrvc) productCapability(product string, browser *config.Browser
 	}
 	out.DefaultRepository = &repo
 	out.Repositories = []string{repo}
-	for _, candidate := range browser.Repositories[product] {
-		candidate = strings.TrimSpace(candidate)
-		if _, err := config.NewRepoAllowlist([]string{candidate}); err != nil || strings.Contains(candidate, "*") {
-			continue
-		}
-		if !slices.Contains(out.Repositories, candidate) &&
-			checkExplicitRepo(candidate, s.productRepoMap, product, s.currentAllowlist()) == nil {
-			out.Repositories = append(out.Repositories, candidate)
-		}
-	}
-	for _, image := range browser.BuilderImages[product] {
-		// Browser users may choose only curated, immutable images. Keep the
-		// existing repository policy in force for every configured choice.
-		if !strings.Contains(image.Image, "@sha256:") ||
-			validateBuilderImage(s.builderImageAllowlist, image.Image) != nil {
-			continue
-		}
-		var platforms []string
-		for _, platform := range image.Platforms {
-			if slices.Contains(out.Platforms, platform) {
-				platforms = append(platforms, platform)
-			}
-		}
-		if len(platforms) > 0 {
-			out.BuilderImages = append(out.BuilderImages, &devbuild.DevBuildBuilderImage{Image: image.Image, Platforms: platforms})
-		}
-	}
 	return out
 }
 
 func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
-	browser := s.browserCreate.Load()
-	if browser == nil || !browser.Enabled {
-		return &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Browser creation is disabled."}
-	}
 	spec := p.Request
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
 		spec.BuildEnv != nil || spec.Features != nil || spec.TargetImg != nil ||
@@ -81,7 +45,7 @@ func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
 		return &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "The browser request includes unsupported build options."}
 	}
 
-	options := s.productCapability(spec.Product, browser)
+	options := s.productCapability(spec.Product)
 	if options == nil {
 		return browserFieldError("product", "Choose a supported product.")
 	}
@@ -109,11 +73,8 @@ func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
 			return browserFieldError("pluginGitRef", "Enter branch/<name> or tag/<name> for a supported enterprise edition.")
 		}
 	}
-	if image := derefString(spec.BuilderImg); image != "" &&
-		!slices.ContainsFunc(options.BuilderImages, func(option *devbuild.DevBuildBuilderImage) bool {
-			return option.Image == image && slices.Contains(option.Platforms, spec.Platform)
-		}) {
-		return browserFieldError("builderImg", "Choose an approved builder image for this platform.")
+	if derefString(spec.BuilderImg) != "" {
+		return browserFieldError("builderImg", "Use the default builder image for this product.")
 	}
 	spec.Version = &version
 	spec.PipelineEngine = new(tektonEngine)

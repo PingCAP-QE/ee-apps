@@ -385,10 +385,6 @@ func TestRequiredBrowserCredentialOnlyAttachesVerifiedIdentity(t *testing.T) {
 				if r.Header.Get(browserTokenHeader) != "" {
 					t.Fatal("forwarded browser ID token remained on request")
 				}
-				token := BrowserIDTokenFromContext(r.Context())
-				if tc.wantIdentity && token != tc.token || !tc.wantIdentity && token != "" {
-					t.Fatal("only verified browser tokens should be available for authorization")
-				}
 				if CredentialPresented(r.Context()) != (tc.token != "" || tc.bearer != "") {
 					t.Fatal("credential presentation was recorded incorrectly")
 				}

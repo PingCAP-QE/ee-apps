@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -13,7 +15,6 @@ import (
 	"goa.design/clue/log"
 	goahttp "goa.design/goa/v3/http"
 
-	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/account"
 	artifact "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/artifact"
 	devbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
@@ -33,9 +34,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// handleHTTPServer starts configures and starts a HTTP server on the given
-// URL. It shuts down the server if any error is received in the error channel.
-func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, browserCreate func() config.BrowserDevBuildCreate, wg *sync.WaitGroup, errc chan error, dbg bool) {
+// handleHTTPServer mounts the API and the optional Gateway-only create listener.
+func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, browserCreatePort int, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -58,28 +58,20 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
+	mux.Use(httpmiddleware.RejectBrowserCreate)
 	mux.Use(callerIdentity)
 
-	browserCfg := browserCreate()
-	checkPermission, authzdConn, err := devbuildauth.NewBrowserCreateCheck(browserCfg.AuthzAddress, browserCfg.AuthzHost)
-	if err != nil {
-		log.Printf(ctx, "browser DevBuild authorization could not be configured")
-	}
-	checkBrowserCreate := func(ctx context.Context) (bool, error) {
-		if checkPermission == nil || !browserCreate().Enabled {
-			return false, nil
-		}
-		return checkPermission(ctx)
-	}
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	mux.Use(httpmiddleware.Authorization(func() authz.Policy {
-		current := authorization()
-		return authz.Policy{
-			Mode:            authz.Mode(current.Mode),
-			AllowPrincipals: current.AllowPrincipals,
-			Logger:          &authzLogger,
-		}
-	}, checkBrowserCreate))
+	mux.Use(func(next http.Handler) http.Handler {
+		return authz.LiveMiddleware(func() authz.Policy {
+			current := authorization()
+			return authz.Policy{
+				Mode:            authz.Mode(current.Mode),
+				AllowPrincipals: current.AllowPrincipals,
+				Logger:          &authzLogger,
+			}
+		}, next)
+	})
 
 	if dbg {
 		debug.MountPprofHandlers(debug.Adapt(mux))
@@ -115,11 +107,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		}
 		listBuilds.ServeHTTP(w, r)
 	})
-	capabilities := devbuildServer.Capabilities
-	devbuildServer.Capabilities = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "private, no-store")
-		capabilities.ServeHTTP(w, r)
-	})
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)
@@ -134,9 +121,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		mountWeb(mux, os.DirFS(dir))
 	}
 
-	// Start HTTP server using default configuration, change the code to
-	// configure the server as required by your service.
-	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: time.Second * 60}
 	for _, m := range artifactServer.Mounts {
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
@@ -153,18 +137,29 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
 
+	serveHTTP(ctx, u.Host, mux, wg, errc)
+	if browserCreatePort != 0 {
+		addr := net.JoinHostPort(u.Hostname(), strconv.Itoa(browserCreatePort))
+		serveHTTP(ctx, addr, httpmiddleware.BrowserCreateMux(log.HTTP(ctx), callerIdentity, devbuildServer.Create), wg, errc)
+	}
+}
+
+func serveHTTP(ctx context.Context, addr string, handler http.Handler, wg *sync.WaitGroup, errc chan error) {
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: time.Second * 60}
 	wg.Go(func() {
-		if authzdConn != nil {
-			defer authzdConn.Close()
-		}
 		// Start HTTP server in a separate goroutine.
 		go func() {
-			log.Printf(ctx, "HTTP server listening on %q", u.Host)
-			errc <- srv.ListenAndServe()
+			log.Printf(ctx, "HTTP server listening on %q", addr)
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				select {
+				case errc <- err:
+				case <-ctx.Done():
+				}
+			}
 		}()
 
 		<-ctx.Done()
-		log.Printf(ctx, "shutting down HTTP server at %q", u.Host)
+		log.Printf(ctx, "shutting down HTTP server at %q", addr)
 
 		// Shutdown gracefully with a 30s timeout.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -52,21 +52,12 @@ func tibuildCallerMiddleware(headers config.IdentityHeaders, cfg config.Identity
 		BrowserMode:        tibuildBrowserMode,
 	})
 	return func(next http.Handler) http.Handler {
-		local := fallback(next)
-		return authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if tibuildBrowserMode(r) == identity.BrowserRequired {
-				if user, ok := identity.FromContext(r.Context()); !ok || !user.Browser {
-					writeAuthorizationError(w, http.StatusUnauthorized, "Sign in to create a development build.")
-					return
-				}
-			}
-			local.ServeHTTP(w, r)
-		}))
+		return authenticate(fallback(next))
 	}
 }
 
 func tibuildBrowserMode(r *http.Request) identity.BrowserMode {
-	if r.Pattern == devbuildCreatePattern && r.Header.Get("X-Tibuild-Client") == "web" {
+	if isMarkedBrowserCreate(r) {
 		return identity.BrowserRequired
 	}
 	if r.Method == http.MethodGet {

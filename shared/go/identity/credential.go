@@ -70,9 +70,6 @@ func Middleware(credentials Credentials, options HTTPOptions) func(http.Handler)
 			user, ok := principalFromCredential(ctx, bearerHeader, browserToken, mode, credentials)
 			if ok {
 				ctx = WithUser(ctx, user)
-				if user.Browser {
-					ctx = context.WithValue(ctx, browserTokenKey{}, browserToken)
-				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

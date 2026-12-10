@@ -10,7 +10,6 @@ Set `HTTPOptions.BrowserTokenHeader` to the header populated by your Gateway.
 Use `BrowserMode` to select the requests that accept or require browser
 credentials. A missing browser mode accepts bearer credentials only. The
 forwarded token header is removed before the request reaches the service.
-`BrowserIDTokenFromContext` exposes a verified token for delegated authorization.
 
 The service handles missing or rejected identities and applies authorization.
 Use `CredentialPresented` to limit an explicitly configured local fallback

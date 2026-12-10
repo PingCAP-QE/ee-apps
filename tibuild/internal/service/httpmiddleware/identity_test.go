@@ -44,8 +44,8 @@ func TestTiBuildCallerIdentityKeepsFallbackAndBrowserPolicyLocal(t *testing.T) {
 		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "", "Bearer invalid", "", "", http.StatusNoContent},
 		{"browser read", http.MethodGet, "/api/v2/me", "", "", "good-browser-token", dev.Email, http.StatusNoContent},
 		{"browser create", http.MethodPost, "/api/v2/devbuilds", "web", "", "good-browser-token", dev.Email, http.StatusNoContent},
-		{"browser create cannot use the local fallback", http.MethodPost, "/api/v2/devbuilds", "web", "", "", "", http.StatusUnauthorized},
-		{"mixed credentials on browser create", http.MethodPost, "/api/v2/devbuilds", "web", "Bearer good-workload-token", "good-browser-token", "", http.StatusUnauthorized},
+		{"credential-free local fallback", http.MethodPost, "/api/v2/devbuilds", "web", "", "", "local@example.com", http.StatusNoContent},
+		{"mixed credentials on browser create", http.MethodPost, "/api/v2/devbuilds", "web", "Bearer good-workload-token", "good-browser-token", "", http.StatusNoContent},
 		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "web", "", "good-browser-token", "", http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

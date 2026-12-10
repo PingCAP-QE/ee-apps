@@ -1,14 +1,11 @@
 package impl
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
-	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/devbuildauth"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,31 +17,9 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	spec := devbuild.DevBuildSpec{
 		Product: "tidb", Edition: "community", Platform: "linux/amd64", GitRef: "branch/master",
 	}
-	authorizedCtx := devbuildauth.WithBrowserCreatePermission(ctx)
-	_, err := env.service.Create(authorizedCtx, &devbuild.CreatePayload{Request: &spec})
-	var forbidden *devbuild.DevBuildForbiddenError
-	require.ErrorAs(t, err, &forbidden)
-	require.Equal(t, http.StatusForbidden, forbidden.Code)
-
-	env.service.browserCreate.Store(&config.BrowserDevBuildCreate{
-		Enabled: true,
-		Repositories: map[string][]string{
-			"tidb": {"pingcap/tidb-staging", "unreviewed/tidb", "pingcap/*"},
-		},
-		BuilderImages: map[string][]config.BrowserBuilderImage{
-			"tidb": {
-				{Image: image, Platforms: []string{"linux/amd64"}},
-				{Image: "ghcr.io/pingcap-qe/ci/builder:latest", Platforms: []string{"linux/amd64"}},
-			},
-		},
-	})
-	_, err = env.service.Create(ctx, &devbuild.CreatePayload{Request: &spec})
-	require.ErrorAs(t, err, &forbidden)
-	require.Equal(t, http.StatusForbidden, forbidden.Code)
-	ctx = authorizedCtx
-	options := env.service.productCapability("tidb", env.service.browserCreate.Load())
-	require.Equal(t, []string{"pingcap/tidb", "pingcap/tidb-staging"}, options.Repositories)
-	require.Len(t, options.BuilderImages, 1)
+	options := env.service.productCapability("tidb")
+	require.Equal(t, []string{"pingcap/tidb"}, options.Repositories)
+	require.Empty(t, options.BuilderImages)
 
 	for _, tc := range []struct {
 		name, field string
@@ -58,12 +33,7 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 		{"bad version", "version", func(spec *devbuild.DevBuildSpec) { spec.Version = new("v1\x7ftest") }},
 		{"unlisted repo", "githubRepo", func(spec *devbuild.DevBuildSpec) { spec.GithubRepo = new("pingcap/other") }},
 		{"community plugin", "pluginGitRef", func(spec *devbuild.DevBuildSpec) { spec.PluginGitRef = new("tag/v1") }},
-		{"incompatible builder", "builderImg", func(spec *devbuild.DevBuildSpec) {
-			spec.Platform, spec.BuilderImg = "linux/arm64", &image
-		}},
-		{"arbitrary image", "builderImg", func(spec *devbuild.DevBuildSpec) {
-			spec.BuilderImg = new("ghcr.io/pingcap-qe/ci/builder@sha256:" + strings.Repeat("b", 64))
-		}},
+		{"builder override", "builderImg", func(spec *devbuild.DevBuildSpec) { spec.BuilderImg = &image }},
 		{"build env override", "", func(spec *devbuild.DevBuildSpec) { spec.BuildEnv = new("FLAGS=1") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,9 +48,8 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	require.Zero(t, env.count(t))
 	require.Zero(t, env.events())
 
-	spec.GithubRepo = new("pingcap/tidb-staging")
+	spec.GithubRepo = new("pingcap/tidb")
 	spec.Version = new("  v8.5.0-test.1  ")
-	spec.BuilderImg = &image
 	build, err := env.service.Create(ctx, &devbuild.CreatePayload{
 		CreatedBy: new("someone-else@pingcap.com"),
 		Request:   &spec,
@@ -88,7 +57,7 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alice@pingcap.com", build.Meta.CreatedBy)
 	require.Equal(t, "v8.5.0-test.1", derefString(build.Spec.Version))
-	require.Equal(t, "pingcap/tidb-staging", derefString(build.Spec.GithubRepo))
+	require.Equal(t, "pingcap/tidb", derefString(build.Spec.GithubRepo))
 	require.Equal(t, 1, env.count(t))
 	require.Equal(t, 1, env.events())
 }

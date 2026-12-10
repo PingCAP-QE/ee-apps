@@ -1,4 +1,8 @@
 {{- if .Values.server.enabled }}
+{{- $browserPort := int .Values.service.browserCreatePort }}
+{{- if and $browserPort (or (eq $browserPort (int .Values.service.port)) (ne .Values.service.type "ClusterIP")) }}
+{{- fail "service.browserCreatePort requires a distinct port on a ClusterIP Service" }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,6 +16,12 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
+    {{- if $browserPort }}
+    - port: {{ $browserPort }}
+      targetPort: browser-create
+      protocol: TCP
+      name: browser-create
+    {{- end }}
   selector:
     {{- include "tibuild-v2.selectorLabels" . | nindent 4 }}
 {{- end }}

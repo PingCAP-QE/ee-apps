@@ -15,7 +15,6 @@ type User struct {
 
 type principalKey struct{}
 type presentedKey struct{}
-type browserTokenKey struct{}
 
 // WithUser installs an identity established by trusted application code.
 func WithUser(ctx context.Context, user User) context.Context {
@@ -33,11 +32,4 @@ func FromContext(ctx context.Context) (User, bool) {
 func CredentialPresented(ctx context.Context) bool {
 	presented, _ := ctx.Value(presentedKey{}).(bool)
 	return presented
-}
-
-// BrowserIDTokenFromContext returns the verified browser token for delegated
-// authorization. Treat the returned value as sensitive.
-func BrowserIDTokenFromContext(ctx context.Context) string {
-	token, _ := ctx.Value(browserTokenKey{}).(string)
-	return token
 }
