@@ -12,13 +12,16 @@ from ci_dashboard.common.db import install_sqlite_functions
 @pytest.fixture(autouse=True)
 def local_api_auth(monkeypatch):
     # Query tests use explicit local-development mode; auth tests re-enable the gate.
-    from ci_dashboard.api.auth import _warn_configuration, get_identity_verifier
+    from ci_dashboard.api.auth import _warn_configuration, get_api_clients, get_identity_verifier
 
     monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", "true")
+    monkeypatch.delenv("CI_DASHBOARD_API_CLIENTS_JSON", raising=False)
     get_identity_verifier.cache_clear()
+    get_api_clients.cache_clear()
     _warn_configuration.cache_clear()
     yield
     get_identity_verifier.cache_clear()
+    get_api_clients.cache_clear()
     _warn_configuration.cache_clear()
 
 

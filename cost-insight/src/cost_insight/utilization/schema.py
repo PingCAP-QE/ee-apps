@@ -29,6 +29,9 @@ _MYSQL_OPTIONS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_bin"}
 # Legacy rows kept sample_minutes == -1 with the mean in percent_sum and no peak.
 # AWS: cpu_percent_sum is the native daily mean, never multiplied/divided by minutes.
 # cpu_sample_minutes holds whole CUR billed runtime minutes; 0 also covers unknown legacy rows.
+# Azure: both percent_sum columns hold native daily means; peak NULL means unmeasured.
+# Both sample_minutes columns copy the same billed-compute approximation, not metric coverage.
+# Unknown duration uses 0 without invalidating a measured daily mean/peak pair.
 _machine_stats = (
     Column("cpu_percent_sum", Double, nullable=False),
     Column("cpu_sample_minutes", Integer, nullable=False),
@@ -54,7 +57,7 @@ machines = Table(
     "machine_utilization_daily",
     metadata,
     Column("id", ID_TYPE, primary_key=True, autoincrement=True),
-    Column("account_id", String(32), nullable=False),
+    Column("account_id", String(36), nullable=False),
     Column("region", String(64), nullable=False),
     Column("cluster_id", String(128), nullable=False, default=""),
     Column("machine_id", String(255), nullable=False),
@@ -112,7 +115,7 @@ tasks = Table(
     "utilization_task",
     metadata,
     Column("id", String(64), primary_key=True),
-    Column("account_id", String(32), nullable=False),
+    Column("account_id", String(36), nullable=False),
     Column("kind", String(16), nullable=False),
     Column("context_id", BigInteger),
     Column("payload_json", JSON, nullable=False),

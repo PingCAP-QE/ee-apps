@@ -79,6 +79,7 @@ from cost_insight.jobs.validate_aws_reconciliation import (
     resolve_reconciliation_source,
     run_aws_reconciliation,
 )
+from cost_insight.utilization.azure import ACCOUNT_ID as AZURE_UTILIZATION_ACCOUNT_ID
 
 
 class _ConnectionBoundEngine:
@@ -450,7 +451,14 @@ def build_parser() -> argparse.ArgumentParser:
     ec2_plan.add_argument("--usage-day", required=True, type=_parse_date)
     ec2_plan.add_argument("--dry-run", action="store_true", help="Count CUR candidates without connecting to TiDB")
 
+    azure_plan = subparsers.add_parser("plan-azure-utilization", help="Plan one explicit Azure billing-candidate day")
+    azure_plan.add_argument("--usage-day", required=True, type=_parse_date)
+    azure_plan.add_argument("--profile", required=True)
+    azure_plan.add_argument("--dry-run", action="store_true")
+
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
+    utilization_configure.add_argument("--account-id", choices=[AZURE_UTILIZATION_ACCOUNT_ID],
+                                       help="Configure Azure instead of Tencent")
     utilization_configure.add_argument("--profile", required=True)
     utilization_configure.add_argument("--start-date", type=_parse_date, required=True)
     utilization_configure.add_argument("--enable", action="store_true")
@@ -458,7 +466,8 @@ def build_parser() -> argparse.ArgumentParser:
     utilization_configure.add_argument("--dry-run", action="store_true")
     utilization_maintain = subparsers.add_parser("utilization-maintain", help="Bounded active-work cleanup and admission checks")
     utilization_maintain.add_argument("--dry-run", action="store_true")
-    utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID], help="Maintain EC2 instead of Tencent")
+    utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID, AZURE_UTILIZATION_ACCOUNT_ID],
+                                     help="Maintain machine-day checkpoints instead of Tencent")
     for command in ("sync-tencent-utilization", "utilization-dispatch", "utilization-worker"):
         utilization = subparsers.add_parser(command)
         utilization.add_argument("--dry-run", action="store_true")
@@ -472,7 +481,8 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             scope = utilization.add_mutually_exclusive_group(required=True)
             scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
-            scope.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID], help="EC2 dispatch or date-scoped backfill")
+            scope.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID, AZURE_UTILIZATION_ACCOUNT_ID],
+                               help="AWS/Azure dispatch or date-scoped backfill")
             utilization.add_argument("--limit", type=_parse_positive_int, default=100)
             if command == "utilization-worker":
                 utilization.add_argument("--machine-usage-day", type=_parse_date, action="append",
@@ -492,7 +502,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
-    if args.command == "plan-aws-ec2-utilization":
+    if args.command in {"plan-aws-ec2-utilization", "plan-azure-utilization"}:
         require_database = not args.dry_run
     if args.command == "utilization-worker" and args.account_id and not args.machine_usage_day:
         raise ValueError("--account-id requires --machine-usage-day; shared Kafka workers need --profile")
@@ -554,6 +564,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(summary, default=str))
         return 0
 
+    if args.command == "plan-azure-utilization":
+        from cost_insight.utilization import azure, store
+
+        engine, token = None, None
+        try:
+            profile = azure.load_profile(args.profile)
+            if not args.dry_run:
+                engine = build_engine(settings)
+                token = store.begin_azure_plan(engine, args.usage_day, profile=profile)
+            snapshot = azure.fetch_inventory(args.usage_day, profile)
+            summary = {"account_id": azure.ACCOUNT_ID, "usage_date": str(args.usage_day),
+                       "candidates": len(snapshot["instances"]), "dry_run": args.dry_run}
+            if not args.dry_run:
+                summary.update(store.plan_azure_day(engine, args.usage_day, snapshot, token))
+        except Exception as exc:  # noqa: BLE001 -- never expose source/DB payloads or signed URLs.
+            logging.getLogger(__name__).error("Azure planning failed for %s (%s)", args.usage_day, type(exc).__name__)
+            return 1
+        finally:
+            if engine is not None:
+                try:
+                    if token is not None:
+                        store.release_azure_plan(engine, args.usage_day, token)
+                finally:
+                    engine.dispose()
+        print(json.dumps(summary, default=str))
+        return 0
+
     if args.command == "utilization-probe":
         from cost_insight.utilization.tencent import load_profile, probe
 
@@ -567,16 +604,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         engine = build_engine(settings)
         try:
             if args.command == "utilization-maintain":
-                maintain = store.maintain_ec2 if args.account_id else store.maintain
+                maintain = (store.maintain_azure if args.account_id == AZURE_UTILIZATION_ACCOUNT_ID
+                            else store.maintain_ec2 if args.account_id else store.maintain)
                 result = maintain(engine, dry_run=args.dry_run)
             else:
-                profile = load_profile(args.profile) if args.profile else None
+                is_azure = getattr(args, "account_id", None) == AZURE_UTILIZATION_ACCOUNT_ID
+                if is_azure and args.command == "utilization-configure":
+                    from cost_insight.utilization.azure import load_profile as load_azure_profile
+                    profile = load_azure_profile(args.profile)
+                else:
+                    profile = load_profile(args.profile) if args.profile else None
                 scope = {"account_id": args.account_id} if getattr(args, "account_id", None) else {}
                 if args.command == "utilization-configure":
                     if args.enable and not args.confirm_source_horizons:
                         raise ValueError("--enable requires --confirm-source-horizons and recorded canary evidence")
-                    result = store.configure(engine, profile, start_date=args.start_date,
-                                             enabled=args.enable, dry_run=args.dry_run)
+                    configure = store.configure_azure if is_azure else store.configure
+                    result = configure(engine, profile, start_date=args.start_date,
+                                       enabled=args.enable, dry_run=args.dry_run)
                 elif args.command == "utilization-worker" and args.machine_usage_day:
                     result = runner.collect_machine_backfill(engine, profile, args.machine_usage_day,
                                                              limit=args.limit, dry_run=args.dry_run, **scope)

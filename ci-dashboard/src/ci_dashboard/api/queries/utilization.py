@@ -19,9 +19,12 @@ ACCOUNT_ID = "100050658403"
 STATE_KEY = f"utilization:{VENDOR}:{ACCOUNT_ID}"
 AWS_ACCOUNT_ID = "946646677266"
 AWS_STATE_KEY = f"utilization:aws-ec2:{AWS_ACCOUNT_ID}"
+AZURE_ACCOUNT_ID = "aaa5414d-7537-4e24-99bd-a7a841221810"
+AZURE_STATE_KEY = f"utilization:azure:{AZURE_ACCOUNT_ID}"
 ACCOUNTS = {
     ACCOUNT_ID: {"vendor": VENDOR, "label": "Tencent CICD", "classes": ("cvm", "tke_native")},
     AWS_ACCOUNT_ID: {"vendor": "aws", "label": "AWS qa-infra-dev", "classes": ("ec2",)},
+    AZURE_ACCOUNT_ID: {"vendor": "azure", "label": "Azure Dev", "classes": ("azure_vm", "azure_vmss")},
 }
 BEIJING = ZoneInfo("Asia/Shanghai")
 IDENTITY_KEYS = {
@@ -94,6 +97,8 @@ def _base(account_id: str = ACCOUNT_ID) -> dict:
     return {
         "enabled": is_enabled(), "version": 3, "vendor": _account(account_id)["vendor"],
         "account_id": account_id, "timezone": BEIJING.key,
+        **({"statistic_basis": "provider_daily", "duration_basis": "billed_compute_approx",
+            "population_basis": "billing_candidates"} if account_id == AZURE_ACCOUNT_ID else {}),
     }
 
 
@@ -129,12 +134,15 @@ def _iso(value):
 def _state(connection, account_id: str) -> dict:
     value = _json(connection.execute(
         text("SELECT watermark_json FROM cost_job_state WHERE job_name=:key"),
-        {"key": AWS_STATE_KEY if account_id == AWS_ACCOUNT_ID else STATE_KEY},
+        {"key": AZURE_STATE_KEY if account_id == AZURE_ACCOUNT_ID else
+            AWS_STATE_KEY if account_id == AWS_ACCOUNT_ID else STATE_KEY},
     ).scalar_one_or_none())
     return value if isinstance(value, dict) else {}
 
 
 def _configured(state: dict, account_id: str) -> bool:
+    if account_id == AZURE_ACCOUNT_ID:
+        return state.get("provider_contract") == "azure-vm-native-daily-v1"
     if account_id == AWS_ACCOUNT_ID:
         # The EC2 publisher records successful day checkpoints, not a Tencent V3 contract.
         return bool(state)
@@ -235,6 +243,31 @@ def _ec2_daily_cpu(row) -> tuple[float, float | None]:
     return avg, peak
 
 
+def _azure_identity_valid(row) -> bool:
+    machine = row["machine_id"]
+    resource = {"azure_vm": r"virtualmachines/[a-z0-9_.()-]+",
+                "azure_vmss": r"virtualmachinescalesets/[a-z0-9_.()-]+/virtualmachines/(0|[1-9][0-9]*)"}.get(row["resource_class"])
+    return bool(isinstance(machine, str) and machine == machine.lower() and len(machine) <= 255
+                and row["region"] == "westus3" and row["cluster_id"] == "" and resource and re.fullmatch(
+                    rf"/subscriptions/{AZURE_ACCOUNT_ID}/resourcegroups/[a-z0-9_.()-]+/providers/microsoft\.compute/{resource}",
+                    machine))
+
+
+def _azure_daily_metrics(row) -> dict:
+    if (not _azure_identity_valid(row) or type(row["cpu_sample_minutes"]) is not int
+            or row["cpu_sample_minutes"] != row["memory_sample_minutes"]):
+        raise ValueError("invalid Azure machine identity or duration")
+    minutes = _ec2_billed_minutes(row["cpu_sample_minutes"])
+    metrics = {}
+    for metric in METRICS:
+        avg, _, peak = (row[f"{metric}_{field}"] for field in MACHINE_FIELDS)
+        if not (avg == 0 if peak is None else 0 <= avg <= peak + 1e-9 and 0 <= peak <= 100):
+            raise ValueError("invalid Azure daily statistics")
+        metrics[metric] = {**_machine_metric(avg if peak is not None else None, minutes, peak,
+                                            daily_average=True), "observed_days": int(peak is not None)}
+    return metrics
+
+
 def _machine_interval_summary(rows, max_days: int, account_id: str) -> dict | None:
     if not rows:
         return None
@@ -245,7 +278,20 @@ def _machine_interval_summary(rows, max_days: int, account_id: str) -> dict | No
     ):
         return {"reason": "ambiguous_machine"}
     try:
-        if account_id == AWS_ACCOUNT_ID:
+        if account_id == AZURE_ACCOUNT_ID:
+            daily = [_azure_daily_metrics(row) for row in rows]
+            minutes = [day["cpu"]["sample_minutes"] for day in daily]
+            duration = sum(minutes) if len(rows) == max_days and all(value is not None for value in minutes) else None
+            metrics = {}
+            for metric in METRICS:
+                observed = [day[metric] for day in daily if day[metric]["avg"] is not None]
+                metrics[metric] = {
+                    **_machine_metric(math.fsum(value["avg"] for value in observed) / len(observed)
+                                      if observed else None, duration,
+                                      max((value["peak"] for value in observed), default=None), daily_average=True),
+                    "observed_days": len(observed),
+                }
+        elif account_id == AWS_ACCOUNT_ID:
             observed = [(avg, peak) for avg, peak in map(_ec2_daily_cpu, rows) if peak is not None]
             metrics = _ec2_metrics(math.fsum(avg for avg, _ in observed),
                                    max((peak for _, peak in observed), default=None), len(observed))
@@ -306,6 +352,8 @@ def _workload_partial(connection, start: date, end: date, now: datetime, stop: d
 
 
 def _review_predicates(account_id: str) -> tuple[str, str]:
+    if account_id == AZURE_ACCOUNT_ID:
+        return "cpu_peak_percent >= 0 AND memory_peak_percent >= 0", "FALSE"
     measured, low = "cpu_peak_percent >= 0", "cpu_peak_percent < 1"
     if account_id == AWS_ACCOUNT_ID:
         return measured, low
@@ -355,6 +403,8 @@ def get_daily(
     include_review_summary: bool = False, focus_only: bool = False,
 ) -> dict:
     account = _account(account_id)
+    if account_id == AZURE_ACCOUNT_ID and (include_review_summary or focus_only):
+        raise ValueError("Azure screening and focus rules are not defined")
     if kind not in {"machine", "workload"} or not 1 <= page <= 1000 or not 1 <= page_size <= 100:
         raise ValueError("invalid kind or pagination (page 1..1000, page_size 1..100)")
     if sort_by is not None and (kind != "machine" or sort_by not in {"cpu_avg", "cpu_peak"}):
@@ -420,7 +470,7 @@ def get_daily(
         table, order = "machine_utilization_daily", "usage_date DESC,region,cluster_id,machine_id"
         if sort_by is not None:
             cpu_avg = ("CASE WHEN cpu_peak_percent IS NOT NULL THEN cpu_percent_sum END"
-                       if account_id == AWS_ACCOUNT_ID else _tencent_daily_mean_sql("cpu"))
+                       if account_id in {AWS_ACCOUNT_ID, AZURE_ACCOUNT_ID} else _tencent_daily_mean_sql("cpu"))
             metric = cpu_avg if sort_by == "cpu_avg" else "cpu_peak_percent"
             direction = "ASC" if sort_direction == "asc" else "DESC"
             # Keep unmeasured rows after observed zero and use the stable identity order for ties.
@@ -440,7 +490,7 @@ def get_daily(
             if not _configured(state, account_id):
                 return {**unavailable("unconfigured", account_id), "configured": False}
             if kind == "workload":
-                if account_id == AWS_ACCOUNT_ID:
+                if account_id in {AWS_ACCOUNT_ID, AZURE_ACCOUNT_ID}:
                     return {**unavailable("pod_collection_disabled", account_id), "configured": True}
                 pod_enabled = state.get("pod_collection_enabled") is True
                 stop = None if pod_enabled else _pod_stop_at(state)
@@ -490,7 +540,9 @@ def get_daily(
                 item = {key: row[key] for key in (
                     "region", "cluster_id", "machine_id", "resource_class",
                 )}
-                if account_id == AWS_ACCOUNT_ID:
+                if account_id == AZURE_ACCOUNT_ID:
+                    metrics = _azure_daily_metrics(row)
+                elif account_id == AWS_ACCOUNT_ID:
                     avg, peak = _ec2_daily_cpu(row)
                     metrics = _ec2_metrics(avg, peak, int(peak is not None),
                                            minutes=_ec2_billed_minutes(row["cpu_sample_minutes"]))
@@ -630,6 +682,31 @@ def _ec2_report_rows(connection, params):
     """), params).mappings().all()
 
 
+def _azure_report_rows(connection, params):
+    columns = []
+    valid = ["resource_class IN ('azure_vm','azure_vmss')", "cluster_id=''",
+             "cpu_sample_minutes=memory_sample_minutes", "cpu_sample_minutes BETWEEN 0 AND 1440",
+             "ROUND(cpu_sample_minutes,0)=cpu_sample_minutes"]
+    # PAD SPACE collation can merge malformed identities; reject padding before GROUP BY.
+    valid.extend(f"LENGTH({field})=LENGTH(RTRIM({field}))"
+                 for field in (*MACHINE_IDENTITY, "resource_class"))
+    for metric in METRICS:
+        total, _, peak = (f"{metric}_{field}" for field in MACHINE_FIELDS)
+        columns.extend((f"AVG(CASE WHEN {peak} IS NOT NULL THEN {total} END) AS {metric}_avg",
+                        f"COUNT({peak}) AS {metric}_observed_days", f"MAX({peak}) AS {metric}_peak"))
+        valid.append(f"(({total}=0 AND {peak} IS NULL) OR ({total}>=0 "
+                     f"AND {total}<={peak}+1e-9 AND {peak} BETWEEN 0 AND 100))")
+    identity = ",".join(MACHINE_IDENTITY)
+    return connection.execute(text(f"""
+        SELECT {identity}, MIN(resource_class) AS resource_class, MAX(resource_class) AS max_class,
+            {','.join(columns)}, MAX(CASE WHEN {' AND '.join(valid)} THEN 0 ELSE 1 END) AS invalid_data,
+            CASE WHEN COUNT(CASE WHEN cpu_sample_minutes>0 THEN 1 END)=:days
+                THEN SUM(cpu_sample_minutes) END AS duration
+        FROM machine_utilization_daily WHERE account_id=:account AND usage_date BETWEEN :start AND :end
+        GROUP BY {identity} ORDER BY {identity} LIMIT :limit
+    """), params).mappings().all()
+
+
 def _machine_report_rows(connection, params):
     columns = []
     valid = ["resource_class IN ('cvm', 'tke_native')"]
@@ -667,6 +744,20 @@ def _machine_report_rows(connection, params):
 
 
 def _machine_report_daily_trend(connection, params) -> list[dict]:
+    if params["account"] == AZURE_ACCOUNT_ID:
+        columns = []
+        for metric in METRICS:
+            columns.extend((f"AVG(CASE WHEN {metric}_peak_percent IS NOT NULL THEN {metric}_percent_sum END) AS {metric}_avg",
+                            f"COUNT({metric}_peak_percent) AS {metric}_machines"))
+        rows = connection.execute(text(f"""
+            SELECT usage_date,{','.join(columns)} FROM machine_utilization_daily
+            WHERE account_id=:account AND usage_date BETWEEN :start AND :end
+            GROUP BY usage_date ORDER BY usage_date
+        """), params).mappings()
+        return [{"usage_date": str(row["usage_date"])[:10], "metrics": {
+            metric: {"avg": row[f"{metric}_avg"], "machines": row[f"{metric}_machines"], "sample_minutes": None}
+            for metric in METRICS
+        }} for row in rows]
     if params["account"] == AWS_ACCOUNT_ID:
         rows = connection.execute(text(f"""
             SELECT usage_date, AVG(cpu_percent_sum) AS cpu_avg, COUNT(*) AS machines
@@ -725,6 +816,7 @@ def get_machine_report(
 ) -> dict:
     _account(account_id)
     is_aws = account_id == AWS_ACCOUNT_ID
+    is_azure = account_id == AZURE_ACCOUNT_ID
     now = now or utc_now()
     if start_date is None and end_date is None:
         end_date = now.astimezone(BEIJING).date()
@@ -738,12 +830,14 @@ def get_machine_report(
     if engine is None:
         return unavailable("database_unavailable", account_id)
     limit = AWS_MACHINE_REPORT_LIMIT if is_aws else MACHINE_REPORT_LIMIT
-    params = {"account": account_id, "start": start.isoformat(), "end": end.isoformat(), "limit": limit + 1}
+    params = {"account": account_id, "start": start.isoformat(), "end": end.isoformat(), "limit": limit + 1,
+              "days": days}
     try:
         with engine.connect() as connection:
             if not _configured(_state(connection, account_id), account_id):
                 return {**unavailable("unconfigured", account_id), "configured": False}
-            rows = _ec2_report_rows(connection, params) if is_aws else _machine_report_rows(connection, params)
+            rows = (_azure_report_rows(connection, params) if is_azure else
+                    _ec2_report_rows(connection, params) if is_aws else _machine_report_rows(connection, params))
             if len(rows) > limit:
                 return {**unavailable("report_too_large", account_id), "row_limit": limit}
             if any(row["invalid_data"] or (not is_aws and row["resource_class"] != row["max_class"])
@@ -757,7 +851,16 @@ def get_machine_report(
     items, averages = [], {metric: [] for metric in METRICS}
     try:
         for row in rows:
-            if is_aws:
+            if is_azure:
+                if not _azure_identity_valid(row):
+                    raise ValueError("invalid Azure machine identity")
+                metrics = {metric: {
+                    **_machine_metric(row[f"{metric}_avg"], int(row["duration"]) if row["duration"] is not None else None,
+                                      row[f"{metric}_peak"], daily_average=True),
+                    "observed_days": row[f"{metric}_observed_days"],
+                } for metric in METRICS}
+                signal = None
+            elif is_aws:
                 metrics = _ec2_metrics(row["cpu_total"], row["cpu_peak"], row["observed_days"])
                 signal = None  # Tencent's screening rules require CPU and memory minutes.
             elif row["native_day"]:
@@ -781,9 +884,10 @@ def get_machine_report(
     except (ValueError, TypeError, OverflowError):
         return unavailable("invalid_data", account_id)
     return {
+        **(_base(account_id) if is_azure else {}),
         "available": True, "configured": True, "version": 3, "account_id": account_id,
         "timezone": BEIJING.key, "start_date": start.isoformat(), "end_date": end.isoformat(),
-        **({"uses_native_daily": True} if not is_aws and any(row["native_day"] for row in rows) else {}),
+        **({"uses_native_daily": True} if not is_aws and not is_azure and any(row["native_day"] for row in rows) else {}),
         "metrics": fleet_metrics, "items": items, "daily_trend": daily_trend,
     }
 
@@ -885,11 +989,32 @@ def get_status(engine: Engine | None, *, now: datetime | None = None, account_id
             latest_machine_usage_date = connection.execute(text(
                 "SELECT MAX(usage_date) FROM machine_utilization_daily WHERE account_id=:account "
                 "AND usage_date BETWEEN :first AND :end"
-                + (" AND cpu_peak_percent IS NOT NULL" if is_aws else "")
+                + (" AND cpu_peak_percent IS NOT NULL" if is_aws else
+                   " AND (cpu_peak_percent IS NOT NULL OR memory_peak_percent IS NOT NULL)"
+                   if account_id == AZURE_ACCOUNT_ID else "")
             ), params).scalar()
             if not _configured(state, account_id):
                 return {**base, "available": True, "configured": False, "reason": "unconfigured"}
             latest = str(latest_machine_usage_date)[:10] if latest_machine_usage_date else None
+            if account_id == AZURE_ACCOUNT_ID:
+                counts = dict(connection.execute(text("""
+                    SELECT COUNT(*) AS candidate_machine_days,
+                        COUNT(CASE WHEN cpu_peak_percent IS NOT NULL AND memory_peak_percent IS NOT NULL
+                            THEN 1 END) AS complete_machine_days,
+                        COUNT(CASE WHEN (cpu_peak_percent IS NULL AND memory_peak_percent IS NOT NULL)
+                            OR (cpu_peak_percent IS NOT NULL AND memory_peak_percent IS NULL)
+                            THEN 1 END) AS partial_machine_days,
+                        COUNT(CASE WHEN cpu_peak_percent IS NULL AND memory_peak_percent IS NULL
+                            THEN 1 END) AS missing_machine_days
+                    FROM machine_utilization_daily WHERE account_id=:account AND usage_date BETWEEN :first AND :end
+                """), params).mappings().one())
+                backlog = dict(connection.execute(text("""
+                    SELECT status,COUNT(*) FROM utilization_task WHERE account_id=:account AND kind='machine'
+                    AND status IN ('pending','running','retry') AND deadline_at>:now GROUP BY status
+                """), params).all())
+                return {**base, **windows, **counts, "available": True, "configured": True, "reason": None,
+                        "latest_machine_usage_date": latest,
+                        "task_backlog": {key: backlog.get(key, 0) for key in ("pending", "running", "retry")}}
             if is_aws:
                 return {**base, **windows, "available": True, "configured": True,
                         "reason": None, "latest_machine_usage_date": latest}

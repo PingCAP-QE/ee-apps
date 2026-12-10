@@ -124,6 +124,215 @@ def test_disabled_needs_no_database(monkeypatch):
     assert queries.get_machine_report(None)["reason"] == "disabled"
 
 
+AZURE_ACCOUNT_ID = "aaa5414d-7537-4e24-99bd-a7a841221810"
+AZURE_MACHINE_ID = f"/subscriptions/{AZURE_ACCOUNT_ID}/resourcegroups/ci/providers/microsoft.compute/virtualmachines/vm-a"
+
+
+@pytest.fixture
+def azure(client, engine):
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+            "key": f"utilization:azure:{AZURE_ACCOUNT_ID}",
+            "state": json.dumps({"provider_contract": "azure-vm-native-daily-v1"}),
+        })
+    return client, engine
+
+
+def azure_insert(engine, **extra):
+    insert(engine, **{"account_id": AZURE_ACCOUNT_ID, "region": "westus3", "resource_class": "azure_vm",
+                      "machine_id": AZURE_MACHINE_ID, **extra})
+
+
+def test_azure_daily_preserves_native_zero_and_missing_without_duration(azure):
+    client, engine = azure
+    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=machine_metric(14, 0, 14))
+    azure_insert(engine, usage_date="2026-11-23", cpu=MISSING_MACHINE_METRIC,
+                 memory=machine_metric(0, 0, 0))
+    params = {"account_id": AZURE_ACCOUNT_ID, "resource_class": "azure_vm", "machine_id": AZURE_MACHINE_ID}
+    response = client.get("/api/v1/utilization/daily", params=params)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["available"] and payload["vendor"] == "azure"
+    assert {key: payload[key] for key in ("statistic_basis", "duration_basis", "population_basis")} == {
+        "statistic_basis": "provider_daily", "duration_basis": "billed_compute_approx",
+        "population_basis": "billing_candidates",
+    }
+    assert payload["items"][0]["metrics"] == {
+        "cpu": {"avg": 0, "peak": 0, "sample_minutes": None, "observed_days": 1},
+        "memory": {"avg": 14, "peak": 14, "sample_minutes": None, "observed_days": 1},
+    }
+    assert payload["items"][1]["metrics"] == {
+        "cpu": {"avg": None, "peak": None, "sample_minutes": None, "observed_days": 0},
+        "memory": {"avg": 0, "peak": 0, "sample_minutes": None, "observed_days": 1},
+    }
+    assert not any(item["review_candidate"] or item["focus_candidate"] for item in payload["items"])
+
+
+def test_azure_interval_and_report_use_equal_valid_days_and_candidate_population(azure):
+    client, engine = azure
+    azure_insert(engine, usage_date="2026-11-22", cpu=machine_metric(10, 60, 20),
+                 memory=machine_metric(40, 60, 80))
+    azure_insert(engine, usage_date="2026-11-23", cpu=machine_metric(30, 1440, 50),
+                 memory=machine_metric(0, 1440, 0))
+    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=MISSING_MACHINE_METRIC)
+    missing_id = AZURE_MACHINE_ID.replace("vm-a", "missing")
+    azure_insert(engine, machine_id=missing_id, cpu=MISSING_MACHINE_METRIC)
+    params = {"account_id": AZURE_ACCOUNT_ID, "start_date": "2026-11-22", "end_date": "2026-11-24"}
+    response = client.get("/api/v1/utilization/daily", params={**params, "machine_id": AZURE_MACHINE_ID, "page_size": 1})
+    summary = response.json()["interval_summary"]
+    assert summary["metrics"] == {
+        "cpu": {"avg": pytest.approx(13.3333333333), "peak": 50, "sample_minutes": None, "observed_days": 3},
+        "memory": {"avg": 20, "peak": 80, "sample_minutes": None, "observed_days": 2},
+    }
+    result = client.get(MACHINE_REPORT_PATH, params=params)
+    assert result.status_code == 200
+    report = result.json()
+    assert report["available"] and report["population_basis"] == "billing_candidates"
+    assert len(report["items"]) == 2  # Unmeasured billing candidates must not disappear.
+    machine = next(item for item in report["items"] if item["machine_id"] == AZURE_MACHINE_ID)
+    assert machine["metrics"] == summary["metrics"] and machine["status"] is None
+    assert report["metrics"]["cpu"] == {"avg": pytest.approx(13.3333333333), "machines": 1}
+    assert report["metrics"]["memory"] == {"avg": 20, "machines": 1}
+    assert [day["metrics"]["cpu"]["avg"] for day in report["daily_trend"]] == [10, 30, 0]
+    assert [day["metrics"]["memory"]["avg"] for day in report["daily_trend"]] == [40, 0, None]
+    known = client.get("/api/v1/utilization/daily", params={**params, "machine_id": AZURE_MACHINE_ID,
+                       "end_date": "2026-11-23"}).json()["interval_summary"]
+    assert known["metrics"]["cpu"]["sample_minutes"] == known["metrics"]["memory"]["sample_minutes"] == 1500
+    unrecorded = {**params, "start_date": "2026-11-21", "end_date": "2026-11-23"}
+    summary = client.get("/api/v1/utilization/daily", params={**unrecorded, "machine_id": AZURE_MACHINE_ID}).json()["interval_summary"]
+    assert summary["metrics"]["cpu"]["sample_minutes"] is None
+    report = client.get(MACHINE_REPORT_PATH, params=unrecorded).json()
+    assert report["items"][0]["metrics"]["cpu"]["sample_minutes"] is None
+
+
+def test_azure_status_uses_scoped_contract_and_retained_candidate_counts(azure):
+    client, engine = azure
+    azure_insert(engine, usage_date="2026-11-22", cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0))
+    azure_insert(engine, usage_date="2026-11-23", cpu=machine_metric(2, 0, 5))
+    azure_insert(engine, cpu=MISSING_MACHINE_METRIC)
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO utilization_task (id,account_id,status,deadline_at,kind) "
+                                "VALUES ('azure-retry',:account,'retry','2026-11-25','machine')"),
+                           {"account": AZURE_ACCOUNT_ID})
+    response = client.get("/api/v1/utilization/status", params={"account_id": AZURE_ACCOUNT_ID})
+    assert response.status_code == 200
+    status = response.json()
+    assert status["available"] and status["configured"] and status["vendor"] == "azure"
+    assert status["latest_machine_usage_date"] == "2026-11-23"
+    assert status["candidate_machine_days"] == 3
+    assert status["complete_machine_days"] == 1
+    assert status["partial_machine_days"] == 1
+    assert status["missing_machine_days"] == 1
+    assert status["task_backlog"] == {"pending": 0, "running": 0, "retry": 1}
+    assert status["machine_report_window"] == {"start_date": "2026-10-26", "end_date": "2026-11-24"}
+    assert "pod_collection_enabled" not in status and "healthy" not in status
+    assert any(account["account_id"] == AZURE_ACCOUNT_ID for account in status["accounts"])
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE cost_job_state SET watermark_json='{}' WHERE job_name=:key"),
+                           {"key": f"utilization:azure:{AZURE_ACCOUNT_ID}"})
+    assert client.get("/api/v1/utilization/status", params={"account_id": AZURE_ACCOUNT_ID}).json()["configured"] is False
+
+
+@pytest.mark.parametrize("params", [
+    {"focus_only": True}, {"include_review_summary": True}, {"resource_class": "ec2"},
+    {"resource_class": "cvm"}, {"account_id": "aaa5414d-7537-4e24-99bd-a7a841221811"},
+    {"account_id": queries.ACCOUNT_ID, "resource_class": "azure_vm"},
+    {"account_id": queries.AWS_ACCOUNT_ID, "resource_class": "azure_vmss"},
+])
+def test_azure_undefined_screening_and_account_class_combinations_fail_closed(azure, params):
+    client, _ = azure
+    assert client.get("/api/v1/utilization/daily", params={"account_id": AZURE_ACCOUNT_ID, **params}).status_code == 422
+
+
+@pytest.mark.parametrize("changes", [
+    {"cpu_percent_sum": 10, "cpu_peak_percent": None}, {"cpu_percent_sum": 11, "cpu_peak_percent": 10},
+    {"cpu_peak_percent": 101}, {"memory_percent_sum": -1}, {"memory_sample_minutes": 1},
+    {"cpu_sample_minutes": 1441, "memory_sample_minutes": 1441},
+    {"cpu_sample_minutes": 1.5, "memory_sample_minutes": 1.5},
+    {"cpu_sample_minutes": None, "memory_sample_minutes": None}, {"resource_class": "cvm"},
+    {"cluster_id": "aks-cluster"}, {"machine_id": AZURE_MACHINE_ID.upper()},
+    {"machine_id": "/subscriptions/other/resourcegroups/ci/providers/microsoft.compute/virtualmachines/vm-a"},
+    {"machine_id": f"/subscriptions/{AZURE_ACCOUNT_ID}/not-a-machine"},
+])
+def test_azure_invalid_facts_are_not_published_as_daily_or_fleet_values(azure, changes):
+    client, engine = azure
+    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0), **changes)
+    for path in ("daily", "machine-report"):
+        payload = client.get(f"/api/v1/utilization/{path}", params={"account_id": AZURE_ACCOUNT_ID}).json()
+        assert payload["available"] is False and payload["reason"] == "invalid_data", (path, changes, payload)
+
+
+@pytest.mark.parametrize("region,resource_class,resource_path,valid", [
+    ("westus3", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", True),
+    ("westus3", "azure_vm", "ci.test_(1)-a/providers/microsoft.compute/virtualmachines/vm_.(1)-a", True),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/0", True),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/12", True),
+    ("eastus", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
+    ("WestUS3", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
+    ("westus3", "azure_vm", "ci space/providers/microsoft.compute/virtualmachines/vm-a", False),
+    ("westus3", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm:a", False),
+    ("westus3", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm a", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set space/virtualmachines/0", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/not-an-instance-number", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/00", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/01", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/-1", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/1.0", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/+1", False),
+    ("westus3", "azure_vm", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/0", False),
+    ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
+])
+def test_azure_canonical_identity_vectors_gate_public_daily_and_fleet_population(
+    azure, region, resource_class, resource_path, valid,
+):
+    client, engine = azure
+    azure_insert(engine, machine_id=AZURE_MACHINE_ID.replace("vm-a", "vm-control"),
+                 cpu=machine_metric(10, 0, 10), memory=machine_metric(20, 0, 20))
+    machine_id = f"/subscriptions/{AZURE_ACCOUNT_ID}/resourcegroups/{resource_path}"
+    azure_insert(engine, region=region, resource_class=resource_class, machine_id=machine_id,
+                 cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0))
+    for path in ("daily", "machine-report"):
+        response = client.get(f"/api/v1/utilization/{path}", params={"account_id": AZURE_ACCOUNT_ID})
+        assert response.status_code == 200
+        payload = response.json()
+        if valid:
+            assert payload["available"] is True and len(payload["items"]) == 2
+            assert machine_id in {item["machine_id"] for item in payload["items"]}
+            if path == "machine-report":
+                assert payload["metrics"] == {"cpu": {"avg": 5, "machines": 2},
+                                              "memory": {"avg": 10, "machines": 2}}
+        else:
+            assert payload["available"] is False and payload["reason"] == "invalid_data"
+            assert payload["items"] == []
+            assert "metrics" not in payload and "daily_trend" not in payload
+
+
+def test_azure_vmss_is_a_child_machine_and_workload_and_metadata_remain_unsupported(azure):
+    client, engine = azure
+    machine_id = f"/subscriptions/{AZURE_ACCOUNT_ID}/resourcegroups/ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/0"
+    azure_insert(engine, resource_class="azure_vmss", machine_id=machine_id,
+                 cpu=machine_metric(2.2132847222222223, 0, 3.5), memory=machine_metric(14, 0, 14))
+    params = {"account_id": AZURE_ACCOUNT_ID, "resource_class": "azure_vmss"}
+    payload = client.get("/api/v1/utilization/daily", params=params).json()
+    assert payload["items"][0]["machine_id"] == machine_id
+    assert payload["items"][0]["metrics"]["cpu"]["avg"] == pytest.approx(2.2132847222222223)
+    workload = client.get("/api/v1/utilization/daily", params={"account_id": AZURE_ACCOUNT_ID, "kind": "workload"})
+    assert workload.status_code == 200 and workload.json()["reason"] == "pod_collection_disabled"
+    assert client.get("/api/v1/utilization/machine-metadata", params={
+        "account_id": AZURE_ACCOUNT_ID, "usage_date": "2026-11-24", "machine_id": machine_id, "region": "westus3",
+    }).status_code == 422
+
+
+def test_azure_endpoints_keep_utilization_allowlist_gate(engine, monkeypatch):
+    monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
+    app = create_app()
+    app.dependency_overrides[routes.utilization_allowed] = lambda: False
+    app.dependency_overrides[routes.utilization_engine] = lambda: engine
+    with TestClient(app) as client:
+        for path in ("daily", "machine-report", "status"):
+            assert client.get(f"/api/v1/utilization/{path}", params={"account_id": AZURE_ACCOUNT_ID}).status_code == 403
+
+
 AWS_DAILY = "/api/v1/utilization/aws-ec2/daily"
 
 
@@ -881,7 +1090,7 @@ def test_aws_daily_statistics_remain_cpu_only_and_account_scoped(client, engine,
     status = client.get("/api/v1/utilization/status", params=options).json()
     assert status["configured"] and status["vendor"] == "aws" and status["account_id"] == account_id
     assert status["latest_machine_usage_date"] == "2026-11-23"  # Placeholder on the next day.
-    assert [account["account_id"] for account in status["accounts"]] == [queries.ACCOUNT_ID, account_id]
+    assert [account["account_id"] for account in status["accounts"]] == [queries.ACCOUNT_ID, account_id, AZURE_ACCOUNT_ID]
     assert {"task_backlog", "workload_window", "healthy"}.isdisjoint(status)
     workload = client.get("/api/v1/utilization/daily", params={**options, "kind": "workload"}).json()
     assert workload["reason"] == "pod_collection_disabled" and workload["account_id"] == account_id
