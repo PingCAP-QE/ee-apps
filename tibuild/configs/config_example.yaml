@@ -8,6 +8,8 @@ store:
   # mysql example:
   #   root:password@tcp(127.0.0.1:3306)/tibuild?charset=utf8mb4&parseTime=True&loc=Local
   dsn: "root:your-password@tcp(127.0.0.1:3306)/your_db_name?charset=utf8mb4&parseTime=True&loc=Local"
+  # MySQL DSNs default to timeout=3s, readTimeout=8s and writeTimeout=5s.
+  # Explicit positive DSN timeouts override the socket defaults.
   # Connection pool. Rotate connections before the DB/proxy closes idle ones;
   # stale connections otherwise fail with "invalid connection"/"unexpected EOF".
   # Defaults: max_open_conns=32, max_idle_conns=8, conn_max_lifetime=3m,

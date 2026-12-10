@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
@@ -111,6 +114,66 @@ func TestSupersedeSameDigestIsIdempotent(t *testing.T) {
 	count, err := svc.db.PublishUnit.Query().Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+}
+
+func TestTiUPDeliveryRecoversLostCommitAcknowledgment(t *testing.T) {
+	cases := loadGoldenCases(t)
+	artifact := &supersedeArtifact{
+		config: cases[nightlyArtifact].ArtifactConfig,
+		digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+	}
+	ctx := context.Background()
+	svc, _ := newSupersedeService(t, map[string]*supersedeArtifact{nightlyArtifact: artifact})
+
+	drv, err := entsql.Open(dialect.SQLite, "file:"+t.Name()+"?mode=memory&cache=shared&_fk=1")
+	require.NoError(t, err)
+	fault := &loseCommitAckDriver{Driver: drv}
+	db := ent.NewClient(ent.Driver(fault))
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, db.Schema.Create(ctx))
+	svc.db = db
+	fault.armed = true
+
+	payload := &publish.DeliveryByRulesPayload{ArtifactURL: nightlyArtifact}
+	first, err := svc.DeliveryByRules(ctx, payload)
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	require.False(t, fault.armed, "the transaction must encounter a lost COMMIT acknowledgment")
+
+	// Replay after the worker has completed the unit also reuses its steps.
+	unit, err := db.PublishUnit.Query().Only(ctx)
+	require.NoError(t, err)
+	_, err = unit.Update().SetState(PublishStateSucceeded).Save(ctx)
+	require.NoError(t, err)
+	second, err := svc.DeliveryByRules(ctx, payload)
+	require.NoError(t, err)
+	require.ElementsMatch(t, first, second)
+	count, err := db.PublishUnit.Query().Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+type loseCommitAckDriver struct {
+	dialect.Driver
+	armed bool
+}
+
+func (d *loseCommitAckDriver) Tx(ctx context.Context) (dialect.Tx, error) {
+	tx, err := d.Driver.Tx(ctx)
+	if err != nil || !d.armed {
+		return tx, err
+	}
+	d.armed = false
+	return loseCommitAckTx{Tx: tx}, nil
+}
+
+type loseCommitAckTx struct{ dialect.Tx }
+
+func (tx loseCommitAckTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return mysql.ErrInvalidConn
 }
 
 // A formal vX.Y.Z with a different digest is rejected at enqueue with 409.

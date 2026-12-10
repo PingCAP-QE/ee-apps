@@ -196,18 +196,28 @@ func (s *publishsrvc) claimStep(ctx context.Context) (*ent.PublishStep, error) {
 			update = update.SetStartedAt(now)
 		}
 		updated, err := update.Save(ctx)
-		if err != nil {
-			return nil, err
+		if err == nil && updated == 0 {
+			continue
 		}
-		if updated == 1 {
-			// The unit leaves the queue as soon as one of its steps runs.
-			if err := s.markUnitRunning(ctx, candidate.UnitID); err != nil {
-				s.logger.Err(err).Str("unit_id", candidate.UnitID).Msg("failed to mark the publish unit as running")
-			}
+		readClaim := func(ctx context.Context) (*ent.PublishStep, error) {
 			return s.db.PublishStep.Query().
-				Where(entpublishstep.ID(candidate.ID), entpublishstep.ClaimedBy(token)).
+				Where(entpublishstep.ID(candidate.ID), entpublishstep.ClaimedBy(token),
+					entpublishstep.State(PublishStepStateClaimed), entpublishstep.LeaseUntilGT(s.now())).
 				Only(ctx)
 		}
+		if err != nil {
+			if !isStoreConnectionError(err) {
+				return nil, err
+			}
+			if _, err := confirmStoreWrite(ctx, err, readClaim); err != nil {
+				return nil, err
+			}
+		}
+		// The unit leaves the queue as soon as one of its steps runs.
+		if err := s.markUnitRunning(ctx, candidate.UnitID); err != nil {
+			s.logger.Err(err).Str("unit_id", candidate.UnitID).Msg("failed to mark the publish unit as running")
+		}
+		return readClaim(ctx)
 	}
 	return nil, nil
 }

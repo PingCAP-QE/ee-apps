@@ -9,6 +9,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 )
 
 func TestIsBadConnError(t *testing.T) {
@@ -65,5 +67,16 @@ func TestRetryOnBadConnRecoversAndKeepsRealErrors(t *testing.T) {
 		})
 		require.ErrorIs(t, err, realErr)
 		require.Equal(t, 1, attempts)
+	})
+}
+
+// loseStoreMutationResponse lets the database apply a worker's guarded update
+// before simulating a broken connection on its reply.
+func loseStoreMutationResponse(next ent.Mutator) ent.Mutator {
+	return ent.MutateFunc(func(ctx context.Context, mutation ent.Mutation) (ent.Value, error) {
+		if _, err := next.Mutate(ctx, mutation); err != nil {
+			return nil, err
+		}
+		return nil, mysql.ErrInvalidConn
 	})
 }

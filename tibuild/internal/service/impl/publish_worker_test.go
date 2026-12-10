@@ -162,6 +162,19 @@ func TestClaimStepIsExclusive(t *testing.T) {
 	require.Nil(t, second, "a claimed step is invisible to other workers")
 }
 
+func TestClaimStepRecoversLostWriteResponse(t *testing.T) {
+	const artifact = "example.com/hub/pingcap/widget/image:v8.5.0-enterprise"
+	svc := newPublishWorkerTestService(t, newRegistryStub(map[string]string{artifact: publishTestDigest}), nil)
+	unit := enqueue(t, svc, artifact)
+	svc.db.PublishStep.Use(loseStoreMutationResponse)
+
+	step, err := svc.claimStep(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, unit.Steps[0].ID, step.ID)
+	require.Equal(t, 1, step.Attempts)
+	require.NotEmpty(t, step.ClaimedBy)
+}
+
 func TestClaimStepPrefersHigherPriority(t *testing.T) {
 	svc := newPublishTestService(t, publishTestRules, nil)
 	ctx := context.Background()
