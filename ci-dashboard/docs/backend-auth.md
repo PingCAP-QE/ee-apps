@@ -6,6 +6,8 @@ Every company Workspace user may read Dashboard data. No team-level RBAC or new
 login flow is required. Google Workspace Internal OIDC at Envoy remains the
 browser login mechanism; the application independently verifies Google's signed
 ID token so that a direct Service or Pod request cannot skip identity checks.
+An explicitly scoped API Key is the alternative machine identity described below;
+it does not grant company-user identity or general Dashboard access.
 
 The 2026-10-29 read-only investigation found anonymous `200 application/json`
 responses from `/api/v1/pages/cost-sources` over both Service and Pod IPs, including
@@ -17,8 +19,10 @@ would not establish this boundary.
 
 This change protects HTTP APIs, frontend/static files, and OpenAPI/docs before
 routing, validation or SQL. Only exact GET/HEAD `/healthz`, `/livez` and `/readyz`
-paths are exempt. Readiness still checks authentication configuration and DB
-connectivity; liveness does not depend on either. There are no WebSocket routes.
+paths are exempt. Readiness still checks Google authentication configuration and DB
+connectivity; liveness does not depend on either. API-key configuration is checked
+only on key-bearing requests, so a malformed machine configuration does not evict
+working browser-serving Pods. There are no WebSocket routes.
 
 ## Credential contract
 
@@ -62,6 +66,81 @@ are `private, no-store`.
 Credentials, claims and verifier exception details are not returned or logged.
 Missing/invalid configuration logs only the affected environment variable name,
 once per variable per process; values are never included.
+
+## Machine API Key contract
+
+The first machine client is `flaky`. The backend's `API_KEY_ALLOWED_PATHS` contains
+17 exact GET paths: the eight `/api/v1/flaky/...` query APIs, `/api/v1/pages/flaky`,
+and its eight finite JSON sections. These JSON APIs are not frontend HTML.
+No wildcard, path template, Cost, Utilization, filter-discovery, freshness,
+frontend/static, docs, or write access is granted. Existing query parameters and
+validation remain unchanged; endpoint access is not repo/team row-level isolation.
+
+Calls use exactly one `X-CI-Dashboard-API-Key` header containing a 43-character
+base64url credential generated from 32 random bytes. Presence of this header
+selects machine authentication; empty, duplicate, malformed, unknown, or expired
+keys return 401, **without falling back to a valid Google credential**. A valid
+key outside its exact path/method permissions returns 403 before routing/SQL.
+Noncanonical encoded paths are denied rather than redirected into permissions.
+Self-reported client/email headers, cookies and URL parameters are not credentials.
+
+`CI_DASHBOARD_API_CLIENTS_JSON` is an app-only Secret-backed JSON array. Each
+record has exactly `client_id`, `allowed_paths`, and `keys`; each key has exactly
+`sha256` (64 lowercase hex characters) and `expires_at` (RFC3339 UTC ending in
+`Z`). Client IDs match `[a-z0-9][a-z0-9_-]{0,63}` and are unique. Paths must be
+nonempty literal members of the 17-path source allowlist. Normally one key is
+active per app; at most two are accepted for rotation, with digests globally
+unique. Unknown/duplicate JSON fields and malformed records fail closed.
+See the [design schema](api-key-auth-design.md#41-一个配置不建数据库).
+
+Missing configuration disables key access; `[]` revokes every client. Invalid
+configuration returns 503 only for the key branch and logs the variable name
+once per process, without values. Both successful and failed parsing are cached
+until process replacement; expiry is checked on each request. Google requests
+and shared readiness do not load this configuration. Every key-branch response,
+including validation errors and unhandled 500s, is `private, no-store`.
+
+Raw keys belong only in caller-specific Secret Manager Secrets. Dashboard gets
+only hashes/expiry/permissions via `ee-gcp-sm` → ExternalSecret
+`apps/ci-dashboard-api-clients` → Secret `ci-dashboard-api-clients`, key
+`clients.json` → required app `secretKeyRef`. Missing this required Kubernetes
+Secret/key can prevent new Pods starting: provision and verify it before rollout.
+Never inject these settings into jobs, OAuth Secrets, Git, logs, or browser code.
+
+Two exact-GET HTTPRoutes, `ci-dashboard-machine-api` (8 direct APIs) and
+`ci-dashboard-machine-flaky-pages` (9 JSON aggregate/section APIs), expose
+`/dashboard-api/v1/...` and rewrite to the existing `/api/v1/...` handlers on the
+same Service. Both have reviewed backend-auth boundary exceptions, not a Google
+auth bypass on the existing browser route. The backend independently verifies keys even on Service/Pod requests;
+`api_client_id` is audited, while `verified_company_email` remains unset. No raw
+key, digest, token, query or unregistered path is included in authentication logs.
+The API also uses a standard logging filter to omit query strings from Uvicorn
+access records while retaining method/path/status. This is tested with default
+access logging, not `--no-access-log`; upstream gateway/LB log privacy still needs
+its separately authorized rollout check.
+
+**No machine route is enabled by merging application code alone.** Generate the
+formal key immediately before the separately authorized deployment; ship a
+verified supporting backend image and the Secret first. Then validate key access
+and denials before opening both approved machine routes. Keep browser OIDC/CSRF intact;
+do not guess a release tag or merge activation config before prerequisites exist.
+
+Rotation is manual: publish a second hash, force-sync the ExternalSecret, confirm
+the target Secret version, restart all app Pods and check real requests; switch
+the caller, then remove the old hash and repeat. Revocation is not complete until
+all serving Pods reject the old key. A Secret update does not refresh environment
+variables. Emergency containment/rollback must remove **both** `ci-dashboard-machine-api`
+and `ci-dashboard-machine-flaky-pages` through GitOps and verify neither exists
+in the effective data plane after reconciliation. Removing just one leaves the
+other API group exposed; removing both still does not revoke internal direct
+access. Follow the [canonical ops runbook](https://github.com/PingCAP-QE/ee-ops/blob/main/docs/credential-rotation/dashboard-api-key.md)
+for staged activation and all-replica credential revocation.
+
+The approved initial callers are low-frequency (one in-flight request per app,
+at least a minute between scheduled fetches, failure backoff). This is a caller
+contract, not enforced throttling or demonstrated capacity/abuse protection.
+For the probe limits and remaining rollout checks, see the
+[isolated probe evidence](api-key-auth-probe.md).
 
 ## Required deployment configuration
 

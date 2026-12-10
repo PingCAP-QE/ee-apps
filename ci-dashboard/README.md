@@ -47,6 +47,13 @@ The app requires a verified company Google ID token by default, including on
 in-cluster Service/Pod requests. Deployment needs Envoy ID-token forwarding and
 explicit client-ID/Workspace-domain configuration; merging code alone is not a
 production fix. See [the authentication and rollout contract](docs/backend-auth.md).
+Approved server applications can alternatively use an individually scoped API Key
+in `X-CI-Dashboard-API-Key`; only the 17 approved Flaky GET JSON endpoints can be
+configured. Keys/expiry/permissions come from the app-only Secret-backed
+`CI_DASHBOARD_API_CLIENTS_JSON`; missing configuration disables this alternative.
+The separate `/dashboard-api/v1/...` machine routes and real keys must be prepared
+in a separately authorized deployment—merging app code does not enable access.
+Google browser authentication and Utilization's email restriction stay unchanged.
 `make api` / `make api-tidb` opt out only for loopback local development.
 
 **Resource Utilization** additionally requires the verified Google login email
