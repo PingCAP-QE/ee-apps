@@ -181,17 +181,21 @@ class KubernetesAPI:
         if not 1 <= port <= 65535:
             raise ValueError("Invalid Kubernetes port")
         self._base = f"https://{host}:{port}"
-        self._token = (_SERVICE_ACCOUNT / "token").read_text().strip()
-        if not self._token or any(c.isspace() for c in self._token):
+        token = (_SERVICE_ACCOUNT / "token").read_text().strip()
+        if not token or any(c.isspace() for c in token):
             raise ValueError("Invalid service account token")
         self._opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(
             context=ssl.create_default_context(cafile=str(_SERVICE_ACCOUNT / "ca.crt"))))
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, *, content_type="application/json"):
+        # Projected service-account tokens rotate during long-lived coordinators.
+        token = (_SERVICE_ACCOUNT / "token").read_text().strip()
+        if not token or any(c.isspace() for c in token):
+            raise ValueError("Invalid service account token")
         request = Request(self._base + path, method=method,
             data=json.dumps(payload).encode() if payload is not None else None,
-            headers={"Authorization": "Bearer " + self._token, "Accept": "application/json",
-                     "Content-Type": "application/json"})
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json",
+                     "Content-Type": content_type})
         try:
             with self._opener.open(request, timeout=10) as response:
                 body = response.read(16 * 1024 * 1024 + 1)

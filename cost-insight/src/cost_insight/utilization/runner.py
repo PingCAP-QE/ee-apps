@@ -4,6 +4,11 @@ import json
 import logging
 from collections import Counter
 from datetime import date, timedelta
+from ssl import SSLCertVerificationError
+from urllib.error import HTTPError, URLError
+
+from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+from sqlalchemy.exc import DBAPIError
 
 from cost_insight.utilization import aws, azure, policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
@@ -17,6 +22,20 @@ from cost_insight.utilization.tencent import (
 LOG = logging.getLogger(__name__)
 MAX_BILL_DAYS = 8
 MAX_MACHINE_CANDIDATES = 5_000  # Tencent day inventory, separate from the retention budget.
+
+
+class AzureSourceFailure(RuntimeError):
+    """A permanent/unknown Azure source failure must stop, never be mistaken for N/A."""
+
+
+def _azure_transient(error):
+    if isinstance(error, HTTPError):
+        return error.code in (408, 429, 500, 502, 503, 504)
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, SSLCertVerificationError):
+        return False
+    return isinstance(error, (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError))
 
 
 def _ready(engine, profile, now=None):
@@ -162,13 +181,24 @@ def _record_result(engine, task, points, *, now, allow_empty=False):
 
 
 def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=None, azure_reader=None, sources=None,
-               isolate_machine_failures=False):
+               isolate_machine_failures=False, azure_epoch=None):
     """Coalesce already available compatible tasks; never delay a consumer to fill a batch."""
     if not 1 <= len(task_ids) <= 10:
         raise ValueError("worker batches contain 1..10 task references")
     pod_groups, machine_groups, results = {}, {}, []
     hints = store.task_hints(engine, task_ids)
     sources = {} if sources is None else sources
+    azure_hints = [row for row in hints.values() if row["account_id"] == azure.ACCOUNT_ID]
+    azure_fenced = False
+    if azure_hints:
+        azure_state = store.load_azure_state(engine)
+        if azure_epoch is None:
+            azure_epoch = azure_state.get("lease_epoch")
+        azure_fenced = not azure_state.get("enabled") or azure_epoch != azure_state.get("lease_epoch")
+        if not azure_fenced and any(not isinstance(row["payload_json"], dict)
+                or row["payload_json"].get("contract_version") != azure.CONTRACT for row in azure_hints):
+            # Reject a known bad immutable contract before leasing unaffected siblings.
+            raise AzureSourceFailure("Azure immutable task contract does not match")
     if any(row["account_id"] == policy.ACCOUNT_ID for row in hints.values()):
         if profile is None:
             raise ValueError("a Tencent task requires its configured profile")
@@ -180,12 +210,18 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
             reader = sources["tencent"]
 
     def claim(task_id):
+        nonlocal azure_fenced
         account = hints[task_id]["account_id"]
         ec2, is_azure = account == aws.ACCOUNT_ID, account == azure.ACCOUNT_ID
+        if is_azure and azure_fenced:
+            results.append("fenced")
+            return None
         scope = {"account_id": account} if ec2 or is_azure else {}
+        claim_scope = {**scope, "expected_epoch": azure_epoch} if is_azure else scope
         try:
-            task = store.claim_task(engine, task_id, now=now, **scope)
+            task = store.claim_task(engine, task_id, now=now, **claim_scope)
         except store.AzureCollectionDisabled:
+            azure_fenced = True
             results.append("fenced")
             return None
         if task is None:
@@ -195,6 +231,8 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
         expected = store.EC2_CONTRACT if ec2 else azure.CONTRACT if is_azure else state[version_key]
         if task["payload_json"].get("contract_version") != expected:
             store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+            if is_azure:
+                raise AzureSourceFailure("Azure immutable task contract does not match")
             results.append("retry")
             return None
         return task
@@ -239,6 +277,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
         pod_groups.setdefault(key, []).append(task)
 
     def settle(batch):
+        nonlocal azure_fenced
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
         account = batch[0]["account_id"]
@@ -261,7 +300,10 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                                                 [task["payload_json"]["machine_id"] for task in batch])
             else:
                 points = reader.window(start, end, [task["payload_json"] for task in batch])
-        except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
+        except Exception as exc:  # durable source retry, no source payload in logs
+            if is_azure and isinstance(exc, DBAPIError):
+                raise  # A database failure must never become source retry or Kafka ACK.
+            permanent_azure = is_azure and not _azure_transient(exc)
             replay_subset = isinstance(exc, SourceReplayExpired) and any(
                 task["window_start"] > start for task in batch
             )
@@ -277,12 +319,18 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                     settle([task])
                 return
             LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
+            saved_azure_failure = False
             for task in batch:
                 try:
                     failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                    saved_azure_failure |= is_azure and bool(failed)
+                    azure_fenced |= is_azure and not failed
                     results.append("fenced" if is_azure and not failed else "retry")
                 except store.AzureCollectionDisabled:
+                    azure_fenced = True
                     results.append("fenced")
+            if permanent_azure and saved_azure_failure:
+                raise AzureSourceFailure("Azure source authentication, contract or unknown failure; stopping") from None
             return
         for task in batch:
             target = task["payload_json"]
@@ -291,11 +339,14 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                 try:
                     if values is None:
                         failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                        azure_fenced |= is_azure and not failed
                         results.append("retry" if failed else "fenced")
                     else:
                         done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
+                        azure_fenced |= is_azure and not done
                         results.append("retry" if done == "retry" else "done" if done else "fenced")
                 except store.AzureCollectionDisabled:
+                    azure_fenced = True
                     results.append("fenced")
                 continue
             entity = target.get("machine_id") or target["pod_uid"]
@@ -309,7 +360,22 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
     for refs in machine_groups.values():
         width = azure.MAX_BATCH if hints[refs[0]]["account_id"] == azure.ACCOUNT_ID else 10
         for offset in range(0, len(refs), width):
-            batch = [task for task_id in refs[offset:offset + width] if (task := claim(task_id)) is not None]
+            batch = []
+            try:
+                for task_id in refs[offset:offset + width]:
+                    task = claim(task_id)
+                    if task is not None:
+                        batch.append(task)
+            except AzureSourceFailure:
+                # Only known contract rejection authorizes token-aware lease return;
+                # DB/unknown-write failures must still escape without blind cleanup.
+                for task in batch:
+                    try:
+                        store.fail_task(engine, task["id"], task["lease_token"], now=now,
+                                        account_id=azure.ACCOUNT_ID)
+                    except store.AzureCollectionDisabled:
+                        pass
+                raise
             if batch:
                 settle(batch)
     return results

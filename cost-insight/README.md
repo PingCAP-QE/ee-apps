@@ -36,6 +36,7 @@ Current design:
 - [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
+- [Azure Dev historical backfill: two regions, safe recovery and durable GKE progress](docs/azure-utilization-backfill.md)
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
@@ -53,8 +54,11 @@ Its null source timezone and empty billing evidence intentionally refuse discove
 FOCUS UTC mappings are not proof of the raw MCA source contract. Local validation
 can use an explicit CLI credential; production needs separately provisioned workload
 identity, source evidence, migration 033 and rollout authorization. Billing component
-recognition currently admits only four fully evidenced meter/SKU tuples, not the
-whole subscription's SKU inventory; an unknown component rejects the entire plan.
+recognition admits 24 exact census-evidenced meter/SKU tuples in `westus3` and
+`japaneast`, not arbitrary subscription SKUs; an unknown component rejects the
+entire plan. The [historical backfill runbook](docs/azure-utilization-backfill.md)
+keeps operator-selected UTC provenance, unknown duration and measured coverage
+separate from successful date processing.
 This PR does not apply DDL, enable collection or add lifecycle/availability/minute queries.
 
 ## Local Setup

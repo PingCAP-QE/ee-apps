@@ -248,7 +248,7 @@ def _azure_identity_valid(row) -> bool:
     resource = {"azure_vm": r"virtualmachines/[a-z0-9_.()-]+",
                 "azure_vmss": r"virtualmachinescalesets/[a-z0-9_.()-]+/virtualmachines/(0|[1-9][0-9]*)"}.get(row["resource_class"])
     return bool(isinstance(machine, str) and machine == machine.lower() and len(machine) <= 255
-                and row["region"] == "westus3" and row["cluster_id"] == "" and resource and re.fullmatch(
+                and row["region"] in {"westus3", "japaneast"} and row["cluster_id"] == "" and resource and re.fullmatch(
                     rf"/subscriptions/{AZURE_ACCOUNT_ID}/resourcegroups/[a-z0-9_.()-]+/providers/microsoft\.compute/{resource}",
                     machine))
 

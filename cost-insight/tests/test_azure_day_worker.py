@@ -1,0 +1,167 @@
+"""One-pass Azure day processing through real planning/claims/persistence and a source seam."""
+import json
+from datetime import timedelta
+from urllib.error import HTTPError
+
+import pytest
+
+from cost_insight.jobs import cli
+from cost_insight.jobs.azure_utilization_day import AzureDayIncomplete, process_day
+from cost_insight.utilization import azure, store
+from test_azure_machine_jobs import DAY, NOW, A, B, configure, plan
+
+pytest_plugins = ['test_azure_machine_jobs']
+VALUES={'cpu_avg_percent':2.,'cpu_peak_percent':6.,'memory_avg_percent':12.,'memory_peak_percent':14.}
+EMPTY={key:None for key in VALUES}
+
+
+class Reader:
+    def __init__(self,values=None,error=None):self.values=values or {};self.error=error;self.calls=[]
+    def daily(self,day,region,kind,ids):
+        self.calls.append((day,region,kind,ids))
+        if self.error:raise self.error
+        return {i:self.values.get(i,dict(VALUES)) for i in ids}
+
+
+def seed(setup,*ids):
+    engine,clock,profile,_path=setup
+    profile={**profile,'credential':'workload_identity'}
+    store.configure_azure(engine,profile,start_date=DAY,enabled=True,now=NOW)
+    plan(engine,*ids,now=NOW)
+    return engine,clock
+
+
+def test_day_processing_distinct_from_measurement_coverage(setup):
+    engine,_=seed(setup,A,B)
+    reader=Reader({A:dict(VALUES),B:dict(EMPTY)})
+    result=process_day(engine,DAY,reader=reader,now=NOW)
+    assert result['processing_complete'] is True and result['candidates']==2
+    assert result['missing_tasks']==1 and result['checkpoint_counts']=={'done':1,'retry':1}
+    assert result['cpu_measured']==1 and result['memory_measured']==1
+    assert sum(len(call[3]) for call in reader.calls)==2
+
+
+def test_missing_retries_cannot_starve_later_refs_during_a_long_pass(setup):
+    ids=[A+str(i) for i in range(120)]
+    engine,clock=seed(setup,*ids)
+    class SlowMissingReader(Reader):
+        def daily(self,day,region,kind,machine_ids):
+            self.calls.append((day,region,kind,machine_ids))
+            clock[0]+=timedelta(minutes=2)
+            return {machine:dict(EMPTY) for machine in machine_ids}
+    reader=SlowMissingReader()
+    result=process_day(engine,DAY,reader=reader)
+    requested=[machine for call in reader.calls for machine in call[3]]
+    assert len(requested)==len(set(requested))==120
+    assert result['processing_complete'] is True and result['missing_tasks']==120
+    assert result['checkpoint_counts']=={'retry':120} and result['measurement_complete'] is False
+
+
+def test_real_zero_is_measured_not_missing(setup):
+    engine,_=seed(setup,A)
+    result=process_day(engine,DAY,reader=Reader({A:{key:0 for key in VALUES}}),now=NOW)
+    assert result['missing_tasks']==0 and result['cpu_measured']==result['memory_measured']==1
+
+
+def test_source_failure_stops_day_not_legitimate_missing(setup):
+    engine,_=seed(setup,A)
+    reader=Reader(error=HTTPError('https://fixture',403,'DO_NOT_LOG_TOKEN',{},None))
+    with pytest.raises(AzureDayIncomplete,match='source'):
+        process_day(engine,DAY,reader=reader,now=NOW)
+    assert len(reader.calls)==1
+
+
+def test_canary_is_not_a_full_population_completion(setup):
+    engine,_=seed(setup,A,B)
+    progress=store.azure_day_progress(engine,DAY,now=NOW)
+    result=process_day(engine,DAY,reader=Reader(),canary_task_ids=progress['task_ids'][:1],now=NOW)
+    assert result['mode']=='canary' and result['processing_complete'] is False
+    assert result['canary_complete'] is True and result['candidates']==2 and len(result['stored_samples'])==1
+    assert result['checkpoint_counts']=={'done':1,'pending':1}
+
+
+@pytest.mark.parametrize('case',['failed','missing','changed'])
+def test_done_canary_requires_fresh_source_agreement_without_new_writes(setup,case):
+    second=(Reader(error=HTTPError('https://fixture',403,'REDACT',{},None)) if case=='failed'
+            else Reader({A:dict(EMPTY) if case=='missing' else {**VALUES,'cpu_avg_percent':3.}}))
+    engine,_=seed(setup,A)
+    ref=store.azure_day_progress(engine,DAY,now=NOW)['task_ids'][0]
+    assert process_day(engine,DAY,reader=Reader(),canary_task_ids=[ref],now=NOW)['canary_complete']
+    with pytest.raises(AzureDayIncomplete):
+        process_day(engine,DAY,reader=second,canary_task_ids=[ref],now=NOW)
+    assert len(second.calls)==1
+    assert store.azure_day_progress(engine,DAY,now=NOW)['checkpoint_counts']=={'done':1}
+
+
+def test_already_done_canary_still_reads_live_source_when_values_match(setup):
+    engine,_=seed(setup,A)
+    ref=store.azure_day_progress(engine,DAY,now=NOW)['task_ids'][0]
+    process_day(engine,DAY,reader=Reader(),canary_task_ids=[ref],now=NOW)
+    reader=Reader()
+    result=process_day(engine,DAY,reader=reader,canary_task_ids=[ref],now=NOW)
+    assert result['canary_complete'] is True and len(reader.calls)==1
+    assert store.azure_day_progress(engine,DAY,now=NOW)['checkpoint_counts']=={'done':1}
+
+
+def test_new_stage_with_stale_run_epoch_stops_before_any_source_or_claim(setup):
+    engine,_=seed(setup,A)
+    state=store.load_azure_state(engine);epoch=state['lease_epoch']
+    store.configure_azure(engine,state['profile'],start_date=DAY,enabled=False,now=NOW)
+    resumed=store.configure_azure(engine,state['profile'],start_date=DAY,enabled=True,now=NOW)
+    reader=Reader()
+    with pytest.raises(store.AzureCollectionDisabled):
+        process_day(engine,DAY,reader=reader,expected_epoch=epoch,now=NOW)
+    assert not reader.calls
+    current=store.azure_day_progress(engine,DAY,now=NOW)
+    assert current['lease_epoch']==resumed['lease_epoch'] and current['checkpoint_counts']=={'pending':1}
+
+
+def test_old_day_worker_cannot_claim_new_epoch_siblings_after_freeze_resume(setup):
+    engine,_=seed(setup,*[A+str(i) for i in range(8)])
+    class ResumingReader(Reader):
+        def daily(self,*args):
+            state=store.load_azure_state(engine)
+            if not self.calls:
+                store.configure_azure(engine,state['profile'],start_date=DAY,enabled=False,now=NOW)
+                store.configure_azure(engine,state['profile'],start_date=DAY,enabled=True,now=NOW)
+            return super().daily(*args)
+    reader=ResumingReader()
+    with pytest.raises(AzureDayIncomplete):process_day(engine,DAY,reader=reader,now=NOW)
+    result=store.azure_day_progress(engine,DAY,now=NOW)
+    assert result['cpu_measured']==result['memory_measured']==0
+    assert result['checkpoint_counts']=={'running':3,'pending':5} and len(reader.calls)==1
+
+
+def test_unknown_canary_id_refused_before_source_access(setup):
+    engine,_=seed(setup,A)
+    reader=Reader()
+    with pytest.raises(ValueError):process_day(engine,DAY,reader=reader,canary_task_ids=['f'*64],now=NOW)
+    assert not reader.calls
+
+
+def test_freeze_during_source_read_never_reports_completion(setup):
+    engine,_=seed(setup,A)
+    class FreezingReader(Reader):
+        def daily(self,*args):
+            state=store.load_azure_state(engine)
+            store.configure_azure(engine,state['profile'],start_date=DAY,enabled=False,now=NOW)
+            return super().daily(*args)
+    with pytest.raises((AzureDayIncomplete,store.AzureCollectionDisabled)):
+        process_day(engine,DAY,reader=FreezingReader(),now=NOW)
+
+
+def test_configure_persists_a_bounded_receipt_without_full_registry(setup,monkeypatch,tmp_path,capsys):
+    target=tmp_path/'termination.json';monkeypatch.setenv('COST_INSIGHT_TERMINATION_LOG',str(target))
+    assert configure(setup)==0
+    receipt=json.loads(target.read_text())
+    assert receipt['account_id']==azure.ACCOUNT_ID and receipt['enabled'] is True and receipt['lease_epoch']
+    assert 'days' not in receipt and len(target.read_bytes())<4000
+    assert json.loads(capsys.readouterr().out)['enabled'] is True
+
+
+def test_cli_day_worker_requires_explicit_dev_scope_and_day():
+    args=cli.build_parser().parse_args(['drain-azure-utilization-day','--account-id',azure.ACCOUNT_ID,'--usage-day','2026-12-07'])
+    assert args.account_id==azure.ACCOUNT_ID and args.usage_day==DAY
+    with pytest.raises(SystemExit):cli.build_parser().parse_args(['drain-azure-utilization-day','--usage-day','2026-12-07'])
+    parent=cli.build_parser().parse_args(['rebuild-azure-utilization','--run-config','/run/config/run.json'])
+    assert parent.require_database is False

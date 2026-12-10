@@ -36,12 +36,32 @@ MAX_SOURCE_ROWS = 50_000
 BILLING_TABLE = "warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_*"
 NAMESPACES = {"azure_vm": "Microsoft.Compute/virtualMachines",
               "azure_vmss": "microsoft.compute/virtualmachinescalesets/virtualmachines"}
-REGIONS = {"US West 3": "westus3"}
+REGIONS = {"US West 3": "westus3", "JA East": "japaneast"}
 # Exact (meterName, meterSubCategory, additionalInfo.ServiceType) from the retained
-# billing-inventory.json selected_billing_details, read-only probe 2026-12-09.
+# source_census_complete.catalog: 2026-10-31..2026-12-08, 57,172 rows, 24 groups.
 # shortcut: only these observed non-confidential compute components are admitted;
 # expand after source evidence, never infer a new component from its SKU spelling.
 _BASE_COMPUTE_METERS = {
+    "0784e046-0a27-557a-9765-d10781b097c9": ("D2ls v6", "Virtual Machines Dlsv6 Series", "Standard_D2ls_v6"),
+    "c450d2d5-b2d7-59b9-a104-e4d6fee01715": ("D4ls v6", "Virtual Machines Dlsv6 Series", "Standard_D4ls_v6"),
+    "78c3f31e-4f20-52f6-8e8e-bda27fa533ba": ("D8ls v6", "Virtual Machines Dlsv6 Series", "Standard_D8ls_v6"),
+    "0df2e9a6-8ea6-500c-9ff3-f0c782226f8a": ("D16ls v6", "Virtual Machines Dlsv6 Series", "Standard_D16ls_v6"),
+    "f21fca1b-1411-53b6-b7a4-160a40030265": ("D2s v6", "Virtual Machines Dsv6 Series", "Standard_D2s_v6"),
+    "d562b55a-c1a4-5d7d-8c12-c8d1a9148ec7": ("D4s v6", "Virtual Machines Dsv6 Series", "Standard_D4s_v6"),
+    "eecef91e-c9e7-5bac-b2ca-dd76efa01ea8": ("D8s v6", "Virtual Machines Dsv6 Series", "Standard_D8s_v6"),
+    "233d3920-f2a0-5a22-9404-876db3f4c343": ("D16s v6", "Virtual Machines Dsv6 Series", "Standard_D16s_v6"),
+    "9bde273f-7dec-5b39-90db-3f42df854af9": ("D32s v6", "Virtual Machines Dsv6 Series", "Standard_D32s_v6"),
+    "6d897ee4-7825-5565-a255-198c0a764ab5": ("D2ls v6", "Virtual Machines Dlsv6 Series", "Standard_D2ls_v6"),
+    "0a0b25a9-2393-5504-b3ec-96e6ccd3c75a": ("D4ls v6", "Virtual Machines Dlsv6 Series", "Standard_D4ls_v6"),
+    "2694c1d1-367a-5d18-95ee-8a9daed9a9be": ("D8ls v6", "Virtual Machines Dlsv6 Series", "Standard_D8ls_v6"),
+    "de9cad95-f647-59e4-abb3-985d075134e0": ("D16ls v6", "Virtual Machines Dlsv6 Series", "Standard_D16ls_v6"),
+    "aa3dded8-b5c4-545a-b115-a47394e149c8": ("D8s v6", "Virtual Machines Dsv6 Series", "Standard_D8s_v6"),
+    "93407443-98ad-5168-b32d-cf2e16173ad9": ("D16s v6", "Virtual Machines Dsv6 Series", "Standard_D16s_v6"),
+    "386bbf68-7559-5e3a-a3a0-3ba55626a934": ("D32ls v6", "Virtual Machines Dlsv6 Series", "Standard_D32ls_v6"),
+    "e0da49fc-4a71-5125-b6ea-46b1f84b7612": ("D32s v6", "Virtual Machines Dsv6 Series", "Standard_D32s_v6"),
+    "f52a1b8e-a21b-581b-b8d4-87d04e343ca6": ("L8s v4", "Virtual Machines Lsv4 Series", "Standard_L8s_v4"),
+    "4b8cc3d2-a81c-5ef2-89ef-b039dffd2909": ("B2als v2", "Virtual Machines Basv2 Series", "Standard_B2als_v2"),
+    "f5f8bd5a-9700-5132-947d-c560afb19ac1": ("D192s v6", "Virtual Machines Dsv6 Series", "Standard_D192s_v6"),
     "41479ebc-f66f-5da2-96ce-7d0a8bced506": ("E192is v6", "Virtual Machines Esv6 Series", "Standard_E192is_v6"),
     "7aec3132-a70a-59a3-9732-90cc3568ef20": ("D4s v6", "Virtual Machines Dsv6 Series", "Standard_D4s_v6"),
     "9d424300-ccf8-5719-bf47-c18596da5b52": ("D2s v6", "Virtual Machines Dsv6 Series", "Standard_D2s_v6"),
@@ -106,7 +126,13 @@ def validate_day(day: date, *, now: datetime | None = None, replay_days=2) -> No
         raise ValueError(f"Azure usage day must be D-2 through D-{replay_days} (Beijing dates)")
 
 
-def fetch_inventory(day: date, profile, *, client=None) -> dict:
+def fetch_inventory(day: date, profile, *, client=None, require_source_dates=False) -> dict:
+    """Read candidates; optional date presence is a run-specific historical evidence gate.
+
+    `source_dates` remains the legacy selected query bounds, not observed presence.
+    `selected_source_dates` makes that meaning explicit; `observed_source_dates`
+    contains only dates from rows admitted by the complete inventory validation.
+    """
     profile = validate_profile(profile, enabled=True)
     validate_day(day, replay_days=profile["replay_days"])
     start = day - timedelta(days=1) if profile["billing_timezone"] == "UTC" else day
@@ -135,8 +161,15 @@ LIMIT {MAX_SOURCE_ROWS + 1}
     if len(rows) > MAX_SOURCE_ROWS:
         raise ValueError("Azure billing source row cap reached; refusing a partial plan")
     instances = _inventory_rows(rows, start, day, profile["billing_timezone"])
+    selected = sorted({start.isoformat(), day.isoformat()})
+    observed = sorted({(date.fromisoformat(row["date"]) if isinstance(row["date"], str)
+                        else row["date"]).isoformat() for row in rows})
+    missing = sorted(set(selected) - set(observed))
+    if require_source_dates and missing:
+        raise ValueError("Azure billing source dates missing: " + ", ".join(missing))
     return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat(), "instances": instances,
-            "source_snapshots": snapshots, "source_dates": sorted({start.isoformat(), day.isoformat()}),
+            "source_snapshots": snapshots, "source_dates": selected,
+            "selected_source_dates": selected, "observed_source_dates": observed,
             "provider_contract": CONTRACT}
 
 
@@ -176,7 +209,7 @@ def _inventory_rows(rows, start, day, timezone):
             parent = machine_id.rsplit("/", 1)[1]
             vmname = info.get("VMName")
             match = re.fullmatch(re.escape(parent) + r"_(0|[1-9][0-9]*)", vmname or "")
-            if not match or (info.get("VMSSName") and info["VMSSName"] != parent):
+            if not match or info.get("VMSSName") not in (None, "", parent):
                 raise ValueError("Azure billing VMSS identity is not a verified numeric Uniform instance")
             machine_id += "/virtualmachines/" + match[1]
             kind = "azure_vmss"
@@ -185,6 +218,8 @@ def _inventory_rows(rows, start, day, timezone):
         validate_identity(region, machine_id, kind)
         identity = {"region": region, "machine_id": machine_id, "resource_class": kind,
                     "billed_minutes": None, "memory_supported": True}
+        if machine_id in identities and identities[machine_id] != identity:
+            raise ValueError("Azure billing contains conflicting regional or resource-class identity")
         identities[machine_id] = identity
         group = aggregates.setdefault(machine_id, {"quantity": Decimal(0), "components": set(),
                                                     "seen": set(), "ambiguous": False})
@@ -298,7 +333,7 @@ def _pair(series, name, start):
         raise ValueError("Azure metrics timeseries must be an array")  # noqa: TRY004
     if not series:
         return None, None
-    if len(series) != 1 or series[0].get("metadatavalues"):
+    if len(series) != 1 or series[0].get("metadatavalues", []) != []:
         raise ValueError("Azure metrics must return one unfiltered daily series")
     data = series[0]["data"]
     if not isinstance(data, list):

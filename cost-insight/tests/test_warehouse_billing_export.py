@@ -273,7 +273,9 @@ def test_azure_uses_explicit_numeric_mca_months_never_wildcard_from():
     fetch(client, "azure")
     for call in client.query.call_args_list:
         sql = call.args[0]
-        assert "UNION ALL" in sql
+        assert "\nUNION ALL BY NAME\n" in sql
+        assert "\nUNION ALL\n" not in sql
+        assert "OUTER" not in sql and "CORRESPONDING" not in sql
         assert f"FROM `{PROJECT}.raw_azure_billing.azure_billing_cost_*`" not in sql
         assert "azure_billing_cost_20261001`" in sql
         assert "azure_billing_cost_20261101`" in sql
