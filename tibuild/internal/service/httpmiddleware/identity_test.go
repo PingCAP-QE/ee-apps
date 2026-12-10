@@ -18,7 +18,7 @@ func (f callerCredentialFunc) Verify(ctx context.Context, token string) (identit
 	return f(ctx, token)
 }
 
-func TestTiBuildCallerIdentityKeepsFallbackAndBrowserPolicyLocal(t *testing.T) {
+func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 	dev := identity.User{Email: "dev@example.com"}
 	credentials := identity.Credentials{
 		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
@@ -35,25 +35,22 @@ func TestTiBuildCallerIdentityKeepsFallbackAndBrowserPolicyLocal(t *testing.T) {
 		}),
 	}
 	for _, tc := range []struct {
-		name, method, path, marker, bearer, browser string
-		email                                       string
-		status                                      int
+		name, method, path, bearer, browser, email string
 	}{
-		{"local fallback", http.MethodGet, "/web", "", "", "", "local@example.com", http.StatusNoContent},
-		{"direct service", http.MethodPost, "/api/v2/devbuilds", "", "Bearer good-workload-token", "", "serviceaccount:chatops-lark:chatops-lark", http.StatusNoContent},
-		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "", "Bearer invalid", "", "", http.StatusNoContent},
-		{"browser read", http.MethodGet, "/api/v2/me", "", "", "good-browser-token", dev.Email, http.StatusNoContent},
-		{"browser create", http.MethodPost, "/api/v2/devbuilds", "web", "", "good-browser-token", dev.Email, http.StatusNoContent},
-		{"credential-free local fallback", http.MethodPost, "/api/v2/devbuilds", "web", "", "", "local@example.com", http.StatusNoContent},
-		{"mixed credentials on browser create", http.MethodPost, "/api/v2/devbuilds", "web", "Bearer good-workload-token", "good-browser-token", "", http.StatusNoContent},
-		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "web", "", "good-browser-token", "", http.StatusNoContent},
+		{"local fallback", http.MethodGet, "/web", "", "", "local@example.com"},
+		{"direct service", http.MethodPost, "/api/v2/devbuilds", "Bearer good-workload-token", "", "serviceaccount:chatops-lark:chatops-lark"},
+		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "Bearer invalid", "", ""},
+		{"browser read", http.MethodGet, "/api/v2/me", "", "good-browser-token", dev.Email},
+		{"credential-free local create", http.MethodPost, "/api/v2/devbuilds", "", "", "local@example.com"},
+		{"browser token cannot authenticate a direct create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", ""},
+		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "", "good-browser-token", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			mux := goahttp.NewMuxer()
-			mux.Use(tibuildCallerMiddleware(config.IdentityHeaders{}, config.Identity{
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 				ServiceIdentity: "local@example.com",
-			}, credentials))
+			}, credentials).API)
 			mux.Handle(tc.method, tc.path, func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				actor, ok := identity.FromContext(r.Context())
@@ -63,13 +60,12 @@ func TestTiBuildCallerIdentityKeepsFallbackAndBrowserPolicyLocal(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			r := httptest.NewRequest(tc.method, tc.path, nil)
-			r.Header.Set("X-Tibuild-Client", tc.marker)
 			r.Header.Set("Authorization", tc.bearer)
 			r.Header.Set(browserIDTokenHeader, tc.browser)
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, r)
-			require.Equal(t, tc.status, w.Code)
-			require.Equal(t, tc.status == http.StatusNoContent, called)
+			require.Equal(t, http.StatusNoContent, w.Code)
+			require.True(t, called)
 		})
 	}
 }

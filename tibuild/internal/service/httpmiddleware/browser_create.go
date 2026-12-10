@@ -9,17 +9,12 @@ import (
 	goahttp "goa.design/goa/v3/http"
 )
 
-const browserClientHeader = "X-Tibuild-Client"
-
-func isMarkedBrowserCreate(r *http.Request) bool {
-	return r.Pattern == devbuildCreatePattern && r.Header.Get(browserClientHeader) == "web"
-}
+var devbuildCreatePattern = http.MethodPost + " " + devbuildsvr.CreateDevbuildPath()
 
 // RejectBrowserCreate keeps browser writes off the API listener used by direct callers.
 func RejectBrowserCreate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Pattern == devbuildCreatePattern &&
-			(r.Header.Get(browserClientHeader) == "web" || r.Header.Get(browserIDTokenHeader) != "") {
+		if r.Pattern == devbuildCreatePattern && r.Header.Get(browserIDTokenHeader) != "" {
 			writeAuthorizationError(w, http.StatusForbidden, "Browser creation requires the Gateway.")
 			return
 		}
@@ -36,7 +31,7 @@ func BrowserCreateMux(logRequest, callerIdentity func(http.Handler) http.Handler
 	mux.Use(callerIdentity)
 	devbuildsvr.MountCreateHandler(mux, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := identity.FromContext(r.Context())
-		if !isMarkedBrowserCreate(r) || !ok || !user.Browser {
+		if !ok || !user.Browser {
 			writeAuthorizationError(w, http.StatusUnauthorized, "Sign in to create a development build.")
 			return
 		}

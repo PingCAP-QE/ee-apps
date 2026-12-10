@@ -297,7 +297,7 @@ test("validates dependent create inputs before submitting and opens the new buil
   const submitted: unknown[] = [];
   const dialog = await mockCreate(page, async (route) => {
     expect(new URL(route.request().url()).pathname).toBe(new URL("api/v2/devbuilds", baseURL).pathname);
-    expect(route.request().headers()["x-tibuild-client"]).toBe("web");
+    expect(route.request().headers()["x-tibuild-client"]).toBeUndefined();
     const body = route.request().postDataJSON();
     submitted.push(body);
     const created = { ...build, id: 1042, spec: { ...build.spec, ...body.request }, status: { status: "PENDING" } };

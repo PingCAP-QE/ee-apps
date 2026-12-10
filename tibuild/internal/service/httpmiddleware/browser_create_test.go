@@ -17,7 +17,7 @@ import (
 func TestBrowserCreateIsolatedFromDirectAPI(t *testing.T) {
 	const serviceEmail = "serviceaccount:chatops-lark:chatops-lark"
 	const browserEmail = "user@example.com"
-	authenticate := tibuildCallerMiddleware(config.IdentityHeaders{}, config.Identity{}, identity.Credentials{
+	authenticate := newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, identity.Credentials{
 		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
 			if token != "browser-id-token" {
 				return identity.User{}, identity.ErrNotAuthenticated
@@ -33,22 +33,21 @@ func TestBrowserCreateIsolatedFromDirectAPI(t *testing.T) {
 	})
 	path := devbuildsvr.CreateDevbuildPath()
 	for _, tc := range []struct {
-		name, method, path, marker, token, bearer, email string
-		gateway                                          bool
-		status                                           int
+		name, method, path, token, bearer, email string
+		gateway                                  bool
+		status                                   int
 	}{
-		{"verified session on Gateway listener", "POST", path, "web", "browser-id-token", "", browserEmail, true, http.StatusNoContent},
-		{"invalid session on Gateway listener", "POST", path, "web", "invalid", "", "", true, http.StatusUnauthorized},
-		{"no session on Gateway listener", "POST", path, "web", "", "", "", true, http.StatusUnauthorized},
-		{"missing marker on Gateway listener", "POST", path, "", "browser-id-token", "", "", true, http.StatusUnauthorized},
-		{"mixed credentials on Gateway listener", "POST", path, "web", "browser-id-token", "workload-token", "", true, http.StatusUnauthorized},
-		{"other write on Gateway listener", "POST", path + "/42/rerun", "web", "browser-id-token", "", "", true, http.StatusNotFound},
-		{"read on Gateway listener", "GET", path, "web", "browser-id-token", "", "", true, http.StatusMethodNotAllowed},
-		{"browser session on direct listener", "POST", path, "web", "browser-id-token", "", "", false, http.StatusForbidden},
-		{"unmarked browser session on direct listener", "POST", path, "", "browser-id-token", "", "", false, http.StatusForbidden},
-		{"marked workload on direct listener", "POST", path, "web", "", "workload-token", "", false, http.StatusForbidden},
-		{"no credentials on direct listener", "POST", path, "", "", "", "", false, http.StatusUnauthorized},
-		{"workload on direct listener", "POST", path, "", "", "workload-token", serviceEmail, false, http.StatusNoContent},
+		{"verified session on Gateway listener", "POST", path, "browser-id-token", "", browserEmail, true, http.StatusNoContent},
+		{"invalid session on Gateway listener", "POST", path, "invalid", "", "", true, http.StatusUnauthorized},
+		{"no session on Gateway listener", "POST", path, "", "", "", true, http.StatusUnauthorized},
+		{"workload on Gateway listener", "POST", path, "", "workload-token", "", true, http.StatusUnauthorized},
+		{"mixed credentials on Gateway listener", "POST", path, "browser-id-token", "workload-token", "", true, http.StatusUnauthorized},
+		{"other write on Gateway listener", "POST", path + "/42/rerun", "browser-id-token", "", "", true, http.StatusNotFound},
+		{"read on Gateway listener", "GET", path, "browser-id-token", "", "", true, http.StatusMethodNotAllowed},
+		{"browser session on direct listener", "POST", path, "browser-id-token", "", "", false, http.StatusForbidden},
+		{"mixed credentials on direct listener", "POST", path, "browser-id-token", "workload-token", "", false, http.StatusForbidden},
+		{"no credentials on direct listener", "POST", path, "", "", "", false, http.StatusUnauthorized},
+		{"workload on direct listener", "POST", path, "", "workload-token", serviceEmail, false, http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
@@ -63,17 +62,16 @@ func TestBrowserCreateIsolatedFromDirectAPI(t *testing.T) {
 			})
 			var handler http.Handler
 			if tc.gateway {
-				handler = BrowserCreateMux(func(h http.Handler) http.Handler { return h }, authenticate, create)
+				handler = BrowserCreateMux(func(h http.Handler) http.Handler { return h }, authenticate.BrowserCreate, create)
 			} else {
 				mux := goahttp.NewMuxer()
 				mux.Use(RejectBrowserCreate)
-				mux.Use(authenticate)
+				mux.Use(authenticate.API)
 				mux.Use(authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{serviceEmail}}.Middleware)
 				devbuildsvr.MountCreateHandler(mux, create)
 				handler = mux
 			}
 			req := httptest.NewRequest(tc.method, tc.path, nil)
-			req.Header.Set("X-Tibuild-Client", tc.marker)
 			req.Header.Set(browserIDTokenHeader, tc.token)
 			req.Header.Set("X-User-Email", "claimed@example.com")
 			if tc.bearer != "" {

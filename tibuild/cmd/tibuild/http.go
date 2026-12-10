@@ -54,12 +54,12 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		mux.Use(debug.HTTP())
 	}
 
-	callerIdentity, err := httpmiddleware.CallerIdentity(ctx, identityHeaders, identityCfg)
+	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg)
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
 	mux.Use(httpmiddleware.RejectBrowserCreate)
-	mux.Use(callerIdentity)
+	mux.Use(callerIdentity.API)
 
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
 	mux.Use(func(next http.Handler) http.Handler {
@@ -140,7 +140,7 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	serveHTTP(ctx, u.Host, mux, wg, errc)
 	if browserCreatePort != 0 {
 		addr := net.JoinHostPort(u.Hostname(), strconv.Itoa(browserCreatePort))
-		serveHTTP(ctx, addr, httpmiddleware.BrowserCreateMux(log.HTTP(ctx), callerIdentity, devbuildServer.Create), wg, errc)
+		serveHTTP(ctx, addr, httpmiddleware.BrowserCreateMux(log.HTTP(ctx), callerIdentity.BrowserCreate, devbuildServer.Create), wg, errc)
 	}
 }
 

@@ -24,7 +24,6 @@ export async function getBuildCapabilities(signal: AbortSignal) {
 
 export async function createBuild(request: CreateBuildRequest): Promise<DevBuild> {
   const result = await api.POST("/api/v2/devbuilds", {
-    headers: { "X-Tibuild-Client": "web" },
     body: { request },
     redirect: "manual",
   });
