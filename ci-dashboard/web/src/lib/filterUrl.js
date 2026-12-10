@@ -170,11 +170,12 @@ export function readFiltersFromSearch(defaultRange, pathname, search, utilizatio
         ? utilizationStatus : getUtilizationDateWindows();
     if (utilizationStatus) {
       const isAws = utilizationStatus.vendor === "aws";
-      const classes = isAws ? ["ec2"] : ["cvm", "tke_native"];
+      const isAzure = utilizationStatus.vendor === "azure";
+      const classes = isAws ? ["ec2"] : isAzure ? ["azure_vm", "azure_vmss"] : ["cvm", "tke_native"];
       if (!classes.includes(next.resource_class)) next.resource_class = "";
-      if (isAws) next.cluster_id = "";
+      if (isAws || isAzure) next.cluster_id = "";
       for (const key of ["machine_id", "region", "cluster_id", "label_value"]) next[key] = next[key].slice(0, 512);
-      const labels = isAws ? [] : utilizationStatus.label_keys || [];
+      const labels = isAws || isAzure ? [] : utilizationStatus.label_keys || [];
       if (!labels.includes(next.group_by)) next.group_by = "";
       if (!labels.includes(next.label_key)) {
         next.label_key = "";

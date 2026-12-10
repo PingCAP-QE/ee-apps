@@ -337,6 +337,40 @@ An empty CloudWatch graph is not evidence of zero CPU; access, retained data and
 instance history can limit what the console displays. Collection and database
 schemas are unchanged.
 
+### Azure Dev
+
+Select **Azure Dev** for subscription `aaa5414d-7537-4e24-99bd-a7a841221810`.
+The shared daily, machine-report and status APIs accept the full subscription GUID;
+`azure_vm` and `azure_vmss` are machine classes with an empty cluster ID and a
+complete lowercase ARM machine ID. The existing utilization enable switch and
+verified-email allowlist still apply. Azure metadata, Pod queries, Focus and
+low-utilization screening are not supported.
+
+Azure rows represent **billing candidates**, not an exact running inventory or
+proof that billing is complete. CPU uses provider-native daily mean/maximum;
+memory uses the **available-memory complement** (100 minus native daily average,
+100 minus native daily minimum), not necessarily Linux used memory. Both means
+are stored directly, never multiplied or divided by billing minutes. A measured
+0% remains valid even with unknown duration; a NULL peak means missing measurement.
+Range means weight each metric's valid days equally, peaks use the largest daily
+peak, and fleet means weight observed machines equally per metric.
+
+Both duration columns hold the same **billed compute approximation**, not separate
+CPU/memory monitoring coverage; never add them together. Zero encoding displays
+as N/A, not confirmed zero runtime. Range duration is N/A if any selected day is
+unrecorded or has unknown duration; it is never uptime. Responses include
+`statistic_basis=provider_daily`, `duration_basis=billed_compute_approx` and
+`population_basis=billing_candidates`. Status counts retained candidate
+machine-days, both metrics saved, partially missing, fully missing, and unsettled
+metric tasks; completion of metrics does not certify duration or billing completeness.
+
+The read-side configuration marker is `cost_job_state.job_name =
+utilization:azure:aaa5414d-7537-4e24-99bd-a7a841221810`, with
+`watermark_json.provider_contract = "azure-vm-native-daily-v1"`. No Tencent
+maintenance/Pod fields are required. Deploying the read path does not configure
+Azure collection or grant production access; default-off collection, the account
+column-width migration, production identity and source validation remain separate.
+
 ## Daily cost source freshness
 
 The existing `check-data-freshness` job can also compare each active cost account's

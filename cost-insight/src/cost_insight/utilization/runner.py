@@ -5,7 +5,7 @@ import logging
 from collections import Counter
 from datetime import date, timedelta
 
-from cost_insight.utilization import aws, policy, store
+from cost_insight.utilization import aws, azure, policy, store
 from cost_insight.utilization.aggregate import minute, summarize_window
 from cost_insight.utilization.contracts import contract_semantics
 from cost_insight.utilization.tencent import (
@@ -161,7 +161,7 @@ def _record_result(engine, task, points, *, now, allow_empty=False):
     return "retry"
 
 
-def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=None, sources=None,
+def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=None, azure_reader=None, sources=None,
                isolate_machine_failures=False):
     """Coalesce already available compatible tasks; never delay a consumer to fill a batch."""
     if not 1 <= len(task_ids) <= 10:
@@ -180,14 +180,19 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
             reader = sources["tencent"]
 
     def claim(task_id):
-        ec2 = hints[task_id]["account_id"] == aws.ACCOUNT_ID
-        scope = {"account_id": aws.ACCOUNT_ID} if ec2 else {}
-        task = store.claim_task(engine, task_id, now=now, **scope)
+        account = hints[task_id]["account_id"]
+        ec2, is_azure = account == aws.ACCOUNT_ID, account == azure.ACCOUNT_ID
+        scope = {"account_id": account} if ec2 or is_azure else {}
+        try:
+            task = store.claim_task(engine, task_id, now=now, **scope)
+        except store.AzureCollectionDisabled:
+            results.append("fenced")
+            return None
         if task is None:
             results.append("ignored")
             return None
         version_key = "pod_contract_version" if task["kind"] == "pod" else "contract_version"
-        expected = store.EC2_CONTRACT if ec2 else state[version_key]
+        expected = store.EC2_CONTRACT if ec2 else azure.CONTRACT if is_azure else state[version_key]
         if task["payload_json"].get("contract_version") != expected:
             store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
             results.append("retry")
@@ -236,14 +241,24 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
     def settle(batch):
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
-        ec2 = batch[0]["account_id"] == aws.ACCOUNT_ID
-        scope = {"account_id": aws.ACCOUNT_ID} if ec2 else {}
+        account = batch[0]["account_id"]
+        ec2, is_azure = account == aws.ACCOUNT_ID, account == azure.ACCOUNT_ID
+        scope = {"account_id": account} if ec2 or is_azure else {}
+        # Registry/DB failures must escape the provider retry boundary before Kafka ACK.
+        azure_profile = (store.load_azure_state(engine)["profile"]
+                         if is_azure and "azure" not in sources and azure_reader is None else None)
         try:
             if ec2:
                 if "ec2" not in sources:
                     sources["ec2"] = ec2_reader or aws.EC2Reader()
                 daily = sources["ec2"].daily(policy.usage_date(start), batch[0]["payload_json"]["region"],
                                               [task["payload_json"]["machine_id"] for task in batch])
+            elif is_azure:
+                if "azure" not in sources:
+                    sources["azure"] = azure_reader or azure.AzureReader(azure_profile)
+                target = batch[0]["payload_json"]
+                daily = sources["azure"].daily(policy.usage_date(start), target["region"], target["resource_class"],
+                                                [task["payload_json"]["machine_id"] for task in batch])
             else:
                 points = reader.window(start, end, [task["payload_json"] for task in batch])
         except Exception as exc:  # noqa: BLE001 -- durable retry, no source payload in logs
@@ -252,7 +267,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
             )
             is_pod = batch[0]["kind"] == "pod"
             split = (isinstance(exc, PodBatchResponseError) or replay_subset) if is_pod else (
-                not ec2 and isolate_machine_failures and not isinstance(exc, SourceReplayExpired)
+                not ec2 and not is_azure and isolate_machine_failures and not isinstance(exc, SourceReplayExpired)
             )
             if len(batch) > 1 and split:
                 LOG.warning("utilization %s batch %s; trying exact windows",
@@ -263,19 +278,25 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                 return
             LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
             for task in batch:
-                store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
-                results.append("retry")
+                try:
+                    failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                    results.append("fenced" if is_azure and not failed else "retry")
+                except store.AzureCollectionDisabled:
+                    results.append("fenced")
             return
         for task in batch:
             target = task["payload_json"]
-            if ec2:
+            if ec2 or is_azure:
                 values = daily.get(target["machine_id"])
-                if values is None:
-                    failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
-                    results.append("retry" if failed else "fenced")
-                else:
-                    done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
-                    results.append("done" if done else "fenced")
+                try:
+                    if values is None:
+                        failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                        results.append("retry" if failed else "fenced")
+                    else:
+                        done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
+                        results.append("retry" if done == "retry" else "done" if done else "fenced")
+                except store.AzureCollectionDisabled:
+                    results.append("fenced")
                 continue
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
@@ -286,9 +307,11 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
     for batch in pod_groups.values():
         settle(batch)
     for refs in machine_groups.values():
-        batch = [task for task_id in refs if (task := claim(task_id)) is not None]
-        if batch:
-            settle(batch)
+        width = azure.MAX_BATCH if hints[refs[0]]["account_id"] == azure.ACCOUNT_ID else 10
+        for offset in range(0, len(refs), width):
+            batch = [task for task_id in refs[offset:offset + width] if (task := claim(task_id)) is not None]
+            if batch:
+                settle(batch)
     return results
 
 
@@ -309,8 +332,9 @@ def collect_machine_backfill(engine, profile, usage_days, *, limit=100, dry_run=
         sources = {}
         for offset in range(0, len(refs), 10):
             counts.update(work_batch(engine, profile, refs[offset:offset + 10], now=now, reader=source,
+                                     azure_reader=source if account_id == azure.ACCOUNT_ID else None,
                                      isolate_machine_failures=True, sources=sources))
-            if account_id == aws.ACCOUNT_ID and (counts["retry"] or counts["fenced"]):
+            if account_id in (aws.ACCOUNT_ID, azure.ACCOUNT_ID) and (counts["retry"] or counts["fenced"]):
                 break
         result.update(counts)
         _, statuses = store.machine_backfill_tasks(engine, usage_days, limit=1, now=now, account_id=account_id)

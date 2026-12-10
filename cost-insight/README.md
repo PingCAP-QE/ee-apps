@@ -35,10 +35,27 @@ Current design:
 - [Resource utilization V4 design (draft): one GetMonitorData read path for every billed machine](docs/resource-utilization-design-v4.md)
 - [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
+- [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
 in Git history.
+
+Azure Dev machine utilization is also **off by default**, with no new scheduled
+job. It reuses billing discovery, shared machine-day tasks/facts and the existing
+Dashboard. CPU uses native daily average/maximum; memory is the complement of
+Azure available-memory average/minimum. Billing duration is approximate and
+unknown attribution stays N/A, independently of valid CPU/memory readings.
+
+Start with `config/azure-utilization.example.json` and the [implementation and
+operations record](docs/azure-resource-utilization-design.md#12-实现范围隔离验收与操作入口).
+Its null source timezone and empty billing evidence intentionally refuse discovery;
+FOCUS UTC mappings are not proof of the raw MCA source contract. Local validation
+can use an explicit CLI credential; production needs separately provisioned workload
+identity, source evidence, migration 033 and rollout authorization. Billing component
+recognition currently admits only four fully evidenced meter/SKU tuples, not the
+whole subscription's SKU inventory; an unknown component rejects the entire plan.
+This PR does not apply DDL, enable collection or add lifecycle/availability/minute queries.
 
 ## Local Setup
 

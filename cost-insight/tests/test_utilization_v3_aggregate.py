@@ -181,6 +181,15 @@ def test_offline_mysql_ddl_matches_metadata():
             *(CreateIndex(i) for i in table.indexes),
         ]
     ]
+    # 031 is immutable; 033 separately widens only machine/task account IDs.
+    # Preserve every other DDL comparison (including Pod widths and all indexes).
+    for index, statement in enumerate(compiled):
+        if any(f"CREATE TABLE IF NOT EXISTS {name} (" in statement
+               for name in ("machine_utilization_daily", "utilization_task")):
+            assert "account_id VARCHAR(36) NOT NULL" in statement
+            compiled[index] = statement.replace(
+                "account_id VARCHAR(36) NOT NULL", "account_id VARCHAR(32) NOT NULL", 1
+            )
     assert sorted(" ".join(stmt.split()) for stmt in compiled) == sorted(
         " ".join(stmt.split()) for stmt in sql.split(";") if stmt.strip()
     )

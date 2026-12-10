@@ -59,11 +59,11 @@ def daily(
     start_date: date | None = None,
     end_date: date | None = None,
     kind: Literal["machine", "workload"] = "machine",
-    account_id: str = Query(queries.ACCOUNT_ID, max_length=32),
+    account_id: str = Query(queries.ACCOUNT_ID, max_length=36),
     machine_id: str | None = Query(None, max_length=512),
     region: str | None = Query(None, max_length=512),
     cluster_id: str | None = Query(None, max_length=512),
-    resource_class: Literal["cvm", "tke_native", "ec2"] | None = None,
+    resource_class: Literal["cvm", "tke_native", "ec2", "azure_vm", "azure_vmss"] | None = None,
     label_key: str | None = Query(None, max_length=64),
     label_value: str | None = Query(None, max_length=512),
     group_by: str | None = Query(None, max_length=64),
@@ -107,7 +107,7 @@ def machine_report(
     request: Request,
     start_date: date | None = None,
     end_date: date | None = None,
-    account_id: str = Query(queries.ACCOUNT_ID, max_length=32),
+    account_id: str = Query(queries.ACCOUNT_ID, max_length=36),
     engine: Engine | None = Depends(utilization_engine),
 ) -> dict:
     return _call(request, queries.get_machine_report, engine,
@@ -131,7 +131,7 @@ def machine_metadata(
 @protected_router.get("/status")
 def status(
     request: Request,
-    account_id: str = Query(queries.ACCOUNT_ID, max_length=32),
+    account_id: str = Query(queries.ACCOUNT_ID, max_length=36),
     engine: Engine | None = Depends(utilization_engine),
 ) -> dict:
     return _call(request, queries.get_status, engine, account_id=account_id)
