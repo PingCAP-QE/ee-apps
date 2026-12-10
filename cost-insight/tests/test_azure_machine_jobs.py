@@ -296,8 +296,7 @@ def test_unknown_timezone_is_not_an_enablement_or_discovery_approval(setup, monk
     engine, _, profile, path = setup
     profile.update(billing_timezone=None, billing_evidence_reference="")
     path.write_text(json.dumps(profile))
-    with pytest.raises(ValueError, match="billing timezone contract"):
-        configure(setup)
+    assert configure(setup) == 1  # Azure CLI redacts failures; the store still rejects the contract.
     assert store.load_azure_state(engine) == {}
     access = Mock(side_effect=AssertionError("must not request BigQuery"))
     monkeypatch.setattr(azure, "build_billing_bigquery_client", access)

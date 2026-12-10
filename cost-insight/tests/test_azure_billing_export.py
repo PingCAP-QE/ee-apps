@@ -66,6 +66,23 @@ def test_azure_cli_exposes_replacement_flags_and_rejects_windows_over_five_days(
         )
 
 
+def test_warehouse_summary_uses_strict_named_union_of_physical_months() -> None:
+    query = build_azure_billing_summary_query(
+        billing_table="warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_*",
+        warehouse_window=(date(2026, 10, 31), date(2026, 11, 1)),
+    )
+    assert "\nUNION ALL BY NAME\n" in query
+    assert "\nUNION ALL\n" not in query
+    assert "OUTER" not in query and "CORRESPONDING" not in query
+    assert "SELECT raw.*, '20261001' AS _TABLE_SUFFIX" in query
+    assert "SELECT raw.*, '20261101' AS _TABLE_SUFFIX" in query
+    assert "`warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_20261001`" in query
+    assert "`warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_20261101`" in query
+    assert "azure_billing_cost_*`" not in query
+    assert query.count("WHERE CAST(date AS DATE) BETWEEN @earliest_usage_date AND @usage_end_date") == 2
+    assert "CAST(SubscriptionId AS STRING) = @account_id" in query
+
+
 def test_azure_query_rejects_non_wildcard_table_identifier() -> None:
     with pytest.raises(ValueError, match=r"project.dataset.table_\* identifier"):
         build_azure_billing_summary_query(billing_table="project.dataset.table")

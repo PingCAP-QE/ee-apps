@@ -143,10 +143,11 @@ def azure_insert(engine, **extra):
                       "machine_id": AZURE_MACHINE_ID, **extra})
 
 
-def test_azure_daily_preserves_native_zero_and_missing_without_duration(azure):
+@pytest.mark.parametrize("region", ["westus3", "japaneast"])
+def test_azure_daily_preserves_native_zero_and_missing_without_duration(azure, region):
     client, engine = azure
-    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=machine_metric(14, 0, 14))
-    azure_insert(engine, usage_date="2026-11-23", cpu=MISSING_MACHINE_METRIC,
+    azure_insert(engine, region=region, cpu=machine_metric(0, 0, 0), memory=machine_metric(14, 0, 14))
+    azure_insert(engine, region=region, usage_date="2026-11-23", cpu=MISSING_MACHINE_METRIC,
                  memory=machine_metric(0, 0, 0))
     params = {"account_id": AZURE_ACCOUNT_ID, "resource_class": "azure_vm", "machine_id": AZURE_MACHINE_ID}
     response = client.get("/api/v1/utilization/daily", params=params)
@@ -168,15 +169,16 @@ def test_azure_daily_preserves_native_zero_and_missing_without_duration(azure):
     assert not any(item["review_candidate"] or item["focus_candidate"] for item in payload["items"])
 
 
-def test_azure_interval_and_report_use_equal_valid_days_and_candidate_population(azure):
+@pytest.mark.parametrize("region", ["westus3", "japaneast"])
+def test_azure_interval_and_report_use_equal_valid_days_and_candidate_population(azure, region):
     client, engine = azure
-    azure_insert(engine, usage_date="2026-11-22", cpu=machine_metric(10, 60, 20),
+    azure_insert(engine, region=region, usage_date="2026-11-22", cpu=machine_metric(10, 60, 20),
                  memory=machine_metric(40, 60, 80))
-    azure_insert(engine, usage_date="2026-11-23", cpu=machine_metric(30, 1440, 50),
+    azure_insert(engine, region=region, usage_date="2026-11-23", cpu=machine_metric(30, 1440, 50),
                  memory=machine_metric(0, 1440, 0))
-    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=MISSING_MACHINE_METRIC)
+    azure_insert(engine, region=region, cpu=machine_metric(0, 0, 0), memory=MISSING_MACHINE_METRIC)
     missing_id = AZURE_MACHINE_ID.replace("vm-a", "missing")
-    azure_insert(engine, machine_id=missing_id, cpu=MISSING_MACHINE_METRIC)
+    azure_insert(engine, region=region, machine_id=missing_id, cpu=MISSING_MACHINE_METRIC)
     params = {"account_id": AZURE_ACCOUNT_ID, "start_date": "2026-11-22", "end_date": "2026-11-24"}
     response = client.get("/api/v1/utilization/daily", params={**params, "machine_id": AZURE_MACHINE_ID, "page_size": 1})
     summary = response.json()["interval_summary"]
@@ -205,11 +207,12 @@ def test_azure_interval_and_report_use_equal_valid_days_and_candidate_population
     assert report["items"][0]["metrics"]["cpu"]["sample_minutes"] is None
 
 
-def test_azure_status_uses_scoped_contract_and_retained_candidate_counts(azure):
+@pytest.mark.parametrize("region", ["westus3", "japaneast"])
+def test_azure_status_uses_scoped_contract_and_retained_candidate_counts(azure, region):
     client, engine = azure
-    azure_insert(engine, usage_date="2026-11-22", cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0))
-    azure_insert(engine, usage_date="2026-11-23", cpu=machine_metric(2, 0, 5))
-    azure_insert(engine, cpu=MISSING_MACHINE_METRIC)
+    azure_insert(engine, region=region, usage_date="2026-11-22", cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0))
+    azure_insert(engine, region=region, usage_date="2026-11-23", cpu=machine_metric(2, 0, 5))
+    azure_insert(engine, region=region, cpu=MISSING_MACHINE_METRIC)
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO utilization_task (id,account_id,status,deadline_at,kind) "
                                 "VALUES ('azure-retry',:account,'retry','2026-11-25','machine')"),
@@ -251,12 +254,15 @@ def test_azure_undefined_screening_and_account_class_combinations_fail_closed(az
     {"cpu_sample_minutes": 1.5, "memory_sample_minutes": 1.5},
     {"cpu_sample_minutes": None, "memory_sample_minutes": None}, {"resource_class": "cvm"},
     {"cluster_id": "aks-cluster"}, {"machine_id": AZURE_MACHINE_ID.upper()},
+    {"machine_id": AZURE_MACHINE_ID + "x" * 256},
+    {"machine_id": AZURE_MACHINE_ID.replace(AZURE_ACCOUNT_ID, "abd27163-b965-4217-8cba-2a4c799579fe")},
     {"machine_id": "/subscriptions/other/resourcegroups/ci/providers/microsoft.compute/virtualmachines/vm-a"},
     {"machine_id": f"/subscriptions/{AZURE_ACCOUNT_ID}/not-a-machine"},
 ])
-def test_azure_invalid_facts_are_not_published_as_daily_or_fleet_values(azure, changes):
+@pytest.mark.parametrize("region", ["westus3", "japaneast"])
+def test_azure_invalid_facts_are_not_published_as_daily_or_fleet_values(azure, changes, region):
     client, engine = azure
-    azure_insert(engine, cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0), **changes)
+    azure_insert(engine, region=region, cpu=machine_metric(0, 0, 0), memory=machine_metric(0, 0, 0), **changes)
     for path in ("daily", "machine-report"):
         payload = client.get(f"/api/v1/utilization/{path}", params={"account_id": AZURE_ACCOUNT_ID}).json()
         assert payload["available"] is False and payload["reason"] == "invalid_data", (path, changes, payload)
@@ -267,6 +273,10 @@ def test_azure_invalid_facts_are_not_published_as_daily_or_fleet_values(azure, c
     ("westus3", "azure_vm", "ci.test_(1)-a/providers/microsoft.compute/virtualmachines/vm_.(1)-a", True),
     ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/0", True),
     ("westus3", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/12", True),
+    ("japaneast", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", True),
+    ("japaneast", "azure_vmss", "ci/providers/microsoft.compute/virtualmachinescalesets/set/virtualmachines/0", True),
+    ("japanwest", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
+    ("JapanEast", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
     ("eastus", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
     ("WestUS3", "azure_vm", "ci/providers/microsoft.compute/virtualmachines/vm-a", False),
     ("westus3", "azure_vm", "ci space/providers/microsoft.compute/virtualmachines/vm-a", False),
@@ -305,6 +315,36 @@ def test_azure_canonical_identity_vectors_gate_public_daily_and_fleet_population
             assert payload["available"] is False and payload["reason"] == "invalid_data"
             assert payload["items"] == []
             assert "metrics" not in payload and "daily_trend" not in payload
+
+
+def test_azure_duplicate_arm_ids_across_regions_are_not_silently_merged(azure):
+    client, engine = azure
+    for region, mean in (("westus3", 10), ("japaneast", 30)):
+        azure_insert(engine, region=region, cpu=machine_metric(mean, 60, mean),
+                     memory=machine_metric(0, 60, 0))
+    params = {"account_id": AZURE_ACCOUNT_ID, "start_date": "2026-11-24", "end_date": "2026-11-24"}
+    response = client.get("/api/v1/utilization/daily", params={**params, "machine_id": AZURE_MACHINE_ID,
+                                                           "page_size": 1})
+    assert response.status_code == 200
+    daily = response.json()
+    assert daily["available"] and daily["has_more"]
+    assert daily["interval_summary"] == {"reason": "ambiguous_machine"}
+    for region, mean in (("westus3", 10), ("japaneast", 30)):
+        scoped = client.get("/api/v1/utilization/daily", params={
+            **params, "machine_id": AZURE_MACHINE_ID, "region": region,
+        }).json()
+        assert scoped["available"] and len(scoped["items"]) == 1
+        assert scoped["interval_summary"]["region"] == region
+        assert scoped["interval_summary"]["metrics"]["cpu"]["avg"] == mean
+    response = client.get(MACHINE_REPORT_PATH, params=params)
+    assert response.status_code == 200
+    report = response.json()
+    assert report["available"] and len(report["items"]) == 2
+    assert {(item["region"], item["machine_id"], item["metrics"]["cpu"]["avg"])
+            for item in report["items"]} == {
+                ("westus3", AZURE_MACHINE_ID, 10), ("japaneast", AZURE_MACHINE_ID, 30),
+            }
+    assert report["metrics"] == {"cpu": {"avg": 20, "machines": 2}, "memory": {"avg": 0, "machines": 2}}
 
 
 def test_azure_vmss_is_a_child_machine_and_workload_and_metadata_remain_unsupported(azure):

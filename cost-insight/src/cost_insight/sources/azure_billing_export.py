@@ -63,8 +63,8 @@ def azure_warehouse_tables(billing_table: str, start: date, end: date) -> dict[d
 
 
 def build_azure_warehouse_relation(billing_table: str, start: date, end: date) -> str:
-    # Never let BigQuery resolve a mixed-schema MCA/EA wildcard relation.
-    return "(\n" + "\nUNION ALL\n".join(
+    # Physical months avoid mixed MCA/EA wildcards; strict names prevent column swaps.
+    return "(\n" + "\nUNION ALL BY NAME\n".join(
         f"SELECT raw.*, '{month:%Y%m%d}' AS _TABLE_SUFFIX FROM `{table_id}` AS raw "
         "WHERE CAST(date AS DATE) BETWEEN @earliest_usage_date AND @usage_end_date"
         for month, table_id in azure_warehouse_tables(billing_table, start, end).items()
