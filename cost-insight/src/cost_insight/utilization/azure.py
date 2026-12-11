@@ -12,6 +12,7 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -279,14 +280,41 @@ class AzureReader:
         request = Request(url, data=json.dumps({"resourceids": list(machine_ids)}).encode(),
                           headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                           method="POST")
-        with self.opener(request, timeout=30) as response:
-            if response.status != 200:
-                raise ValueError("Azure metrics HTTP request failed")
-            payload = response.read(MAX_RESPONSE_BYTES + 1)
-            LOG.info("Azure daily Batch region=%s machines=%d response_bytes=%d",
-                     region, len(machine_ids), len(payload))
-            if len(payload) > MAX_RESPONSE_BYTES:
-                raise ValueError("Azure metrics response exceeds byte budget")
+        try:
+            with self.opener(request, timeout=30) as response:
+                if response.status != 200:
+                    raise ValueError("Azure metrics HTTP request failed")
+                payload = response.read(MAX_RESPONSE_BYTES + 1)
+                LOG.info("Azure daily Batch region=%s machines=%d response_bytes=%d",
+                         region, len(machine_ids), len(payload))
+                if len(payload) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Azure metrics response exceeds byte budget")
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            with exc:
+                body = exc.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("Azure metrics error response exceeds byte budget") from None
+            try:
+                error = json.loads(body).get("error")
+            except (ValueError, AttributeError):
+                raise exc from None
+            message = error.get("message") if isinstance(error, dict) else None
+            resource = re.search(r"(?:^|\s)Resource:\s+(\S+)\.\s+TraceId:", message) if isinstance(message, str) else None
+            if (not isinstance(error, dict) or error.get("code") != "NotFound" or resource is None
+                    or resource[1].lower() not in machine_ids or not message.startswith(
+                        "The request includes a resource that could not be resolved, so no metrics could be returned.")):
+                raise
+            # The native error identifies one unavailable member, not the whole Batch.
+            unavailable = resource[1].lower()
+            LOG.info("Azure daily resource unavailable region=%s; keeping metrics unknown", region)
+            result = {unavailable: {"cpu_avg_percent": None, "cpu_peak_percent": None,
+                                    "memory_avg_percent": None, "memory_peak_percent": None}}
+            remaining = [machine_id for machine_id in machine_ids if machine_id != unavailable]
+            if remaining:
+                result.update(self.daily(day, region, resource_class, remaining))
+            return result
         try:
             return _daily(json.loads(payload), set(machine_ids), region, namespace, start, end)
         except (KeyError, TypeError, AttributeError, IndexError) as exc:
@@ -312,8 +340,14 @@ def _daily(payload, expected, region, namespace, start, end):
             name = metric["name"]["value"]
             if (name not in ("Percentage CPU", "Available Memory Percentage") or name in values
                     or metric["id"].lower() != f"{machine_id}/providers/microsoft.insights/metrics/{name}".lower()
-                    or metric.get("type", "").lower() != "microsoft.insights/metrics"
-                    or metric["unit"] != "Percent" or metric.get("error") or metric.get("errorMessage")
+                    or metric.get("type", "").lower() != "microsoft.insights/metrics"):
+                raise ValueError("Azure metrics returned invalid metric identity, unit or status")
+            if (metric.get("errorCode") == "NotFound" and metric.get("error") is None
+                    and (metric.get("errorMessage") is None or isinstance(metric["errorMessage"], str))
+                    and metric.get("timeseries") == [] and metric.get("unit") in (None, "Unspecified", "Percent")):
+                values[name] = (None, None)
+                continue
+            if (metric["unit"] != "Percent" or metric.get("error") or metric.get("errorMessage")
                     or metric.get("errorCode", "Success") != "Success"):
                 raise ValueError("Azure metrics returned invalid metric identity, unit or status")
             values[name] = _pair(metric["timeseries"], name, start)

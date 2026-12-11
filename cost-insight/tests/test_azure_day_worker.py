@@ -1,4 +1,5 @@
 """One-pass Azure day processing through real planning/claims/persistence and a source seam."""
+import io
 import json
 from datetime import timedelta
 from urllib.error import HTTPError
@@ -39,6 +40,43 @@ def test_day_processing_distinct_from_measurement_coverage(setup):
     assert result['missing_tasks']==1 and result['checkpoint_counts']=={'done':1,'retry':1}
     assert result['cpu_measured']==1 and result['memory_measured']==1
     assert sum(len(call[3]) for call in reader.calls)==2
+
+
+@pytest.mark.parametrize('availability_status', [404, 200])
+def test_native_resource_not_found_is_missing_and_other_machine_is_committed(setup, availability_status):
+    from test_azure_utilization import VMSS, Credential, Response, native_response
+
+    engine, _ = seed(setup, A, B)
+
+    def mixed(request, *, timeout):
+        members = json.loads(request.data)['resourceids']
+        if B in members and availability_status == 404:
+            payload = {'error': {'code': 'NotFound', 'message': (
+                'The request includes a resource that could not be resolved, so no metrics could be returned. '
+                f'Resource: {B}. TraceId: {{offline-trace}}.')}}
+            raise HTTPError(request.full_url, 404, 'Not Found', {}, io.BytesIO(json.dumps(payload).encode()))
+        resources = []
+        for member in members:
+            resource = json.loads(json.dumps(native_response()).replace(VMSS, member))['values'][0]
+            resource['namespace'] = 'Microsoft.Compute/virtualMachines'
+            if member == B:
+                for metric in resource['value']:
+                    metric.update(errorCode='NotFound', errorMessage='currently unavailable',
+                                  unit='Unspecified', timeseries=[])
+            resources.append(resource)
+        return Response(json.dumps({'values': resources}).encode())
+
+    reader = azure.AzureReader(credential=Credential(), opener=mixed)
+    result = process_day(engine, DAY, reader=reader, now=NOW)
+    assert result['processing_complete'] is True and result['measurement_complete'] is False
+    assert result['cpu_measured'] == result['memory_measured'] == 1 and result['missing_tasks'] == 1
+    progress = store.azure_day_progress(engine, DAY, now=NOW)
+    assert progress['checkpoint_counts'] == {'done': 1, 'retry': 1}
+    details = {row['machine_id']: row for row in progress['task_details'].values()}
+    assert details[A]['cpu_avg_percent'] == 2.2132847222222223
+    assert details[A]['memory_peak_percent'] == 14
+    assert all(details[B][key] is None for key in VALUES)
+    assert details[B]['memory_supported'] is True
 
 
 def test_missing_retries_cannot_starve_later_refs_during_a_long_pass(setup):

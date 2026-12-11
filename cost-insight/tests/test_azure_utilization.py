@@ -4,6 +4,7 @@ import io
 import json
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -85,6 +86,150 @@ class HTTP:
         self.requests.append(request)
         assert timeout == 30
         return Response(json.dumps(self.payload).encode())
+
+
+@pytest.mark.parametrize("suffix", ["", " The request also contains another diagnostic."])
+def test_resource_unresolvable_not_found_keeps_machine_metrics_unknown(suffix):
+    # Sanitized native404 shape captured by the production read-only diagnostic.
+    payload = {"error": {"code": "NotFound", "message": (
+        "The request includes a resource that could not be resolved, so no metrics could be returned. "
+        "The resource metadata may be unavailable. "
+        f"Resource: {VMSS}. TraceId: {{offline-trace}}." + suffix)}}
+
+    def unavailable(request, *, timeout):
+        raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(json.dumps(payload).encode()))
+
+    result = azure.AzureReader(profile(), credential=Credential(), opener=unavailable).daily(
+        date(2026, 12, 7), "westus3", "azure_vmss", [VMSS])
+    assert result == {VMSS: {"cpu_avg_percent": None, "cpu_peak_percent": None,
+                            "memory_avg_percent": None, "memory_peak_percent": None}}
+
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_unavailable_resource_in_batch_does_not_hide_other_machine_metrics(size):
+    ids = [VMSS, VMSS[:-1] + "1", VMSS[:-1] + "2"][:size]
+    unavailable_id, requests = ids[1], []
+
+    def mixed(request, *, timeout):
+        members = json.loads(request.data)["resourceids"]
+        requests.append(members)
+        if unavailable_id in members:
+            error = {"error": {"code": "NotFound", "message": (
+                "The request includes a resource that could not be resolved, so no metrics could be returned. "
+                f"Resource: {unavailable_id}. TraceId: {{offline-trace}}.")}}
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(json.dumps(error).encode()))
+        values = [json.loads(json.dumps(native_response()).replace(VMSS, member))["values"][0]
+                  for member in members]
+        return Response(json.dumps({"values": values}).encode())
+
+    result = azure.AzureReader(profile(), credential=Credential(), opener=mixed).daily(
+        date(2026, 12, 7), "westus3", "azure_vmss", ids)
+    assert result == {member: {
+        "cpu_avg_percent": None if member == unavailable_id else 2.2132847222222223,
+        "cpu_peak_percent": None if member == unavailable_id else 3.5,
+        "memory_avg_percent": None if member == unavailable_id else 14,
+        "memory_peak_percent": None if member == unavailable_id else 14,
+    } for member in ids}
+    assert len(requests) <= size  # Each unavailable response removes exactly one identified member.
+
+
+def test_all_unavailable_members_remain_unknown_with_bounded_requests():
+    ids = [VMSS, VMSS[:-1] + "1", VMSS[:-1] + "2"]
+    requests = []
+
+    def unavailable(request, *, timeout):
+        members = json.loads(request.data)["resourceids"]
+        requests.append(members)
+        payload = {"error": {"code": "NotFound", "message": (
+            "The request includes a resource that could not be resolved, so no metrics could be returned. "
+            f"Resource: {members[0]}. TraceId: {{offline-trace}}.")}}
+        raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(json.dumps(payload).encode()))
+
+    result = azure.AzureReader(profile(), credential=Credential(), opener=unavailable).daily(
+        date(2026, 12, 7), "westus3", "azure_vmss", ids)
+    assert set(result) == set(ids) and all(value is None for row in result.values() for value in row.values())
+    assert len(requests) == 3  # No re-request of a member already identified as unavailable.
+
+
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("status,damage", [
+    (401, None), (403, None), (429, None), (500, None), (504, None),
+    (404, "wrong_code"), (404, "wrong_resource"), (404, "wrong_message"),
+    (404, "missing_resource"), (404, "prefixed_resource"), (404, "invalid_json"),
+    (404, "array"), (404, "nonobject_error"),
+])
+def test_only_confirmed_requested_resource_unavailability_is_skipped(status, damage, size):
+    error = {"code": "NotFound", "message": (
+        "The request includes a resource that could not be resolved, so no metrics could be returned. "
+        f"Resource: {VMSS}. TraceId: {{offline-trace}}.")}
+    if damage == "wrong_code": error["code"] = "AuthorizationFailed"
+    elif damage == "wrong_resource": error["message"] = error["message"].replace(VMSS, VMSS + "1")
+    elif damage == "wrong_message": error["message"] = f"No route. Resource: {VMSS}. TraceId: {{offline-trace}}."
+    elif damage == "missing_resource": error["message"] = error["message"].split("Resource:")[0]
+    elif damage == "prefixed_resource": error["message"] = error["message"].replace("Resource:", "LastSuccessfulResource:")
+    elif damage == "nonobject_error": error = "NotFound"
+    body = b"{" if damage == "invalid_json" else json.dumps([] if damage == "array" else {"error": error}).encode()
+    requests = []
+
+    def rejected(request, *, timeout):
+        requests.append(request)
+        raise HTTPError(request.full_url, status, "HTTP rejected", {}, io.BytesIO(body))
+
+    with pytest.raises(HTTPError) as rejected_error:
+        azure.AzureReader(profile(), credential=Credential(), opener=rejected).daily(
+            date(2026, 12, 7), "westus3", "azure_vmss", [VMSS, VMSS[:-1] + "1"][:size])
+    assert rejected_error.value.code == status
+    assert len(requests) == 1  # Auth/unknown failures must not fan out into per-machine requests.
+
+
+@pytest.mark.parametrize("unit", [None, 'Unspecified', 'Percent'])
+@pytest.mark.parametrize("unavailable_metrics", [[0], [1], [0, 1]])
+def test_native_http200_metric_not_found_preserves_other_metric_pairs(unavailable_metrics, unit):
+    # Actual mixed-availability Batch returned HTTP200 and metric-level NotFound/empty series.
+    payload = native_response()
+    for index in unavailable_metrics:
+        payload['values'][0]['value'][index].update(
+            errorCode='NotFound', errorMessage='resource metric currently unavailable',
+            unit=unit, timeseries=[])
+    result = read_response(payload)
+    assert result == {
+        'cpu_avg_percent': None if 0 in unavailable_metrics else 2.2132847222222223,
+        'cpu_peak_percent': None if 0 in unavailable_metrics else 3.5,
+        'memory_avg_percent': None if 1 in unavailable_metrics else 14,
+        'memory_peak_percent': None if 1 in unavailable_metrics else 14,
+    }
+
+
+@pytest.mark.parametrize('damage', [
+    'data', 'unit', 'id', 'type', 'name', 'status', 'error', 'empty_error', 'message_object', 'series',
+])
+def test_metric_not_found_does_not_hide_data_or_invalid_contracts(damage):
+    payload = native_response()
+    metric = payload['values'][0]['value'][0]
+    data = metric['timeseries']
+    metric.update(errorCode='NotFound', errorMessage='resource metric currently unavailable',
+                  unit='Unspecified', timeseries=[])
+    if damage == 'data': metric.update(unit='Percent', timeseries=data)
+    elif damage == 'unit': metric['unit'] = 'Count'
+    elif damage == 'id': metric['id'] = f'{VM}/providers/Microsoft.Insights/metrics/Percentage CPU'
+    elif damage == 'type': metric['type'] = 'wrong'
+    elif damage == 'name': metric['name']['value'] = 'wrong'
+    elif damage == 'status': metric['errorCode'] = 'Forbidden'
+    elif damage == 'error': metric['error'] = {'code': 'Forbidden'}
+    elif damage == 'empty_error': metric['error'] = {}
+    elif damage == 'message_object': metric['errorMessage'] = {'code': 'Forbidden'}
+    elif damage == 'series': metric['timeseries'] = {}
+    with pytest.raises(ValueError):
+        read_response(payload)
+
+
+def test_http_error_body_also_obeys_the_response_byte_budget():
+    def oversized(request, *, timeout):
+        raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b" " * (1024**2 + 1)))
+
+    with pytest.raises(ValueError, match="byte budget"):
+        azure.AzureReader(profile(), credential=Credential(), opener=oversized).daily(
+            date(2026, 12, 7), "westus3", "azure_vmss", [VMSS])
 
 
 def test_native_vmss_full_day_matches_independent_arm_values():
