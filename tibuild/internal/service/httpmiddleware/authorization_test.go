@@ -1,0 +1,91 @@
+package httpmiddleware
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
+)
+
+func TestSingleListenerDevBuildAuthorization(t *testing.T) {
+	const chatops = "serviceaccount:chatops-lark:chatops-lark"
+	const publisher = "serviceaccount:ee-cd:tibuild-publisher"
+	const browser = "user@example.com"
+	credentials := identity.Credentials{
+		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+			if token != "browser-id-token" {
+				return identity.User{}, identity.ErrNotAuthenticated
+			}
+			return identity.User{Email: browser}, nil
+		}),
+		ServiceAccount: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+			switch token {
+			case "chatops-token":
+				return identity.User{Email: chatops, Service: true}, nil
+			case "publisher-token":
+				return identity.User{Email: publisher, Service: true}, nil
+			case "unlisted-token":
+				return identity.User{Email: "serviceaccount:ee-cd:unlisted", Service: true}, nil
+			default:
+				return identity.User{}, identity.ErrNotAuthenticated
+			}
+		}),
+	}
+	createPath := devbuildsvr.CreateDevbuildPath()
+	rerunPath := createPath + "/42/rerun"
+	for _, tc := range []struct {
+		name, path, token, bearer, email string
+		status                           int
+	}{
+		{"verified browser", createPath, "browser-id-token", "", browser, http.StatusNoContent},
+		{"rejected browser", createPath, "invalid", "", "", http.StatusUnauthorized},
+		{"no credentials", createPath, "", "", "", http.StatusUnauthorized},
+		{"chatops", createPath, "", "chatops-token", chatops, http.StatusNoContent},
+		{"publisher", createPath, "", "publisher-token", publisher, http.StatusNoContent},
+		{"unlisted machine", createPath, "", "unlisted-token", "", http.StatusForbidden},
+		{"machine credential has priority", createPath, "browser-id-token", "chatops-token", chatops, http.StatusNoContent},
+		{"unlisted machine with browser token", createPath, "browser-id-token", "unlisted-token", "", http.StatusForbidden},
+		{"rejected bearer cannot fall back to browser", createPath, "browser-id-token", "invalid", "", http.StatusUnauthorized},
+		{"browser token is not a machine bearer", createPath, "", "browser-id-token", "", http.StatusUnauthorized},
+		{"browser cannot rerun", rerunPath, "browser-id-token", "", "", http.StatusUnauthorized},
+		{"machine can rerun", rerunPath, "", "chatops-token", chatops, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			create := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				user, ok := identity.FromContext(r.Context())
+				require.True(t, ok)
+				require.Equal(t, tc.email, user.Email)
+				require.Equal(t, tc.email == browser, user.Browser)
+				require.Empty(t, r.Header.Get(browserIDTokenHeader))
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mux := goahttp.NewMuxer()
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
+			mux.Use(AuthorizeCaller(func() authz.Policy {
+				return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{chatops, publisher}}
+			}))
+			devbuildsvr.MountCreateHandler(mux, create)
+			mux.Handle(http.MethodPost, createPath+"/{id}/rerun", create.ServeHTTP)
+
+			req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			req.Header.Set(browserIDTokenHeader, tc.token)
+			req.Header.Set("X-User-Email", browser)
+			if tc.bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.bearer)
+			}
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			require.Equal(t, tc.email != "", called)
+		})
+	}
+}

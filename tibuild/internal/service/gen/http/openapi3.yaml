@@ -3935,6 +3935,10 @@ components:
                     type: integer
                     example: 2347618834355144498
                     format: int64
+                field:
+                    type: string
+                    description: Input field associated with this validation error
+                    example: Dolor possimus et est adipisci et.
                 message:
                     type: string
                     example: Cum ab veniam sunt.
@@ -3944,6 +3948,32 @@ components:
             required:
                 - code
                 - message
+        DevBuildBuilderImage:
+            type: object
+            properties:
+                image:
+                    type: string
+                    example: Numquam quam nobis sed hic illo.
+                platforms:
+                    type: array
+                    items:
+                        type: string
+                        example: Optio ut neque.
+                    example:
+                        - Consequuntur et consequatur corporis hic voluptatem.
+                        - Rerum suscipit voluptatem sit eum.
+                        - Nobis temporibus.
+                        - Cum ea itaque fugit itaque.
+            example:
+                image: Iste qui corrupti quae vel quae.
+                platforms:
+                    - Assumenda exercitationem ut.
+                    - Ea molestias eos hic molestiae.
+                    - Eaque omnis impedit.
+                    - Incidunt maiores provident officiis accusantium.
+            required:
+                - image
+                - platforms
         DevBuildCapabilities:
             type: object
             properties:
@@ -4144,12 +4174,44 @@ components:
         DevBuildProductCapability:
             type: object
             properties:
+                builderImages:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/DevBuildBuilderImage'
+                    example:
+                        - image: Voluptas dicta officiis sint quia omnis.
+                          platforms:
+                            - Voluptas sunt suscipit et odit vel similique.
+                            - Iste ducimus voluptas possimus molestias.
+                            - Porro dicta ut dolor quia temporibus.
+                            - Cum qui fugit.
+                        - image: Voluptas dicta officiis sint quia omnis.
+                          platforms:
+                            - Voluptas sunt suscipit et odit vel similique.
+                            - Iste ducimus voluptas possimus molestias.
+                            - Porro dicta ut dolor quia temporibus.
+                            - Cum qui fugit.
+                        - image: Voluptas dicta officiis sint quia omnis.
+                          platforms:
+                            - Voluptas sunt suscipit et odit vel similique.
+                            - Iste ducimus voluptas possimus molestias.
+                            - Porro dicta ut dolor quia temporibus.
+                            - Cum qui fugit.
+                        - image: Voluptas dicta officiis sint quia omnis.
+                          platforms:
+                            - Voluptas sunt suscipit et odit vel similique.
+                            - Iste ducimus voluptas possimus molestias.
+                            - Porro dicta ut dolor quia temporibus.
+                            - Cum qui fugit.
                 defaultEdition:
                     type: string
                     example: Nesciunt est quam.
                 defaultPlatform:
                     type: string
                     example: Ullam consequuntur amet.
+                defaultRepository:
+                    type: string
+                    example: Facilis aut labore.
                 editions:
                     type: array
                     items:
@@ -4174,6 +4236,23 @@ components:
                     example:
                         - Esse libero quo.
                         - Sunt aut.
+                pluginEditions:
+                    type: array
+                    items:
+                        type: string
+                        example: Laboriosam qui est ut.
+                    example:
+                        - Ea sint rerum ut quidem velit.
+                        - Ullam quasi fugiat.
+                        - Minus aut nulla placeat natus earum cum.
+                repositories:
+                    type: array
+                    items:
+                        type: string
+                        example: Veritatis laudantium nam ad.
+                    example:
+                        - Dolorem dolorum ducimus qui maxime.
+                        - Similique deleniti facere quibusdam nihil.
             example:
                 defaultEdition: Facere soluta consequatur.
                 defaultPlatform: Vel ipsa et ex.

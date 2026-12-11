@@ -14,7 +14,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/rs/zerolog"
 )
 
@@ -181,9 +181,9 @@ func ActionForMethod(method string) Action {
 
 // Middleware applies a fixed policy to every request.
 //
-// It is meant to sit directly behind identity.NewMiddleware, which is what
-// puts the principal in the context. A denied mutation answers 401 when no
-// principal was established and 403 when one was but may not mutate.
+// It reads the principal set by the service identity middleware. A denied
+// mutation answers 401 when no principal was established and 403 when one was
+// but may not mutate.
 func (p Policy) Middleware(next http.Handler) http.Handler {
 	return LiveMiddleware(func() Policy { return p }, next)
 }

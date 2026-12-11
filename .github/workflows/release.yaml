@@ -75,6 +75,7 @@ jobs:
               - 'cloudevents-server/**'
             tibuild-v2:
               - 'tibuild/**'
+              - 'shared/go/identity/**'
             dl:
               - 'dl/**'
             chatops:

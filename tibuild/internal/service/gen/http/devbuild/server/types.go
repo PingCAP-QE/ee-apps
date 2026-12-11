@@ -69,6 +69,8 @@ type RerunResponseBody struct {
 type ListBadRequestResponseBody struct {
 	Code    int    `form:"code" json:"code" xml:"code"`
 	Message string `form:"message" json:"message" xml:"message"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
 // ListInternalServerErrorResponseBody is the type of the "devbuild" service
@@ -90,6 +92,8 @@ type ListUnauthorizedResponseBody struct {
 type CreateBadRequestResponseBody struct {
 	Code    int    `form:"code" json:"code" xml:"code"`
 	Message string `form:"message" json:"message" xml:"message"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
 // CreateForbiddenResponseBody is the type of the "devbuild" service "create"
@@ -277,12 +281,23 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID              string   `form:"id" json:"id" xml:"id"`
-	Label           string   `form:"label" json:"label" xml:"label"`
-	Editions        []string `form:"editions" json:"editions" xml:"editions"`
-	Platforms       []string `form:"platforms" json:"platforms" xml:"platforms"`
-	DefaultEdition  string   `form:"defaultEdition" json:"defaultEdition" xml:"defaultEdition"`
-	DefaultPlatform string   `form:"defaultPlatform" json:"defaultPlatform" xml:"defaultPlatform"`
+	ID                string                              `form:"id" json:"id" xml:"id"`
+	Label             string                              `form:"label" json:"label" xml:"label"`
+	Editions          []string                            `form:"editions" json:"editions" xml:"editions"`
+	Platforms         []string                            `form:"platforms" json:"platforms" xml:"platforms"`
+	DefaultEdition    string                              `form:"defaultEdition" json:"defaultEdition" xml:"defaultEdition"`
+	DefaultPlatform   string                              `form:"defaultPlatform" json:"defaultPlatform" xml:"defaultPlatform"`
+	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
+	Repositories      []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
+	PluginEditions    []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
+	BuilderImages     []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
+}
+
+// DevBuildBuilderImageResponseBody is used to define fields on response body
+// types.
+type DevBuildBuilderImageResponseBody struct {
+	Image     string   `form:"image" json:"image" xml:"image"`
+	Platforms []string `form:"platforms" json:"platforms" xml:"platforms"`
 }
 
 // DevBuildMetaResponseBody is used to define fields on response body types.
@@ -530,6 +545,7 @@ func NewListBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *ListB
 	body := &ListBadRequestResponseBody{
 		Code:    res.Code,
 		Message: res.Message,
+		Field:   res.Field,
 	}
 	return body
 }
@@ -560,6 +576,7 @@ func NewCreateBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *Cre
 	body := &CreateBadRequestResponseBody{
 		Code:    res.Code,
 		Message: res.Message,
+		Field:   res.Field,
 	}
 	return body
 }

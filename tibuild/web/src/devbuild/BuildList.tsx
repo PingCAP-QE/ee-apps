@@ -1,14 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import AddRounded from "@mui/icons-material/AddRounded";
 import SearchRounded from "@mui/icons-material/SearchRounded";
 import { Alert, Button, InputAdornment, LinearProgress, MenuItem, Pagination, PaginationItem, TextField, ToggleButton, ToggleButtonGroup } from "@mui/material";
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
-import { listBuilds, listProducts, type DevBuild } from "../api/devbuild";
+import { getBuildCapabilities, listBuilds, type DevBuild } from "../api/devbuild";
 import { BuildFilter } from "./BuildFilter";
 import { BuildSuccessRate } from "./BuildSuccessRate";
 import { BuildTable } from "./BuildTable";
+import { CreateBuildDrawer } from "./CreateBuildDrawer";
 import { BuildStatusChip, LoadError } from "./BuildUI";
 import type { Direction } from "./buildColumns";
 import { buildStatuses, formatTimestamp, isActiveBuild, parseBuildStatus } from "./display";
@@ -20,6 +22,7 @@ export function BuildList() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const account = useAccount();
+  const [creating, setCreating] = useState(false);
   const scope = params.get("scope") === "all" ? "all" : "mine";
   const createdBy = scope === "all" ? params.get("createdBy") ?? "" : "";
   const search = params.get("q") ?? "";
@@ -29,11 +32,12 @@ export function BuildList() {
   const requestedPage = Number(params.get("page"));
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const choices = useQuery({
-    queryKey: ["devbuild-products"],
-    queryFn: ({ signal }) => listProducts(signal),
-    staleTime: 5 * 60_000,
+    queryKey: ["devbuild-capabilities", account.data?.email],
+    queryFn: ({ signal }) => getBuildCapabilities(signal),
+    enabled: !account.isPending,
   });
-  const labels = new Map(choices.data?.map(({ id, label }) => [id, label]));
+  const products = choices.data?.products ?? [];
+  const labels = new Map(products.map(({ id, label }) => [id, label]));
   const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
   if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
 
@@ -88,6 +92,14 @@ export function BuildList() {
     );
   }
 
+  function openCreatedBuild(build: DevBuild) {
+    queryClient.setQueryData(["devbuild", build.id], build);
+    void queryClient.invalidateQueries({ queryKey: ["devbuilds"] });
+    const next = new URLSearchParams(params);
+    next.set("build", String(build.id));
+    setParams(next, { state: { createdBuildID: build.id } });
+  }
+
   function buildLink(build: DevBuild) {
     const detailParams = new URLSearchParams(params);
     detailParams.set("build", String(build.id));
@@ -102,7 +114,11 @@ export function BuildList() {
 
   return (
     <>
-      <div className="page-heading"><h1>Development builds</h1></div>
+      <div className="page-heading">
+        <h1>Development builds</h1>
+        <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>
+      </div>
+      {creating && <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild} />}
       <BuildSuccessRate rows={accountRequired ? undefined : builds.data} />
       <div className="build-toolbar">
         <ToggleButtonGroup

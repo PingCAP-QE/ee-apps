@@ -825,10 +825,11 @@ func marshalDevbuildDevBuildPermissionsToDevBuildPermissionsResponse(v *devbuild
 // of type *devbuild.DevBuildProductCapability.
 func marshalDevbuildDevBuildProductCapabilityToDevBuildProductCapabilityResponseBody(v *devbuild.DevBuildProductCapability) *DevBuildProductCapabilityResponseBody {
 	res := &DevBuildProductCapabilityResponseBody{
-		ID:              v.ID,
-		Label:           v.Label,
-		DefaultEdition:  v.DefaultEdition,
-		DefaultPlatform: v.DefaultPlatform,
+		ID:                v.ID,
+		Label:             v.Label,
+		DefaultEdition:    v.DefaultEdition,
+		DefaultPlatform:   v.DefaultPlatform,
+		DefaultRepository: v.DefaultRepository,
 	}
 	if v.Editions != nil {
 		res.Editions = make([]string, len(v.Editions))
@@ -837,6 +838,50 @@ func marshalDevbuildDevBuildProductCapabilityToDevBuildProductCapabilityResponse
 		}
 	} else {
 		res.Editions = []string{}
+	}
+	if v.Platforms != nil {
+		res.Platforms = make([]string, len(v.Platforms))
+		for i, val := range v.Platforms {
+			res.Platforms[i] = val
+		}
+	} else {
+		res.Platforms = []string{}
+	}
+	if v.Repositories != nil {
+		res.Repositories = make([]string, len(v.Repositories))
+		for i, val := range v.Repositories {
+			res.Repositories[i] = val
+		}
+	}
+	if v.PluginEditions != nil {
+		res.PluginEditions = make([]string, len(v.PluginEditions))
+		for i, val := range v.PluginEditions {
+			res.PluginEditions[i] = val
+		}
+	}
+	if v.BuilderImages != nil {
+		res.BuilderImages = make([]*DevBuildBuilderImageResponseBody, len(v.BuilderImages))
+		for i, val := range v.BuilderImages {
+			if val == nil {
+				res.BuilderImages[i] = nil
+				continue
+			}
+			res.BuilderImages[i] = marshalDevbuildDevBuildBuilderImageToDevBuildBuilderImageResponseBody(val)
+		}
+	}
+
+	return res
+}
+
+// marshalDevbuildDevBuildBuilderImageToDevBuildBuilderImageResponseBody builds
+// a value of type *DevBuildBuilderImageResponseBody from a value of type
+// *devbuild.DevBuildBuilderImage.
+func marshalDevbuildDevBuildBuilderImageToDevBuildBuilderImageResponseBody(v *devbuild.DevBuildBuilderImage) *DevBuildBuilderImageResponseBody {
+	if v == nil {
+		return nil
+	}
+	res := &DevBuildBuilderImageResponseBody{
+		Image: v.Image,
 	}
 	if v.Platforms != nil {
 		res.Platforms = make([]string, len(v.Platforms))

@@ -16,9 +16,6 @@ type CredentialSource interface {
 	Verify(ctx context.Context, rawToken string) (User, error)
 }
 
-// BrowserIDTokenHeader carries the ID token from the Gateway browser policy.
-const BrowserIDTokenHeader = "X-Tibuild-Id-Token"
-
 // Credentials configures how signed tokens are authenticated.
 type Credentials struct {
 	// OIDC verifies tokens from one issuer.
@@ -27,56 +24,66 @@ type Credentials struct {
 	// "iss" claim the identity provider stamps; comparing it is not a trust
 	// decision, only a choice of verifier.
 	OIDCIssuer string
-	// BrowserOIDC verifies the forwarded browser token for reads only.
+	// BrowserOIDC verifies browser ID tokens.
 	BrowserOIDC CredentialSource
 	// ServiceAccount verifies everything else with a TokenReview, which is what
 	// tells a pod's token apart from a random string.
 	ServiceAccount CredentialSource
 }
 
-// NewCredentialMiddleware resolves the principal of a request, preferring a
-// verified credential over anything a caller can write.
-//
-// Order:
-//  1. a bearer token verified by Credentials;
-//  2. a forwarded browser ID token on GET requests without bearer credentials;
-//  3. the identity headers, only when Policy.TrustHeaders is set;
-//  4. Policy.ServiceIdentity.
-//
-// A request with none of them ends up with no principal, which authorization
-// sees as hasPrincipal=false. That is the state a direct ClusterIP caller used to
-// reach: nothing proved who it was.
-func NewCredentialMiddleware(headers Headers, policy Policy, credentials Credentials) func(http.Handler) http.Handler {
-	headers = withDefaultHeaders(headers)
+// BrowserMode controls which credentials a service accepts for a request.
+type BrowserMode uint8
+
+const (
+	// BrowserDisabled accepts bearer credentials only.
+	BrowserDisabled BrowserMode = iota
+	// BrowserAllowed accepts a browser token when Authorization is absent.
+	BrowserAllowed
+)
+
+// HTTPOptions lets each service select its own forwarded header and requests.
+type HTTPOptions struct {
+	BrowserTokenHeader string
+	BrowserMode        func(*http.Request) BrowserMode
+}
+
+// Middleware attaches verified identities. The next handler decides how to
+// handle missing or rejected credentials, including whether to allow a fallback.
+func Middleware(credentials Credentials, options HTTPOptions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		fallback := NewMiddleware(headers, policy)(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			user, ok := principalFromCredential(r, credentials)
-			// The forwarded ID token is only needed by the verifier.
-			r.Header.Del(BrowserIDTokenHeader)
-			if ok {
-				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
-				return
+			mode := BrowserDisabled
+			if options.BrowserMode != nil {
+				mode = options.BrowserMode(r)
 			}
-			// Fall back to the header/service-identity behaviour. Kept for
-			// deployments that have not configured credentials yet.
-			fallback.ServeHTTP(w, r)
+
+			bearerHeader := r.Header.Get("Authorization")
+			browserToken := r.Header.Get(options.BrowserTokenHeader)
+			r.Header.Del(options.BrowserTokenHeader)
+
+			ctx := r.Context()
+			if bearerHeader != "" || browserToken != "" {
+				ctx = context.WithValue(ctx, presentedKey{}, true)
+			}
+			user, ok := principalFromCredential(ctx, bearerHeader, browserToken, mode, credentials)
+			if ok {
+				ctx = WithUser(ctx, user)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-func principalFromCredential(r *http.Request, credentials Credentials) (User, bool) {
-	raw, ok := bearerToken(r.Header.Get("Authorization"))
+func principalFromCredential(ctx context.Context, authorization, browserToken string, mode BrowserMode, credentials Credentials) (User, bool) {
+	if authorization == "" {
+		if mode == BrowserAllowed {
+			return browserPrincipal(ctx, browserToken, credentials.BrowserOIDC)
+		}
+		return User{}, false
+	}
+	raw, ok := bearerToken(authorization)
 	if !ok {
-		if credentials.BrowserOIDC == nil || r.Method != http.MethodGet {
-			return User{}, false
-		}
-		raw := r.Header.Get(BrowserIDTokenHeader)
-		if raw == "" {
-			return User{}, false
-		}
-		user, err := credentials.BrowserOIDC.Verify(r.Context(), raw)
-		return user, err == nil
+		return User{}, false
 	}
 	source := credentials.ServiceAccount
 	if credentials.OIDC != nil && credentials.OIDCIssuer != "" {
@@ -87,10 +94,22 @@ func principalFromCredential(r *http.Request, credentials Credentials) (User, bo
 	if source == nil {
 		return User{}, false
 	}
-	user, err := source.Verify(r.Context(), raw)
+	user, err := source.Verify(ctx, raw)
 	if err != nil {
 		return User{}, false
 	}
+	return user, true
+}
+
+func browserPrincipal(ctx context.Context, token string, source CredentialSource) (User, bool) {
+	if source == nil || token == "" {
+		return User{}, false
+	}
+	user, err := source.Verify(ctx, token)
+	if err != nil || user.Service || user.Email == "" {
+		return User{}, false
+	}
+	user.Browser = true
 	return user, true
 }
 
@@ -131,16 +150,3 @@ func unverifiedIssuer(rawToken string) (string, bool) {
 
 // ErrNotAuthenticated means the token was well formed but did not authenticate.
 var ErrNotAuthenticated = errors.New("token did not authenticate")
-
-func withDefaultHeaders(headers Headers) Headers {
-	if headers.UserID == "" {
-		headers.UserID = DefaultUserIDHeader
-	}
-	if headers.UserEmail == "" {
-		headers.UserEmail = DefaultUserEmailHeader
-	}
-	if headers.UserName == "" {
-		headers.UserName = DefaultUserNameHeader
-	}
-	return headers
-}

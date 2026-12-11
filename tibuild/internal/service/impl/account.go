@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/account"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 // Account serves the current user's profile.

@@ -67,6 +67,8 @@ type RerunResponseBody struct {
 type ListBadRequestResponseBody struct {
 	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
 // ListInternalServerErrorResponseBody is the type of the "devbuild" service
@@ -88,6 +90,8 @@ type ListUnauthorizedResponseBody struct {
 type CreateBadRequestResponseBody struct {
 	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
 // CreateForbiddenResponseBody is the type of the "devbuild" service "create"
@@ -275,12 +279,23 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID              *string  `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
-	Label           *string  `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
-	Editions        []string `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
-	Platforms       []string `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
-	DefaultEdition  *string  `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
-	DefaultPlatform *string  `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
+	ID                *string                             `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	Label             *string                             `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
+	Editions          []string                            `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
+	Platforms         []string                            `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
+	DefaultEdition    *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
+	DefaultPlatform   *string                             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
+	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
+	Repositories      []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
+	PluginEditions    []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
+	BuilderImages     []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
+}
+
+// DevBuildBuilderImageResponseBody is used to define fields on response body
+// types.
+type DevBuildBuilderImageResponseBody struct {
+	Image     *string  `form:"image,omitempty" json:"image,omitempty" xml:"image,omitempty"`
+	Platforms []string `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
 }
 
 // DevBuildSpecRequestBody is used to define fields on request body types.
@@ -448,6 +463,7 @@ func NewListBadRequest(body *ListBadRequestResponseBody) *devbuild.DevBuildBadRe
 	v := &devbuild.DevBuildBadRequestError{
 		Code:    *body.Code,
 		Message: *body.Message,
+		Field:   body.Field,
 	}
 
 	return v
@@ -519,6 +535,7 @@ func NewCreateBadRequest(body *CreateBadRequestResponseBody) *devbuild.DevBuildB
 	v := &devbuild.DevBuildBadRequestError{
 		Code:    *body.Code,
 		Message: *body.Message,
+		Field:   body.Field,
 	}
 
 	return v
@@ -1262,6 +1279,25 @@ func ValidateDevBuildProductCapabilityResponseBody(body *DevBuildProductCapabili
 	}
 	if body.DefaultPlatform == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("defaultPlatform", "body"))
+	}
+	for _, e := range body.BuilderImages {
+		if e != nil {
+			if err2 := ValidateDevBuildBuilderImageResponseBody(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	return
+}
+
+// ValidateDevBuildBuilderImageResponseBody runs the validations defined on
+// DevBuildBuilderImageResponseBody
+func ValidateDevBuildBuilderImageResponseBody(body *DevBuildBuilderImageResponseBody) (err error) {
+	if body.Image == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("image", "body"))
+	}
+	if body.Platforms == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("platforms", "body"))
 	}
 	return
 }

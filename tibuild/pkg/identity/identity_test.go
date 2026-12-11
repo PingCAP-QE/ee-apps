@@ -5,13 +5,14 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	sharedidentity "github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMiddlewareReadsGatewayIdentity(t *testing.T) {
-	handler := Middleware(Headers{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := FromContext(r.Context())
+	handler := NewFallbackMiddleware(Headers{}, Policy{TrustHeaders: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := sharedidentity.FromContext(r.Context())
 		require.True(t, ok)
 		assert.Equal(t, "user-123", user.ID)
 		assert.Equal(t, "dev@pingcap.com", user.Email)
@@ -28,8 +29,8 @@ func TestMiddlewareReadsGatewayIdentity(t *testing.T) {
 }
 
 func TestMiddlewareAllowsLegacyRequestWithoutIdentity(t *testing.T) {
-	handler := Middleware(Headers{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, ok := FromContext(r.Context())
+	handler := NewFallbackMiddleware(Headers{}, Policy{TrustHeaders: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, ok := sharedidentity.FromContext(r.Context())
 		assert.False(t, ok)
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -39,10 +40,10 @@ func TestMiddlewareAllowsLegacyRequestWithoutIdentity(t *testing.T) {
 }
 
 func TestMiddlewareUsesConfiguredHeaderNames(t *testing.T) {
-	handler := Middleware(Headers{UserID: "X-Actor-ID", UserEmail: "X-Actor-Email", UserName: "X-Actor-Name"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := FromContext(r.Context())
+	handler := NewFallbackMiddleware(Headers{UserID: "X-Actor-ID", UserEmail: "X-Actor-Email", UserName: "X-Actor-Name"}, Policy{TrustHeaders: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := sharedidentity.FromContext(r.Context())
 		require.True(t, ok)
-		assert.Equal(t, User{ID: "42", Email: "actor@example.com", Name: "Actor"}, user)
+		assert.Equal(t, sharedidentity.User{ID: "42", Email: "actor@example.com", Name: "Actor"}, user)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -55,10 +56,10 @@ func TestMiddlewareUsesConfiguredHeaderNames(t *testing.T) {
 }
 
 func TestNewMiddlewareDoesNotTrustHeadersByDefault(t *testing.T) {
-	var principal User
+	var principal sharedidentity.User
 	var ok bool
-	handler := NewMiddleware(Headers{}, Policy{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, ok = FromContext(r.Context())
+	handler := NewFallbackMiddleware(Headers{}, Policy{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok = sharedidentity.FromContext(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
@@ -72,9 +73,9 @@ func TestNewMiddlewareDoesNotTrustHeadersByDefault(t *testing.T) {
 }
 
 func TestNewMiddlewareKeepsAssertedHeadersForAudit(t *testing.T) {
-	var asserted User
+	var asserted sharedidentity.User
 	var assertedOK bool
-	handler := NewMiddleware(Headers{}, Policy{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := NewFallbackMiddleware(Headers{}, Policy{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asserted, assertedOK = AssertedFromContext(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -88,10 +89,10 @@ func TestNewMiddlewareKeepsAssertedHeadersForAudit(t *testing.T) {
 }
 
 func TestNewMiddlewareFallsBackToServiceIdentity(t *testing.T) {
-	var principal User
+	var principal sharedidentity.User
 	var ok bool
-	handler := NewMiddleware(Headers{}, Policy{ServiceIdentity: "tibuild-v2@pingcap.com", ServiceName: "tibuild-v2"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, ok = FromContext(r.Context())
+	handler := NewFallbackMiddleware(Headers{}, Policy{ServiceIdentity: "tibuild-v2@pingcap.com", ServiceName: "tibuild-v2"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok = sharedidentity.FromContext(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
@@ -103,9 +104,9 @@ func TestNewMiddlewareFallsBackToServiceIdentity(t *testing.T) {
 }
 
 func TestNewMiddlewareTrustsHeadersWhenEnabled(t *testing.T) {
-	var principal User
-	handler := NewMiddleware(Headers{}, Policy{TrustHeaders: true, ServiceIdentity: "tibuild-v2@pingcap.com"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, _ = FromContext(r.Context())
+	var principal sharedidentity.User
+	handler := NewFallbackMiddleware(Headers{}, Policy{TrustHeaders: true, ServiceIdentity: "tibuild-v2@pingcap.com"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, _ = sharedidentity.FromContext(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
@@ -118,9 +119,9 @@ func TestNewMiddlewareTrustsHeadersWhenEnabled(t *testing.T) {
 }
 
 func TestNewMiddlewarePrefersServiceIdentityOverUntrustedHeader(t *testing.T) {
-	var principal User
-	handler := NewMiddleware(Headers{}, Policy{ServiceIdentity: "tibuild-v2@pingcap.com"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		principal, _ = FromContext(r.Context())
+	var principal sharedidentity.User
+	handler := NewFallbackMiddleware(Headers{}, Policy{ServiceIdentity: "tibuild-v2@pingcap.com"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, _ = sharedidentity.FromContext(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	}))
 

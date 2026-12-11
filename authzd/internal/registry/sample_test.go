@@ -22,8 +22,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// Every TiBuild operation that can reach the machine route needs a rule before
 	// enforcement is considered; the count is pinned so a new operation without a
 	// rule is a deliberate change to this test, not an accidental gap.
-	if len(r.rules) != 45 {
-		t.Fatalf("routes = %d, want 45", len(r.rules))
+	if len(r.rules) != 95 {
+		t.Fatalf("routes = %d, want 95", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -53,11 +53,26 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// left in observe here is a second, easy-to-miss switch: the GCP deployment
 	// served observe rules while its global mode said enforce, and rebuilding the
 	// registry from this file would have silently stopped enforcing. If a route
-	// really needs staging, change this test in the same commit so the exception
-	// shows up in review.
+	// needs staging, pin the exception here. Browser reads intentionally
+	// observe while the OpenFGA read grants are being verified.
 	for _, rule := range r.Rules() {
-		if rule.Mode != "enforce" {
-			t.Errorf("sample route %s mode = %q, want enforce; downgrade at deployment time through AUTHZD_DECISION_MODE", rule.ID, rule.Mode)
+		wantMode := "enforce"
+		if rule.Route == "tibuild-v2-browser" {
+			switch rule.Method {
+			case "GET", "HEAD", "OPTIONS":
+				wantMode = "observe"
+				want := []Check{{Object: "capability:tibuild.devbuild.read", Relation: "read"}}
+				if !reflect.DeepEqual(rule.Checks, want) {
+					t.Errorf("browser read %s checks = %+v, want the read capability", rule.ID, rule.Checks)
+				}
+			default:
+				if rule.Method != "POST" || rule.Path != "/tibuild/api/v2/devbuilds" {
+					t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
+				}
+			}
+		}
+		if rule.Mode != wantMode {
+			t.Errorf("sample route %s mode = %q, want %s", rule.ID, rule.Mode, wantMode)
 		}
 	}
 }
@@ -182,6 +197,38 @@ func TestTiBuildHostnameAliases(t *testing.T) {
 		} {
 			if _, ok := r.Match(request); ok {
 				t.Errorf("unregistered request matched: %+v", request)
+			}
+		}
+	}
+}
+
+func TestTiBuildBrowserCreateIsTheOnlyBrowserWrite(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
+		request := Request{Host: host, Route: "tibuild-v2-browser", Method: "POST", ExternalPath: "/tibuild/api/v2/devbuilds"}
+		match, ok := r.Match(request)
+		want := []Check{{Object: "capability:tibuild.devbuild.create", Relation: "create"}}
+		if !ok || match.Rule.Mode != "enforce" || !reflect.DeepEqual(match.Rule.Checks, want) {
+			t.Fatalf("%s create authorization = %+v, want the enforced create capability", host, match)
+		}
+		for _, path := range []string{"/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix", "/tibuild/web"} {
+			request.ExternalPath = path
+			if _, ok := r.Match(request); ok {
+				t.Errorf("unexpected browser write on %s %s", host, path)
+			}
+		}
+		request.Method = "GET"
+		for _, path := range []string{"/tibuild/web", "/tibuild/api/v2/devbuilds", "/tibuild/api/v2/devbuilds/42"} {
+			request.ExternalPath = path
+			if result, ok := r.Match(request); !ok || result.Rule.Mode != "observe" {
+				t.Errorf("%s %s authorization = %+v, want the observed read capability", host, path, result)
 			}
 		}
 	}

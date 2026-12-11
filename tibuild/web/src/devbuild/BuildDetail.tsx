@@ -1,7 +1,7 @@
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import { Alert, Button, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
@@ -11,6 +11,7 @@ export function BuildDetail({ buildID }: { buildID: string }) {
   const id = Number(buildID);
   const valid = /^\d+$/.test(buildID) && Number.isSafeInteger(id) && id > 0;
   const [params] = useSearchParams();
+  const submitted = useLocation().state?.createdBuildID === id;
   const listParams = new URLSearchParams(params);
   listParams.delete("build");
   const query = useQuery({
@@ -38,6 +39,7 @@ export function BuildDetail({ buildID }: { buildID: string }) {
           <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
         )}
       </div>
+      {submitted && build && <Alert severity="success" className="create-build-success">Build request submitted.</Alert>}
       {missing ? <p>The requested build could not be found.</p> : (
         <>
           {query.isPending && <LinearProgress aria-label="Loading build" />}
@@ -135,10 +137,13 @@ function BuildResults({ build }: { build: DevBuild }) {
         <h2 id="input-heading">Build input</h2>
         <dl>
           <dt>Product</dt><dd>{spec.product}</dd>
+          {spec.githubRepo && <><dt>Repository</dt><dd><code>{spec.githubRepo}</code></dd></>}
           <dt>Git ref</dt><dd><code>{spec.gitRef}</code></dd>
           {commit && <><dt>Commit</dt><dd><CopyValue value={commit} label="commit SHA" /></dd></>}
           <dt>Edition</dt><dd>{spec.edition}</dd>
           <dt>Platform</dt><dd><code>{spec.platform ?? "—"}</code></dd>
+          {spec.version && <><dt>Requested version</dt><dd><code>{spec.version}</code></dd></>}
+          {status.buildReport?.printedVersion && <><dt>Artifact version</dt><dd><code>{status.buildReport.printedVersion}</code></dd></>}
           <dt>Created by</dt><dd>{meta.createdBy}</dd>
           <dt>Created</dt><dd><time dateTime={meta.createdAt}>{formatTimestamp(meta.createdAt)}</time></dd>
           <dt>Updated</dt><dd><time dateTime={meta.updatedAt}>{formatTimestamp(meta.updatedAt)}</time></dd>

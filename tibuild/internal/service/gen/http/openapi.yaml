@@ -1461,6 +1461,10 @@ definitions:
                 type: integer
                 example: 8326456206025228837
                 format: int64
+            field:
+                type: string
+                description: Input field associated with this validation error
+                example: Laboriosam magnam vel itaque iure non.
             message:
                 type: string
                 example: Esse ea dolorum perspiciatis possimus dicta quibusdam.
@@ -1471,6 +1475,31 @@ definitions:
         required:
             - code
             - message
+    DevBuildBuilderImage:
+        title: DevBuildBuilderImage
+        type: object
+        properties:
+            image:
+                type: string
+                example: Ea quod aliquid qui qui ab.
+            platforms:
+                type: array
+                items:
+                    type: string
+                    example: Dignissimos quas quaerat odit et labore et.
+                example:
+                    - Sed quae sed enim cumque.
+                    - Dignissimos nostrum qui et ipsa nesciunt omnis.
+        example:
+            image: Et qui voluptatibus et.
+            platforms:
+                - Praesentium omnis iste sit atque est voluptatibus.
+                - Deleniti aut architecto facere non eos quod.
+                - Rem enim ea.
+                - Minima nesciunt eum veniam commodi.
+        required:
+            - image
+            - platforms
     DevBuildCapabilities:
         title: DevBuildCapabilities
         type: object
@@ -1667,12 +1696,35 @@ definitions:
         title: DevBuildProductCapability
         type: object
         properties:
+            builderImages:
+                type: array
+                items:
+                    $ref: '#/definitions/DevBuildBuilderImage'
+                example:
+                    - image: Sint impedit doloremque expedita quo velit nobis.
+                      platforms:
+                        - Perferendis iste consequatur.
+                        - Sint provident quam dolore.
+                        - Quia voluptas quia.
+                    - image: Sint impedit doloremque expedita quo velit nobis.
+                      platforms:
+                        - Perferendis iste consequatur.
+                        - Sint provident quam dolore.
+                        - Quia voluptas quia.
+                    - image: Sint impedit doloremque expedita quo velit nobis.
+                      platforms:
+                        - Perferendis iste consequatur.
+                        - Sint provident quam dolore.
+                        - Quia voluptas quia.
             defaultEdition:
                 type: string
                 example: Quo deleniti.
             defaultPlatform:
                 type: string
                 example: Incidunt est amet impedit sint dolor eum.
+            defaultRepository:
+                type: string
+                example: Ea nemo et dolorum excepturi aut.
             editions:
                 type: array
                 items:
@@ -1696,6 +1748,24 @@ definitions:
                 example:
                     - Dolores dolor voluptas.
                     - In quo et dolor repellendus aut consectetur.
+            pluginEditions:
+                type: array
+                items:
+                    type: string
+                    example: Praesentium sed.
+                example:
+                    - Vitae qui molestias et eaque laboriosam temporibus.
+                    - Accusantium et quaerat non minus.
+            repositories:
+                type: array
+                items:
+                    type: string
+                    example: Officia aperiam necessitatibus aliquam eos laboriosam.
+                example:
+                    - Et quae neque.
+                    - Voluptatum et harum est voluptas quis.
+                    - Ullam voluptatum.
+                    - Sapiente est.
         example:
             defaultEdition: Tempore rerum.
             defaultPlatform: Sint suscipit reprehenderit accusantium.

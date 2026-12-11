@@ -18,7 +18,7 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	// Update product repo and image mirror maps.
 	s.productRepoMap = cfg.ProductRepoMap
 	s.imageMirrorURLMap = cfg.ImageMirrorURLMap
-	// Update the builder image allowlist (empty disables the check).
+	// Update the builder image allowlist (empty disallows overrides).
 	s.builderImageAllowlist = cfg.DevBuild.BuilderImageAllowedRepositories
 
 	// Update the githubRepo allowlist. The watcher validates the revision before

@@ -6,7 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -122,10 +123,10 @@ func TestMiddlewareEnforcesOnMutation(t *testing.T) {
 	p := Policy{Mode: ModeEnforce, AllowPrincipals: []string{"*@pingcap.com"}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-	handler := identity.NewMiddleware(identity.Headers{}, identity.Policy{})(p.Middleware(next))
+	handler := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{}, tibuildidentity.Policy{})(p.Middleware(next))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v2/publish/tiup/publish-request-single", nil)
-	req.Header.Set(identity.DefaultUserEmailHeader, "attacker@example.com")
+	req.Header.Set(tibuildidentity.DefaultUserEmailHeader, "attacker@example.com")
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
 
@@ -135,7 +136,7 @@ func TestMiddlewareEnforcesOnMutation(t *testing.T) {
 func TestMiddlewareAllowsAllowlistedServicePrincipal(t *testing.T) {
 	p := Policy{Mode: ModeEnforce, AllowPrincipals: []string{"tibuild-v2@pingcap.com"}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := identity.NewMiddleware(identity.Headers{}, identity.Policy{ServiceIdentity: "tibuild-v2@pingcap.com"})(p.Middleware(next))
+	handler := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{}, tibuildidentity.Policy{ServiceIdentity: "tibuild-v2@pingcap.com"})(p.Middleware(next))
 
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil))
@@ -145,13 +146,13 @@ func TestMiddlewareAllowsAllowlistedServicePrincipal(t *testing.T) {
 func TestMiddlewareDeniesPrincipalOutsideAllowlist(t *testing.T) {
 	p := Policy{Mode: ModeEnforce, AllowPrincipals: []string{"*@pingcap.com"}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := identity.NewMiddleware(identity.Headers{}, identity.Policy{
+	handler := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{}, tibuildidentity.Policy{
 		TrustHeaders:    true,
 		ServiceIdentity: "someone@example.com",
 	})(p.Middleware(next))
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v2/devbuilds/1", nil)
-	req.Header.Set(identity.DefaultUserEmailHeader, "attacker@example.com")
+	req.Header.Set(tibuildidentity.DefaultUserEmailHeader, "attacker@example.com")
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
 
@@ -183,7 +184,7 @@ func TestActionForMethod(t *testing.T) {
 func TestLiveMiddlewareReadsThePolicyPerRequest(t *testing.T) {
 	current := Policy{Mode: ModeEnforce, AllowPrincipals: nil}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := identity.NewMiddleware(identity.Headers{}, identity.Policy{
+	handler := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{}, tibuildidentity.Policy{
 		ServiceIdentity: "serviceaccount:chatops-lark:chatops-lark",
 	})(LiveMiddleware(func() Policy { return current }, next))
 

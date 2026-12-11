@@ -85,6 +85,13 @@ type DevBuild struct {
 type DevBuildBadRequestError struct {
 	Code    int
 	Message string
+	// Input field associated with this validation error
+	Field *string
+}
+
+type DevBuildBuilderImage struct {
+	Image     string
+	Platforms []string
 }
 
 // DevBuildCapabilities is the result type of the devbuild service capabilities
@@ -121,12 +128,16 @@ type DevBuildPermissions struct {
 }
 
 type DevBuildProductCapability struct {
-	ID              string
-	Label           string
-	Editions        []string
-	Platforms       []string
-	DefaultEdition  string
-	DefaultPlatform string
+	ID                string
+	Label             string
+	Editions          []string
+	Platforms         []string
+	DefaultEdition    string
+	DefaultPlatform   string
+	DefaultRepository *string
+	Repositories      []string
+	PluginEditions    []string
+	BuilderImages     []*DevBuildBuilderImage
 }
 
 type DevBuildSpec struct {

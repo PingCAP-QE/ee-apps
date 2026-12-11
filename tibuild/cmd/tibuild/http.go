@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,17 +25,14 @@ import (
 	tidbcloudsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/tidbcloud/server"
 	publish "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/publish"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/tidbcloud"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/httpmiddleware"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/rs/zerolog"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
-// handleHTTPServer starts configures and starts a HTTP server on the given
-// URL. It shuts down the server if any error is received in the error channel.
+// handleHTTPServer mounts the API and web routes on the service listener.
 func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
@@ -48,17 +44,33 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		enc = goahttp.ResponseEncoder
 	)
 
-	// Build the service HTTP request multiplexer and mount debug and profiler
-	// endpoints in debug mode.
-	var mux goahttp.Muxer
-	{
-		mux = goahttp.NewMuxer()
-		if dbg {
-			// Mount pprof handlers for memory profiling under /debug/pprof.
-			debug.MountPprofHandlers(debug.Adapt(mux))
-			// Mount /debug endpoint to enable or disable debug logs at runtime.
-			debug.MountDebugLogEnabler(debug.Adapt(mux))
+	// Register middleware before mounting the Goa routes. Authorization reads
+	// the principal established by the identity middleware.
+	mux := goahttp.NewMuxer()
+	mux.Use(log.HTTP(ctx))
+	if dbg {
+		mux.Use(debug.HTTP())
+	}
+
+	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg)
+	if err != nil {
+		log.Fatalf(ctx, err, "cannot configure caller authentication")
+	}
+	mux.Use(callerIdentity)
+
+	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
+	mux.Use(httpmiddleware.AuthorizeCaller(func() authz.Policy {
+		current := authorization()
+		return authz.Policy{
+			Mode:            authz.Mode(current.Mode),
+			AllowPrincipals: current.AllowPrincipals,
+			Logger:          &authzLogger,
 		}
+	}))
+
+	if dbg {
+		debug.MountPprofHandlers(debug.Adapt(mux))
+		debug.MountDebugLogEnabler(debug.Adapt(mux))
 	}
 
 	// Wrap the endpoints with the transport specific layers. The generated
@@ -104,37 +116,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		mountWeb(mux, os.DirFS(dir))
 	}
 
-	var handler http.Handler = mux
-
-	// Authorization runs inside identity so that it sees the principal the
-	// middleware resolved. TiBuild verifies caller credentials independently
-	// of the Gateway's routing policy.
-	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	handler = authz.LiveMiddleware(func() authz.Policy {
-		// Read on every request: mode and allow_principals are the values an
-		// operator changes while watching the log, and the configuration is
-		// hot-reloaded. A captured copy would keep the old list until a restart.
-		current := authorization()
-		return authz.Policy{
-			Mode:            authz.Mode(current.Mode),
-			AllowPrincipals: current.AllowPrincipals,
-			Logger:          &authzLogger,
-		}
-	}, handler)
-	identityHandler, err := callerIdentity(ctx, identityHeaders, identityCfg)
-	if err != nil {
-		log.Fatalf(ctx, err, "cannot configure caller authentication")
-	}
-	handler = identityHandler(handler)
-	if dbg {
-		// Log query and response bodies if debug logs are enabled.
-		handler = debug.HTTP()(handler)
-	}
-	handler = log.HTTP(ctx)(handler)
-
-	// Start HTTP server using default configuration, change the code to
-	// configure the server as required by your service.
-	srv := &http.Server{Addr: u.Host, Handler: handler, ReadHeaderTimeout: time.Second * 60}
 	for _, m := range artifactServer.Mounts {
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
@@ -151,11 +132,17 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
 
+	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: time.Second * 60}
 	wg.Go(func() {
 		// Start HTTP server in a separate goroutine.
 		go func() {
 			log.Printf(ctx, "HTTP server listening on %q", u.Host)
-			errc <- srv.ListenAndServe()
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				select {
+				case errc <- err:
+				case <-ctx.Done():
+				}
+			}
 		}()
 
 		<-ctx.Done()
@@ -179,47 +166,4 @@ func errorHandler(logCtx context.Context) func(context.Context, http.ResponseWri
 	return func(ctx context.Context, w http.ResponseWriter, err error) {
 		log.Printf(logCtx, "ERROR: %s", err.Error())
 	}
-}
-
-// callerIdentity builds the middleware that resolves a principal.
-//
-// With credentials configured it verifies a bearer token first: a token from the
-// configured OIDC issuer is checked against that issuer's public keys, anything
-// else is offered to TokenReview, which is what tells a pod's service account
-// token apart from a string someone typed. Headers are only consulted when an
-// operator set TrustHeaders, and the service identity remains the last resort so
-// automation keeps working while credentials are being rolled out.
-func callerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
-	headerNames := identity.Headers{
-		UserID:    headers.UserID,
-		UserEmail: headers.UserEmail,
-		UserName:  headers.UserName,
-	}
-	policy := identity.Policy{
-		TrustHeaders:    cfg.TrustedHeaders,
-		ServiceIdentity: cfg.ServiceIdentity,
-		ServiceName:     cfg.ServiceName,
-	}
-
-	var credentials identity.Credentials
-	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
-		var err error
-		credentials, err = identity.NewOIDCCredentials(ctx, oidc.Issuer, oidc.Audiences, oidc.BrowserClientID, nil)
-		if err != nil {
-			return nil, fmt.Errorf("configure OIDC credential verification: %w", err)
-		}
-	}
-	if cfg.Credentials.ServiceAccount.Enabled {
-		restConfig, err := rest.InClusterConfig()
-		if err != nil {
-			return nil, fmt.Errorf("token review requires in-cluster configuration: %w", err)
-		}
-		client, err := kubernetes.NewForConfig(restConfig)
-		if err != nil {
-			return nil, fmt.Errorf("build kubernetes client for token review: %w", err)
-		}
-		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client, cfg.Credentials.ServiceAccount.Audiences)
-	}
-
-	return identity.NewCredentialMiddleware(headerNames, policy, credentials), nil
 }

@@ -1,0 +1,42 @@
+name: Test - shared Go identity
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ci-shared-go-identity.yaml
+      - "shared/go/identity/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "shared/go/identity/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test shared Go identity
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: shared/go/identity
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: shared/go/identity/go.mod
+          cache-dependency-path: shared/go/identity/go.sum
+      - name: Run tests
+        run: go test -race ./...
+      - name: Run vet
+        run: go vet ./...
