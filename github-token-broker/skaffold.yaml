@@ -27,7 +27,7 @@ build:
     # $HOME of a build pod.
     - image: github-token-broker-git-credential
       ko:
-        fromImage: alpine:3.24
+        fromImage: alpine:3.25
         main: ./cmd/git-credential
         dependencies:
           paths:
