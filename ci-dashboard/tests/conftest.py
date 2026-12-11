@@ -280,6 +280,37 @@ def _create_test_schema(engine: Engine) -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS ci_l1_pod_container_exits (
+          archive_key CHAR(64) PRIMARY KEY,
+          source_project VARCHAR(128) NOT NULL,
+          cluster_name VARCHAR(128) NULL,
+          location VARCHAR(64) NULL,
+          namespace_name VARCHAR(255) NOT NULL,
+          pod_name VARCHAR(255) NOT NULL,
+          pod_uid VARCHAR(128) NOT NULL,
+          node_name VARCHAR(255) NULL,
+          container_name VARCHAR(255) NOT NULL,
+          container_kind VARCHAR(16) NOT NULL,
+          container_id VARCHAR(512) NULL,
+          restart_count INT NOT NULL,
+          exit_code INT NULL,
+          exit_signal INT NULL,
+          reason VARCHAR(128) NULL,
+          message TEXT NULL,
+          started_at DATETIME NULL,
+          finished_at DATETIME NULL,
+          observed_at DATETIME NOT NULL,
+          failed TINYINT NOT NULL,
+          log_status VARCHAR(64) NOT NULL,
+          log_text MEDIUMTEXT NULL,
+          log_truncated TINYINT NOT NULL DEFAULT 0,
+          log_tail_lines INT NULL,
+          log_limit_bytes INT NULL,
+          log_attempts INT NOT NULL DEFAULT 0,
+          log_observed_at DATETIME NULL
+        );
+        """,
+        """
         CREATE TABLE ci_l1_pod_lifecycle (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           source_project TEXT NOT NULL,
