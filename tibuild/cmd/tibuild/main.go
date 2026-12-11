@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -61,16 +60,6 @@ func main() {
 		log.Debugf(ctx, "debug logs enabled")
 	}
 	log.Print(ctx, log.KV{K: "http-port", V: *httpPortF})
-
-	// Only enable the listener behind an ingress policy restricted to the Gateway.
-	var browserCreatePort uint64
-	if port := os.Getenv("TIBUILD_BROWSER_CREATE_PORT"); port != "" {
-		var err error
-		browserCreatePort, err = strconv.ParseUint(port, 10, 16)
-		if err != nil || browserCreatePort == 0 {
-			log.Fatalf(ctx, errors.New("expected a TCP port between 1 and 65535"), "invalid TIBUILD_BROWSER_CREATE_PORT")
-		}
-	}
 
 	// Load configuration with hot-reload support.
 	metricsRegistry := prometheus.NewRegistry()
@@ -309,7 +298,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, int(browserCreatePort), &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	case "product":
@@ -334,7 +323,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, int(browserCreatePort), &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	default:

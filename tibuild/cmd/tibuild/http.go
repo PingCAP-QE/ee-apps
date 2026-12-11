@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -34,8 +32,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// handleHTTPServer mounts the API and the optional Gateway-only create listener.
-func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, browserCreatePort int, wg *sync.WaitGroup, errc chan error, dbg bool) {
+// handleHTTPServer mounts the API and web routes on the service listener.
+func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -47,7 +45,7 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	)
 
 	// Register middleware before mounting the Goa routes. Authorization reads
-	// the principal established by CallerIdentity.
+	// the principal established by the identity middleware.
 	mux := goahttp.NewMuxer()
 	mux.Use(log.HTTP(ctx))
 	if dbg {
@@ -58,20 +56,17 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
-	mux.Use(httpmiddleware.RejectBrowserCreate)
-	mux.Use(callerIdentity.API)
+	mux.Use(callerIdentity)
 
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	mux.Use(func(next http.Handler) http.Handler {
-		return authz.LiveMiddleware(func() authz.Policy {
-			current := authorization()
-			return authz.Policy{
-				Mode:            authz.Mode(current.Mode),
-				AllowPrincipals: current.AllowPrincipals,
-				Logger:          &authzLogger,
-			}
-		}, next)
-	})
+	mux.Use(httpmiddleware.AuthorizeCaller(func() authz.Policy {
+		current := authorization()
+		return authz.Policy{
+			Mode:            authz.Mode(current.Mode),
+			AllowPrincipals: current.AllowPrincipals,
+			Logger:          &authzLogger,
+		}
+	}))
 
 	if dbg {
 		debug.MountPprofHandlers(debug.Adapt(mux))
@@ -137,19 +132,11 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
 
-	serveHTTP(ctx, u.Host, mux, wg, errc)
-	if browserCreatePort != 0 {
-		addr := net.JoinHostPort(u.Hostname(), strconv.Itoa(browserCreatePort))
-		serveHTTP(ctx, addr, httpmiddleware.BrowserCreateMux(log.HTTP(ctx), callerIdentity.BrowserCreate, devbuildServer.Create), wg, errc)
-	}
-}
-
-func serveHTTP(ctx context.Context, addr string, handler http.Handler, wg *sync.WaitGroup, errc chan error) {
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: time.Second * 60}
+	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: time.Second * 60}
 	wg.Go(func() {
 		// Start HTTP server in a separate goroutine.
 		go func() {
-			log.Printf(ctx, "HTTP server listening on %q", addr)
+			log.Printf(ctx, "HTTP server listening on %q", u.Host)
 			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				select {
 				case errc <- err:
@@ -159,7 +146,7 @@ func serveHTTP(ctx context.Context, addr string, handler http.Handler, wg *sync.
 		}()
 
 		<-ctx.Done()
-		log.Printf(ctx, "shutting down HTTP server at %q", addr)
+		log.Printf(ctx, "shutting down HTTP server at %q", u.Host)
 
 		// Shutdown gracefully with a 30s timeout.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

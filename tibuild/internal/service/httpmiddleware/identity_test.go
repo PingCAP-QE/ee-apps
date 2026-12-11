@@ -42,7 +42,8 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "Bearer invalid", "", ""},
 		{"browser read", http.MethodGet, "/api/v2/me", "", "good-browser-token", dev.Email},
 		{"credential-free local create", http.MethodPost, "/api/v2/devbuilds", "", "", "local@example.com"},
-		{"browser token cannot authenticate a direct create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", ""},
+		{"browser create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", dev.Email},
+		{"invalid browser token cannot fall back to local create", http.MethodPost, "/api/v2/devbuilds", "", "invalid", ""},
 		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "", "good-browser-token", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +51,7 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 			mux := goahttp.NewMuxer()
 			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 				ServiceIdentity: "local@example.com",
-			}, credentials).API)
+			}, credentials))
 			mux.Handle(tc.method, tc.path, func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				actor, ok := identity.FromContext(r.Context())

@@ -359,7 +359,7 @@ func TestServiceAccountVerifierAcceptsAnyConfiguredAudience(t *testing.T) {
 	}
 }
 
-func TestRequiredBrowserCredentialOnlyAttachesVerifiedIdentity(t *testing.T) {
+func TestAllowedBrowserCredentialOnlyAttachesVerifiedIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, bearer string
 		source              CredentialSource
@@ -369,14 +369,14 @@ func TestRequiredBrowserCredentialOnlyAttachesVerifiedIdentity(t *testing.T) {
 		{name: "missing", source: stubSource{user: User{Email: "alice@pingcap.com"}}},
 		{name: "invalid", token: "invalid", source: stubSource{err: ErrNotAuthenticated}},
 		{name: "no verifier", token: "valid"},
-		{name: "mixed credentials", token: "valid", bearer: "Bearer machine", source: stubSource{user: User{Email: "alice@pingcap.com"}}},
+		{name: "rejected bearer does not fall back to browser", token: "valid", bearer: "Bearer rejected", source: stubSource{user: User{Email: "alice@pingcap.com"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := Middleware(Credentials{
-				BrowserOIDC: tc.source, ServiceAccount: stubSource{user: User{Service: true}},
+				BrowserOIDC: tc.source, ServiceAccount: stubSource{err: ErrNotAuthenticated},
 			}, HTTPOptions{
 				BrowserTokenHeader: browserTokenHeader,
-				BrowserMode:        func(*http.Request) BrowserMode { return BrowserRequired },
+				BrowserMode:        func(*http.Request) BrowserMode { return BrowserAllowed },
 			})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				user, ok := FromContext(r.Context())
 				if ok != tc.wantIdentity || ok && (!user.Browser || user.Email != "alice@pingcap.com") {

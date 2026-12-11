@@ -24,7 +24,7 @@ type Credentials struct {
 	// "iss" claim the identity provider stamps; comparing it is not a trust
 	// decision, only a choice of verifier.
 	OIDCIssuer string
-	// BrowserOIDC verifies browser tokens forwarded by a trusted gateway.
+	// BrowserOIDC verifies browser ID tokens.
 	BrowserOIDC CredentialSource
 	// ServiceAccount verifies everything else with a TokenReview, which is what
 	// tells a pod's token apart from a random string.
@@ -37,10 +37,8 @@ type BrowserMode uint8
 const (
 	// BrowserDisabled accepts bearer credentials only.
 	BrowserDisabled BrowserMode = iota
-	// BrowserAllowed accepts a forwarded browser token without Authorization.
+	// BrowserAllowed accepts a browser token when Authorization is absent.
 	BrowserAllowed
-	// BrowserRequired accepts a forwarded browser token and rejects mixed credentials.
-	BrowserRequired
 )
 
 // HTTPOptions lets each service select its own forwarded header and requests.
@@ -78,12 +76,9 @@ func Middleware(credentials Credentials, options HTTPOptions) func(http.Handler)
 
 func principalFromCredential(ctx context.Context, authorization, browserToken string, mode BrowserMode, credentials Credentials) (User, bool) {
 	if authorization == "" {
-		if mode == BrowserAllowed || mode == BrowserRequired {
+		if mode == BrowserAllowed {
 			return browserPrincipal(ctx, browserToken, credentials.BrowserOIDC)
 		}
-		return User{}, false
-	}
-	if mode == BrowserRequired {
 		return User{}, false
 	}
 	raw, ok := bearerToken(authorization)

@@ -1,7 +1,6 @@
 {{- if and .Values.server.enabled .Values.httpRoute.enabled -}}
 {{- $fullName := include "tibuild-v2.fullname" . -}}
-{{- $svcPort := int .Values.service.port -}}
-{{- $browserPort := int .Values.service.browserCreatePort -}}
+{{- $svcPort := .Values.service.port -}}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -23,10 +22,6 @@ spec:
   {{- end }}
   rules:
     {{- range .Values.httpRoute.rules }}
-    {{- $backendPort := int (.backendPort | default $svcPort) }}
-    {{- if and (ne $backendPort $svcPort) (ne $backendPort $browserPort) }}
-    {{- fail "httpRoute.rules[].backendPort must match a configured Service port" }}
-    {{- end }}
     {{- with .matches }}
     - matches:
       {{- toYaml . | nindent 8 }}
@@ -37,7 +32,7 @@ spec:
     {{- end }}
       backendRefs:
         - name: {{ $fullName }}
-          port: {{ $backendPort }}
+          port: {{ $svcPort }}
           weight: 1
     {{- end }}
 {{- end }}
