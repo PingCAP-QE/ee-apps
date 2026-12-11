@@ -18,7 +18,6 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 	const chatops = "serviceaccount:chatops-lark:chatops-lark"
 	const publisher = "serviceaccount:ee-cd:tibuild-publisher"
 	const browser = "user@example.com"
-	const gatewayTokenHeader = "X-Authzd-Id-Token"
 	credentials := identity.Credentials{
 		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
 			if token != "browser-id-token" {
@@ -66,7 +65,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, tc.email, user.Email)
 				require.Equal(t, tc.email == browser, user.Browser)
-				require.Empty(t, r.Header.Get(gatewayTokenHeader))
+				require.Empty(t, r.Header.Get(browserIDTokenHeader))
 				w.WriteHeader(http.StatusNoContent)
 			})
 			mux := goahttp.NewMuxer()
@@ -78,7 +77,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 			mux.Handle(http.MethodPost, createPath+"/{id}/rerun", create.ServeHTTP)
 
 			req := httptest.NewRequest(http.MethodPost, tc.path, nil)
-			req.Header.Set(gatewayTokenHeader, tc.token)
+			req.Header.Set(browserIDTokenHeader, tc.token)
 			req.Header.Set("X-User-Email", browser)
 			if tc.bearer != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.bearer)
