@@ -16,7 +16,7 @@ Internal tooling and services for PingCAP Engineering Effectiveness.
 | [`roster/`](roster/) | Team roster sync from Lark for cost attribution | Python | [README](roster/README.md) |
 | [`charts/`](charts/) | Helm charts for all deployable services | Helm | — |
 
-Retired subprojects live in [`archived/`](archived/) and are not built or deployed.
+Retired subprojects are removed from the working tree; their source remains available in Git history.
 
 ## Repository Structure
 
