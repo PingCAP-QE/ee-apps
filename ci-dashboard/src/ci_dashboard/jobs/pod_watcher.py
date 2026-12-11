@@ -29,7 +29,7 @@ from ci_dashboard.jobs.pod_source import (
     cloud_phase_for_source,
     validate_watch_source,
 )
-from ci_dashboard.jobs import utilization_metadata
+from ci_dashboard.jobs import pod_exit_archive, utilization_metadata
 from ci_dashboard.jobs.state_store import mark_job_failed, mark_job_started, mark_job_succeeded
 from ci_dashboard.jobs.sync_pods import (
     POD_EVENT_REASONS,
@@ -400,6 +400,16 @@ def run_watch_pods(
         }
         mark_job_started(connection, context.job_name, watermark)
 
+    exit_archive = None
+    if pod_exit_archive.enabled():
+        exit_archive = pod_exit_archive.ContainerExitArchive(
+            engine=engine, context=context,
+            reader=pod_exit_archive.ContainerLogReader(
+                base_url=_get_kubernetes_api_url(), token_provider=_get_kubernetes_api_token,
+                ca_file=_get_kubernetes_api_ca_file(),
+            ),
+        )
+
     node_cache = None
     if namespaces and utilization_metadata.enabled(context.source_project):
         # ponytail: enable requires restarting the watcher, not a new poller.
@@ -431,6 +441,7 @@ def run_watch_pods(
                         "namespace_name": namespace_name,
                         "stream_key": pod_stream_key,
                         "node_cache": node_cache,
+                        **({"exit_archive": exit_archive} if exit_archive is not None else {}),
                         "health_state": health_state,
                         "recorder": recorder,
                         "jenkins_prefix_cache": jenkins_prefix_cache,
@@ -503,6 +514,8 @@ def run_watch_pods(
             thread.join(timeout=5)
             if thread.is_alive():
                 logger.warning("pod watcher thread did not exit cleanly: %s", thread.name)
+        if exit_archive is not None:
+            exit_archive.close()
         if health_server is not None:
             health_server.shutdown()
             health_server.server_close()
@@ -535,6 +548,7 @@ def _run_pod_worker(
     jenkins_prefix_cache: _JenkinsPodNameUrlPrefixCache,
     stop_event: threading.Event,
     node_cache: utilization_metadata.NodeSelectorCache | None = None,
+    exit_archive: pod_exit_archive.ContainerExitArchive | None = None,
 ) -> None:
     exporter = None
     if node_cache is not None and not node_cache.disabled:
@@ -615,6 +629,9 @@ def _run_pod_worker(
                     resource="pods",
                 )
                 health_state.heartbeat(stream_key)
+                if exit_archive is not None:
+                    for item in items:
+                        exit_archive.observe_pod(item)
                 snapshots = [
                     snapshot
                     for snapshot in (
@@ -683,6 +700,8 @@ def _run_pod_worker(
                 )
                 if snapshot is None:
                     continue
+                if exit_archive is not None:
+                    exit_archive.observe_pod(pod_object)
                 lifecycle_count = _persist_pod_snapshots(
                     engine,
                     settings,

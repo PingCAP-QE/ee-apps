@@ -424,7 +424,19 @@ def test_worker_guard_forwards_errors_and_sets_stop_event() -> None:
     assert str(exc) == "worker exploded"
 
 
-def test_run_watch_pods_marks_job_succeeded(sqlite_engine, monkeypatch) -> None:
+@pytest.mark.parametrize("archive_enabled", [False, True])
+def test_run_watch_pods_marks_job_succeeded(sqlite_engine, monkeypatch, archive_enabled) -> None:
+    archive_calls = []
+
+    class Archive:
+        def __init__(self, **kwargs):
+            archive_calls.append("created")
+
+        def close(self):
+            archive_calls.append("closed")
+
+    monkeypatch.setenv("CI_DASHBOARD_POD_EXIT_ARCHIVE_ENABLED", str(archive_enabled).lower())
+    monkeypatch.setattr(watcher.pod_exit_archive, "ContainerExitArchive", Archive)
     pod_calls: list[str] = []
     event_calls: list[str] = []
     health_server = _FakeHealthServer()
@@ -437,6 +449,7 @@ def test_run_watch_pods_marks_job_succeeded(sqlite_engine, monkeypatch) -> None:
     monkeypatch.setattr(watcher, "_start_health_server", lambda health_state: health_server)
 
     def fake_run_pod_worker(**kwargs) -> None:
+        assert isinstance(kwargs.get("exit_archive"), Archive) == archive_enabled
         pod_calls.append(kwargs["namespace_name"])
 
     def fake_run_event_worker(**kwargs) -> None:
@@ -447,6 +460,7 @@ def test_run_watch_pods_marks_job_succeeded(sqlite_engine, monkeypatch) -> None:
 
     summary = run_watch_pods(sqlite_engine, _settings())
 
+    assert archive_calls == (["created", "closed"] if archive_enabled else [])
     assert isinstance(summary, WatchPodsSummary)
     assert pod_calls == ["jenkins-tidb"]
     assert event_calls == ["jenkins-tidb"]
@@ -596,7 +610,8 @@ def test_normalize_kubernetes_event_uses_core_event_fields() -> None:
     assert normalized.reporting_instance == "node-a"
 
 
-def test_run_pod_worker_processes_list_and_stream_events(sqlite_engine, monkeypatch) -> None:
+@pytest.mark.parametrize("event_type", ["ADDED", "MODIFIED", "DELETED"])
+def test_run_pod_worker_processes_list_and_stream_events(sqlite_engine, monkeypatch, event_type) -> None:
     stop_event = threading.Event()
     recorder = _FakeRecorder(stop_event=stop_event)
     health_state = WatchHealthState(stale_after_seconds=60)
@@ -629,7 +644,7 @@ def test_run_pod_worker_processes_list_and_stream_events(sqlite_engine, monkeypa
             yield {"type": "BOOKMARK"}
             yield {"type": "ADDED", "object": "not-a-pod"}
             yield {
-                "type": "ADDED",
+                "type": event_type,
                 "object": {
                     "metadata": {
                         "namespace": "jenkins-tidb",
@@ -657,6 +672,12 @@ def test_run_pod_worker_processes_list_and_stream_events(sqlite_engine, monkeypa
 
     monkeypatch.setattr(watcher, "_persist_pod_snapshots", fake_persist_pod_snapshots)
 
+    archived = []
+
+    class Archive:
+        def observe_pod(self, obj):
+            archived.append(obj["metadata"]["name"])
+
     _run_pod_worker(
         engine=sqlite_engine,
         settings=_settings(),
@@ -668,8 +689,10 @@ def test_run_pod_worker_processes_list_and_stream_events(sqlite_engine, monkeypa
         recorder=recorder,
         jenkins_prefix_cache=_JenkinsPodNameUrlPrefixCache(ttl_seconds=900),
         stop_event=stop_event,
+        exit_archive=Archive(),
     )
 
+    assert archived == ["agent-pod", "agent-pod-2"]
     assert persisted_batches == [["agent-pod"], ["agent-pod-2"]]
     assert recorder.calls[0]["pod_snapshots_seen"] == 1
     assert recorder.calls[1]["pod_snapshots_seen"] == 1

@@ -5,6 +5,7 @@ name="ci-dashboard-pod-watcher"
 service_account_namespace="apps"
 service_account_name="ci-dashboard"
 target_namespaces="prow-test-pods,jenkins-tidb,jenkins-tiflow"
+include_container_logs="false"
 
 usage() {
   cat <<'EOF'
@@ -22,6 +23,7 @@ Optional:
   --service-account-namespace NS  ServiceAccount namespace. Default: apps
   --service-account-name NAME     ServiceAccount name. Default: ci-dashboard
   --target-namespaces CSV         Namespaces to watch. Default: prow-test-pods,jenkins-tidb,jenkins-tiflow
+  --include-container-logs BOOL   Add get on pods/log for exit archiving. Default: false
   --help                          Show this help text.
 EOF
 }
@@ -77,6 +79,10 @@ while [[ $# -gt 0 ]]; do
       target_namespaces="${2:-}"
       shift 2
       ;;
+    --include-container-logs)
+      include_container_logs="$2"
+      shift 2
+      ;;
     --help|-h)
       usage
       exit 0
@@ -88,6 +94,8 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+[[ "$include_container_logs" == true || "$include_container_logs" == false ]] || fail "include-container-logs must be true or false"
 
 # Parse and validate every namespace before emitting even the shared role.
 for option in name service_account_namespace service_account_name target_namespaces; do
@@ -118,6 +126,14 @@ rules:
     resources: ["pods", "events"]
     verbs: ["get", "list", "watch"]
 EOF
+
+if [[ "$include_container_logs" == true ]]; then
+  cat <<'EOF'
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+EOF
+fi
 
 for namespace in "${namespaces[@]}"; do
   cat <<EOF

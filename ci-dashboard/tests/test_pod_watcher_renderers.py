@@ -362,3 +362,11 @@ def test_help_and_argument_errors(script: str) -> None:
     assert_rejected(script, "--unknown", "value")
     assert_rejected(script, "--namespace" if script == DEPLOYMENT else "--name")
     assert_rejected(script, "--namespace" if script == DEPLOYMENT else "--name", "--help")
+
+
+def test_exit_archive_rbac_only_adds_namespaced_log_reads():
+    rendered = successful_render(RBAC, "--include-container-logs", "true")
+    assert 'resources: ["pods/log"]\n    verbs: ["get"]' in rendered
+    assert "pods/exec" not in rendered and "ClusterRoleBinding" not in rendered
+    assert len(rendered.split("---\n")) == 4
+    assert_rejected(RBAC, "--include-container-logs", "yes")
