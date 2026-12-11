@@ -479,6 +479,19 @@ func EncodeRerunError(encoder func(context.Context, http.ResponseWriter) goahttp
 			return encodeError(ctx, w, v)
 		}
 		switch en.GoaErrorName() {
+		case "BadRequest":
+			var res *devbuild.DevBuildBadRequestError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewRerunBadRequestResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusBadRequest)
+			return enc.Encode(body)
 		case "Forbidden":
 			var res *devbuild.DevBuildForbiddenError
 			errors.As(v, &res)
@@ -839,6 +852,14 @@ func marshalDevbuildDevBuildProductCapabilityToDevBuildProductCapabilityResponse
 	} else {
 		res.Editions = []string{}
 	}
+	if v.EditionLabels != nil {
+		res.EditionLabels = make(map[string]string, len(v.EditionLabels))
+		for key, val := range v.EditionLabels {
+			tk := key
+			tv := val
+			res.EditionLabels[tk] = tv
+		}
+	}
 	if v.Platforms != nil {
 		res.Platforms = make([]string, len(v.Platforms))
 		for i, val := range v.Platforms {
@@ -846,6 +867,28 @@ func marshalDevbuildDevBuildProductCapabilityToDevBuildProductCapabilityResponse
 		}
 	} else {
 		res.Platforms = []string{}
+	}
+	if v.EditionPlatforms != nil {
+		res.EditionPlatforms = make(map[string][]string, len(v.EditionPlatforms))
+		for key, val := range v.EditionPlatforms {
+			tk := key
+			tv := make([]string, len(val))
+			for i, val := range val {
+				tv[i] = val
+			}
+			res.EditionPlatforms[tk] = tv
+		}
+	}
+	if v.EditionRepositories != nil {
+		res.EditionRepositories = make(map[string][]string, len(v.EditionRepositories))
+		for key, val := range v.EditionRepositories {
+			tk := key
+			tv := make([]string, len(val))
+			for i, val := range val {
+				tv[i] = val
+			}
+			res.EditionRepositories[tk] = tv
+		}
 	}
 	if v.Repositories != nil {
 		res.Repositories = make([]string, len(v.Repositories))

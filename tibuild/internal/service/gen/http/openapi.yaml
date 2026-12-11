@@ -417,6 +417,13 @@ paths:
                             - meta
                             - spec
                             - status
+                "400":
+                    description: Bad Request response.
+                    schema:
+                        $ref: '#/definitions/DevBuildBadRequestError'
+                        required:
+                            - code
+                            - message
                 "401":
                     description: Unauthorized response.
                     schema:
@@ -452,7 +459,7 @@ paths:
             tags:
                 - devbuild
             summary: capabilities devbuild
-            description: List products and options supported by the EE Portal build form
+            description: List the configured DevBuild products, supported editions, and their constraints
             operationId: devbuild#capabilities
             responses:
                 "200":
@@ -1725,6 +1732,53 @@ definitions:
             defaultRepository:
                 type: string
                 example: Ea nemo et dolorum excepturi aut.
+            editionLabels:
+                type: object
+                description: Display labels keyed by edition ID
+                example:
+                    Eum veniam commodi omnis unde.: Aspernatur dolorem molestias hic.
+                additionalProperties:
+                    type: string
+                    example: Quod et rem enim ea sit.
+            editionPlatforms:
+                type: object
+                description: Platforms available for editions with narrower platform support
+                example:
+                    Aliquam ut quaerat iure.:
+                        - Repellat itaque enim sint rerum.
+                        - Quis eius.
+                        - Cupiditate voluptates odit ea rerum.
+                    Est iure eveniet earum quia.:
+                        - Minus quaerat odio quod consectetur quis.
+                        - Velit aut tempore velit occaecati.
+                    Qui neque maiores est veritatis dolore.:
+                        - Et architecto cupiditate ad illum et.
+                        - Perferendis molestias doloribus eveniet.
+                        - Qui et aut eius.
+                additionalProperties:
+                    type: array
+                    items:
+                        type: string
+                        example: Impedit unde quasi rerum mollitia.
+                    example:
+                        - Accusantium dolorem inventore sed ut voluptatem.
+                        - Molestiae beatae quia.
+                        - Id quo iure non.
+            editionRepositories:
+                type: object
+                description: Source repositories that replace the product list for an edition, default first
+                example:
+                    Praesentium impedit unde quasi.:
+                        - Accusamus odio accusantium.
+                        - Inventore sed ut voluptatem facilis molestiae beatae.
+                additionalProperties:
+                    type: array
+                    items:
+                        type: string
+                        example: Velit amet.
+                    example:
+                        - Asperiores consequatur quisquam omnis.
+                        - Voluptate voluptatem suscipit dolor est nulla.
             editions:
                 type: array
                 items:
@@ -1758,6 +1812,7 @@ definitions:
                     - Accusantium et quaerat non minus.
             repositories:
                 type: array
+                description: Product source repositories in default-first order
                 items:
                     type: string
                     example: Officia aperiam necessitatibus aliquam eos laboriosam.
@@ -1807,6 +1862,7 @@ definitions:
                     - experiment
                     - nextgen
                     - next-gen
+                    - enterprise-without-plugins
             features:
                 type: string
                 description: '[Deprecated] use buildEnv for custom features'

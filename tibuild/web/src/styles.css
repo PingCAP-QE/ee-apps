@@ -292,6 +292,7 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 .create-build-heading h2 { margin: 0; font-size: 1.4rem; }
 .create-build-fields { overflow: auto; display: grid; gap: 18px; align-content: start; flex: 1; padding: 24px; }
 .create-build-selects, .create-build-ref { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 12px; }
+.create-build-selects .MuiSelect-select { white-space: normal; }
 .create-build-targets {
   padding: 10px 12px;
   background: var(--mui-palette-background-default);

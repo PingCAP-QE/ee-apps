@@ -2,8 +2,9 @@
 
 Products `tidb-cse`, `pd-cse`, `tidb-operator-cse`, `cassandra-on-mysql` and
 `qdrant-on-tidb` use Tekton with the `release` artifacts profile. The live
-`product_repo_map` must contain each `tidbcloud/<product>` mapping: update the
-ExternalSecret configuration in `PingCAP-QE/ee-ops` together with this release.
+`devbuild.products` configuration must specify each `tidbcloud/<product>`
+repository. Existing ExternalSecret configurations can supply these repositories
+through the top-level `product_repo_map` fallback.
 No database fields or migrations are required.
 
 Use the existing `/devbuild trigger` command and build ID queries:

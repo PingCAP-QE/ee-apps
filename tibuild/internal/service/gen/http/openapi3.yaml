@@ -1941,6 +1941,16 @@ paths:
                                             - 42c32a11-e76c-4c66-9813-dcd68ca6fd29
                                             - bfc80064-6ece-403a-aa5c-141197572a60
                                             - 9dee5d52-4c0f-40a1-b220-a3db6a0b997f
+                "400":
+                    description: 'BadRequest: Bad Request'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/DevBuildBadRequestError'
+                            example:
+                                code: 2022394005174882730
+                                field: Beatae minima at labore voluptatem magnam.
+                                message: Praesentium occaecati sunt occaecati.
                 "401":
                     description: 'Unauthorized: Unauthorized'
                     content:
@@ -1982,7 +1992,7 @@ paths:
             tags:
                 - devbuild
             summary: capabilities devbuild
-            description: List products and options supported by the EE Portal build form
+            description: List the configured DevBuild products, supported editions, and their constraints
             operationId: devbuild#capabilities
             responses:
                 "200":
@@ -4212,6 +4222,63 @@ components:
                 defaultRepository:
                     type: string
                     example: Facilis aut labore.
+                editionLabels:
+                    type: object
+                    description: Display labels keyed by edition ID
+                    example:
+                        Iste eaque similique voluptatum.: Et ut nam sed.
+                        Maiores enim vero.: Maiores consequatur est magni commodi temporibus provident.
+                        Sapiente quo perspiciatis accusamus qui.: Repellat velit quibusdam aut assumenda assumenda dolorem.
+                    additionalProperties:
+                        type: string
+                        example: Minus exercitationem qui nobis dicta sed qui.
+                editionPlatforms:
+                    type: object
+                    description: Platforms available for editions with narrower platform support
+                    example:
+                        Minima placeat ut sit.:
+                            - Recusandae consequatur modi.
+                            - Laboriosam amet.
+                            - Reprehenderit modi eligendi nostrum enim quo at.
+                        Rerum ab qui.:
+                            - Eum qui deserunt hic eum.
+                            - Velit accusantium enim libero ab.
+                            - Sunt aut.
+                        Vitae velit aut.:
+                            - A molestiae quod et voluptates.
+                            - Distinctio nihil praesentium saepe vel illum aspernatur.
+                            - Laborum sit.
+                    additionalProperties:
+                        type: array
+                        items:
+                            type: string
+                            example: Omnis quo esse non aut.
+                        example:
+                            - Consequatur necessitatibus provident.
+                            - Eveniet ad sed nemo.
+                            - Id harum et.
+                            - Ut magni.
+                editionRepositories:
+                    type: object
+                    description: Source repositories that replace the product list for an edition, default first
+                    example:
+                        Labore qui ut.:
+                            - Quod eaque.
+                            - Rerum quia omnis maxime incidunt et.
+                            - Ipsum consequatur esse non consequuntur.
+                        Officiis quas ut.:
+                            - At aut.
+                            - Dolores reprehenderit nobis et.
+                            - Repudiandae corrupti iure nam eius dicta corporis.
+                            - Ut veritatis beatae doloremque.
+                    additionalProperties:
+                        type: array
+                        items:
+                            type: string
+                            example: Modi eligendi nostrum.
+                        example:
+                            - At totam rem eaque aut.
+                            - Similique officia mollitia quasi quo accusamus.
                 editions:
                     type: array
                     items:
@@ -4247,6 +4314,7 @@ components:
                         - Minus aut nulla placeat natus earum cum.
                 repositories:
                     type: array
+                    description: Product source repositories in default-first order
                     items:
                         type: string
                         example: Veritatis laudantium nam ad.
@@ -4294,6 +4362,7 @@ components:
                         - experiment
                         - nextgen
                         - next-gen
+                        - enterprise-without-plugins
                 features:
                     type: string
                     description: '[Deprecated] use buildEnv for custom features'

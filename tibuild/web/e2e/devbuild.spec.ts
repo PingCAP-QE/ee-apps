@@ -269,10 +269,21 @@ test("column menus pin, size, hide and restore columns", async ({ page }, testIn
 const approvedBuilder = `ghcr.io/pingcap-qe/ci/builder@sha256:${"a".repeat(64)}`;
 const createCapabilities = {
   products: [{
-    id: "tidb", label: "TiDB", editions: ["community", "enterprise"], platforms: ["linux", "linux/amd64"],
+    id: "tidb", label: "TiDB", editions: ["community", "enterprise", "enterprise-without-plugins", "nextgen", "failpoint"],
+    editionLabels: {
+      community: "Community", enterprise: "Enterprise", "enterprise-without-plugins": "Enterprise build without plugins",
+      nextgen: "NextGen", failpoint: "Failpoint",
+    },
+    editionRepositories: { nextgen: ["pingcap-qe/tidb"] },
+    platforms: ["linux", "linux/amd64"],
     defaultEdition: "community", defaultPlatform: "linux", defaultRepository: "pingcap/tidb",
     repositories: ["pingcap/tidb", "pingcap-qe/tidb"], pluginEditions: ["enterprise"],
     builderImages: [{ image: approvedBuilder, platforms: ["linux/amd64"] }],
+  }, {
+    id: "tiflash", label: "TiFlash", editions: ["community", "enterprise", "nextgen", "failpoint"],
+    editionLabels: { community: "Community", enterprise: "Enterprise", nextgen: "NextGen", failpoint: "Failpoint" },
+    platforms: ["linux", "darwin/arm64"], editionPlatforms: { enterprise: ["linux"], failpoint: ["linux"] },
+    defaultEdition: "community", defaultPlatform: "linux",
   }],
   pipelineEngines: ["tekton"], defaultPipelineEngine: "tekton",
 };
@@ -333,7 +344,8 @@ test("validates dependent create inputs before submitting and opens the new buil
   expect(submitted).toHaveLength(0);
   await version.fill("  v8.5.0-test.1  ");
   await dialog.getByRole("combobox", { name: /Edition/ }).click();
-  await page.getByRole("option", { name: "Enterprise" }).click();
+  await expect(page.getByRole("option", { name: "NextGen", exact: true })).toBeEnabled();
+  await page.getByRole("option", { name: "Enterprise", exact: true }).click();
   const plugin = dialog.getByRole("textbox", { name: /Enterprise plugin/ });
   await plugin.fill("pull/42");
   await create.click();
@@ -358,6 +370,56 @@ test("validates dependent create inputs before submitting and opens the new buil
   expect(submitted).toEqual([{ request: {
     product: "tidb", edition: "enterprise", platform: "linux/amd64", gitRef: "pull/11851",
     githubRepo: "pingcap-qe/tidb", version: "v8.5.0-test.1", pluginGitRef: "branch/master", builderImg: approvedBuilder,
+  } }]);
+});
+
+test("offers editions by product and switches to a supported platform", async ({ page }) => {
+  const submitted: unknown[] = [];
+  const dialog = await mockCreate(page, async (route) => {
+    submitted.push(route.request().postDataJSON());
+    await route.fulfill({ status: 201, json: build });
+  });
+  const edition = dialog.getByRole("combobox", { name: /Edition/ });
+  const platform = dialog.getByRole("combobox", { name: /Platform/ });
+  const product = dialog.getByRole("combobox", { name: /Product/ });
+  const plugin = dialog.getByRole("textbox", { name: /Enterprise plugin/ });
+
+  await product.fill("TiFlash");
+  await page.getByRole("option", { name: "TiFlash", exact: true }).click();
+  await platform.click();
+  await page.getByRole("option", { name: "macOS · arm64", exact: true }).click();
+  await edition.click();
+  await expect(page.getByRole("option", { name: "Enterprise build without plugins", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: "Failpoint", exact: true }).click();
+  await expect(platform).toHaveText("Linux · both architectures");
+  await platform.click();
+  await expect(page.getByRole("option", { name: "macOS · arm64", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await chooseTiDB(dialog);
+  await expect(edition).toHaveText("Community");
+  await dialog.getByRole("button", { name: "Advanced options" }).click();
+  const repository = dialog.getByRole("combobox", { name: "GitHub repository" });
+  const ref = dialog.getByRole("textbox", { name: "Git ref", exact: true });
+  await repository.click();
+  await page.getByRole("option", { name: "pingcap-qe/tidb", exact: true }).click();
+  await ref.fill("nextgen-branch");
+  await edition.click();
+  await page.getByRole("option", { name: "NextGen", exact: true }).click();
+  await expect(repository).toHaveText("pingcap-qe/tidb · Default");
+  await expect(ref).toHaveValue("nextgen-branch");
+  await edition.click();
+  await page.getByRole("option", { name: "Enterprise", exact: true }).click();
+  await expect(repository).toHaveText("pingcap/tidb · Default");
+  await expect(ref).toHaveValue("");
+  await plugin.fill("branch/master");
+  await edition.click();
+  await page.getByRole("option", { name: "Enterprise build without plugins", exact: true }).click();
+  await expect(plugin).toHaveCount(0);
+  await dialog.getByRole("textbox", { name: /Git ref/ }).fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect.poll(() => submitted).toEqual([{ request: {
+    product: "tidb", edition: "enterprise-without-plugins", platform: "linux", gitRef: "branch/master",
   } }]);
 });
 

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 func TestBuildArtifactURL(t *testing.T) {
@@ -34,7 +35,8 @@ func TestSafeErrorSummary(t *testing.T) {
 }
 
 func TestCapabilitiesAdvertiseDarwinPlatforms(t *testing.T) {
-	srv := &devbuildsrvc{productRepoMap: map[string]string{"pd": "tikv/pd", "tidb": "pingcap/tidb"}}
+	srv := &devbuildsrvc{}
+	srv.configureProducts(&config.Service{ProductRepoMap: map[string]string{"pd": "tikv/pd", "tidb": "pingcap/tidb"}})
 
 	got, err := srv.Capabilities(context.Background())
 	assert.NoError(t, err)

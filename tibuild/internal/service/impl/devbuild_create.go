@@ -11,7 +11,6 @@ import (
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
@@ -32,7 +31,7 @@ func validatePipelineEngine(engine *string) error {
 	return nil
 }
 
-func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload) (*ent.DevBuild, gitRefInfo, error) {
+func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload, products devbuildProducts) (*ent.DevBuild, gitRefInfo, error) {
 	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
 		return nil, gitRefInfo{}, err
 	}
@@ -47,9 +46,8 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	// fill for fips
 	// set for default pipeline engine.
 
-	// 1. get the github full repo. Honor an explicit repo from the request,
-	// and fall back to the product default only when it is not provided.
-	githubFullRepo, err := resolveGithubRepo(derefString(p.Request.GithubRepo), s.productRepoMap, p.Request.Product, s.currentAllowlist())
+	// Resolve the edition and repository together before consulting GitHub.
+	githubFullRepo, edition, err := products.resolveBuildTarget(p.Request)
 	if err != nil {
 		if isRepoDenied(err) {
 			s.recordRepoDenied("create", derefString(p.Request.GithubRepo), p.Request.Product, derefString(p.CreatedBy))
@@ -74,10 +72,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	}
 
 	// 3. create the entity
-	edition := normalizeEdition(p.Request.Edition)
-	if capability, ok := productBuildCapabilities[p.Request.Product]; ok && edition == "" {
-		edition = capability.Editions[0]
-	}
 	create := s.dbClient.DevBuild.Create().
 		SetProduct(p.Request.Product).
 		SetEdition(edition).
@@ -106,7 +100,7 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 func (s *devbuildsrvc) refResolutionError(err error, repo, ref string) error {
 	var notFound *gitRefNotFoundError
 	if errors.As(err, &notFound) {
-		return browserFieldError("gitRef", notFound.Error())
+		return devbuildFieldError("gitRef", notFound.Error())
 	}
 
 	s.logger.Err(err).Str("github_repo", repo).Str("git_ref", ref).Msg("failed to resolve devbuild git ref")
@@ -129,33 +123,6 @@ func gitRefInfoFromRecord(record *ent.DevBuild) gitRefInfo {
 		info.Ref = record.GitRef
 	}
 	return info
-}
-
-// resolveGithubRepo returns the repository a build should use. An explicit
-// repo from the request wins; otherwise the product default is used. It
-// returns a bad request error when neither is available or the repo is not in
-// the <owner>/<repo> form, and a forbidden error when an explicit repo is
-// outside the allowlist.
-func resolveGithubRepo(explicitRepo string, productRepoMap map[string]string, product string, allow config.RepoAllowlist) (string, error) {
-	githubFullRepo := explicitRepo
-	explicit := explicitRepo != ""
-	if githubFullRepo == "" {
-		githubFullRepo = productRepoMap[product]
-	}
-	if githubFullRepo == "" {
-		return "", &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "unknown product or githubRepo"}
-	}
-	if parts := strings.SplitN(githubFullRepo, "/", 3); len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "githubRepo must be in the form <owner>/<repo>"}
-	}
-	// Only an explicit value is judged: the product default is trusted by the
-	// configuration invariant that requires a non-empty allowlist to cover it.
-	if explicit {
-		if err := checkExplicitRepo(githubFullRepo, productRepoMap, product, allow); err != nil {
-			return "", err
-		}
-	}
-	return githubFullRepo, nil
 }
 
 func validGitRef(ref string) bool {

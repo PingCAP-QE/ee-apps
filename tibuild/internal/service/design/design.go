@@ -3,6 +3,8 @@ package api
 import (
 	. "goa.design/goa/v3/dsl"
 	_ "goa.design/plugins/v3/zerologger"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 var _ = API("tibuild", func() {
@@ -162,7 +164,7 @@ var _ = Service("devbuild", func() {
 	})
 
 	Method("capabilities", func() {
-		Description("List products and options supported by the EE Portal build form")
+		Description("List the configured DevBuild products, supported editions, and their constraints")
 		Result(DevBuildCapabilities)
 		HTTP(func() {
 			GET("/capabilities")
@@ -229,6 +231,7 @@ var _ = Service("devbuild", func() {
 			POST("/{id}/rerun")
 			Param("dryrun")
 			Response(StatusOK)
+			Response("BadRequest", StatusBadRequest)
 			Response("Unauthorized", StatusUnauthorized)
 			Response("Forbidden", StatusForbidden)
 			Response("NotFound", StatusNotFound)
@@ -346,11 +349,14 @@ var DevBuildProductCapability = Type("DevBuildProductCapability", func() {
 	Attribute("id", String)
 	Attribute("label", String)
 	Attribute("editions", ArrayOf(String))
+	Attribute("editionLabels", MapOf(String, String), "Display labels keyed by edition ID")
 	Attribute("platforms", ArrayOf(String))
+	Attribute("editionPlatforms", MapOf(String, ArrayOf(String)), "Platforms available for editions with narrower platform support")
+	Attribute("editionRepositories", MapOf(String, ArrayOf(String)), "Source repositories that replace the product list for an edition, default first")
 	Attribute("defaultEdition", String)
 	Attribute("defaultPlatform", String)
 	Attribute("defaultRepository", String)
-	Attribute("repositories", ArrayOf(String))
+	Attribute("repositories", ArrayOf(String), "Product source repositories in default-first order")
 	Attribute("pluginEditions", ArrayOf(String))
 	Attribute("builderImages", ArrayOf(DevBuildBuilderImage))
 	Required("id", "label", "editions", "platforms", "defaultEdition", "defaultPlatform")
@@ -379,7 +385,12 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("buildEnv", String)
 	Attribute("builderImg", String)
 	Attribute("edition", String, func() {
-		Enum("enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen")
+		ids := config.DevBuildEditionIDs()
+		values := make([]any, len(ids))
+		for i, id := range ids {
+			values[i] = id
+		}
+		Enum(values...)
 	})
 	Attribute("platform", String, func() {
 		Default("linux")

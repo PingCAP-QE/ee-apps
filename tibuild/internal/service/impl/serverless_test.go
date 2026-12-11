@@ -29,7 +29,8 @@ func TestServerlessCapabilitiesAndValidation(t *testing.T) {
 	for product := range productBuildCapabilities {
 		repos[product] = "tidbcloud/" + product
 	}
-	s := &devbuildsrvc{productRepoMap: repos}
+	s := &devbuildsrvc{}
+	s.configureProducts(&config.Service{ProductRepoMap: repos})
 	caps, err := s.Capabilities(context.Background())
 	require.NoError(t, err)
 	for _, product := range caps.Products {
@@ -47,7 +48,8 @@ func TestServerlessCapabilitiesAndValidation(t *testing.T) {
 			require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Platform: platform}))
 		}
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PipelineEngine: new("unknown-engine")}))
-		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Edition: "enterprise"}))
+		_, _, err := s.currentProducts().resolveBuildTarget(&devbuild.DevBuildSpec{Product: product, Edition: "enterprise"})
+		require.Error(t, err)
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, IsHotfix: new(true)}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PluginGitRef: new("branch/main")}))
 	}
@@ -177,12 +179,17 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 	defer server.Close()
 	gh, err := github.NewClient(github.WithHTTPClient(server.Client()), github.WithURLs(new(server.URL+"/"), nil))
 	require.NoError(t, err)
-	s := &devbuildsrvc{dbClient: db, ghClient: gh, productRepoMap: map[string]string{}}
+	s := &devbuildsrvc{dbClient: db, ghClient: gh}
+	repos := map[string]string{}
 	for product := range productBuildCapabilities {
-		s.productRepoMap[product] = "tidbcloud/" + product
+		repos[product] = "tidbcloud/" + product
+	}
+	require.NoError(t, s.configureProducts(&config.Service{ProductRepoMap: repos}))
+	products := s.currentProducts()
+	for product := range productBuildCapabilities {
 		for _, ref := range []string{"branch/main", "tag/v1.2.3", "pull/42", "commit/" + serverlessTestSHA, serverlessTestSHA} {
 			p := &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Product: product, GitRef: ref, Platform: "linux", Version: new("v99.0.0")}}
-			record, refInfo, err := s.newBuildEntity(context.Background(), p)
+			record, refInfo, err := s.newBuildEntity(context.Background(), p, products)
 			require.NoError(t, err)
 			require.Equal(t, serverlessTestSHA, record.GitHash)
 			require.Equal(t, record.GitHash, refInfo.SHA)
@@ -192,18 +199,19 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 		}
 	}
 	p := &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Product: "tidb-cse", GitRef: "branch/missing", Platform: "linux"}}
-	_, _, err = s.newBuildEntity(context.Background(), p)
+	_, _, err = s.newBuildEntity(context.Background(), p, products)
 	var bad *devbuild.DevBuildBadRequestError
 	require.ErrorAs(t, err, &bad)
 	require.Contains(t, bad.Message, `branch "missing" not found`)
 	p.Request.GitRef = "branch/main"
 	// An explicit repository outside the allowlist is rejected; allow this one
 	// so the subtest keeps covering ref resolution for a non-default repository.
-	allow, allowErr := config.NewRepoAllowlist([]string{"custom-owner/custom-name"})
-	require.NoError(t, allowErr)
-	s.repoAllowlist.Store(&allow)
+	require.NoError(t, s.configureProducts(&config.Service{
+		ProductRepoMap: repos,
+		DevBuild:       config.DevBuild{GithubRepoAllowlist: []string{"custom-owner/custom-name"}},
+	}))
 	p.Request.GithubRepo = new("custom-owner/custom-name")
-	record, _, err := s.newBuildEntity(context.Background(), p)
+	record, _, err := s.newBuildEntity(context.Background(), p, s.currentProducts())
 	require.NoError(t, err)
 	require.Equal(t, "custom-owner/custom-name", record.GithubRepo)
 	require.Equal(t, "tidb-cse", record.Product)

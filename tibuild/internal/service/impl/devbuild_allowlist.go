@@ -4,43 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-// currentAllowlist returns the repository allowlist of the configuration
-// revision the service is serving. The pointer is replaced by Reload, so a
-// request never needs a lock and never sees a partially built list.
-func (s *devbuildsrvc) currentAllowlist() config.RepoAllowlist {
-	if allow := s.repoAllowlist.Load(); allow != nil {
-		return *allow
-	}
-	return config.RepoAllowlist{}
-}
-
-// checkExplicitRepo decides whether a caller-supplied repository may be used.
-//
-// A non-empty allowlist is the only judgement. An empty allowlist is still
-// fail-closed: the only explicit value it accepts is the product default, which
-// the caller may repeat redundantly. Unknown products have no default, so an
-// explicit repository for them is rejected.
-func checkExplicitRepo(explicitRepo string, productRepoMap map[string]string, product string, allow config.RepoAllowlist) error {
-	repo := strings.TrimSpace(explicitRepo)
-
-	allowed := false
-	if !allow.Empty() {
-		allowed = allow.Allows(repo)
-	} else if productDefault := strings.TrimSpace(productRepoMap[product]); productDefault != "" {
-		allowed = strings.EqualFold(repo, productDefault)
-	}
-	if allowed {
-		return nil
-	}
-
+func repositoryDenied(repo string) error {
 	// The message must never echo the allowlist: it tells a caller that the
 	// value was rejected, not what would have been accepted.
 	return &devbuild.DevBuildForbiddenError{

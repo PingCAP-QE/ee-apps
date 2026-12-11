@@ -12,23 +12,14 @@ import (
 func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	s.logger.Info().Msg("hot-reloading devbuild configuration")
 
-	// Update GitHub client with new token.
+	// Publish the repository rules and capability catalogue together.
+	if err := s.configureProducts(cfg); err != nil {
+		s.logger.Err(err).Msg("invalid devbuild repository configuration on reload")
+		return
+	}
 	s.ghClient = NewGitHubClientWithConfig(cfg.Github)
-
-	// Update product repo and image mirror maps.
-	s.productRepoMap = cfg.ProductRepoMap
-	s.imageMirrorURLMap = cfg.ImageMirrorURLMap
 	// Update the builder image allowlist (empty disallows overrides).
 	s.builderImageAllowlist = cfg.DevBuild.BuilderImageAllowedRepositories
-
-	// Update the githubRepo allowlist. The watcher validates the revision before
-	// calling Reload, so a bad list here is a construction bug: keep the previous
-	// list rather than widening the policy to "allow everything".
-	if allowlist, err := config.NewRepoAllowlist(cfg.DevBuild.GithubRepoAllowlist); err != nil {
-		s.logger.Err(err).Msg("invalid devbuild github_repo_allowlist on reload, keeping the previous list")
-	} else {
-		s.repoAllowlist.Store(&allowlist)
-	}
 
 	// Update the authorization mode. Like the HTTP policy, this is read from the
 	// reloaded configuration so observe -> enforce (and the rollback) does not

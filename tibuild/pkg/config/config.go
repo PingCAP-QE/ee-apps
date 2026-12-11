@@ -16,9 +16,9 @@ type Service struct {
 	Lark            Lark            `yaml:"lark" json:"lark"`
 	IdentityHeaders IdentityHeaders `yaml:"identity_headers,omitempty" json:"identity_headers,omitempty"`
 
-	// ProductRepoMap is a map of product names to their respective Github full repository names(<org>/<repo>).
+	// ProductRepoMap is the legacy fallback for DevBuild.Products.
 	ProductRepoMap map[string]string `yaml:"product_repo_map" json:"product_repo_map"`
-	// ImageMirrorURLMap is a map prefixes for transformation between direct url to mirror url.
+	// ImageMirrorURLMap is the legacy fallback for DevBuild.ImageMirrorURLMap.
 	ImageMirrorURLMap map[string]string `yaml:"image_mirror_url_map" json:"image_mirror_url_map"`
 	// ImageSync holds the image sync (copy) service configuration.
 	ImageSync ImageSync `yaml:"image_sync" json:"image_sync"`
@@ -150,6 +150,11 @@ func (a Authorization) Validate() error {
 
 // DevBuild configures the devbuild request policy.
 type DevBuild struct {
+	// Products declares repositories and edition support for builds. Hot-reloadable.
+	Products map[string]DevBuildProduct `yaml:"products,omitempty" json:"products,omitempty"`
+	// ImageMirrorURLMap maps image URL prefixes to internal mirror prefixes.
+	ImageMirrorURLMap map[string]string `yaml:"image_mirror_url_map,omitempty" json:"image_mirror_url_map,omitempty"`
+
 	// DeliveryApprovalURL is the form URL for requesting binary downloads.
 	// An empty value hides approval links on build details.
 	DeliveryApprovalURL string `yaml:"delivery_approval_url,omitempty" json:"delivery_approval_url,omitempty"`
@@ -165,9 +170,10 @@ type DevBuild struct {
 	// it. Hot-reloadable: changes take effect without a restart.
 	BuilderImageAllowedRepositories []string `yaml:"builder_image_allowed_repositories,omitempty" json:"builder_image_allowed_repositories,omitempty"`
 
-	// GithubRepoAllowlist lists the GitHub repositories an explicit devbuild
-	// `githubRepo` may name. Entries are "<owner>/<repo>" or "<owner>/*";
-	// matching is case-insensitive.
+	// GithubRepoAllowlist is the legacy repository policy for products with a
+	// single repo or the top-level product_repo_map. Products with an ordered
+	// repositories list use their scoped policy. Legacy entries are "<owner>/<repo>"
+	// or "<owner>/*" and match case-insensitively.
 	//
 	// A non-empty list is fail-closed: an explicit repository that is not
 	// listed is rejected. The list must also cover every value of
@@ -324,7 +330,7 @@ func (s *Service) Validate() error {
 	if err := s.Publish.Nightly.Validate(); err != nil {
 		return err
 	}
-	if err := s.DevBuild.Validate(s.ProductRepoMap); err != nil {
+	if err := s.EffectiveDevBuild().Validate(); err != nil {
 		return err
 	}
 	if err := s.Authorization.Validate(); err != nil {

@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { APIError } from "../api/client";
 import { createBuild, type BuildCapability, type DevBuild } from "../api/devbuild";
 import {
-  builderOptions, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
+  builderOptions, editionPlatforms, editionRepositories, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
 
@@ -27,7 +27,8 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
   const mutation = useMutation({ mutationFn: createBuild, retry: false });
   const errors = validateBuildDraft(draft, product);
   const builders = builderOptions(product, draft.platform);
-  const repositories = product?.repositories?.filter((repo) => repo !== product.defaultRepository) ?? [];
+  const [defaultRepository, ...repositories] = editionRepositories(product, draft.edition);
+  const selectedRepository = draft.githubRepo || defaultRepository;
   const supportsPlugin = product?.pluginEditions?.includes(draft.edition) ?? false;
   const uncertain = mutation.error != null &&
     (!(mutation.error instanceof APIError) || mutation.error.status >= 500);
@@ -125,12 +126,28 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
           />
           <div className="create-build-selects">
             <TextField {...fieldProps("edition")} disabled={!product || mutation.isPending} select label="Edition" required
-              value={draft.edition} onChange={(event) => update({ edition: event.target.value, pluginGitRef: "" })}>
-              {product ? product.editions.map((value) => <MenuItem key={value} value={value}>{value === "nextgen" ? "NextGen" : value[0].toUpperCase() + value.slice(1)}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
+              value={draft.edition} onChange={(event) => {
+                const edition = event.target.value;
+                const platforms = editionPlatforms(product, edition);
+                const platform = platforms.includes(draft.platform) ? draft.platform : platforms[0] ?? "";
+                const nextRepositories = editionRepositories(product, edition);
+                const githubRepo = nextRepositories.slice(1).includes(draft.githubRepo) ? draft.githubRepo : "";
+                const nextRepository = githubRepo || nextRepositories[0];
+                update({
+                  edition, platform, githubRepo, pluginGitRef: "",
+                  gitRef: selectedRepository === nextRepository ? draft.gitRef : "",
+                  builderImg: platform === draft.platform ? draft.builderImg : "",
+                });
+              }}>
+              {product ? product.editions.map((value) => (
+                <MenuItem key={value} value={value}>
+                  {product.editionLabels?.[value] ?? value}
+                </MenuItem>
+              )) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
             </TextField>
             <TextField {...fieldProps("platform")} disabled={!product || mutation.isPending} select label="Platform" required
               value={draft.platform} onChange={(event) => update({ platform: event.target.value, builderImg: "" })}>
-              {product ? product.platforms.map((value) => <MenuItem key={value} value={value}>{platformLabels[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
+              {product ? editionPlatforms(product, draft.edition).map((value) => <MenuItem key={value} value={value}>{platformLabels[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
             </TextField>
           </div>
           <div className="create-build-ref">
@@ -138,7 +155,9 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
               onChange={(event) => update({ kind: event.target.value as RefKind, gitRef: "" })}>
               {Object.entries(refKinds).map(([value, { label }]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
             </TextField>
-            <TextField {...fieldProps("gitRef", draft.kind === "pull" ? "Pull request number in the selected repository." : undefined)}
+            <TextField {...fieldProps("gitRef", draft.edition && draft.edition !== product?.defaultEdition
+              ? "Choose a Git ref that supports the selected edition."
+              : draft.kind === "pull" ? "Pull request number in the selected repository." : undefined)}
               label="Git ref" required placeholder={refKinds[draft.kind].placeholder} value={draft.gitRef}
               onChange={(event) => update({ gitRef: event.target.value })} />
           </div>
@@ -159,7 +178,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
                   slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
                   disabled={!product || mutation.isPending}
                   onChange={(event) => update({ githubRepo: event.target.value, gitRef: "", pluginGitRef: "" })}>
-                  <MenuItem value="">{product?.defaultRepository ? `${product.defaultRepository} · Default` : "Product default"}</MenuItem>
+                  <MenuItem value="">{defaultRepository ? `${defaultRepository} · Default` : "Choose a product first"}</MenuItem>
                   {repositories.map((repo) => <MenuItem key={repo} value={repo}>{repo}</MenuItem>)}
                 </TextField>
                 <TextField {...fieldProps("version", "Saved with the request. Artifact version comes from Git.")}

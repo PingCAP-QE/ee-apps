@@ -131,6 +131,15 @@ type GetNotFoundResponseBody struct {
 	Message string `form:"message" json:"message" xml:"message"`
 }
 
+// RerunBadRequestResponseBody is the type of the "devbuild" service "rerun"
+// endpoint HTTP response body for the "BadRequest" error.
+type RerunBadRequestResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
 // RerunForbiddenResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "Forbidden" error.
 type RerunForbiddenResponseBody struct {
@@ -281,16 +290,24 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID                string                              `form:"id" json:"id" xml:"id"`
-	Label             string                              `form:"label" json:"label" xml:"label"`
-	Editions          []string                            `form:"editions" json:"editions" xml:"editions"`
-	Platforms         []string                            `form:"platforms" json:"platforms" xml:"platforms"`
-	DefaultEdition    string                              `form:"defaultEdition" json:"defaultEdition" xml:"defaultEdition"`
-	DefaultPlatform   string                              `form:"defaultPlatform" json:"defaultPlatform" xml:"defaultPlatform"`
-	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
-	Repositories      []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
-	PluginEditions    []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
-	BuilderImages     []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
+	ID       string   `form:"id" json:"id" xml:"id"`
+	Label    string   `form:"label" json:"label" xml:"label"`
+	Editions []string `form:"editions" json:"editions" xml:"editions"`
+	// Display labels keyed by edition ID
+	EditionLabels map[string]string `form:"editionLabels,omitempty" json:"editionLabels,omitempty" xml:"editionLabels,omitempty"`
+	Platforms     []string          `form:"platforms" json:"platforms" xml:"platforms"`
+	// Platforms available for editions with narrower platform support
+	EditionPlatforms map[string][]string `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
+	// Source repositories that replace the product list for an edition, default
+	// first
+	EditionRepositories map[string][]string `form:"editionRepositories,omitempty" json:"editionRepositories,omitempty" xml:"editionRepositories,omitempty"`
+	DefaultEdition      string              `form:"defaultEdition" json:"defaultEdition" xml:"defaultEdition"`
+	DefaultPlatform     string              `form:"defaultPlatform" json:"defaultPlatform" xml:"defaultPlatform"`
+	DefaultRepository   *string             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
+	// Product source repositories in default-first order
+	Repositories   []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
+	PluginEditions []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
+	BuilderImages  []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
 }
 
 // DevBuildBuilderImageResponseBody is used to define fields on response body
@@ -631,6 +648,17 @@ func NewGetNotFoundResponseBody(res *devbuild.DevBuildNotFoundError) *GetNotFoun
 	return body
 }
 
+// NewRerunBadRequestResponseBody builds the HTTP response body from the result
+// of the "rerun" endpoint of the "devbuild" service.
+func NewRerunBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *RerunBadRequestResponseBody {
+	body := &RerunBadRequestResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+		Field:   res.Field,
+	}
+	return body
+}
+
 // NewRerunForbiddenResponseBody builds the HTTP response body from the result
 // of the "rerun" endpoint of the "devbuild" service.
 func NewRerunForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *RerunForbiddenResponseBody {
@@ -748,8 +776,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		err = goa.MergeErrors(err, goa.MissingFieldError("gitRef", "body"))
 	}
 	if body.Edition != nil {
-		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen"}))
+		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen" || *body.Edition == "enterprise-without-plugins") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins"}))
 		}
 	}
 	if body.Platform != nil {

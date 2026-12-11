@@ -77,34 +77,43 @@ func (a RepoAllowlist) Allows(repo string) bool {
 	return ok
 }
 
-// Validate checks the devbuild repository allowlist and its coupling with the
-// product default repositories.
+// Validate checks ordered repository lists and the compatibility policy for
+// deployments that still use a global allowlist.
 //
-// A non-empty list must cover every value of product_repo_map: the product
+// A non-empty list must cover every product's configured repository: the
 // default bypasses the allowlist lookup, so an uncovered default would be the
 // one repository a caller could still reach implicitly. An empty list skips
 // that check, because implicit use of the defaults is then the only thing the
 // request path accepts.
-func (d DevBuild) Validate(productRepoMap map[string]string) error {
-	if len(d.GithubRepoAllowlist) == 0 {
-		return nil
-	}
+func (d DevBuild) Validate() error {
 	allow, err := NewRepoAllowlist(d.GithubRepoAllowlist)
 	if err != nil {
 		return fmt.Errorf("devbuild.github_repo_allowlist: %w", err)
 	}
 
-	products := make([]string, 0, len(productRepoMap))
-	for product := range productRepoMap {
+	products := make([]string, 0, len(d.Products))
+	for product := range d.Products {
 		products = append(products, product)
 	}
 	sort.Strings(products)
 	for _, product := range products {
-		repo := productRepoMap[product]
-		if !allow.Allows(repo) {
+		options := d.Products[product]
+		if product == "" || strings.TrimSpace(product) != product {
+			return fmt.Errorf("devbuild.products[%q]: expected a product name", product)
+		}
+		repos := options.SourceRepositories()
+		if err := validateBuildRepositories(repos); err != nil {
+			return fmt.Errorf("devbuild.products[%q].repositories: %w", product, err)
+		}
+		if options.Editions != nil {
+			if err := validateEditions(product, options.Editions); err != nil {
+				return err
+			}
+		}
+		if options.Repositories == nil && !allow.Empty() && !allow.Allows(repos[0]) {
 			return fmt.Errorf(
-				"devbuild.github_repo_allowlist does not cover product_repo_map[%s]=%q: add that repository to the allowlist",
-				product, repo)
+				"devbuild.github_repo_allowlist does not cover devbuild.products[%s].repo=%q: add that repository to the allowlist",
+				product, repos[0])
 		}
 	}
 	return nil

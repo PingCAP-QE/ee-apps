@@ -1,0 +1,66 @@
+# Default DevBuild editions follow PingCAP-QE/artifacts packages/packages.yaml.tmpl
+# at e04133d. Tekton selects the route for the version derived from Git.
+"*":
+  - &community {id: community, label: Community}
+
+pd:
+  - *community
+  - &enterprise {id: enterprise, label: Enterprise}
+  - &nextgen {id: nextgen, label: NextGen}
+  - &failpoint {id: failpoint, label: Failpoint}
+  - &fips {id: fips, label: FIPS, platforms: &linux [linux, linux/amd64, linux/arm64]}
+
+# TiKV NextGen requires the separate Cloud Storage Engine repository.
+tikv:
+  - *community
+  - *enterprise
+  - *failpoint
+  - &experiment {id: experiment, label: Experiment}
+  - *fips
+  - id: nextgen
+    label: NextGen
+    repositories: [pingcap/ticse, tidbcloud/cloud-storage-engine]
+
+tiflash:
+  - *community
+  - {id: enterprise, label: Enterprise, platforms: *linux}
+  - *nextgen
+  - {id: failpoint, label: Failpoint, platforms: *linux}
+
+ticdc-newarch: &cdc_editions
+  - *community
+  - *nextgen
+dm: *cdc_editions
+ticdc:
+  - *community
+  - *nextgen
+  # The legacy TiFlow router produces only CDC artifacts with FIPS.
+  - {id: fips, label: FIPS, platforms: *linux, repositories: [pingcap/tiflow]}
+
+tidb-tools:
+  - *community
+  - *experiment
+
+tidb:
+  - *community
+  - &enterprise_with_plugins {id: enterprise, label: Enterprise, plugin_git_ref: true}
+  - &no_plugins {id: enterprise-without-plugins, label: Enterprise (without plugins)}
+  - *nextgen
+  - *failpoint
+  - *fips
+
+br: &tidb_tool_editions
+  - *community
+  - *enterprise_with_plugins
+  - *no_plugins
+  - *nextgen
+  - *failpoint
+  - *fips
+dumpling: *tidb_tool_editions
+tidb-lightning: *tidb_tool_editions
+
+ng-monitoring: &legacy_fips_editions
+  - *community
+  - *fips
+tidb-dashboard: *legacy_fips_editions
+tidb-operator: *legacy_fips_editions
