@@ -129,6 +129,15 @@ type GetNotFoundResponseBody struct {
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
 
+// RerunBadRequestResponseBody is the type of the "devbuild" service "rerun"
+// endpoint HTTP response body for the "BadRequest" error.
+type RerunBadRequestResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
 // RerunForbiddenResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "Forbidden" error.
 type RerunForbiddenResponseBody struct {
@@ -287,14 +296,16 @@ type DevBuildProductCapabilityResponseBody struct {
 	Platforms     []string          `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
 	// Platforms available for editions with narrower platform support
 	EditionPlatforms map[string][]string `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
-	// Source repositories required for editions with repository restrictions
-	EditionRepositories map[string][]string                 `form:"editionRepositories,omitempty" json:"editionRepositories,omitempty" xml:"editionRepositories,omitempty"`
-	DefaultEdition      *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
-	DefaultPlatform     *string                             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
-	DefaultRepository   *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
-	Repositories        []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
-	PluginEditions      []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
-	BuilderImages       []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
+	// Source repositories that replace the product list for an edition, default
+	// first
+	EditionRepositories map[string][]string `form:"editionRepositories,omitempty" json:"editionRepositories,omitempty" xml:"editionRepositories,omitempty"`
+	DefaultEdition      *string             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
+	DefaultPlatform     *string             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
+	DefaultRepository   *string             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
+	// Product source repositories in default-first order
+	Repositories   []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
+	PluginEditions []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
+	BuilderImages  []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
 }
 
 // DevBuildBuilderImageResponseBody is used to define fields on response body
@@ -632,6 +643,17 @@ func NewRerunDevBuildOK(body *RerunResponseBody) *devbuild.DevBuild {
 	return v
 }
 
+// NewRerunBadRequest builds a devbuild service rerun endpoint BadRequest error.
+func NewRerunBadRequest(body *RerunBadRequestResponseBody) *devbuild.DevBuildBadRequestError {
+	v := &devbuild.DevBuildBadRequestError{
+		Code:    *body.Code,
+		Message: *body.Message,
+		Field:   body.Field,
+	}
+
+	return v
+}
+
 // NewRerunForbidden builds a devbuild service rerun endpoint Forbidden error.
 func NewRerunForbidden(body *RerunForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
 	v := &devbuild.DevBuildForbiddenError{
@@ -906,6 +928,18 @@ func ValidateGetInternalServerErrorResponseBody(body *GetInternalServerErrorResp
 // ValidateGetNotFoundResponseBody runs the validations defined on
 // get_NotFound_response_body
 func ValidateGetNotFoundResponseBody(body *GetNotFoundResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateRerunBadRequestResponseBody runs the validations defined on
+// rerun_BadRequest_response_body
+func ValidateRerunBadRequestResponseBody(body *RerunBadRequestResponseBody) (err error) {
 	if body.Code == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
 	}

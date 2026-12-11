@@ -1941,6 +1941,16 @@ paths:
                                             - 42c32a11-e76c-4c66-9813-dcd68ca6fd29
                                             - bfc80064-6ece-403a-aa5c-141197572a60
                                             - 9dee5d52-4c0f-40a1-b220-a3db6a0b997f
+                "400":
+                    description: 'BadRequest: Bad Request'
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/DevBuildBadRequestError'
+                            example:
+                                code: 2022394005174882730
+                                field: Beatae minima at labore voluptatem magnam.
+                                message: Praesentium occaecati sunt occaecati.
                 "401":
                     description: 'Unauthorized: Unauthorized'
                     content:
@@ -4250,7 +4260,7 @@ components:
                             - Ut magni.
                 editionRepositories:
                     type: object
-                    description: Source repositories required for editions with repository restrictions
+                    description: Source repositories that replace the product list for an edition, default first
                     example:
                         Labore qui ut.:
                             - Quod eaque.
@@ -4304,6 +4314,7 @@ components:
                         - Minus aut nulla placeat natus earum cum.
                 repositories:
                     type: array
+                    description: Product source repositories in default-first order
                     items:
                         type: string
                         example: Veritatis laudantium nam ad.

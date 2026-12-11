@@ -17,6 +17,13 @@ func TestResolveGithubRepo(t *testing.T) {
 	allowCSE, err := config.NewRepoAllowlist([]string{"tidbcloud/*"})
 	require.NoError(t, err)
 	var emptyAllow config.RepoAllowlist
+	resolveGithubRepo := func(repo string, products map[string]string, product string, allow config.RepoAllowlist) (string, error) {
+		policy := (&config.Service{ProductRepoMap: products}).EffectiveDevBuild()
+		resolved, _, err := (devbuildProducts{policy: policy, legacyAllowlist: allow, legacyUnknown: true}).resolveBuildTarget(
+			&devbuild.DevBuildSpec{Product: product, GithubRepo: &repo},
+		)
+		return resolved, err
+	}
 
 	t.Run("explicit repo wins over product default", func(t *testing.T) {
 		repo, err := resolveGithubRepo("tidbcloud/cloud-storage-engine", productRepoMap, "tikv", allowCSE)

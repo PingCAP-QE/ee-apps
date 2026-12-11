@@ -170,9 +170,10 @@ type DevBuild struct {
 	// it. Hot-reloadable: changes take effect without a restart.
 	BuilderImageAllowedRepositories []string `yaml:"builder_image_allowed_repositories,omitempty" json:"builder_image_allowed_repositories,omitempty"`
 
-	// GithubRepoAllowlist lists the GitHub repositories an explicit devbuild
-	// `githubRepo` may name. Entries are "<owner>/<repo>" or "<owner>/*";
-	// matching is case-insensitive.
+	// GithubRepoAllowlist is the legacy repository policy for products with a
+	// single repo or the top-level product_repo_map. Products with an ordered
+	// repositories list use their scoped policy. Legacy entries are "<owner>/<repo>"
+	// or "<owner>/*" and match case-insensitively.
 	//
 	// A non-empty list is fail-closed: an explicit repository that is not
 	// listed is rejected. The list must also cover every value of

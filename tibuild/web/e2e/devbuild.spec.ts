@@ -398,10 +398,20 @@ test("offers editions by product and switches to a supported platform", async ({
 
   await chooseTiDB(dialog);
   await expect(edition).toHaveText("Community");
-  await edition.click();
-  await expect(page.getByRole("option", { name: "NextGen", exact: true })).toBeDisabled();
-  await page.getByRole("option", { name: "Enterprise", exact: true }).click();
   await dialog.getByRole("button", { name: "Advanced options" }).click();
+  const repository = dialog.getByRole("combobox", { name: "GitHub repository" });
+  const ref = dialog.getByRole("textbox", { name: "Git ref", exact: true });
+  await repository.click();
+  await page.getByRole("option", { name: "pingcap-qe/tidb", exact: true }).click();
+  await ref.fill("nextgen-branch");
+  await edition.click();
+  await page.getByRole("option", { name: "NextGen", exact: true }).click();
+  await expect(repository).toHaveText("pingcap-qe/tidb · Default");
+  await expect(ref).toHaveValue("nextgen-branch");
+  await edition.click();
+  await page.getByRole("option", { name: "Enterprise", exact: true }).click();
+  await expect(repository).toHaveText("pingcap/tidb · Default");
+  await expect(ref).toHaveValue("");
   await plugin.fill("branch/master");
   await edition.click();
   await page.getByRole("option", { name: "Enterprise build without plugins", exact: true }).click();

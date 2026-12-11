@@ -28,13 +28,10 @@ import (
 // devbuild service example implementation.
 // The example methods log the requests and return zero values.
 type devbuildsrvc struct {
-	logger                *zerolog.Logger
-	dbClient              *ent.Client
-	products              atomic.Pointer[devbuildProducts]
-	builderImageAllowlist []string
-	// repoAllowlist holds the current devbuild githubRepo policy. It is
-	// replaced as a whole by Reload, so request handlers read it without a lock.
-	repoAllowlist          atomic.Pointer[config.RepoAllowlist]
+	logger                 *zerolog.Logger
+	dbClient               *ent.Client
+	products               atomic.Pointer[devbuildProducts]
+	builderImageAllowlist  []string
 	repoMetrics            *devbuildRepoMetrics
 	ghClient               *github.Client
 	tektonCloudEventClient cloudevents.Client
@@ -87,17 +84,10 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 		httpClient:             &http.Client{Timeout: 30 * time.Second},
 		repoMetrics:            newDevbuildRepoMetrics(registerer),
 	}
-	srvc.configureProducts(cfg)
-	// The configuration watcher validates the list before any revision is
-	// applied, so an unbuildable list here means a programmatic construction
-	// (tests or a future caller): deny explicit repositories rather than
-	// silently accepting them.
-	allowlist, err := config.NewRepoAllowlist(cfg.DevBuild.GithubRepoAllowlist)
-	if err != nil {
-		logger.Err(err).Msg("invalid devbuild github_repo_allowlist, explicit githubRepo values will be rejected")
-		allowlist = config.RepoAllowlist{}
+	if err := srvc.configureProducts(cfg); err != nil {
+		logger.Err(err).Msg("invalid devbuild repository configuration")
+		return nil
 	}
-	srvc.repoAllowlist.Store(&allowlist)
 	srvc.setAuthorizationMode(cfg.Authorization.Mode)
 	srvc.configureArtifactLinks(cfg)
 
@@ -201,8 +191,8 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 // Capabilities lists the configured products and options for the build form.
 func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabilities, error) {
 	cfg := s.currentProducts()
-	products := make([]string, 0, len(cfg.repos))
-	for product := range cfg.repos {
+	products := make([]string, 0, len(cfg.policy.Products))
+	for product := range cfg.policy.Products {
 		products = append(products, product)
 	}
 	sort.Strings(products)
@@ -229,7 +219,9 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	products := s.currentProducts()
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
-		if err := validateBrowserCreate(p, products.capability(p.Request.Product)); err != nil {
+		product := p.Request.Product
+		legacyRepos := products.policy.Products[product].Repositories == nil
+		if err := validateBrowserCreate(p, products.capability(product), legacyRepos); err != nil {
 			return nil, err
 		}
 	}
@@ -338,22 +330,21 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
 	}
 
-	// A rerun re-enters the build path with the repository stored on the
-	// record, so it needs the same policy: a repository that has since been
-	// removed from the allowlist must not be built again. Legacy rows without a
-	// repository keep using the product default, which is trusted by config.
-	githubRepo := existingBuild.GithubRepo
-	repos := s.currentProducts().repos
-	if githubRepo != "" {
-		if err := checkExplicitRepo(githubRepo, repos, existingBuild.Product, s.currentAllowlist()); err != nil {
-			s.recordRepoDenied("rerun", githubRepo, existingBuild.Product, existingBuild.CreatedBy)
-			return nil, err
+	// Keep the recorded repository for the stored ref and SHA. Legacy rows
+	// without a repository resolve through the current edition default.
+	storedEdition := existingBuild.Edition
+	if storedEdition == "" {
+		storedEdition = "community"
+	}
+	githubRepo, edition, err := s.currentProducts().resolveBuildTarget(&devbuild.DevBuildSpec{
+		Product: existingBuild.Product, Edition: storedEdition, GithubRepo: &existingBuild.GithubRepo,
+		Platform: existingBuild.Platform, PluginGitRef: &existingBuild.PluginGitRef,
+	})
+	if err != nil {
+		if isRepoDenied(err) {
+			s.recordRepoDenied("rerun", existingBuild.GithubRepo, existingBuild.Product, existingBuild.CreatedBy)
 		}
-	} else {
-		githubRepo = repos[existingBuild.Product]
-		if githubRepo == "" {
-			return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "unknown product or githubRepo"}
-		}
+		return nil, err
 	}
 
 	// The stored builder image goes back to the build step as well. Re-check it
@@ -369,9 +360,9 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	// resolved once here so a rerun never triggers an empty revision.
 	refInfo := gitRefInfoFromRecord(existingBuild)
 	if refInfo.SHA == "" {
-		refInfo, err = getGitRefInfo(ctx, s.ghClient, existingBuild.GithubRepo, existingBuild.GitRef)
+		refInfo, err = getGitRefInfo(ctx, s.ghClient, githubRepo, existingBuild.GitRef)
 		if err != nil {
-			return nil, s.refResolutionError(err, existingBuild.GithubRepo, existingBuild.GitRef)
+			return nil, s.refResolutionError(err, githubRepo, existingBuild.GitRef)
 		}
 	}
 
@@ -379,7 +370,7 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	newBuild, err := s.dbClient.DevBuild.Create().
 		SetCreatedBy(existingBuild.CreatedBy).
 		SetProduct(existingBuild.Product).
-		SetEdition(existingBuild.Edition).
+		SetEdition(edition).
 		SetVersion(existingBuild.Version).
 		SetGithubRepo(githubRepo).
 		SetGitRef(existingBuild.GitRef).

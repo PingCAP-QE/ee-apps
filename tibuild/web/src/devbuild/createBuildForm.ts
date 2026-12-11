@@ -31,10 +31,9 @@ export function editionPlatforms(product: BuildCapability | undefined, edition: 
   return product?.editionPlatforms?.[edition] ?? product?.platforms ?? [];
 }
 
-export function editionSupportsRepo(product: BuildCapability, edition: string, repository: string) {
-  const allowed = product.editionRepositories?.[edition];
-  const repo = (repository || product.defaultRepository)?.toLowerCase();
-  return !allowed?.length || allowed.some((candidate) => candidate.toLowerCase() === repo);
+export function editionRepositories(product: BuildCapability | undefined, edition: string) {
+  return product?.editionRepositories?.[edition] ?? product?.repositories ??
+    (product?.defaultRepository ? [product.defaultRepository] : []);
 }
 
 export function platformTargets(platform: string) {
@@ -68,8 +67,8 @@ export function normalizedGitRef(kind: RefKind, input: string) {
 export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability): FormErrors {
   const errors: FormErrors = {};
   if (!product) errors.product = "Choose a product.";
-  if (product && (!product.editions.includes(draft.edition) || !editionSupportsRepo(product, draft.edition, draft.githubRepo))) {
-    errors.edition = "Choose an edition supported by this repository.";
+  if (product && !product.editions.includes(draft.edition)) {
+    errors.edition = "Choose a supported edition.";
   }
   if (product && !editionPlatforms(product, draft.edition).includes(draft.platform)) {
     errors.platform = "Choose a supported platform.";
@@ -78,8 +77,8 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability)
     const guidance = { branch: "branch name", tag: "tag name", pull: "positive pull request number", commit: "40-character commit SHA" };
     errors.gitRef = `Enter a valid ${guidance[draft.kind]}.`;
   }
-  if (draft.githubRepo && !product?.repositories?.includes(draft.githubRepo)) {
-    errors.githubRepo = "Choose a repository supported by this product.";
+  if (draft.githubRepo && !editionRepositories(product, draft.edition).includes(draft.githubRepo)) {
+    errors.githubRepo = "Choose a repository supported by this edition.";
   }
   if (Array.from(draft.version.trim()).length > 128 || /\p{Cc}/u.test(draft.version.trim())) {
     errors.version = "Use at most 128 characters with no control characters.";

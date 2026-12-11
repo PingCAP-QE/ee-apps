@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
@@ -80,9 +81,6 @@ func newAllowlistTestEnv(t *testing.T, allow []string, productRepoMap map[string
 		}
 	}
 
-	allowlist, err := config.NewRepoAllowlist(allow)
-	require.NoError(t, err)
-
 	s := &devbuildsrvc{
 		logger:                 &logger,
 		repoMetrics:            newDevbuildRepoMetrics(prometheus.NewRegistry()),
@@ -91,8 +89,10 @@ func newAllowlistTestEnv(t *testing.T, allow []string, productRepoMap map[string
 		tektonCloudEventClient: ce,
 		httpClient:             &http.Client{Timeout: 5 * time.Second},
 	}
-	s.configureProducts(&config.Service{ProductRepoMap: productRepoMap})
-	s.repoAllowlist.Store(&allowlist)
+	require.NoError(t, s.configureProducts(&config.Service{
+		ProductRepoMap: productRepoMap,
+		DevBuild:       config.DevBuild{GithubRepoAllowlist: allow},
+	}))
 	// These tests exercise the repository/builder-image policy, not
 	// authorization, and they call Rerun without a principal. Say so, because
 	// an unset mode is enforce.
@@ -372,8 +372,8 @@ func TestReloadPublishesRepoAllowlist(t *testing.T) {
 	// server so ref resolution stays offline.
 	ghClient := env.service.ghClient
 	env.service.Reload(&config.Service{
-		ProductRepoMap: env.service.currentProducts().repos,
 		DevBuild: config.DevBuild{
+			Products:            env.service.currentProducts().policy.Products,
 			GithubRepoAllowlist: []string{"tidbcloud/*"},
 		},
 	})
@@ -382,8 +382,10 @@ func TestReloadPublishesRepoAllowlist(t *testing.T) {
 	require.NoError(t, err, "the reloaded list must accept the repository")
 
 	env.service.Reload(&config.Service{
-		ProductRepoMap: env.service.currentProducts().repos,
-		DevBuild:       config.DevBuild{GithubRepoAllowlist: []string{"pingcap/tidb"}},
+		DevBuild: config.DevBuild{
+			Products:            env.service.currentProducts().policy.Products,
+			GithubRepoAllowlist: []string{"pingcap/tidb"},
+		},
 	})
 	env.service.ghClient = ghClient
 	_, err = env.service.Create(ctx, payload("tidbcloud/cloud-storage-engine"))
@@ -408,25 +410,88 @@ func TestRepoAllowlistConcurrentReloadAndRequests(t *testing.T) {
 				if (i+j)%2 == 0 {
 					entry = "pingcap/tidb"
 				}
-				allow, err := config.NewRepoAllowlist([]string{entry})
-				if err != nil {
-					t.Errorf("NewRepoAllowlist() error = %v", err)
+				if err := s.configureProducts(&config.Service{
+					ProductRepoMap: map[string]string{"tidb": "pingcap/tidb"},
+					DevBuild:       config.DevBuild{GithubRepoAllowlist: []string{entry}},
+				}); err != nil {
+					t.Errorf("configureProducts() error = %v", err)
 					return
 				}
-				s.repoAllowlist.Store(&allow)
-				_ = s.currentAllowlist().Allows(repo)
-				_ = s.currentAllowlist().Empty()
-				_, _ = s.resolveRepoProduct(repo)
+				_, _, _ = s.currentProducts().resolveBuildTarget(&devbuild.DevBuildSpec{Product: "tidb", GithubRepo: &repo})
 			}
 		}(i)
 	}
 	wg.Wait()
 }
 
-// resolveRepoProduct is a small read-side probe so the goroutines exercise the
-// same helper the request path uses.
-func (s *devbuildsrvc) resolveRepoProduct(repo string) (string, bool) {
-	return repo, s.currentAllowlist().Allows(repo)
+func TestScopedRepositoriesUseTheSameOrderForCreateRerunAndCapabilities(t *testing.T) {
+	env := newAllowlistTestEnv(t, nil, nil)
+	ctx := identity.WithUser(t.Context(), identity.User{Email: "alice@pingcap.com", Browser: true})
+	machine := identity.WithUser(t.Context(), identity.User{Email: "release@pingcap.com", Service: true})
+	const primary, alternate = "pingcap/ticse", "tidbcloud/cloud-storage-engine"
+
+	configure := func(nextgen ...string) {
+		t.Helper()
+		require.NoError(t, env.service.configureProducts(&config.Service{
+			DevBuild: config.DevBuild{
+				// Legacy fields can coexist while deployments roll out the new config.
+				GithubRepoAllowlist: []string{"tikv/tikv", "pingcap/*", "tidbcloud/*"},
+				Products: map[string]config.DevBuildProduct{
+					"tikv": {Repositories: []string{"tikv/tikv"}, Editions: []config.DevBuildEdition{
+						{ID: "community", Label: "Community"},
+						{ID: "nextgen", Label: "NextGen", Repositories: nextgen},
+					}},
+				},
+			},
+		}))
+	}
+	configure(primary, alternate)
+	capabilities, err := env.service.Capabilities(t.Context())
+	require.NoError(t, err)
+	require.Len(t, capabilities.Products, 1)
+	require.Equal(t, []string{"tikv/tikv"}, capabilities.Products[0].Repositories)
+	require.Equal(t, []string{primary, alternate}, capabilities.Products[0].EditionRepositories["nextgen"])
+
+	create := func(ctx context.Context, repo *string) (*devbuild.DevBuild, error) {
+		return env.service.Create(ctx, &devbuild.CreatePayload{
+			CreatedBy: new("alice@pingcap.com"),
+			Request: &devbuild.DevBuildSpec{
+				Product: "tikv", Edition: "next-gen", GithubRepo: repo, GitRef: "branch/main", Platform: LinuxAmd64,
+			},
+		})
+	}
+	first, err := create(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, primary, derefString(first.Spec.GithubRepo))
+	require.Equal(t, "nextgen", first.Spec.Edition)
+	second, err := create(machine, new(alternate))
+	require.NoError(t, err)
+	require.Equal(t, alternate, derefString(second.Spec.GithubRepo))
+	_, err = create(machine, new("tikv/tikv"))
+	require.True(t, isRepoDenied(err), "%v", err)
+	_, err = create(ctx, new("tikv/tikv"))
+	require.True(t, isRepoDenied(err), "%v", err)
+	_, err = create(machine, new("pingcap/unrelated"))
+	require.True(t, isRepoDenied(err), "%v", err)
+
+	_, err = env.db.DevBuild.UpdateOneID(first.ID).SetStatus("SUCCESS").Save(t.Context())
+	require.NoError(t, err)
+	configure(alternate, primary)
+	rerun, err := env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	require.NoError(t, err)
+	require.Equal(t, primary, derefString(rerun.Spec.GithubRepo))
+
+	configure(alternate)
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	require.True(t, isRepoDenied(err), "%v", err)
+	// The legacy row has no stored repository or SHA. Both must resolve using
+	// the current edition default.
+	_, err = env.db.DevBuild.UpdateOneID(first.ID).SetGithubRepo("").SetGitHash("").Save(t.Context())
+	require.NoError(t, err)
+	rerun, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	require.NoError(t, err)
+	require.Equal(t, alternate, derefString(rerun.Spec.GithubRepo))
+	require.NotEmpty(t, rerun.Spec.GitHash)
 }
 
 // TestRepoDeniedCounter proves the rejection is observable: one increment per

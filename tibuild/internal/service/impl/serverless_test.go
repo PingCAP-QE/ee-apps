@@ -48,7 +48,7 @@ func TestServerlessCapabilitiesAndValidation(t *testing.T) {
 			require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Platform: platform}))
 		}
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PipelineEngine: new("unknown-engine")}))
-		_, err := validateBuildEdition(s.currentProducts().capability(product), &devbuild.DevBuildSpec{Product: product, Edition: "enterprise"}, repos[product])
+		_, _, err := s.currentProducts().resolveBuildTarget(&devbuild.DevBuildSpec{Product: product, Edition: "enterprise"})
 		require.Error(t, err)
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, IsHotfix: new(true)}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PluginGitRef: new("branch/main")}))
@@ -181,9 +181,12 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 	require.NoError(t, err)
 	s := &devbuildsrvc{dbClient: db, ghClient: gh}
 	repos := map[string]string{}
-	products := devbuildProducts{repos: repos}
 	for product := range productBuildCapabilities {
 		repos[product] = "tidbcloud/" + product
+	}
+	require.NoError(t, s.configureProducts(&config.Service{ProductRepoMap: repos}))
+	products := s.currentProducts()
+	for product := range productBuildCapabilities {
 		for _, ref := range []string{"branch/main", "tag/v1.2.3", "pull/42", "commit/" + serverlessTestSHA, serverlessTestSHA} {
 			p := &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Product: product, GitRef: ref, Platform: "linux", Version: new("v99.0.0")}}
 			record, refInfo, err := s.newBuildEntity(context.Background(), p, products)
@@ -203,11 +206,12 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 	p.Request.GitRef = "branch/main"
 	// An explicit repository outside the allowlist is rejected; allow this one
 	// so the subtest keeps covering ref resolution for a non-default repository.
-	allow, allowErr := config.NewRepoAllowlist([]string{"custom-owner/custom-name"})
-	require.NoError(t, allowErr)
-	s.repoAllowlist.Store(&allow)
+	require.NoError(t, s.configureProducts(&config.Service{
+		ProductRepoMap: repos,
+		DevBuild:       config.DevBuild{GithubRepoAllowlist: []string{"custom-owner/custom-name"}},
+	}))
 	p.Request.GithubRepo = new("custom-owner/custom-name")
-	record, _, err := s.newBuildEntity(context.Background(), p, products)
+	record, _, err := s.newBuildEntity(context.Background(), p, s.currentProducts())
 	require.NoError(t, err)
 	require.Equal(t, "custom-owner/custom-name", record.GithubRepo)
 	require.Equal(t, "tidb-cse", record.Product)

@@ -104,22 +104,27 @@ lark:
 
 # DevBuild capabilities and request policy.
 devbuild:
-  # Configured products and their default source repositories. An optional
-  # editions list replaces that product's defaults from
-  # pkg/config/devbuild_editions.yaml for all create callers. Entries can
-  # restrict platforms and source repositories. Hot-reloadable.
+  # Repository lists are default-first. An edition's repositories replace
+  # its product's list. Omit editions to use pkg/config/devbuild_editions.yaml
+  # with the repositories listed for the product. Hot-reloadable.
   products:
-    tidb-cse: {repo: tidbcloud/tidb-cse}
-    pd-cse: {repo: tidbcloud/pd-cse}
-    tidb-operator-cse: {repo: tidbcloud/tidb-operator-cse}
-    cassandra-on-mysql: {repo: tidbcloud/cassandra-on-mysql}
-    qdrant-on-tidb: {repo: tidbcloud/qdrant-on-tidb}
-    pd: {repo: tikv/pd}
+    tidb-cse: {repositories: [tidbcloud/tidb-cse]}
+    pd-cse: {repositories: [tidbcloud/pd-cse]}
+    tidb-operator-cse: {repositories: [tidbcloud/tidb-operator-cse]}
+    cassandra-on-mysql: {repositories: [tidbcloud/cassandra-on-mysql]}
+    qdrant-on-tidb: {repositories: [tidbcloud/qdrant-on-tidb]}
+    pd: {repositories: [tikv/pd]}
     tidb:
-      repo: pingcap/tidb
-      # editions:
-      #   - {id: community, label: Community}
-      #   - {id: enterprise, label: Enterprise, plugin_git_ref: true}
+      repositories: [pingcap/tidb]
+    tikv:
+      repositories: [tikv/tikv]
+      editions:
+        - {id: community, label: Community}
+        - {id: enterprise, label: Enterprise}
+        - {id: failpoint, label: Failpoint}
+        - {id: experiment, label: Experiment}
+        - {id: fips, label: FIPS, platforms: [linux, linux/amd64, linux/arm64]}
+        - {id: nextgen, label: NextGen, repositories: [pingcap/ticse, tidbcloud/cloud-storage-engine]}
 
   # Map image URL prefix to the internal mirror URL prefix shown in build details.
   image_mirror_url_map:
@@ -142,20 +147,6 @@ devbuild:
     - docker.io/library/golang
     - docker.io/rustlang/rust
     - public.ecr.aws/amazonlinux/amazonlinux
-
-  # GitHub repositories an explicit devbuild `githubRepo` may name. Entries are
-  # "<owner>/<repo>" or "<owner>/*"; matching is case-insensitive.
-  #
-  # A non-empty list is fail-closed and must cover every value of
-  # products (the product default is used without the lookup), so add each
-  # product's repository here when enabling it.
-  # Empty means only an explicit value equal to the product default is allowed.
-  # Hot-reloadable: changes take effect without a restart.
-  github_repo_allowlist: []
-  # Example:
-  # github_repo_allowlist:
-  #   - pingcap/tidb
-  #   - tidbcloud/*
 
 # Image sync (copy) service configuration
 image_sync:

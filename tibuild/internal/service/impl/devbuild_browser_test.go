@@ -125,7 +125,7 @@ func TestDevBuildCapabilitiesAndCreateEditionValidation(t *testing.T) {
 	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master","pluginGitRef":"branch/master"}}`)
 	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"field":"pluginGitRef"`)
-	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tikv","edition":"next-gen","platform":"linux/amd64","gitRef":"branch/master"}}`)
+	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tikv","edition":"next-gen","platform":"linux/amd64","githubRepo":"tikv/tikv","gitRef":"branch/master"}}`)
 	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"field":"edition"`)
 	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tikv","edition":"next-gen","platform":"linux/amd64","githubRepo":"tidbcloud/cloud-storage-engine","gitRef":"branch/master"}}`)

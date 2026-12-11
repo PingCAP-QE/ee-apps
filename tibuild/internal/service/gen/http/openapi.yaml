@@ -417,6 +417,13 @@ paths:
                             - meta
                             - spec
                             - status
+                "400":
+                    description: Bad Request response.
+                    schema:
+                        $ref: '#/definitions/DevBuildBadRequestError'
+                        required:
+                            - code
+                            - message
                 "401":
                     description: Unauthorized response.
                     schema:
@@ -1759,7 +1766,7 @@ definitions:
                         - Id quo iure non.
             editionRepositories:
                 type: object
-                description: Source repositories required for editions with repository restrictions
+                description: Source repositories that replace the product list for an edition, default first
                 example:
                     Praesentium impedit unde quasi.:
                         - Accusamus odio accusantium.
@@ -1805,6 +1812,7 @@ definitions:
                     - Accusantium et quaerat non minus.
             repositories:
                 type: array
+                description: Product source repositories in default-first order
                 items:
                     type: string
                     example: Officia aperiam necessitatibus aliquam eos laboriosam.

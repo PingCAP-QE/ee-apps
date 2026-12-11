@@ -11,7 +11,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 )
 
-func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability) error {
+func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos bool) error {
 	spec := p.Request
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
 		spec.BuildEnv != nil || spec.Features != nil || spec.TargetImg != nil ||
@@ -27,7 +27,11 @@ func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuild
 		return devbuildFieldError("platform", "Choose a platform supported by this product.")
 	}
 	repo := derefString(spec.GithubRepo)
-	if repo != "" && !slices.Contains(options.Repositories, repo) {
+	edition := normalizeEdition(spec.Edition)
+	if edition == "" {
+		edition = options.DefaultEdition
+	}
+	if legacyRepos && repo != "" && slices.Contains(options.Editions, edition) && !repositoryListed(editionRepositories(options, edition), repo) {
 		return devbuildFieldError("githubRepo", "Choose a repository supported by this product.")
 	}
 	if !validBrowserGitRef(spec.GitRef) {

@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { APIError } from "../api/client";
 import { createBuild, type BuildCapability, type DevBuild } from "../api/devbuild";
 import {
-  builderOptions, editionPlatforms, editionSupportsRepo, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
+  builderOptions, editionPlatforms, editionRepositories, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
 
@@ -27,7 +27,8 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
   const mutation = useMutation({ mutationFn: createBuild, retry: false });
   const errors = validateBuildDraft(draft, product);
   const builders = builderOptions(product, draft.platform);
-  const repositories = product?.repositories?.filter((repo) => repo !== product.defaultRepository) ?? [];
+  const [defaultRepository, ...repositories] = editionRepositories(product, draft.edition);
+  const selectedRepository = draft.githubRepo || defaultRepository;
   const supportsPlugin = product?.pluginEditions?.includes(draft.edition) ?? false;
   const uncertain = mutation.error != null &&
     (!(mutation.error instanceof APIError) || mutation.error.status >= 500);
@@ -129,10 +130,17 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
                 const edition = event.target.value;
                 const platforms = editionPlatforms(product, edition);
                 const platform = platforms.includes(draft.platform) ? draft.platform : platforms[0] ?? "";
-                update({ edition, platform, pluginGitRef: "", builderImg: platform === draft.platform ? draft.builderImg : "" });
+                const nextRepositories = editionRepositories(product, edition);
+                const githubRepo = nextRepositories.slice(1).includes(draft.githubRepo) ? draft.githubRepo : "";
+                const nextRepository = githubRepo || nextRepositories[0];
+                update({
+                  edition, platform, githubRepo, pluginGitRef: "",
+                  gitRef: selectedRepository === nextRepository ? draft.gitRef : "",
+                  builderImg: platform === draft.platform ? draft.builderImg : "",
+                });
               }}>
               {product ? product.editions.map((value) => (
-                <MenuItem key={value} value={value} disabled={!editionSupportsRepo(product, value, draft.githubRepo)}>
+                <MenuItem key={value} value={value}>
                   {product.editionLabels?.[value] ?? value}
                 </MenuItem>
               )) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
@@ -170,7 +178,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
                   slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
                   disabled={!product || mutation.isPending}
                   onChange={(event) => update({ githubRepo: event.target.value, gitRef: "", pluginGitRef: "" })}>
-                  <MenuItem value="">{product?.defaultRepository ? `${product.defaultRepository} · Default` : "Product default"}</MenuItem>
+                  <MenuItem value="">{defaultRepository ? `${defaultRepository} · Default` : "Choose a product first"}</MenuItem>
                   {repositories.map((repo) => <MenuItem key={repo} value={repo}>{repo}</MenuItem>)}
                 </TextField>
                 <TextField {...fieldProps("version", "Saved with the request. Artifact version comes from Git.")}

@@ -19,8 +19,20 @@ type DevBuildEdition struct {
 }
 
 type DevBuildProduct struct {
-	Repo     string            `yaml:"repo" json:"repo"`
-	Editions []DevBuildEdition `yaml:"editions,omitempty" json:"editions,omitempty"`
+	Repositories []string          `yaml:"repositories,omitempty" json:"repositories,omitempty"`
+	Editions     []DevBuildEdition `yaml:"editions,omitempty" json:"editions,omitempty"`
+	Repo         string            `yaml:"repo,omitempty" json:"repo,omitempty"` // Legacy product default.
+}
+
+// SourceRepositories returns the configured repositories in default-first order.
+func (p DevBuildProduct) SourceRepositories() []string {
+	if p.Repositories != nil {
+		return p.Repositories
+	}
+	if p.Repo != "" {
+		return []string{p.Repo}
+	}
+	return nil
 }
 
 // DevBuildEditionIDs lists the edition values accepted by the DevBuild API.
@@ -102,16 +114,29 @@ func validateEditions(product string, options []DevBuildEdition) error {
 				return fmt.Errorf("%s: edition %q has unsupported platform %q", path, option.ID, platform)
 			}
 		}
-		for _, repo := range option.Repositories {
-			if !validBuildRepo(repo) {
-				return fmt.Errorf("%s: edition %q requires repository in <owner>/<repo> form", path, option.ID)
+		if option.Repositories != nil {
+			if err := validateBuildRepositories(option.Repositories); err != nil {
+				return fmt.Errorf("%s: edition %q: %w", path, option.ID, err)
 			}
 		}
 	}
 	return nil
 }
 
-func validBuildRepo(repo string) bool {
-	owner, name, found := strings.Cut(repo, "/")
-	return found && owner != "" && name != "" && !strings.ContainsAny(repo, "* \t\r\n") && !strings.Contains(name, "/")
+func validateBuildRepositories(repos []string) error {
+	if len(repos) == 0 {
+		return fmt.Errorf("expected at least one repository")
+	}
+	seen := make(map[string]bool, len(repos))
+	for _, repo := range repos {
+		if !repoEntryPattern.MatchString(repo) || strings.HasSuffix(repo, "/*") {
+			return fmt.Errorf("invalid repository %q: want <owner>/<repo>", repo)
+		}
+		key := strings.ToLower(repo)
+		if seen[key] {
+			return fmt.Errorf("duplicate repository %q", repo)
+		}
+		seen[key] = true
+	}
+	return nil
 }

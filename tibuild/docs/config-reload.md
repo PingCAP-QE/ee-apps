@@ -31,14 +31,19 @@ A change to any of these takes effect within one poll interval.
 | `lark.channels` | notification recipients |
 | `image_sync.source_regx`, `image_sync.target_regx` | image sync request validation |
 | `github.*`, `tekton.*` (except `reconciler_interval`) | GitHub client and Tekton behaviour |
-| `devbuild.products`, `devbuild.image_mirror_url_map` | product defaults, edition validation and capability discovery, and mirror links |
-| `devbuild.github_repo_allowlist` | which explicit `githubRepo` values create/dryrun/rerun accept; a change applies to the next request |
+| `devbuild.products`, `devbuild.image_mirror_url_map` | product and edition repository defaults, create and rerun validation, capability discovery, and mirror links |
+| `devbuild.github_repo_allowlist` | compatibility policy for products using the legacy single repository |
 
 `docs/publish.md` and the README describe what each key means; this page only
 says whether it is hot.
 
 The top-level `product_repo_map` and `image_mirror_url_map` are read as
 compatibility fallbacks when their respective nested maps are omitted.
+For products with `repositories`, the first repository is the default.
+An edition's list replaces its product's list. An existing build retains its
+recorded repository on rerun, subject to the current edition's repository policy.
+Migrate the legacy global list by assigning each repository to its products
+and editions after deploying a version that supports scoped repositories.
 
 ## Keys that require a restart
 

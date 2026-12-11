@@ -493,6 +493,7 @@ func EncodeRerunRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.
 // rerun endpoint. restoreBody controls whether the response body should be
 // restored after having been read.
 // DecodeRerunResponse may return the following errors:
+//   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
 //   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
 //   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
 //   - "NotFound" (type *devbuild.DevBuildNotFoundError): http.StatusNotFound
@@ -528,6 +529,20 @@ func DecodeRerunResponse(decoder func(*http.Response) goahttp.Decoder, restoreBo
 			}
 			res := NewRerunDevBuildOK(&body)
 			return res, nil
+		case http.StatusBadRequest:
+			var (
+				body RerunBadRequestResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "rerun", err)
+			}
+			err = ValidateRerunBadRequestResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "rerun", err)
+			}
+			return nil, NewRerunBadRequest(&body)
 		case http.StatusForbidden:
 			var (
 				body RerunForbiddenResponseBody

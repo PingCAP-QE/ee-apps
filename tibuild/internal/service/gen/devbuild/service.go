@@ -137,14 +137,16 @@ type DevBuildProductCapability struct {
 	Platforms     []string
 	// Platforms available for editions with narrower platform support
 	EditionPlatforms map[string][]string
-	// Source repositories required for editions with repository restrictions
+	// Source repositories that replace the product list for an edition, default
+	// first
 	EditionRepositories map[string][]string
 	DefaultEdition      string
 	DefaultPlatform     string
 	DefaultRepository   *string
-	Repositories        []string
-	PluginEditions      []string
-	BuilderImages       []*DevBuildBuilderImage
+	// Product source repositories in default-first order
+	Repositories   []string
+	PluginEditions []string
+	BuilderImages  []*DevBuildBuilderImage
 }
 
 type DevBuildSpec struct {

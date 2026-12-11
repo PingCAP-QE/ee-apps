@@ -13,17 +13,23 @@ import (
 // devbuildProducts keeps build capabilities and repository defaults in one
 // read-only snapshot so a request sees a consistent config during reload.
 type devbuildProducts struct {
-	repos  map[string]string
-	policy config.DevBuild
+	policy          config.DevBuild
+	legacyAllowlist config.RepoAllowlist
+	legacyUnknown   bool
 }
 
-func (s *devbuildsrvc) configureProducts(cfg *config.Service) {
+func (s *devbuildsrvc) configureProducts(cfg *config.Service) error {
 	policy := cfg.EffectiveDevBuild()
-	repos := make(map[string]string, len(policy.Products))
-	for id, product := range policy.Products {
-		repos[id] = product.Repo
+	allowlist, err := config.NewRepoAllowlist(policy.GithubRepoAllowlist)
+	if err != nil {
+		return err
 	}
-	s.products.Store(&devbuildProducts{repos: repos, policy: policy})
+	legacyUnknown := cfg.DevBuild.Products == nil
+	for _, product := range policy.Products {
+		legacyUnknown = legacyUnknown || product.Repositories == nil
+	}
+	s.products.Store(&devbuildProducts{policy: policy, legacyAllowlist: allowlist, legacyUnknown: legacyUnknown})
+	return nil
 }
 
 func (s *devbuildsrvc) currentProducts() devbuildProducts {
@@ -34,20 +40,20 @@ func (s *devbuildsrvc) currentProducts() devbuildProducts {
 }
 
 func (cfg devbuildProducts) capability(product string) *devbuild.DevBuildProductCapability {
-	repo := cfg.repos[product]
+	definition := cfg.policy.Products[product]
+	repos := definition.SourceRepositories()
 	restrictions, restricted := productBuildCapabilities[product]
 	basePlatforms := supportedPlatforms
 	if restricted {
 		basePlatforms = restrictions.Platforms
 	}
 	out := &devbuild.DevBuildProductCapability{
-		ID: product, Label: productLabel(product), Platforms: basePlatforms,
+		ID: product, Label: productLabel(product), Platforms: basePlatforms, Repositories: repos,
 		EditionLabels: make(map[string]string), EditionPlatforms: make(map[string][]string),
 		EditionRepositories: make(map[string][]string),
 	}
-	if repo != "" {
-		out.Repositories = []string{repo}
-		out.DefaultRepository = &repo
+	if len(repos) > 0 {
+		out.DefaultRepository = &repos[0]
 	}
 	for _, edition := range cfg.policy.EditionsForProduct(product) {
 		if restricted && !slices.Contains(restrictions.Editions, edition.ID) {
@@ -65,11 +71,22 @@ func (cfg devbuildProducts) capability(product string) *devbuild.DevBuildProduct
 			}
 			out.EditionPlatforms[edition.ID] = allowed
 		}
+		if len(edition.Repositories) > 0 {
+			editionRepos := edition.Repositories
+			// An explicit scoped edition list is authoritative. Built-in
+			// catalogues describe support only and cannot grant repository access.
+			if definition.Repositories == nil || definition.Editions == nil {
+				editionRepos = slices.DeleteFunc(slices.Clone(editionRepos), func(repo string) bool {
+					return !cfg.productAllowsRepository(definition, repo)
+				})
+			}
+			if len(editionRepos) == 0 {
+				continue
+			}
+			out.EditionRepositories[edition.ID] = editionRepos
+		}
 		out.Editions = append(out.Editions, edition.ID)
 		out.EditionLabels[edition.ID] = edition.Label
-		if len(edition.Repositories) > 0 {
-			out.EditionRepositories[edition.ID] = edition.Repositories
-		}
 		if edition.PluginGitRef && (!restricted || restrictions.SupportsPlugin) {
 			out.PluginEditions = append(out.PluginEditions, edition.ID)
 		}
@@ -77,7 +94,7 @@ func (cfg devbuildProducts) capability(product string) *devbuild.DevBuildProduct
 	if len(out.Editions) == 0 {
 		return nil
 	}
-	out.DefaultEdition = defaultEdition(out, repo)
+	out.DefaultEdition = out.Editions[0]
 	out.DefaultPlatform = basePlatforms[0]
 	if platforms := out.EditionPlatforms[out.DefaultEdition]; len(platforms) > 0 && !slices.Contains(platforms, out.DefaultPlatform) {
 		out.DefaultPlatform = platforms[0]
@@ -131,49 +148,77 @@ func devbuildFieldError(field, message string) error {
 	return &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: message, Field: &field}
 }
 
-func editionSupportsRepo(options *devbuild.DevBuildProductCapability, edition, repo string) bool {
-	repos := options.EditionRepositories[edition]
-	return len(repos) == 0 || slices.ContainsFunc(repos, func(candidate string) bool {
+func repositoryListed(repos []string, repo string) bool {
+	return slices.ContainsFunc(repos, func(candidate string) bool {
 		return strings.EqualFold(candidate, repo)
 	})
 }
 
-func defaultEdition(options *devbuild.DevBuildProductCapability, repo string) string {
-	for _, edition := range options.Editions {
-		if editionSupportsRepo(options, edition, repo) {
-			return edition
-		}
+func editionRepositories(options *devbuild.DevBuildProductCapability, edition string) []string {
+	if repos := options.EditionRepositories[edition]; len(repos) > 0 {
+		return repos
 	}
-	return ""
+	return options.Repositories
 }
 
-func validateBuildEdition(options *devbuild.DevBuildProductCapability, request *devbuild.DevBuildSpec, repo string) (string, error) {
-	if options == nil {
-		return "", devbuildFieldError("edition", "No editions are configured for this product.")
+func (cfg devbuildProducts) productAllowsRepository(product config.DevBuildProduct, repo string) bool {
+	if product.Repositories == nil && !cfg.legacyAllowlist.Empty() {
+		return cfg.legacyAllowlist.Allows(repo)
 	}
-	edition := normalizeEdition(request.Edition)
+	return repositoryListed(product.SourceRepositories(), repo)
+}
+
+func (cfg devbuildProducts) resolveBuildTarget(request *devbuild.DevBuildSpec) (repo, edition string, err error) {
+	product, known := cfg.policy.Products[request.Product]
+	explicitRepo := derefString(request.GithubRepo)
+	if !known && (!cfg.legacyUnknown || explicitRepo == "") {
+		return "", "", devbuildFieldError("product", "unknown product or githubRepo")
+	}
+	options := cfg.capability(request.Product)
+	if options == nil {
+		return "", "", devbuildFieldError("edition", "No editions are configured for this product.")
+	}
+	edition = normalizeEdition(request.Edition)
 	if edition == "" {
-		edition = defaultEdition(options, repo)
-		if edition == "" {
-			return "", devbuildFieldError("edition", fmt.Sprintf("No editions are supported for repository %s.", repo))
-		}
+		edition = options.DefaultEdition
 	}
 	if !slices.Contains(options.Editions, edition) {
-		return "", devbuildFieldError("edition", fmt.Sprintf("Edition %q is not supported for %s. Supported editions are %s.",
+		return "", "", devbuildFieldError("edition", fmt.Sprintf("Edition %q is not supported for %s. Supported editions are %s.",
 			edition, request.Product, strings.Join(options.Editions, ", ")))
 	}
-	if !editionSupportsRepo(options, edition, repo) {
-		return "", devbuildFieldError("edition", fmt.Sprintf("Edition %q is not supported for repository %s.", edition, repo))
+	repos := editionRepositories(options, edition)
+	repo = explicitRepo
+	if repo == "" && len(repos) > 0 {
+		repo = repos[0]
+	}
+	if repo == "" {
+		return "", "", devbuildFieldError("githubRepo", "unknown product or githubRepo")
+	}
+	if owner, name, found := strings.Cut(repo, "/"); !found || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", devbuildFieldError("githubRepo", "githubRepo must be in the form <owner>/<repo>")
+	}
+	if product.Repositories != nil {
+		if !repositoryListed(repos, repo) {
+			return "", "", repositoryDenied(repo)
+		}
+	} else {
+		legacyImplicitDefault := explicitRepo == "" && repo == product.Repo
+		if !legacyImplicitDefault && !cfg.productAllowsRepository(product, repo) {
+			return "", "", repositoryDenied(repo)
+		}
+		if restricted := options.EditionRepositories[edition]; len(restricted) > 0 && !repositoryListed(restricted, repo) {
+			return "", "", devbuildFieldError("edition", fmt.Sprintf("Edition %q is not supported for repository %s.", edition, repo))
+		}
 	}
 	if derefString(request.PluginGitRef) != "" && !slices.Contains(options.PluginEditions, edition) {
-		return "", devbuildFieldError("pluginGitRef", fmt.Sprintf("Edition %q does not support an enterprise plugin ref.", edition))
+		return "", "", devbuildFieldError("pluginGitRef", fmt.Sprintf("Edition %q does not support an enterprise plugin ref.", edition))
 	}
 	platform := request.Platform
 	if platform == "" {
 		platform = "linux"
 	}
 	if allowed := options.EditionPlatforms[edition]; len(allowed) > 0 && !slices.Contains(allowed, platform) {
-		return "", devbuildFieldError("platform", fmt.Sprintf("Edition %q supports platforms %s.", edition, strings.Join(allowed, ", ")))
+		return "", "", devbuildFieldError("platform", fmt.Sprintf("Edition %q supports platforms %s.", edition, strings.Join(allowed, ", ")))
 	}
-	return edition, nil
+	return repo, edition, nil
 }

@@ -77,8 +77,8 @@ func (a RepoAllowlist) Allows(repo string) bool {
 	return ok
 }
 
-// Validate checks the devbuild repository allowlist and its coupling with the
-// product default repositories.
+// Validate checks ordered repository lists and the compatibility policy for
+// deployments that still use a global allowlist.
 //
 // A non-empty list must cover every product's configured repository: the
 // default bypasses the allowlist lookup, so an uncovered default would be the
@@ -98,18 +98,22 @@ func (d DevBuild) Validate() error {
 	sort.Strings(products)
 	for _, product := range products {
 		options := d.Products[product]
-		if product == "" || strings.TrimSpace(product) != product || !validBuildRepo(options.Repo) {
-			return fmt.Errorf("devbuild.products[%q]: expected a product name and a repo in <owner>/<repo> form", product)
+		if product == "" || strings.TrimSpace(product) != product {
+			return fmt.Errorf("devbuild.products[%q]: expected a product name", product)
+		}
+		repos := options.SourceRepositories()
+		if err := validateBuildRepositories(repos); err != nil {
+			return fmt.Errorf("devbuild.products[%q].repositories: %w", product, err)
 		}
 		if options.Editions != nil {
 			if err := validateEditions(product, options.Editions); err != nil {
 				return err
 			}
 		}
-		if !allow.Empty() && !allow.Allows(options.Repo) {
+		if options.Repositories == nil && !allow.Empty() && !allow.Allows(repos[0]) {
 			return fmt.Errorf(
 				"devbuild.github_repo_allowlist does not cover devbuild.products[%s].repo=%q: add that repository to the allowlist",
-				product, options.Repo)
+				product, repos[0])
 		}
 	}
 	return nil

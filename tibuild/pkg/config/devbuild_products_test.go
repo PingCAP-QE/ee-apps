@@ -51,3 +51,26 @@ devbuild:
 		require.Equal(t, override, watcher.Get().EffectiveDevBuild().EditionsForProduct("tidb"))
 	}
 }
+
+func TestValidateScopedDevBuildRepositories(t *testing.T) {
+	d := DevBuild{
+		GithubRepoAllowlist: []string{"legacy/example"},
+		Products: map[string]DevBuildProduct{
+			"tikv": {Repositories: []string{"tikv/tikv"}, Editions: []DevBuildEdition{
+				{ID: "nextgen", Label: "NextGen", Repositories: []string{"pingcap/ticse", "tidbcloud/cloud-storage-engine"}},
+			}},
+		},
+	}
+	require.NoError(t, d.Validate())
+	for _, repos := range [][]string{{}, {"tikv/*"}, {"tikv/tikv", "TiKV/TiKV"}, {"tikv/tikv/extra"}} {
+		product := d.Products["tikv"]
+		product.Repositories = repos
+		d.Products["tikv"] = product
+		require.ErrorContains(t, d.Validate(), `devbuild.products["tikv"].repositories`)
+	}
+	product := d.Products["tikv"]
+	product.Repositories = []string{"tikv/tikv"}
+	product.Editions[0].Repositories = []string{}
+	d.Products["tikv"] = product
+	require.ErrorContains(t, d.Validate(), `devbuild.products["tikv"].editions`)
+}
