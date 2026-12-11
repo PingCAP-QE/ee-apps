@@ -492,6 +492,24 @@ func TestScopedRepositoriesUseTheSameOrderForCreateRerunAndCapabilities(t *testi
 	require.NoError(t, err)
 	require.Equal(t, alternate, derefString(rerun.Spec.GithubRepo))
 	require.NotEmpty(t, rerun.Spec.GitHash)
+
+	// Built-in edition requirements cannot add a repository the deployment
+	// omitted from its scoped policy, even if the legacy list includes it.
+	require.NoError(t, env.service.configureProducts(&config.Service{
+		DevBuild: config.DevBuild{
+			GithubRepoAllowlist: []string{"pingcap/*", "tidbcloud/*"},
+			Products: map[string]config.DevBuildProduct{
+				"tikv": {Repositories: []string{"tikv/tikv"}},
+			},
+		},
+	}))
+	capabilities, err = env.service.Capabilities(t.Context())
+	require.NoError(t, err)
+	require.NotContains(t, capabilities.Products[0].Editions, "nextgen")
+	_, err = create(machine, new(primary))
+	var bad *devbuild.DevBuildBadRequestError
+	require.ErrorAs(t, err, &bad)
+	require.Equal(t, "edition", derefString(bad.Field))
 }
 
 // TestRepoDeniedCounter proves the rejection is observable: one increment per
