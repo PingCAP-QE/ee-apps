@@ -41,6 +41,9 @@ bridge:
   # GCP project that holds the logs. Keep it explicit in the deployment values
   # even though the default matches the cluster this chart is built for.
   project: pingcap-testing-account
+  # Optional full projects/.../locations/.../buckets/.../views/... resource.
+  # When set, the bridge queries only the named view.
+  logView: ""
   # Only search logs newer than this (Cloud Logging retention bounds the rest).
   lookback: 168h
   # Response size cap; 0 means unlimited.

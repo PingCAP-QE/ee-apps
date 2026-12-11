@@ -3,10 +3,112 @@ package logging
 import (
 	"context"
 	"errors"
+	"net"
+	"slices"
 	"testing"
+	"time"
 
+	logpb "cloud.google.com/go/logging/apiv2/loggingpb"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
+
+type recordingLoggingServer struct {
+	logpb.UnimplementedLoggingServiceV2Server
+	requests chan *logpb.ListLogEntriesRequest
+}
+
+const deniedFilter = `resource.type="k8s_container" AND timestamp>="2026-12-10T00:00:00Z" AND resource.labels.namespace_name="denied"`
+
+func (s *recordingLoggingServer) ListLogEntries(_ context.Context, req *logpb.ListLogEntriesRequest) (*logpb.ListLogEntriesResponse, error) {
+	s.requests <- req
+	if req.GetFilter() == deniedFilter {
+		return nil, status.Error(codes.PermissionDenied, "test denial")
+	}
+	return &logpb.ListLogEntriesResponse{}, nil
+}
+
+func TestSourceQueryScope(t *testing.T) {
+	const project = "test-project"
+	const view = "projects/test-project/locations/global/buckets/_Default/views/tekton-ee-cd"
+	const filter = `resource.type="k8s_container" AND timestamp>="2026-12-10T00:00:00Z"`
+
+	listener := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	backend := &recordingLoggingServer{requests: make(chan *logpb.ListLogEntriesRequest, 2)}
+	logpb.RegisterLoggingServiceV2Server(srv, backend)
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///logging", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	for _, tc := range []struct {
+		name string
+		view string
+		want string
+		deny bool
+	}{
+		{name: "existing project mode", want: "projects/" + project},
+		{name: "only the view", view: view, want: view},
+		{name: "denied view never widens query scope", view: view, want: view, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			source, err := New(ctx, project, tc.view, option.WithGRPCConn(conn))
+			if err != nil {
+				t.Fatal(err)
+			}
+			query, wantCode := filter, codes.OK
+			if tc.deny {
+				query, wantCode = deniedFilter, codes.PermissionDenied
+			}
+			if _, err := source.Entries(ctx, query); status.Code(err) != wantCode {
+				t.Fatalf("query error = %v, want %v", err, wantCode)
+			}
+			select {
+			case req := <-backend.requests:
+				if !slices.Equal(req.GetResourceNames(), []string{tc.want}) || req.GetFilter() != query ||
+					req.GetOrderBy() != "timestamp desc" {
+					t.Errorf("wrong query: %v", req)
+				}
+			case <-ctx.Done():
+				t.Fatal("no request received")
+			}
+			select {
+			case req := <-backend.requests:
+				t.Errorf("unexpected extra query: %v", req)
+			default:
+			}
+		})
+	}
+}
+
+func TestNewRejectsInvalidLogView(t *testing.T) {
+	for _, view := range []string{
+		"projects/test-project",
+		"projects/other-project/locations/global/buckets/_Default/views/tekton-ee-cd",
+		"projects/test-project/locations/global/buckets/_Default/views/",
+		"projects/test-project/locations/../buckets/_Default/views/tekton-ee-cd",
+	} {
+		t.Run(view, func(t *testing.T) {
+			if _, err := New(t.Context(), "test-project", view, option.WithoutAuthentication()); err == nil {
+				t.Fatal("accepted invalid log view")
+			}
+		})
+	}
+}
 
 type fakeIterator struct {
 	payloads []any

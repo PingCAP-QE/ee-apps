@@ -40,6 +40,9 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - -project={{ .Values.bridge.project }}
+            {{- with .Values.bridge.logView }}
+            - {{ printf "-log-view=%s" . | quote }}
+            {{- end }}
             - -lookback={{ .Values.bridge.lookback }}
             - -max-bytes={{ .Values.bridge.maxBytes }}
             {{- with .Values.bridge.allowNamespaces }}

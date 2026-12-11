@@ -6,10 +6,13 @@ package logging
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 
 	"cloud.google.com/go/logging/logadmin"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 )
 
 // Source reads log entries from Cloud Logging.
@@ -21,16 +24,28 @@ type Source struct {
 	close func() error
 }
 
-// New creates a Cloud Logging reader. Credentials come from the environment;
-// in-cluster that is Workload Identity (KSA -> GSA with roles/logging.viewer).
-func New(ctx context.Context, project string) (*Source, error) {
-	client, err := logadmin.NewClient(ctx, project)
+var logViewResource = regexp.MustCompile(`^projects/([A-Za-z0-9_-]+)/locations/[A-Za-z0-9_-]+/buckets/[A-Za-z0-9_-]+/views/[A-Za-z0-9_-]+$`)
+
+// New creates a Cloud Logging reader with application default credentials.
+// When view is set, requests target that view exclusively.
+func New(ctx context.Context, project, view string, clientOptions ...option.ClientOption) (*Source, error) {
+	if view != "" {
+		match := logViewResource.FindStringSubmatch(view)
+		if match == nil || match[1] != project {
+			return nil, fmt.Errorf("-log-view must be a full Cloud Logging view resource within -project=%s", project)
+		}
+	}
+	client, err := logadmin.NewClient(ctx, project, clientOptions...)
 	if err != nil {
 		return nil, err
 	}
 	return &Source{
 		fetch: func(ctx context.Context, filter string) ([]any, error) {
-			return collect(ctx, entryIterator{it: client.Entries(ctx, logadmin.Filter(filter))})
+			options := []logadmin.EntriesOption{logadmin.Filter(filter), logadmin.NewestFirst()}
+			if view != "" {
+				options = append(options, logadmin.ResourceNames([]string{view}))
+			}
+			return collect(ctx, entryIterator{it: client.Entries(ctx, options...)})
 		},
 		close: client.Close,
 	}, nil

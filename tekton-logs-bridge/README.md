@@ -30,9 +30,10 @@ field of `message`, `log`, `msg` is used. When a response would exceed
 `-max-bytes`, the oldest lines are dropped and
 `… truncated by tekton-logs-bridge …` is printed at the top.
 
-The service does not authenticate callers. It is meant to be reachable only from
-inside the cluster; do not put an Ingress/HTTPRoute in front of it. The
-Dashboard's own OIDC session and `readonly` setting remain the only gate.
+The service does not authenticate callers. As a Dashboard sidecar, bind it to
+`127.0.0.1:8080` and set Dashboard's `--external-logs` to
+`http://127.0.0.1:8080/logs`. Do not expose it through a Service, Ingress or
+HTTPRoute unless another control authenticates or isolates the caller.
 
 ## Flags
 
@@ -40,13 +41,23 @@ Dashboard's own OIDC session and `readonly` setting remain the only gate.
 | --- | --- | --- |
 | `-addr` | `:8080` | listen address |
 | `-project` | — | GCP project holding the logs (required) |
+| `-log-view` | — | Full `projects/P/locations/L/buckets/B/views/V` resource in `-project`; query only that view. Helm: `bridge.logView` |
 | `-lookback` | `168h` | only search logs newer than this |
 | `-max-bytes` | `8388608` | response size cap; `0` means unlimited |
 | `-allow-namespaces` | "" (all) | comma-separated namespaces the bridge may read |
 
 ## IAM
 
-In-cluster the service reads logs through Workload Identity:
+For a sidecar, the Pod's containers share its Kubernetes ServiceAccount and
+Workload Identity. Give that identity `roles/logging.viewAccessor` restricted
+to a [log view](https://cloud.google.com/logging/docs/logs-views) filtered to
+the desired cluster and namespace. Pass the same resource to `-log-view`.
+Do not grant project-wide `roles/logging.viewer` to Dashboard. The
+`-allow-namespaces` flag limits what the HTTP endpoint serves, not what the
+Pod's identity can read.
+
+For existing standalone installs without `-log-view`, project mode is
+unchanged and uses a separate Workload Identity:
 
 - GSA `tekton-logs-bridge@<project>.iam.gserviceaccount.com`
 - `roles/logging.viewer` on the project (read-only; do **not** use
@@ -57,7 +68,7 @@ In-cluster the service reads logs through Workload Identity:
 The KSA needs the matching annotation
 `iam.gke.io/gcp-service-account: <gsa email>`.
 
-`WORKLOAD` log collection must be enabled on the cluster
+`WORKLOADS` log collection must be enabled on the cluster
 (`logging_config.enable_components`), otherwise the containers never reach Cloud
 Logging and every request returns `404`.
 

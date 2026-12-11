@@ -30,6 +30,7 @@ func main() {
 	var (
 		addr       = flag.String("addr", ":8080", "listen address")
 		project    = flag.String("project", "", "GCP project that holds the logs (required)")
+		logView    = flag.String("log-view", "", "full Cloud Logging view resource; when set, only query that view")
 		lookback   = flag.Duration("lookback", 7*24*time.Hour, "only search logs newer than this")
 		maxBytes   = flag.Int("max-bytes", 8<<20, "max response size in bytes; 0 means unlimited")
 		allowLists = flag.String("allow-namespaces", "", "comma-separated namespaces the bridge may read; empty allows all")
@@ -41,16 +42,16 @@ func main() {
 		os.Exit(2)
 	}
 
-	if err := run(*addr, *project, *lookback, *maxBytes, *allowLists); err != nil {
+	if err := run(*addr, *project, *logView, *lookback, *maxBytes, *allowLists); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(addr, project string, lookback time.Duration, maxBytes int, allowNamespaces string) error {
+func run(addr, project, logView string, lookback time.Duration, maxBytes int, allowNamespaces string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	source, err := logging.New(ctx, project)
+	source, err := logging.New(ctx, project, logView)
 	if err != nil {
 		return fmt.Errorf("cloud logging client: %w", err)
 	}
@@ -74,7 +75,7 @@ func run(addr, project string, lookback time.Duration, maxBytes int, allowNamesp
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("listening on %s (project=%s, lookback=%s, max-bytes=%d)", addr, project, lookback, maxBytes)
+		log.Printf("listening on %s (project=%s, log-view=%q, lookback=%s, max-bytes=%d)", addr, project, logView, lookback, maxBytes)
 		errCh <- srv.ListenAndServe()
 	}()
 
