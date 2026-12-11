@@ -92,6 +92,7 @@ func runContext(ctx context.Context, logger *slog.Logger, getenv func(string) st
 			ExcludedAudiences: excludedAudiences,
 			JWKSURL:           credential.JWKSURL, Issuer: credential.Issuer, Audiences: credential.AudienceValues(),
 			PrincipalPrefix: credential.PrincipalPrefix, SubjectClaim: credential.SubjectClaim,
+			GoogleWorkspaceDomain: credential.GoogleWorkspaceDomain,
 		})
 		if err != nil {
 			return fmt.Errorf("credential mode %q could not initialize its JWKS verifier", mode)

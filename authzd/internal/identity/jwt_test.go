@@ -45,13 +45,35 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 	defer server.Close()
 
 	verifier, err := NewJWTVerifier(ctx, JWTConfig{
-		ExcludedAudiences: []string{"machine-client", "machine-new"}, JWKSURL: server.URL, Issuer: "https://issuer.example", Audiences: []string{"authzd-test", "authzd-new"},
+		ExcludedAudiences: []string{"machine-client", "machine-new"}, JWKSURL: server.URL, Issuer: googleIssuer, Audiences: []string{"authzd-test", "authzd-new"},
 		PrincipalPrefix: "user:https://issuer.example|", SubjectClaim: "sub",
+		GoogleWorkspaceDomain: "example.com",
 	})
 	if err != nil {
 		t.Fatalf("NewJWTVerifier() error = %v", err)
 	}
 	t.Cleanup(func() { _ = verifier.Close(context.Background()) })
+
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+		want   string
+	}{
+		{"verified workspace", map[string]any{"hd": "example.com", "email": "user@EXAMPLE.COM", "email_verified": true}, "example.com"},
+		{"email only", map[string]any{"email": "user@example.com", "email_verified": true}, ""},
+		{"different workspace", map[string]any{"hd": "other.com", "email": "user@example.com", "email_verified": true}, ""},
+		{"different email domain", map[string]any{"hd": "example.com", "email": "user@other.com", "email_verified": true}, ""},
+		{"subdomain email", map[string]any{"hd": "example.com", "email": "user@sub.example.com", "email_verified": true}, ""},
+		{"unverified email", map[string]any{"hd": "example.com", "email": "user@example.com", "email_verified": false}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signed := signedToken(t, privateKey, googleIssuer, []string{"authzd-test"}, time.Now().Add(time.Minute), tc.claims)
+			principal, err := verifier.Verify(ctx, signed)
+			if err != nil || principal.GoogleWorkspaceDomain != tc.want {
+				t.Fatalf("Verify returned workspace %q and error %v, want %q", principal.GoogleWorkspaceDomain, err, tc.want)
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		name        string
@@ -62,18 +84,18 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 		wantErr     bool
 		wantSubject string
 	}{
-		{name: "valid", issuer: "https://issuer.example", audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
-		{name: "new audience", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
-		{name: "new audience expired", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(-time.Minute), key: privateKey, wantErr: true},
-		{name: "new audience bad signature", issuer: "https://issuer.example", audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: mustRSAKey(t), wantErr: true},
-		{name: "both accepted audiences", issuer: "https://issuer.example", audience: []string{"authzd-test", "authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
-		{name: "missing audience", issuer: "https://issuer.example", expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
-		{name: "second excluded audience", issuer: "https://issuer.example", audience: []string{"authzd-new", "machine-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
-		{name: "dual audience", issuer: "https://issuer.example", audience: []string{"authzd-test", "machine-client"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
+		{name: "valid", issuer: googleIssuer, audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "new audience", issuer: googleIssuer, audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "new audience expired", issuer: googleIssuer, audience: []string{"authzd-new"}, expires: time.Now().Add(-time.Minute), key: privateKey, wantErr: true},
+		{name: "new audience bad signature", issuer: googleIssuer, audience: []string{"authzd-new"}, expires: time.Now().Add(time.Minute), key: mustRSAKey(t), wantErr: true},
+		{name: "both accepted audiences", issuer: googleIssuer, audience: []string{"authzd-test", "authzd-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantSubject: "user:https://issuer.example|user-123"},
+		{name: "missing audience", issuer: googleIssuer, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
+		{name: "second excluded audience", issuer: googleIssuer, audience: []string{"authzd-new", "machine-new"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
+		{name: "dual audience", issuer: googleIssuer, audience: []string{"authzd-test", "machine-client"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
 		{name: "wrong issuer", issuer: "https://attacker.example", audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
-		{name: "wrong audience", issuer: "https://issuer.example", audience: []string{"other"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
-		{name: "expired", issuer: "https://issuer.example", audience: []string{"authzd-test"}, expires: time.Now().Add(-time.Minute), key: privateKey, wantErr: true},
-		{name: "bad signature", issuer: "https://issuer.example", audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: mustRSAKey(t), wantErr: true},
+		{name: "wrong audience", issuer: googleIssuer, audience: []string{"other"}, expires: time.Now().Add(time.Minute), key: privateKey, wantErr: true},
+		{name: "expired", issuer: googleIssuer, audience: []string{"authzd-test"}, expires: time.Now().Add(-time.Minute), key: privateKey, wantErr: true},
+		{name: "bad signature", issuer: googleIssuer, audience: []string{"authzd-test"}, expires: time.Now().Add(time.Minute), key: mustRSAKey(t), wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := signedToken(t, tc.key, tc.issuer, tc.audience, tc.expires)
@@ -94,9 +116,15 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 	}
 }
 
-func signedToken(t *testing.T, key any, issuer string, audience []string, expires time.Time) string {
+func signedToken(t *testing.T, key any, issuer string, audience []string, expires time.Time, extra ...map[string]any) string {
 	t.Helper()
-	claims, err := jwt.NewBuilder().Issuer(issuer).Subject("user-123").Audience(audience).Expiration(expires).Build()
+	builder := jwt.NewBuilder().Issuer(issuer).Subject("user-123").Audience(audience).Expiration(expires)
+	for _, fields := range extra {
+		for name, value := range fields {
+			builder.Claim(name, value)
+		}
+	}
+	claims, err := builder.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +172,7 @@ func TestNewJWTVerifierRejectsIncompleteOrInsecureConfiguration(t *testing.T) {
 		{name: "non-https remote JWKS", config: JWTConfig{JWKSURL: "http://issuer.example/jwks", Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
 		{name: "JWKS URL contains query credentials", config: JWTConfig{JWKSURL: "https://issuer.example/jwks?token=secret", Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix}},
 		{name: "unsupported principal type", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: "admin:"}},
+		{name: "workspace issuer must be Google", config: JWTConfig{JWKSURL: base.JWKSURL, Issuer: base.Issuer, Audiences: base.Audiences, PrincipalPrefix: base.PrincipalPrefix, GoogleWorkspaceDomain: "example.com"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewJWTVerifier(context.Background(), tc.config); err == nil {

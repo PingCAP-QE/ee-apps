@@ -12,6 +12,7 @@ import (
 
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/identity"
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/registry"
+	"github.com/PingCAP-QE/ee-apps/authzd/internal/relationships"
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/resolver"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -40,7 +41,7 @@ type Resolver interface {
 }
 
 type Checker interface {
-	Check(context.Context, string, string, string, bool) (bool, error)
+	Check(context.Context, string, string, string, bool, ...relationships.Tuple) (bool, error)
 	ModelID() string
 }
 
@@ -188,6 +189,12 @@ func (a *Authorizer) Authorize(ctx context.Context, attrs *authv3.AttributeConte
 		return a.finishMode(ctx, event, mode, false, "identity_invalid"), nil
 	}
 	event.Principal = safeLogValue(principal.Subject)
+	var memberships []relationships.Tuple
+	if identityMode == "browser" && principal.GoogleWorkspaceDomain != "" {
+		memberships = []relationships.Tuple{{
+			User: principal.Subject, Relation: "member", Object: "team:google-workspace/" + principal.GoogleWorkspaceDomain,
+		}}
+	}
 	policyContext := PolicyContext{Principal: principal.Subject, RouteID: routeID, Host: httpRequest.GetHost(), Method: httpRequest.GetMethod()}
 	for _, check := range matched.Rule.Checks {
 		object := check.Object
@@ -217,7 +224,7 @@ func (a *Authorizer) Authorize(ctx context.Context, attrs *authv3.AttributeConte
 			return a.dependencyFailure(ctx, event, mode, "openfga_unavailable", errors.New("OpenFGA checker unavailable"))
 		}
 		higherConsistency := httpRequest.GetMethod() != "GET" && httpRequest.GetMethod() != "HEAD"
-		allowed, err := a.checker.Check(ctx, principal.Subject, object, check.Relation, higherConsistency)
+		allowed, err := a.checker.Check(ctx, principal.Subject, object, check.Relation, higherConsistency, memberships...)
 		if err != nil {
 			return a.dependencyFailure(ctx, event, mode, "openfga_error", fmt.Errorf("authorization backend unavailable: %w", err))
 		}

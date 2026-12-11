@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,16 +18,22 @@ import (
 )
 
 type Principal struct {
-	Subject string
+	Subject               string
+	GoogleWorkspaceDomain string
 }
 
+const googleIssuer = "https://accounts.google.com"
+
+var workspaceDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
 type JWTConfig struct {
-	ExcludedAudiences []string
-	JWKSURL           string
-	Issuer            string
-	Audiences         []string
-	PrincipalPrefix   string
-	SubjectClaim      string
+	ExcludedAudiences     []string
+	JWKSURL               string
+	Issuer                string
+	Audiences             []string
+	PrincipalPrefix       string
+	SubjectClaim          string
+	GoogleWorkspaceDomain string
 }
 
 type JWTVerifier struct {
@@ -57,6 +64,11 @@ func NewJWTVerifier(ctx context.Context, cfg JWTConfig) (*JWTVerifier, error) {
 	}
 	if cfg.SubjectClaim == "" {
 		cfg.SubjectClaim = "sub"
+	}
+	if cfg.GoogleWorkspaceDomain != "" && (cfg.Issuer != googleIssuer ||
+		!strings.HasPrefix(cfg.PrincipalPrefix, "user:") || cfg.SubjectClaim != "sub" ||
+		!workspaceDomainPattern.MatchString(cfg.GoogleWorkspaceDomain)) {
+		return nil, errors.New("Google Workspace membership requires a Google user credential and a lowercase DNS domain")
 	}
 	u, err := url.Parse(cfg.JWKSURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
@@ -132,7 +144,23 @@ func (v *JWTVerifier) Verify(ctx context.Context, raw string) (Principal, error)
 	if !ok || strings.TrimSpace(subject) == "" || strings.ContainsAny(subject, "\r\n") {
 		return Principal{}, errors.New("identity token has an invalid subject claim")
 	}
-	return Principal{Subject: v.config.PrincipalPrefix + subject}, nil
+	principal := Principal{Subject: v.config.PrincipalPrefix + subject}
+	if domain := v.config.GoogleWorkspaceDomain; domain != "" && googleWorkspaceMember(token, domain) {
+		principal.GoogleWorkspaceDomain = domain
+	}
+	return principal, nil
+}
+
+// googleWorkspaceMember reads only claims from an already verified Google ID token.
+func googleWorkspaceMember(token jwt.Token, domain string) bool {
+	rawHD, _ := token.Field("hd")
+	hd, _ := rawHD.(string)
+	rawEmail, _ := token.Field("email")
+	email, _ := rawEmail.(string)
+	rawVerified, _ := token.Field("email_verified")
+	verified, _ := rawVerified.(bool)
+	localPart, emailDomain, _ := strings.Cut(email, "@")
+	return verified && localPart != "" && strings.EqualFold(hd, domain) && strings.EqualFold(emailDomain, domain)
 }
 
 func (v *JWTVerifier) Close(ctx context.Context) error {
