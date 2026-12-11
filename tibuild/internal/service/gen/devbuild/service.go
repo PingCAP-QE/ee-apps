@@ -128,10 +128,12 @@ type DevBuildPermissions struct {
 }
 
 type DevBuildProductCapability struct {
-	ID                string
-	Label             string
-	Editions          []string
-	Platforms         []string
+	ID        string
+	Label     string
+	Editions  []string
+	Platforms []string
+	// Platforms available for editions with narrower platform support
+	EditionPlatforms  map[string][]string
 	DefaultEdition    string
 	DefaultPlatform   string
 	DefaultRepository *string

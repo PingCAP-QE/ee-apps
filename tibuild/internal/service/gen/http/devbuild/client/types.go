@@ -279,10 +279,12 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID                *string                             `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
-	Label             *string                             `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
-	Editions          []string                            `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
-	Platforms         []string                            `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
+	ID        *string  `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	Label     *string  `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
+	Editions  []string `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
+	Platforms []string `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
+	// Platforms available for editions with narrower platform support
+	EditionPlatforms  map[string][]string                 `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
 	DefaultEdition    *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
 	DefaultPlatform   *string                             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
 	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
@@ -1031,8 +1033,8 @@ func ValidateDevBuildSpecResponse(body *DevBuildSpecResponse) (err error) {
 		err = goa.MergeErrors(err, goa.MissingFieldError("gitRef", "body"))
 	}
 	if body.Edition != nil {
-		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen"}))
+		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen" || *body.Edition == "enterprise-without-plugins") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins"}))
 		}
 	}
 	if body.Platform != nil {
@@ -1305,8 +1307,8 @@ func ValidateDevBuildBuilderImageResponseBody(body *DevBuildBuilderImageResponse
 // ValidateDevBuildSpecRequestBody runs the validations defined on
 // DevBuildSpecRequestBody
 func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) {
-	if !(body.Edition == "enterprise" || body.Edition == "community" || body.Edition == "fips" || body.Edition == "failpoint" || body.Edition == "experiment" || body.Edition == "nextgen" || body.Edition == "next-gen") {
-		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen"}))
+	if !(body.Edition == "enterprise" || body.Edition == "community" || body.Edition == "fips" || body.Edition == "failpoint" || body.Edition == "experiment" || body.Edition == "nextgen" || body.Edition == "next-gen" || body.Edition == "enterprise-without-plugins") {
+		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins"}))
 	}
 	if !(body.Platform == "all" || body.Platform == "linux" || body.Platform == "darwin" || body.Platform == "linux/amd64" || body.Platform == "linux/arm64" || body.Platform == "darwin/amd64" || body.Platform == "darwin/arm64") {
 		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
@@ -1359,8 +1361,8 @@ func ValidateDevBuildSpecResponseBody(body *DevBuildSpecResponseBody) (err error
 		err = goa.MergeErrors(err, goa.MissingFieldError("gitRef", "body"))
 	}
 	if body.Edition != nil {
-		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen"}))
+		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen" || *body.Edition == "enterprise-without-plugins") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins"}))
 		}
 	}
 	if body.Platform != nil {

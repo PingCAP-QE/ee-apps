@@ -24,11 +24,26 @@ func (s *devbuildsrvc) productCapability(product string) *devbuild.DevBuildProdu
 		ID: product, Label: productLabel(product), Editions: capability.Editions,
 		Platforms: capability.Platforms, DefaultEdition: capability.Editions[0], DefaultPlatform: "linux",
 	}
+	// Match the general-purpose profiles in PingCAP-QE/artifacts
+	// packages/packages.yaml.tmpl. Tekton selects the router for the Git version.
 	switch product {
 	case "pd":
-		out.Editions = []string{"community", "nextgen"}
-	case "tidb":
-		out.Editions = []string{"community", "enterprise"}
+		out.Editions = []string{"community", "enterprise", nextgenEdition, "failpoint"}
+	case "tikv":
+		// NextGen requires the separate Cloud Storage Engine source repository.
+		out.Editions = []string{"community", "enterprise", "failpoint", "experiment"}
+	case "tiflash":
+		out.Editions = []string{"community", "enterprise", nextgenEdition, "failpoint"}
+		linux := []string{"linux", LinuxAmd64, LinuxArm64}
+		out.EditionPlatforms = map[string][]string{"enterprise": linux, "failpoint": linux}
+	case "ticdc", "ticdc-newarch", "dm", "tiflow":
+		out.Editions = []string{"community", nextgenEdition}
+	case "tidb-tools":
+		out.Editions = []string{"community", "experiment"}
+	case "tidb", "br", "dumpling", "tidb-lightning":
+		out.Editions = []string{"community", "enterprise", "enterprise-without-plugins", nextgenEdition, "failpoint"}
+	}
+	if product == "tidb" {
 		out.PluginEditions = []string{"enterprise"}
 	}
 	out.DefaultRepository = &repo
@@ -54,6 +69,9 @@ func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
 	}
 	if !slices.Contains(options.Platforms, spec.Platform) {
 		return browserFieldError("platform", "Choose a platform supported by this product.")
+	}
+	if platforms, restricted := options.EditionPlatforms[spec.Edition]; restricted && !slices.Contains(platforms, spec.Platform) {
+		return browserFieldError("platform", "Choose a platform supported by this edition.")
 	}
 	repo := derefString(spec.GithubRepo)
 	if repo != "" && !slices.Contains(options.Repositories, repo) {

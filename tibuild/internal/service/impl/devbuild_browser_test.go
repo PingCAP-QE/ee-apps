@@ -1,12 +1,17 @@
 package impl
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
+
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/stretchr/testify/require"
+	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 )
 
 func TestBrowserCreateValidationAndOwnership(t *testing.T) {
@@ -33,6 +38,10 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 		{"bad version", "version", func(spec *devbuild.DevBuildSpec) { spec.Version = new("v1\x7ftest") }},
 		{"unlisted repo", "githubRepo", func(spec *devbuild.DevBuildSpec) { spec.GithubRepo = new("pingcap/other") }},
 		{"community plugin", "pluginGitRef", func(spec *devbuild.DevBuildSpec) { spec.PluginGitRef = new("tag/v1") }},
+		{"plugin-free enterprise with a plugin ref", "pluginGitRef", func(spec *devbuild.DevBuildSpec) {
+			spec.Edition = "enterprise-without-plugins"
+			spec.PluginGitRef = new("tag/v1")
+		}},
 		{"builder override", "builderImg", func(spec *devbuild.DevBuildSpec) { spec.BuilderImg = &image }},
 		{"build env override", "", func(spec *devbuild.DevBuildSpec) { spec.BuildEnv = new("FLAGS=1") }},
 	} {
@@ -60,4 +69,49 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	require.Equal(t, "pingcap/tidb", derefString(build.Spec.GithubRepo))
 	require.Equal(t, 1, env.count(t))
 	require.Equal(t, 1, env.events())
+}
+
+func TestBrowserCreateArtifactProfiles(t *testing.T) {
+	env := newAllowlistTestEnv(t, []string{"pingcap/*", "tikv/*", "tidbcloud/*"}, map[string]string{
+		"tidb": "pingcap/tidb", "pd": "tikv/pd", "tikv": "tikv/tikv", "tiflash": "pingcap/tiflash",
+		"ticdc": "pingcap/ticdc", "dm": "pingcap/tiflow", "tidb-cse": "tidbcloud/tidb-cse",
+	})
+	linuxPlatforms := []string{"linux", LinuxAmd64, LinuxArm64}
+	capabilities, err := env.service.Capabilities(t.Context())
+	require.NoError(t, err)
+	for _, product := range capabilities.Products {
+		require.Equal(t, "community", product.DefaultEdition, product.ID)
+	}
+	require.Contains(t, env.service.productCapability("pd").Editions, "enterprise")
+	require.Contains(t, env.service.productCapability("tikv").Editions, "experiment")
+	require.Contains(t, env.service.productCapability("ticdc").Editions, "nextgen")
+	require.Contains(t, env.service.productCapability("dm").Editions, "nextgen")
+	require.Equal(t, linuxPlatforms, env.service.productCapability("tiflash").EditionPlatforms["enterprise"])
+	require.Equal(t, []string{"community"}, env.service.productCapability("tidb-cse").Editions)
+
+	listener, event := newCloudEventRecordingServer(t)
+	env.service.tektonCloudEventClient, err = newTektonCloudEventClient(listener.URL, "", env.service.logger)
+	require.NoError(t, err)
+	mux := goahttp.NewMuxer()
+	devbuildsvr.Mount(mux, devbuildsvr.New(devbuild.NewEndpoints(env.service), mux, goahttp.RequestDecoder, goahttp.ResponseEncoder, nil, nil))
+	ctx := identity.WithUser(t.Context(), identity.User{Email: "alice@pingcap.com", Browser: true})
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, devbuildsvr.CreateDevbuildPath(), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+
+	response := post(`{"request":{"product":"tiflash","edition":"enterprise","platform":"darwin/arm64","gitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"field":"platform"`)
+	require.Zero(t, env.count(t))
+
+	response = post(`{"request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"edition":"enterprise-without-plugins"`)
+	require.Equal(t, "enterprise-without-plugins", event().header.Get("Ce-ParamProfile"))
 }

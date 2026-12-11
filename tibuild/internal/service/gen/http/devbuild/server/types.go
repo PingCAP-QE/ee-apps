@@ -281,10 +281,12 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID                string                              `form:"id" json:"id" xml:"id"`
-	Label             string                              `form:"label" json:"label" xml:"label"`
-	Editions          []string                            `form:"editions" json:"editions" xml:"editions"`
-	Platforms         []string                            `form:"platforms" json:"platforms" xml:"platforms"`
+	ID        string   `form:"id" json:"id" xml:"id"`
+	Label     string   `form:"label" json:"label" xml:"label"`
+	Editions  []string `form:"editions" json:"editions" xml:"editions"`
+	Platforms []string `form:"platforms" json:"platforms" xml:"platforms"`
+	// Platforms available for editions with narrower platform support
+	EditionPlatforms  map[string][]string                 `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
 	DefaultEdition    string                              `form:"defaultEdition" json:"defaultEdition" xml:"defaultEdition"`
 	DefaultPlatform   string                              `form:"defaultPlatform" json:"defaultPlatform" xml:"defaultPlatform"`
 	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
@@ -748,8 +750,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		err = goa.MergeErrors(err, goa.MissingFieldError("gitRef", "body"))
 	}
 	if body.Edition != nil {
-		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen"}))
+		if !(*body.Edition == "enterprise" || *body.Edition == "community" || *body.Edition == "fips" || *body.Edition == "failpoint" || *body.Edition == "experiment" || *body.Edition == "nextgen" || *body.Edition == "next-gen" || *body.Edition == "enterprise-without-plugins") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.edition", *body.Edition, []any{"enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins"}))
 		}
 	}
 	if body.Platform != nil {

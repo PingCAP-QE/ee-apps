@@ -1725,6 +1725,30 @@ definitions:
             defaultRepository:
                 type: string
                 example: Ea nemo et dolorum excepturi aut.
+            editionPlatforms:
+                type: object
+                description: Platforms available for editions with narrower platform support
+                example:
+                    Aliquam ut quaerat iure.:
+                        - Repellat itaque enim sint rerum.
+                        - Quis eius.
+                        - Cupiditate voluptates odit ea rerum.
+                    Est iure eveniet earum quia.:
+                        - Minus quaerat odio quod consectetur quis.
+                        - Velit aut tempore velit occaecati.
+                    Qui neque maiores est veritatis dolore.:
+                        - Et architecto cupiditate ad illum et.
+                        - Perferendis molestias doloribus eveniet.
+                        - Qui et aut eius.
+                additionalProperties:
+                    type: array
+                    items:
+                        type: string
+                        example: Impedit unde quasi rerum mollitia.
+                    example:
+                        - Accusantium dolorem inventore sed ut voluptatem.
+                        - Molestiae beatae quia.
+                        - Id quo iure non.
             editions:
                 type: array
                 items:
@@ -1807,6 +1831,7 @@ definitions:
                     - experiment
                     - nextgen
                     - next-gen
+                    - enterprise-without-plugins
             features:
                 type: string
                 description: '[Deprecated] use buildEnv for custom features'

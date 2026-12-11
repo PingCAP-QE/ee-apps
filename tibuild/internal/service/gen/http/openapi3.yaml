@@ -4212,6 +4212,32 @@ components:
                 defaultRepository:
                     type: string
                     example: Facilis aut labore.
+                editionPlatforms:
+                    type: object
+                    description: Platforms available for editions with narrower platform support
+                    example:
+                        Minima placeat ut sit.:
+                            - Recusandae consequatur modi.
+                            - Laboriosam amet.
+                            - Reprehenderit modi eligendi nostrum enim quo at.
+                        Rerum ab qui.:
+                            - Eum qui deserunt hic eum.
+                            - Velit accusantium enim libero ab.
+                            - Sunt aut.
+                        Vitae velit aut.:
+                            - A molestiae quod et voluptates.
+                            - Distinctio nihil praesentium saepe vel illum aspernatur.
+                            - Laborum sit.
+                    additionalProperties:
+                        type: array
+                        items:
+                            type: string
+                            example: Omnis quo esse non aut.
+                        example:
+                            - Consequatur necessitatibus provident.
+                            - Eveniet ad sed nemo.
+                            - Id harum et.
+                            - Ut magni.
                 editions:
                     type: array
                     items:
@@ -4294,6 +4320,7 @@ components:
                         - experiment
                         - nextgen
                         - next-gen
+                        - enterprise-without-plugins
                 features:
                     type: string
                     description: '[Deprecated] use buildEnv for custom features'

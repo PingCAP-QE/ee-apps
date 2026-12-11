@@ -18,6 +18,15 @@ export type BuildDraft = typeof initialDraft;
 export type BuildFormField = Exclude<keyof BuildDraft, "kind">;
 export type FormErrors = Partial<Record<BuildFormField, string>>;
 
+export const editionLabels: Record<string, string> = {
+  community: "Community",
+  enterprise: "Enterprise",
+  "enterprise-without-plugins": "Enterprise (without plugins)",
+  nextgen: "NextGen",
+  failpoint: "Failpoint",
+  experiment: "Experiment",
+};
+
 export const platformLabels: Record<string, string> = {
   linux: "Linux · both architectures",
   "linux/amd64": "Linux · amd64",
@@ -26,6 +35,10 @@ export const platformLabels: Record<string, string> = {
   "darwin/amd64": "macOS · amd64",
   "darwin/arm64": "macOS · arm64",
 };
+
+export function editionPlatforms(product: BuildCapability | undefined, edition: string) {
+  return product?.editionPlatforms?.[edition] ?? product?.platforms ?? [];
+}
 
 export function platformTargets(platform: string) {
   if (!platform) return [];
@@ -59,7 +72,9 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability)
   const errors: FormErrors = {};
   if (!product) errors.product = "Choose a product.";
   if (product && !product.editions.includes(draft.edition)) errors.edition = "Choose a supported edition.";
-  if (product && !product.platforms.includes(draft.platform)) errors.platform = "Choose a supported platform.";
+  if (product && !editionPlatforms(product, draft.edition).includes(draft.platform)) {
+    errors.platform = "Choose a supported platform.";
+  }
   if (!normalizedGitRef(draft.kind, draft.gitRef)) {
     const guidance = { branch: "branch name", tag: "tag name", pull: "positive pull request number", commit: "40-character commit SHA" };
     errors.gitRef = `Enter a valid ${guidance[draft.kind]}.`;

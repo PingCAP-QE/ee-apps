@@ -347,6 +347,7 @@ var DevBuildProductCapability = Type("DevBuildProductCapability", func() {
 	Attribute("label", String)
 	Attribute("editions", ArrayOf(String))
 	Attribute("platforms", ArrayOf(String))
+	Attribute("editionPlatforms", MapOf(String, ArrayOf(String)), "Platforms available for editions with narrower platform support")
 	Attribute("defaultEdition", String)
 	Attribute("defaultPlatform", String)
 	Attribute("defaultRepository", String)
@@ -379,7 +380,7 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("buildEnv", String)
 	Attribute("builderImg", String)
 	Attribute("edition", String, func() {
-		Enum("enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen")
+		Enum("enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins")
 	})
 	Attribute("platform", String, func() {
 		Default("linux")
