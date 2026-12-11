@@ -123,6 +123,12 @@ go run ./cmd/tuple-sync \
 `--dry-run` reports the plan as `outcome="planned"` without writing. The reviewed
 grants file is kept outside this repository: it maps real subjects to capabilities.
 
+The Google `browser` credential can set `google_workspace_domain` to derive
+membership in `team:google-workspace/<domain>`. After verifying the ID token,
+authzd requires both the Google `hd` claim and the verified email domain to
+match. OpenFGA receives the membership as a contextual tuple scoped to the
+check. Grant capabilities explicitly to that team's `#member` userset.
+
 ## Registry
 
 `policies/registry-v1.json` is ordinary application configuration, not a

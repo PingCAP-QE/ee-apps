@@ -67,6 +67,8 @@ func TestBrowserAndMachineTrustDomains(t *testing.T) {
 		valid  bool
 	}{
 		{"distinct", func(b, m *Credential) {}, true},
+		{"browser workspace", func(b, m *Credential) { b.GoogleWorkspaceDomain = "example.com" }, true},
+		{"machine workspace", func(b, m *Credential) { m.GoogleWorkspaceDomain = "example.com" }, false},
 		{"shared header", func(b, m *Credential) { b.Header = "AUTHORIZATION" }, false},
 		{"shared token audience", func(b, m *Credential) { m.Audience = b.Audience }, false},
 		{"machine audience list", func(b, m *Credential) { m.Audience = ""; m.Audiences = []string{"prow.tidb.net", "prow.pingcap.net"} }, true},

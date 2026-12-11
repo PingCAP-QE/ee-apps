@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 
+	"github.com/PingCAP-QE/ee-apps/authzd/internal/relationships"
 	fga "github.com/openfga/go-sdk"
 	"github.com/openfga/go-sdk/client"
 	"github.com/openfga/go-sdk/credentials"
@@ -58,7 +59,7 @@ func NewChecker(cfg Config) (*Checker, error) {
 	return &Checker{client: fgaClient, storeID: cfg.StoreID, modelID: cfg.ModelID}, nil
 }
 
-func (c *Checker) Check(ctx context.Context, user, object, relation string, higherConsistency bool) (bool, error) {
+func (c *Checker) Check(ctx context.Context, user, object, relation string, higherConsistency bool, contextualTuples ...relationships.Tuple) (bool, error) {
 	if c == nil || c.client == nil {
 		return false, errors.New("OpenFGA client is not configured")
 	}
@@ -66,10 +67,16 @@ func (c *Checker) Check(ctx context.Context, user, object, relation string, high
 	if higherConsistency {
 		consistency = fga.CONSISTENCYPREFERENCE_HIGHER_CONSISTENCY
 	}
+	body := client.ClientCheckRequest{User: user, Object: object, Relation: relation}
+	for _, tuple := range contextualTuples {
+		body.ContextualTuples = append(body.ContextualTuples, client.ClientContextualTupleKey{
+			User: tuple.User, Object: tuple.Object, Relation: tuple.Relation,
+		})
+	}
 	modelID, storeID := c.modelID, c.storeID
 	response, err := c.client.Check(ctx).
 		Options(client.ClientCheckOptions{AuthorizationModelId: &modelID, StoreId: &storeID, Consistency: &consistency}).
-		Body(client.ClientCheckRequest{User: user, Object: object, Relation: relation}).
+		Body(body).
 		Execute()
 	if err != nil {
 		return false, err

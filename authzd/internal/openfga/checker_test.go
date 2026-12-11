@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/PingCAP-QE/ee-apps/authzd/internal/relationships"
 	fga "github.com/openfga/go-sdk"
 )
 
@@ -32,12 +33,18 @@ func TestCheckerPinsModelAndRequestsHigherConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewChecker() error = %v", err)
 	}
-	allowed, err := checker.Check(context.Background(), "user:issuer|sub", "devbuild:17", "can_rerun", true)
+	allowed, err := checker.Check(context.Background(), "user:issuer|sub", "devbuild:17", "can_rerun", true,
+		relationships.Tuple{User: "user:issuer|sub", Relation: "member", Object: "team:google-workspace/example.com"})
 	if err != nil || !allowed {
 		t.Fatalf("Check() = (%t, %v), want allow", allowed, err)
 	}
 	if request["authorization_model_id"] != testULID || request["consistency"] != string(fga.CONSISTENCYPREFERENCE_HIGHER_CONSISTENCY) {
 		t.Fatalf("model/consistency = %v/%v", request["authorization_model_id"], request["consistency"])
+	}
+	tuples := request["contextual_tuples"].(map[string]any)["tuple_keys"].([]any)
+	entry := tuples[0].(map[string]any)
+	if len(tuples) != 1 || entry["user"] != "user:issuer|sub" || entry["relation"] != "member" || entry["object"] != "team:google-workspace/example.com" {
+		t.Fatalf("unexpected contextual tuples: %v", tuples)
 	}
 	if checker.ModelID() != testULID {
 		t.Fatalf("ModelID() = %q", checker.ModelID())

@@ -8,6 +8,7 @@ import (
 
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/identity"
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/registry"
+	"github.com/PingCAP-QE/ee-apps/authzd/internal/relationships"
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/resolver"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 )
@@ -38,14 +39,61 @@ type checkerFunc struct {
 	modelID string
 }
 
-func (f checkerFunc) Check(ctx context.Context, user, object, relation string, higher bool) (bool, error) {
+func (f checkerFunc) Check(ctx context.Context, user, object, relation string, higher bool, _ ...relationships.Tuple) (bool, error) {
 	return f.check(ctx, user, object, relation, higher)
 }
 func (f checkerFunc) ModelID() string { return f.modelID }
 
+type membershipChecker struct {
+	checkerFunc
+	memberships []relationships.Tuple
+}
+
+func (c *membershipChecker) Check(_ context.Context, _, _, _ string, _ bool, memberships ...relationships.Tuple) (bool, error) {
+	c.memberships = memberships
+	return true, nil
+}
+
 type recorder struct{ events []AuditEvent }
 
 func (r *recorder) Record(_ context.Context, event AuditEvent) { r.events = append(r.events, event) }
+
+func TestWorkspaceMembershipUsesVerifiedBrowserIdentity(t *testing.T) {
+	const subject = "user:google/sub/123"
+	for _, tc := range []struct {
+		mode, domain string
+		want         bool
+	}{
+		{"browser", "example.com", true},
+		{"browser", "", false},
+		{"machine", "example.com", false},
+	} {
+		t.Run(tc.mode+"/"+tc.domain, func(t *testing.T) {
+			checker := &membershipChecker{}
+			verifier := verifierFunc(func(context.Context, string) (identity.Principal, error) {
+				return identity.Principal{Subject: subject, GoogleWorkspaceDomain: tc.domain}, nil
+			})
+			a := newTestAuthorizer(t, "enforce", checker, verifier.Verify, testResolver(), nil)
+			a.credentials["browser"] = a.credentials["machine"]
+			attrs := testAttributes("verified")
+			attrs.ContextExtensions["identity_mode"] = tc.mode
+			attrs.Request.Http.Headers["x-user-email"] = "spoof@example.com"
+			if response, err := a.Authorize(context.Background(), attrs); err != nil || response.GetOkResponse() == nil {
+				t.Fatalf("Authorize failed: %v", err)
+			}
+			if !tc.want {
+				if len(checker.memberships) != 0 {
+					t.Fatalf("unexpected workspace memberships: %v", checker.memberships)
+				}
+				return
+			}
+			want := relationships.Tuple{User: subject, Relation: "member", Object: "team:google-workspace/example.com"}
+			if len(checker.memberships) != 1 || checker.memberships[0] != want {
+				t.Fatalf("memberships = %v, want [%v]", checker.memberships, want)
+			}
+		})
+	}
+}
 
 func TestAuthorizeUsesVerifiedPrincipalAndNeverClientIdentityHeaders(t *testing.T) {
 	var gotPrincipal, gotToken string

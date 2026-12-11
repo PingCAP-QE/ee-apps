@@ -22,6 +22,9 @@ type Credential struct {
 	Audiences       []string `json:"audiences,omitempty"`
 	PrincipalPrefix string   `json:"principal_prefix"`
 	SubjectClaim    string   `json:"subject_claim,omitempty"`
+	// GoogleWorkspaceDomain enables request-scoped membership in the
+	// corresponding team for users verified by the browser credential.
+	GoogleWorkspaceDomain string `json:"google_workspace_domain,omitempty"`
 }
 
 // AudienceValues preserves the legacy single-audience configuration. Load
@@ -87,6 +90,9 @@ func Load(getenv func(string) string) (Config, error) {
 	for mode, credential := range cfg.Credentials {
 		if strings.TrimSpace(mode) == "" || !validCredentialHeader(credential.Header) || credential.PrincipalPrefix == "" {
 			return Config{}, fmt.Errorf("credential mode %q is incomplete", mode)
+		}
+		if credential.GoogleWorkspaceDomain != "" && (mode != "browser" || credential.Kind == "kubernetes") {
+			return Config{}, errors.New("google_workspace_domain requires the browser JWT credential")
 		}
 		switch credential.Kind {
 		case "", "jwt":
