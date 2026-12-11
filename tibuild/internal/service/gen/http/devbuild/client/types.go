@@ -279,10 +279,12 @@ type DevBuildPermissionsResponse struct {
 // DevBuildProductCapabilityResponseBody is used to define fields on response
 // body types.
 type DevBuildProductCapabilityResponseBody struct {
-	ID        *string  `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
-	Label     *string  `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
-	Editions  []string `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
-	Platforms []string `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
+	ID       *string  `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	Label    *string  `form:"label,omitempty" json:"label,omitempty" xml:"label,omitempty"`
+	Editions []string `form:"editions,omitempty" json:"editions,omitempty" xml:"editions,omitempty"`
+	// Display labels keyed by edition ID
+	EditionLabels map[string]string `form:"editionLabels,omitempty" json:"editionLabels,omitempty" xml:"editionLabels,omitempty"`
+	Platforms     []string          `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
 	// Platforms available for editions with narrower platform support
 	EditionPlatforms  map[string][]string                 `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
 	DefaultEdition    *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`

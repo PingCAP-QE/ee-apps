@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { APIError } from "../api/client";
 import { createBuild, type BuildCapability, type DevBuild } from "../api/devbuild";
 import {
-  builderOptions, editionLabels, editionPlatforms, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
+  builderOptions, editionPlatforms, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
 
@@ -131,7 +131,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
                 const platform = platforms.includes(draft.platform) ? draft.platform : platforms[0] ?? "";
                 update({ edition, platform, pluginGitRef: "", builderImg: platform === draft.platform ? draft.builderImg : "" });
               }}>
-              {product ? product.editions.map((value) => <MenuItem key={value} value={value}>{editionLabels[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
+              {product ? product.editions.map((value) => <MenuItem key={value} value={value}>{product.editionLabels?.[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
             </TextField>
             <TextField {...fieldProps("platform")} disabled={!product || mutation.isPending} select label="Platform" required
               value={draft.platform} onChange={(event) => update({ platform: event.target.value, builderImg: "" })}>
@@ -143,7 +143,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
               onChange={(event) => update({ kind: event.target.value as RefKind, gitRef: "" })}>
               {Object.entries(refKinds).map(([value, { label }]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
             </TextField>
-            <TextField {...fieldProps("gitRef", draft.edition && draft.edition !== "community"
+            <TextField {...fieldProps("gitRef", draft.edition && draft.edition !== product?.defaultEdition
               ? "Choose a Git ref that supports the selected edition."
               : draft.kind === "pull" ? "Pull request number in the selected repository." : undefined)}
               label="Git ref" required placeholder={refKinds[draft.kind].placeholder} value={draft.gitRef}

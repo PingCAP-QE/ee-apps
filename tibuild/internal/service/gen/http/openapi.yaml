@@ -1725,6 +1725,14 @@ definitions:
             defaultRepository:
                 type: string
                 example: Ea nemo et dolorum excepturi aut.
+            editionLabels:
+                type: object
+                description: Display labels keyed by edition ID
+                example:
+                    Eum veniam commodi omnis unde.: Aspernatur dolorem molestias hic.
+                additionalProperties:
+                    type: string
+                    example: Quod et rem enim ea sit.
             editionPlatforms:
                 type: object
                 description: Platforms available for editions with narrower platform support

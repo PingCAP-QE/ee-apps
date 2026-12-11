@@ -150,6 +150,10 @@ func (a Authorization) Validate() error {
 
 // DevBuild configures the devbuild request policy.
 type DevBuild struct {
+	// BrowserEditions overrides the built-in choices for individual products.
+	// The first edition is the form default. Hot-reloadable.
+	BrowserEditions map[string][]BrowserEdition `yaml:"browser_editions,omitempty" json:"browser_editions,omitempty"`
+
 	// DeliveryApprovalURL is the form URL for requesting binary downloads.
 	// An empty value hides approval links on build details.
 	DeliveryApprovalURL string `yaml:"delivery_approval_url,omitempty" json:"delivery_approval_url,omitempty"`
@@ -325,6 +329,9 @@ func (s *Service) Validate() error {
 		return err
 	}
 	if err := s.DevBuild.Validate(s.ProductRepoMap); err != nil {
+		return err
+	}
+	if err := validateBrowserEditions(s.DevBuild.BrowserEditions); err != nil {
 		return err
 	}
 	if err := s.Authorization.Validate(); err != nil {

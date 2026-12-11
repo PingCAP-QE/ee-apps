@@ -21,6 +21,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	devbuildcli "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/client"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 // This opt-in test creates real builds through an isolated EventListener. Its
@@ -56,12 +57,12 @@ func TestServerlessStagedDevbuild(t *testing.T) {
 	require.NoError(t, err)
 	s := &devbuildsrvc{
 		logger: &logger, dbClient: serverlessTestDB(t),
-		productRepoMap:         map[string]string{product: "tidbcloud/" + product},
 		ghClient:               gh,
 		tektonCloudEventClient: ce, dashboardAPIURL: dashboard, dashboardViewURL: dashboard,
 		httpClient: &http.Client{Timeout: 30 * time.Second}, reconcilerSince: time.Hour,
 		ociFileDownloadURL: os.Getenv("SERVERLESS_STAGE_DOWNLOAD_URL"),
 	}
+	s.configureProducts(&config.Service{ProductRepoMap: map[string]string{product: "tidbcloud/" + product}})
 	mux := goahttp.NewMuxer()
 	server := devbuildsvr.New(devbuild.NewEndpoints(s), mux, goahttp.RequestDecoder, goahttp.ResponseEncoder, nil, nil)
 	devbuildsvr.Mount(mux, server)

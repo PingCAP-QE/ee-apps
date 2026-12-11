@@ -30,7 +30,7 @@ import (
 type devbuildsrvc struct {
 	logger                *zerolog.Logger
 	dbClient              *ent.Client
-	productRepoMap        map[string]string
+	products              atomic.Pointer[devbuildProducts]
 	imageMirrorURLMap     map[string]string
 	builderImageAllowlist []string
 	// repoAllowlist holds the current devbuild githubRepo policy. It is
@@ -78,7 +78,6 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	srvc := devbuildsrvc{
 		logger:                 logger,
 		dbClient:               dbClient,
-		productRepoMap:         cfg.ProductRepoMap,
 		imageMirrorURLMap:      cfg.ImageMirrorURLMap,
 		builderImageAllowlist:  cfg.DevBuild.BuilderImageAllowedRepositories,
 		ghClient:               NewGitHubClientWithConfig(cfg.Github),
@@ -90,6 +89,7 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 		httpClient:             &http.Client{Timeout: 30 * time.Second},
 		repoMetrics:            newDevbuildRepoMetrics(registerer),
 	}
+	srvc.configureProducts(cfg)
 	// The configuration watcher validates the list before any revision is
 	// applied, so an unbuildable list here means a programmatic construction
 	// (tests or a future caller): deny explicit repositories rather than
@@ -202,8 +202,9 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 
 // Capabilities lists the configured products and options for the build form.
 func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabilities, error) {
-	products := make([]string, 0, len(s.productRepoMap))
-	for product := range s.productRepoMap {
+	cfg := s.currentProducts()
+	products := make([]string, 0, len(cfg.repos))
+	for product := range cfg.repos {
 		products = append(products, product)
 	}
 	sort.Strings(products)
@@ -212,7 +213,9 @@ func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabi
 		DefaultPipelineEngine: tektonEngine,
 	}
 	for _, product := range products {
-		result.Products = append(result.Products, s.productCapability(product))
+		if capability := cfg.capability(product); capability != nil {
+			result.Products = append(result.Products, capability)
+		}
 	}
 	return result, nil
 }
@@ -220,14 +223,15 @@ func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabi
 // supportedPlatforms lists the build platforms advertised to clients. macOS
 // (darwin) devbuilds run through the Tekton pipeline backed by a MacBuild
 // CustomRun; platforms are advertised uniformly across products.
-var supportedPlatforms = []string{"linux", "linux/amd64", "linux/arm64", "darwin", "darwin/amd64", "darwin/arm64"}
+var supportedPlatforms = config.BrowserBuildPlatforms()
 
 // Create and trigger devbuild
 func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.create")
+	products := s.currentProducts()
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
-		if err := s.validateBrowserCreate(p); err != nil {
+		if err := validateBrowserCreate(p, products.capability(p.Request.Product)); err != nil {
 			return nil, err
 		}
 	}
@@ -250,7 +254,7 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	}
 
 	// 1. insert a new record into the database
-	record, refInfo, err := s.newBuildEntity(ctx, p)
+	record, refInfo, err := s.newBuildEntity(ctx, p, products.repos)
 	if err != nil {
 		// API errors from ref resolution are already specific (400 vs 500) and
 		// must reach the client unchanged.
@@ -340,13 +344,14 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	// removed from the allowlist must not be built again. Legacy rows without a
 	// repository keep using the product default, which is trusted by config.
 	githubRepo := existingBuild.GithubRepo
+	repos := s.currentProducts().repos
 	if githubRepo != "" {
-		if err := checkExplicitRepo(githubRepo, s.productRepoMap, existingBuild.Product, s.currentAllowlist()); err != nil {
+		if err := checkExplicitRepo(githubRepo, repos, existingBuild.Product, s.currentAllowlist()); err != nil {
 			s.recordRepoDenied("rerun", githubRepo, existingBuild.Product, existingBuild.CreatedBy)
 			return nil, err
 		}
 	} else {
-		githubRepo = s.productRepoMap[existingBuild.Product]
+		githubRepo = repos[existingBuild.Product]
 		if githubRepo == "" {
 			return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "unknown product or githubRepo"}
 		}

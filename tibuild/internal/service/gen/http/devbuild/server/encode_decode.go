@@ -839,6 +839,14 @@ func marshalDevbuildDevBuildProductCapabilityToDevBuildProductCapabilityResponse
 	} else {
 		res.Editions = []string{}
 	}
+	if v.EditionLabels != nil {
+		res.EditionLabels = make(map[string]string, len(v.EditionLabels))
+		for key, val := range v.EditionLabels {
+			tk := key
+			tv := val
+			res.EditionLabels[tk] = tv
+		}
+	}
 	if v.Platforms != nil {
 		res.Platforms = make([]string, len(v.Platforms))
 		for i, val := range v.Platforms {

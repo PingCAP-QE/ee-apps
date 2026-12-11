@@ -18,15 +18,6 @@ export type BuildDraft = typeof initialDraft;
 export type BuildFormField = Exclude<keyof BuildDraft, "kind">;
 export type FormErrors = Partial<Record<BuildFormField, string>>;
 
-export const editionLabels: Record<string, string> = {
-  community: "Community",
-  enterprise: "Enterprise",
-  "enterprise-without-plugins": "Enterprise (without plugins)",
-  nextgen: "NextGen",
-  failpoint: "Failpoint",
-  experiment: "Experiment",
-};
-
 export const platformLabels: Record<string, string> = {
   linux: "Linux · both architectures",
   "linux/amd64": "Linux · amd64",

@@ -1,0 +1,50 @@
+# Default browser editions follow PingCAP-QE/artifacts packages/packages.yaml.tmpl
+# at e04133d. Tekton selects the route for the version derived from Git.
+"*":
+  - &community {id: community, label: Community}
+
+pd:
+  - *community
+  - &enterprise {id: enterprise, label: Enterprise}
+  - &nextgen {id: nextgen, label: NextGen}
+  - &failpoint {id: failpoint, label: Failpoint}
+
+# TiKV NextGen requires the separate Cloud Storage Engine repository.
+tikv:
+  - *community
+  - *enterprise
+  - *failpoint
+  - &experiment {id: experiment, label: Experiment}
+
+tiflash:
+  - *community
+  - {id: enterprise, label: Enterprise, platforms: &linux [linux, linux/amd64, linux/arm64]}
+  - *nextgen
+  - {id: failpoint, label: Failpoint, platforms: *linux}
+
+ticdc: &cdc_editions
+  - *community
+  - *nextgen
+ticdc-newarch: *cdc_editions
+dm: *cdc_editions
+tiflow: *cdc_editions
+
+tidb-tools:
+  - *community
+  - *experiment
+
+tidb:
+  - *community
+  - {id: enterprise, label: Enterprise, plugin_git_ref: true}
+  - &no_plugins {id: enterprise-without-plugins, label: Enterprise (without plugins)}
+  - *nextgen
+  - *failpoint
+
+br: &tidb_tool_editions
+  - *community
+  - *enterprise
+  - *no_plugins
+  - *nextgen
+  - *failpoint
+dumpling: *tidb_tool_editions
+tidb-lightning: *tidb_tool_editions

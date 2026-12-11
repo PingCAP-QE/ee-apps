@@ -874,6 +874,14 @@ func unmarshalDevBuildProductCapabilityResponseBodyToDevbuildDevBuildProductCapa
 	for i, val := range v.Editions {
 		res.Editions[i] = val
 	}
+	if v.EditionLabels != nil {
+		res.EditionLabels = make(map[string]string, len(v.EditionLabels))
+		for key, val := range v.EditionLabels {
+			tk := key
+			tv := val
+			res.EditionLabels[tk] = tv
+		}
+	}
 	res.Platforms = make([]string, len(v.Platforms))
 	for i, val := range v.Platforms {
 		res.Platforms[i] = val

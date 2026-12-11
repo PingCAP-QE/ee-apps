@@ -87,11 +87,11 @@ func newAllowlistTestEnv(t *testing.T, allow []string, productRepoMap map[string
 		logger:                 &logger,
 		repoMetrics:            newDevbuildRepoMetrics(prometheus.NewRegistry()),
 		dbClient:               db,
-		productRepoMap:         productRepoMap,
 		ghClient:               ghClient,
 		tektonCloudEventClient: ce,
 		httpClient:             &http.Client{Timeout: 5 * time.Second},
 	}
+	s.configureProducts(&config.Service{ProductRepoMap: productRepoMap})
 	s.repoAllowlist.Store(&allowlist)
 	// These tests exercise the repository/builder-image policy, not
 	// authorization, and they call Rerun without a principal. Say so, because
@@ -372,7 +372,7 @@ func TestReloadPublishesRepoAllowlist(t *testing.T) {
 	// server so ref resolution stays offline.
 	ghClient := env.service.ghClient
 	env.service.Reload(&config.Service{
-		ProductRepoMap: env.service.productRepoMap,
+		ProductRepoMap: env.service.currentProducts().repos,
 		DevBuild: config.DevBuild{
 			GithubRepoAllowlist: []string{"tidbcloud/*"},
 		},
@@ -382,7 +382,7 @@ func TestReloadPublishesRepoAllowlist(t *testing.T) {
 	require.NoError(t, err, "the reloaded list must accept the repository")
 
 	env.service.Reload(&config.Service{
-		ProductRepoMap: env.service.productRepoMap,
+		ProductRepoMap: env.service.currentProducts().repos,
 		DevBuild:       config.DevBuild{GithubRepoAllowlist: []string{"pingcap/tidb"}},
 	})
 	env.service.ghClient = ghClient

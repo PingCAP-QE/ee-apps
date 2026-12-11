@@ -9,49 +9,76 @@ import (
 	"unicode/utf8"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-func (s *devbuildsrvc) productCapability(product string) *devbuild.DevBuildProductCapability {
-	repo, exists := s.productRepoMap[product]
+// devbuildProducts keeps browser options and repository defaults in one
+// read-only snapshot so a request sees a consistent config during reload.
+type devbuildProducts struct {
+	repos  map[string]string
+	policy config.DevBuild
+}
+
+func (s *devbuildsrvc) configureProducts(cfg *config.Service) {
+	s.products.Store(&devbuildProducts{repos: cfg.ProductRepoMap, policy: cfg.DevBuild})
+}
+
+func (s *devbuildsrvc) currentProducts() devbuildProducts {
+	if products := s.products.Load(); products != nil {
+		return *products
+	}
+	return devbuildProducts{}
+}
+
+func (cfg devbuildProducts) capability(product string) *devbuild.DevBuildProductCapability {
+	repo, exists := cfg.repos[product]
 	if !exists {
 		return nil
 	}
-	capability, restricted := productBuildCapabilities[product]
-	if !restricted {
-		capability = productBuildCapability{Platforms: supportedPlatforms, Editions: []string{"community"}}
+	restrictions, restricted := productBuildCapabilities[product]
+	basePlatforms := supportedPlatforms
+	if restricted {
+		basePlatforms = restrictions.Platforms
 	}
 	out := &devbuild.DevBuildProductCapability{
-		ID: product, Label: productLabel(product), Editions: capability.Editions,
-		Platforms: capability.Platforms, DefaultEdition: capability.Editions[0], DefaultPlatform: "linux",
+		ID: product, Label: productLabel(product), Platforms: basePlatforms,
+		Repositories: []string{repo}, DefaultRepository: &repo,
+		EditionLabels: make(map[string]string), EditionPlatforms: make(map[string][]string),
 	}
-	// Match the general-purpose profiles in PingCAP-QE/artifacts
-	// packages/packages.yaml.tmpl. Tekton selects the router for the Git version.
-	switch product {
-	case "pd":
-		out.Editions = []string{"community", "enterprise", nextgenEdition, "failpoint"}
-	case "tikv":
-		// NextGen requires the separate Cloud Storage Engine source repository.
-		out.Editions = []string{"community", "enterprise", "failpoint", "experiment"}
-	case "tiflash":
-		out.Editions = []string{"community", "enterprise", nextgenEdition, "failpoint"}
-		linux := []string{"linux", LinuxAmd64, LinuxArm64}
-		out.EditionPlatforms = map[string][]string{"enterprise": linux, "failpoint": linux}
-	case "ticdc", "ticdc-newarch", "dm", "tiflow":
-		out.Editions = []string{"community", nextgenEdition}
-	case "tidb-tools":
-		out.Editions = []string{"community", "experiment"}
-	case "tidb", "br", "dumpling", "tidb-lightning":
-		out.Editions = []string{"community", "enterprise", "enterprise-without-plugins", nextgenEdition, "failpoint"}
+	for _, edition := range cfg.policy.EditionsForBrowser(product) {
+		if restricted && !slices.Contains(restrictions.Editions, edition.ID) {
+			continue
+		}
+		if len(edition.Platforms) > 0 {
+			var allowed []string
+			for _, platform := range edition.Platforms {
+				if slices.Contains(basePlatforms, platform) {
+					allowed = append(allowed, platform)
+				}
+			}
+			if len(allowed) == 0 {
+				continue
+			}
+			out.EditionPlatforms[edition.ID] = allowed
+		}
+		out.Editions = append(out.Editions, edition.ID)
+		out.EditionLabels[edition.ID] = edition.Label
+		if edition.PluginGitRef && (!restricted || restrictions.SupportsPlugin) {
+			out.PluginEditions = append(out.PluginEditions, edition.ID)
+		}
 	}
-	if product == "tidb" {
-		out.PluginEditions = []string{"enterprise"}
+	if len(out.Editions) == 0 {
+		return nil
 	}
-	out.DefaultRepository = &repo
-	out.Repositories = []string{repo}
+	out.DefaultEdition = out.Editions[0]
+	out.DefaultPlatform = basePlatforms[0]
+	if platforms := out.EditionPlatforms[out.DefaultEdition]; len(platforms) > 0 && !slices.Contains(platforms, out.DefaultPlatform) {
+		out.DefaultPlatform = platforms[0]
+	}
 	return out
 }
 
-func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
+func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability) error {
 	spec := p.Request
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
 		spec.BuildEnv != nil || spec.Features != nil || spec.TargetImg != nil ||
@@ -60,7 +87,6 @@ func (s *devbuildsrvc) validateBrowserCreate(p *devbuild.CreatePayload) error {
 		return &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "The browser request includes unsupported build options."}
 	}
 
-	options := s.productCapability(spec.Product)
 	if options == nil {
 		return browserFieldError("product", "Choose a supported product.")
 	}

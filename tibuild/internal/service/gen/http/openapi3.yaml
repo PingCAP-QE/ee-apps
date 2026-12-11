@@ -4212,6 +4212,16 @@ components:
                 defaultRepository:
                     type: string
                     example: Facilis aut labore.
+                editionLabels:
+                    type: object
+                    description: Display labels keyed by edition ID
+                    example:
+                        Iste eaque similique voluptatum.: Et ut nam sed.
+                        Maiores enim vero.: Maiores consequatur est magni commodi temporibus provident.
+                        Sapiente quo perspiciatis accusamus qui.: Repellat velit quibusdam aut assumenda assumenda dolorem.
+                    additionalProperties:
+                        type: string
+                        example: Minus exercitationem qui nobis dicta sed qui.
                 editionPlatforms:
                     type: object
                     description: Platforms available for editions with narrower platform support

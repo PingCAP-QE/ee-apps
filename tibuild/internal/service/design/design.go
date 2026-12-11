@@ -3,6 +3,8 @@ package api
 import (
 	. "goa.design/goa/v3/dsl"
 	_ "goa.design/plugins/v3/zerologger"
+
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 var _ = API("tibuild", func() {
@@ -346,6 +348,7 @@ var DevBuildProductCapability = Type("DevBuildProductCapability", func() {
 	Attribute("id", String)
 	Attribute("label", String)
 	Attribute("editions", ArrayOf(String))
+	Attribute("editionLabels", MapOf(String, String), "Display labels keyed by edition ID")
 	Attribute("platforms", ArrayOf(String))
 	Attribute("editionPlatforms", MapOf(String, ArrayOf(String)), "Platforms available for editions with narrower platform support")
 	Attribute("defaultEdition", String)
@@ -380,7 +383,12 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("buildEnv", String)
 	Attribute("builderImg", String)
 	Attribute("edition", String, func() {
-		Enum("enterprise", "community", "fips", "failpoint", "experiment", "nextgen", "next-gen", "enterprise-without-plugins")
+		ids := config.DevBuildEditionIDs()
+		values := make([]any, len(ids))
+		for i, id := range ids {
+			values[i] = id
+		}
+		Enum(values...)
 	})
 	Attribute("platform", String, func() {
 		Default("linux")

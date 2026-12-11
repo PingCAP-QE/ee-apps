@@ -1,6 +1,7 @@
 package impl
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 func TestBrowserCreateValidationAndOwnership(t *testing.T) {
@@ -22,7 +24,7 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	spec := devbuild.DevBuildSpec{
 		Product: "tidb", Edition: "community", Platform: "linux/amd64", GitRef: "branch/master",
 	}
-	options := env.service.productCapability("tidb")
+	options := env.service.currentProducts().capability("tidb")
 	require.Equal(t, []string{"pingcap/tidb"}, options.Repositories)
 	require.Empty(t, options.BuilderImages)
 
@@ -82,12 +84,13 @@ func TestBrowserCreateArtifactProfiles(t *testing.T) {
 	for _, product := range capabilities.Products {
 		require.Equal(t, "community", product.DefaultEdition, product.ID)
 	}
-	require.Contains(t, env.service.productCapability("pd").Editions, "enterprise")
-	require.Contains(t, env.service.productCapability("tikv").Editions, "experiment")
-	require.Contains(t, env.service.productCapability("ticdc").Editions, "nextgen")
-	require.Contains(t, env.service.productCapability("dm").Editions, "nextgen")
-	require.Equal(t, linuxPlatforms, env.service.productCapability("tiflash").EditionPlatforms["enterprise"])
-	require.Equal(t, []string{"community"}, env.service.productCapability("tidb-cse").Editions)
+	products := env.service.currentProducts()
+	require.Contains(t, products.capability("pd").Editions, "enterprise")
+	require.Contains(t, products.capability("tikv").Editions, "experiment")
+	require.Contains(t, products.capability("ticdc").Editions, "nextgen")
+	require.Contains(t, products.capability("dm").Editions, "nextgen")
+	require.Equal(t, linuxPlatforms, products.capability("tiflash").EditionPlatforms["enterprise"])
+	require.Equal(t, []string{"community"}, products.capability("tidb-cse").Editions)
 
 	listener, event := newCloudEventRecordingServer(t)
 	env.service.tektonCloudEventClient, err = newTektonCloudEventClient(listener.URL, "", env.service.logger)
@@ -114,4 +117,41 @@ func TestBrowserCreateArtifactProfiles(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"edition":"enterprise-without-plugins"`)
 	require.Equal(t, "enterprise-without-plugins", event().header.Get("Ce-ParamProfile"))
+
+	env.service.Reload(&config.Service{
+		ProductRepoMap: products.repos,
+		DevBuild: config.DevBuild{BrowserEditions: map[string][]config.BrowserEdition{
+			"tidb": {{ID: "enterprise", Label: "Internal Enterprise", Platforms: []string{LinuxArm64}, PluginGitRef: true}},
+			"tidb-cse": {
+				{ID: "enterprise", Label: "Internal Enterprise"},
+				{ID: "community", Label: "Serverless"},
+			},
+		}},
+	})
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, devbuildsvr.CapabilitiesDevbuildPath(), nil)
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var afterReload devbuild.DevBuildCapabilities
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &afterReload))
+	byProduct := make(map[string]*devbuild.DevBuildProductCapability)
+	for _, product := range afterReload.Products {
+		byProduct[product.ID] = product
+	}
+	tidb := byProduct["tidb"]
+	require.NotNil(t, tidb)
+	require.Equal(t, []string{"enterprise"}, tidb.Editions)
+	require.Equal(t, "enterprise", tidb.DefaultEdition)
+	require.Equal(t, LinuxArm64, tidb.DefaultPlatform)
+	require.Equal(t, "Internal Enterprise", tidb.EditionLabels["enterprise"])
+	require.Equal(t, []string{LinuxArm64}, tidb.EditionPlatforms["enterprise"])
+	require.Equal(t, []string{"enterprise"}, tidb.PluginEditions)
+	serverless := byProduct["tidb-cse"]
+	require.NotNil(t, serverless)
+	require.Equal(t, []string{"community"}, serverless.Editions)
+	require.Equal(t, "Serverless", serverless.EditionLabels["community"])
+	response = post(`{"request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"field":"edition"`)
+	require.Equal(t, 1, env.count(t))
 }

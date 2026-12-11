@@ -270,12 +270,17 @@ const approvedBuilder = `ghcr.io/pingcap-qe/ci/builder@sha256:${"a".repeat(64)}`
 const createCapabilities = {
   products: [{
     id: "tidb", label: "TiDB", editions: ["community", "enterprise", "enterprise-without-plugins", "nextgen", "failpoint"],
+    editionLabels: {
+      community: "Community", enterprise: "Enterprise", "enterprise-without-plugins": "Enterprise build without plugins",
+      nextgen: "NextGen", failpoint: "Failpoint",
+    },
     platforms: ["linux", "linux/amd64"],
     defaultEdition: "community", defaultPlatform: "linux", defaultRepository: "pingcap/tidb",
     repositories: ["pingcap/tidb", "pingcap-qe/tidb"], pluginEditions: ["enterprise"],
     builderImages: [{ image: approvedBuilder, platforms: ["linux/amd64"] }],
   }, {
     id: "tiflash", label: "TiFlash", editions: ["community", "enterprise", "nextgen", "failpoint"],
+    editionLabels: { community: "Community", enterprise: "Enterprise", nextgen: "NextGen", failpoint: "Failpoint" },
     platforms: ["linux", "darwin/arm64"], editionPlatforms: { enterprise: ["linux"], failpoint: ["linux"] },
     defaultEdition: "community", defaultPlatform: "linux",
   }],
@@ -382,7 +387,7 @@ test("offers editions by product and switches to a supported platform", async ({
   await platform.click();
   await page.getByRole("option", { name: "macOS · arm64", exact: true }).click();
   await edition.click();
-  await expect(page.getByRole("option", { name: "Enterprise (without plugins)", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: "Enterprise build without plugins", exact: true })).toHaveCount(0);
   await page.getByRole("option", { name: "Failpoint", exact: true }).click();
   await expect(platform).toHaveText("Linux · both architectures");
   await platform.click();
@@ -396,7 +401,7 @@ test("offers editions by product and switches to a supported platform", async ({
   await dialog.getByRole("button", { name: "Advanced options" }).click();
   await plugin.fill("branch/master");
   await edition.click();
-  await page.getByRole("option", { name: "Enterprise (without plugins)", exact: true }).click();
+  await page.getByRole("option", { name: "Enterprise build without plugins", exact: true }).click();
   await expect(plugin).toHaveCount(0);
   await dialog.getByRole("textbox", { name: /Git ref/ }).fill("master");
   await dialog.getByRole("button", { name: "Create build", exact: true }).click();

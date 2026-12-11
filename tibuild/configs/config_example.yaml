@@ -104,6 +104,19 @@ lark:
 
 # Devbuild request policy.
 devbuild:
+  # Optional full replacement of the browser edition list for each product
+  # listed here. Other products use pkg/config/browser_devbuild.yaml.
+  # The first edition is selected by default. Only products present in
+  # product_repo_map are shown. Use "*" to override the fallback for products
+  # without a specific list. Hot-reloadable.
+  # browser_editions:
+  #   tidb:
+  #     - {id: community, label: Community}
+  #     - {id: enterprise, label: Enterprise, plugin_git_ref: true}
+  #   tiflash:
+  #     - {id: community, label: Community}
+  #     - {id: enterprise, label: Enterprise, platforms: [linux, linux/amd64, linux/arm64]}
+
   # Optional Delivery Approval form URL for binary artifacts.
   delivery_approval_url: ""
 
