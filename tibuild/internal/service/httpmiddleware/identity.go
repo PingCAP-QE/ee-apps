@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-const browserIDTokenHeader = "X-Tibuild-Id-Token"
+const browserIDTokenHeader = "X-Authzd-Id-Token"
 
 // NewCallerIdentity configures the shared verifiers and the TiBuild fallback.
 func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
