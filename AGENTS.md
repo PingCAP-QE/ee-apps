@@ -17,7 +17,7 @@ Monorepo for PingCAP Engineering Effectiveness (EE) tools. Each subdirectory is 
 | `cost-insight/` | Python | BigQuery/GCS | jobs only |
 | `roster/` | Python | Lark API sync | jobs only |
 
-**Archive convention:** retired subprojects live under `archived/` and are not built, published, or deployed. See [`archived/README.md`](archived/README.md).
+Retired subprojects are removed from the working tree; their source remains available in Git history.
 
 ## Build & Test Commands
 
