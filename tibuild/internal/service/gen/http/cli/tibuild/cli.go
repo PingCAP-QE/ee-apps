@@ -515,7 +515,7 @@ func devbuildUsage() {
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] devbuild COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
 	fmt.Fprintln(os.Stderr, `    list: List devbuild with pagination support`)
-	fmt.Fprintln(os.Stderr, `    capabilities: List products and options supported by the EE Portal build form`)
+	fmt.Fprintln(os.Stderr, `    capabilities: List the configured DevBuild products, supported editions, and their constraints`)
 	fmt.Fprintln(os.Stderr, `    create: Create and trigger devbuild`)
 	fmt.Fprintln(os.Stderr, `    get: Get devbuild`)
 	fmt.Fprintln(os.Stderr, `    rerun: Rerun devbuild`)
@@ -566,7 +566,7 @@ func devbuildCapabilitiesUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `List products and options supported by the EE Portal build form`)
+	fmt.Fprintln(os.Stderr, `List the configured DevBuild products, supported editions, and their constraints`)
 
 	// Flags list
 

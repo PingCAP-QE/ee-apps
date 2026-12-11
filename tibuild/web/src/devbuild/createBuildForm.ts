@@ -31,6 +31,12 @@ export function editionPlatforms(product: BuildCapability | undefined, edition: 
   return product?.editionPlatforms?.[edition] ?? product?.platforms ?? [];
 }
 
+export function editionSupportsRepo(product: BuildCapability, edition: string, repository: string) {
+  const allowed = product.editionRepositories?.[edition];
+  const repo = (repository || product.defaultRepository)?.toLowerCase();
+  return !allowed?.length || allowed.some((candidate) => candidate.toLowerCase() === repo);
+}
+
 export function platformTargets(platform: string) {
   if (!platform) return [];
   return platform === "linux" || platform === "darwin" ? [`${platform}/amd64`, `${platform}/arm64`] : [platform];
@@ -62,7 +68,9 @@ export function normalizedGitRef(kind: RefKind, input: string) {
 export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability): FormErrors {
   const errors: FormErrors = {};
   if (!product) errors.product = "Choose a product.";
-  if (product && !product.editions.includes(draft.edition)) errors.edition = "Choose a supported edition.";
+  if (product && (!product.editions.includes(draft.edition) || !editionSupportsRepo(product, draft.edition, draft.githubRepo))) {
+    errors.edition = "Choose an edition supported by this repository.";
+  }
   if (product && !editionPlatforms(product, draft.edition).includes(draft.platform)) {
     errors.platform = "Choose a supported platform.";
   }

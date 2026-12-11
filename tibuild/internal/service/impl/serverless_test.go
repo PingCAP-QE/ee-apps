@@ -48,7 +48,8 @@ func TestServerlessCapabilitiesAndValidation(t *testing.T) {
 			require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Platform: platform}))
 		}
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PipelineEngine: new("unknown-engine")}))
-		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, Edition: "enterprise"}))
+		_, err := validateBuildEdition(s.currentProducts().capability(product), &devbuild.DevBuildSpec{Product: product, Edition: "enterprise"}, repos[product])
+		require.Error(t, err)
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, IsHotfix: new(true)}))
 		require.Error(t, validateProductRequest(&devbuild.DevBuildSpec{Product: product, PluginGitRef: new("branch/main")}))
 	}
@@ -180,11 +181,12 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 	require.NoError(t, err)
 	s := &devbuildsrvc{dbClient: db, ghClient: gh}
 	repos := map[string]string{}
+	products := devbuildProducts{repos: repos}
 	for product := range productBuildCapabilities {
 		repos[product] = "tidbcloud/" + product
 		for _, ref := range []string{"branch/main", "tag/v1.2.3", "pull/42", "commit/" + serverlessTestSHA, serverlessTestSHA} {
 			p := &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Product: product, GitRef: ref, Platform: "linux", Version: new("v99.0.0")}}
-			record, refInfo, err := s.newBuildEntity(context.Background(), p, repos)
+			record, refInfo, err := s.newBuildEntity(context.Background(), p, products)
 			require.NoError(t, err)
 			require.Equal(t, serverlessTestSHA, record.GitHash)
 			require.Equal(t, record.GitHash, refInfo.SHA)
@@ -194,7 +196,7 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 		}
 	}
 	p := &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Product: "tidb-cse", GitRef: "branch/missing", Platform: "linux"}}
-	_, _, err = s.newBuildEntity(context.Background(), p, repos)
+	_, _, err = s.newBuildEntity(context.Background(), p, products)
 	var bad *devbuild.DevBuildBadRequestError
 	require.ErrorAs(t, err, &bad)
 	require.Contains(t, bad.Message, `branch "missing" not found`)
@@ -205,7 +207,7 @@ func TestServerlessCreateResolvesRefsAndRejectsUnresolvableRefs(t *testing.T) {
 	require.NoError(t, allowErr)
 	s.repoAllowlist.Store(&allow)
 	p.Request.GithubRepo = new("custom-owner/custom-name")
-	record, _, err := s.newBuildEntity(context.Background(), p, repos)
+	record, _, err := s.newBuildEntity(context.Background(), p, products)
 	require.NoError(t, err)
 	require.Equal(t, "custom-owner/custom-name", record.GithubRepo)
 	require.Equal(t, "tidb-cse", record.Product)

@@ -452,7 +452,7 @@ paths:
             tags:
                 - devbuild
             summary: capabilities devbuild
-            description: List products and options supported by the EE Portal build form
+            description: List the configured DevBuild products, supported editions, and their constraints
             operationId: devbuild#capabilities
             responses:
                 "200":
@@ -1757,6 +1757,21 @@ definitions:
                         - Accusantium dolorem inventore sed ut voluptatem.
                         - Molestiae beatae quia.
                         - Id quo iure non.
+            editionRepositories:
+                type: object
+                description: Source repositories required for editions with repository restrictions
+                example:
+                    Praesentium impedit unde quasi.:
+                        - Accusamus odio accusantium.
+                        - Inventore sed ut voluptatem facilis molestiae beatae.
+                additionalProperties:
+                    type: array
+                    items:
+                        type: string
+                        example: Velit amet.
+                    example:
+                        - Asperiores consequatur quisquam omnis.
+                        - Voluptate voluptatem suscipit dolor est nulla.
             editions:
                 type: array
                 items:

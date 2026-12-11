@@ -1,6 +1,7 @@
 package impl
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,7 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 		change      func(*devbuild.DevBuildSpec)
 	}{
 		{"unknown product", "product", func(spec *devbuild.DevBuildSpec) { spec.Product = "unknown" }},
-		{"unsupported edition", "edition", func(spec *devbuild.DevBuildSpec) { spec.Edition = "fips" }},
+		{"unsupported edition", "edition", func(spec *devbuild.DevBuildSpec) { spec.Edition = "experiment" }},
 		{"bad ref", "gitRef", func(spec *devbuild.DevBuildSpec) { spec.GitRef = "branch/release..test" }},
 		{"signed PR", "gitRef", func(spec *devbuild.DevBuildSpec) { spec.GitRef = "pull/+42" }},
 		{"out of range PR", "gitRef", func(spec *devbuild.DevBuildSpec) { spec.GitRef = "pull/9007199254740992" }},
@@ -73,7 +74,7 @@ func TestBrowserCreateValidationAndOwnership(t *testing.T) {
 	require.Equal(t, 1, env.events())
 }
 
-func TestBrowserCreateArtifactProfiles(t *testing.T) {
+func TestDevBuildCapabilitiesAndCreateEditionValidation(t *testing.T) {
 	env := newAllowlistTestEnv(t, []string{"pingcap/*", "tikv/*", "tidbcloud/*"}, map[string]string{
 		"tidb": "pingcap/tidb", "pd": "tikv/pd", "tikv": "tikv/tikv", "tiflash": "pingcap/tiflash",
 		"ticdc": "pingcap/ticdc", "dm": "pingcap/tiflow", "tidb-cse": "tidbcloud/tidb-cse",
@@ -87,6 +88,7 @@ func TestBrowserCreateArtifactProfiles(t *testing.T) {
 	products := env.service.currentProducts()
 	require.Contains(t, products.capability("pd").Editions, "enterprise")
 	require.Contains(t, products.capability("tikv").Editions, "experiment")
+	require.Equal(t, []string{"pingcap/ticse", "tidbcloud/cloud-storage-engine"}, products.capability("tikv").EditionRepositories["nextgen"])
 	require.Contains(t, products.capability("ticdc").Editions, "nextgen")
 	require.Contains(t, products.capability("dm").Editions, "nextgen")
 	require.Equal(t, linuxPlatforms, products.capability("tiflash").EditionPlatforms["enterprise"])
@@ -99,33 +101,47 @@ func TestBrowserCreateArtifactProfiles(t *testing.T) {
 	devbuildsvr.Mount(mux, devbuildsvr.New(devbuild.NewEndpoints(env.service), mux, goahttp.RequestDecoder, goahttp.ResponseEncoder, nil, nil))
 	ctx := identity.WithUser(t.Context(), identity.User{Email: "alice@pingcap.com", Browser: true})
 
-	post := func(body string) *httptest.ResponseRecorder {
+	post := func(ctx context.Context, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequestWithContext(ctx, http.MethodPost, devbuildsvr.CreateDevbuildPath(), strings.NewReader(body))
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, request)
 		return response
 	}
 
-	response := post(`{"request":{"product":"tiflash","edition":"enterprise","platform":"darwin/arm64","gitRef":"branch/master"}}`)
+	path := devbuildsvr.CreateDevbuildPath()
+	response := post(ctx, path, `{"request":{"product":"tiflash","edition":"enterprise","platform":"darwin/arm64","gitRef":"branch/master"}}`)
 	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"field":"platform"`)
 	require.Zero(t, env.count(t))
 
-	response = post(`{"request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
+	response = post(ctx, path, `{"request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"edition":"enterprise-without-plugins"`)
 	require.Equal(t, "enterprise-without-plugins", event().header.Get("Ce-ParamProfile"))
 
+	machine := identity.WithUser(t.Context(), identity.User{Email: "release@pingcap.com", Service: true})
+	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master","pluginGitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"field":"pluginGitRef"`)
+	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tikv","edition":"next-gen","platform":"linux/amd64","gitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"field":"edition"`)
+	response = post(machine, path, `{"createdBy":"release@pingcap.com","request":{"product":"tikv","edition":"next-gen","platform":"linux/amd64","githubRepo":"tidbcloud/cloud-storage-engine","gitRef":"branch/master"}}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"edition":"nextgen"`)
+	require.Equal(t, "nextgen", event().header.Get("Ce-ParamProfile"))
+
 	env.service.Reload(&config.Service{
-		ProductRepoMap: products.repos,
-		DevBuild: config.DevBuild{BrowserEditions: map[string][]config.BrowserEdition{
-			"tidb": {{ID: "enterprise", Label: "Internal Enterprise", Platforms: []string{LinuxArm64}, PluginGitRef: true}},
-			"tidb-cse": {
+		DevBuild: config.DevBuild{Products: map[string]config.DevBuildProduct{
+			"tidb": {Repo: "pingcap/tidb", Editions: []config.DevBuildEdition{
+				{ID: "enterprise", Label: "Internal Enterprise", Platforms: []string{LinuxArm64}, PluginGitRef: true},
+			}},
+			"tidb-cse": {Repo: "tidbcloud/tidb-cse", Editions: []config.DevBuildEdition{
 				{ID: "enterprise", Label: "Internal Enterprise"},
 				{ID: "community", Label: "Serverless"},
-			},
+			}},
 		}},
 	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, devbuildsvr.CapabilitiesDevbuildPath(), nil)
@@ -150,8 +166,13 @@ func TestBrowserCreateArtifactProfiles(t *testing.T) {
 	require.NotNil(t, serverless)
 	require.Equal(t, []string{"community"}, serverless.Editions)
 	require.Equal(t, "Serverless", serverless.EditionLabels["community"])
-	response = post(`{"request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
-	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-	require.Contains(t, response.Body.String(), `"field":"edition"`)
-	require.Equal(t, 1, env.count(t))
+	for _, caller := range []struct {
+		ctx  context.Context
+		path string
+	}{{ctx, path}, {machine, path}, {machine, path + "?dryrun=true"}} {
+		response = post(caller.ctx, caller.path, `{"createdBy":"release@pingcap.com","request":{"product":"tidb","edition":"enterprise-without-plugins","platform":"linux/amd64","gitRef":"branch/master"}}`)
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), `"field":"edition"`)
+	}
+	require.Equal(t, 2, env.count(t))
 }

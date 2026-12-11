@@ -89,7 +89,7 @@ func TestRepoAllowlist_RejectsBadEntries(t *testing.T) {
 
 func TestDevBuildValidate_AcceptsExactAndOwnerWildcard(t *testing.T) {
 	d := DevBuild{GithubRepoAllowlist: []string{"pingcap/tidb", "tidbcloud/*"}}
-	if err := d.Validate(nil); err != nil {
+	if err := d.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
 }
@@ -97,7 +97,7 @@ func TestDevBuildValidate_AcceptsExactAndOwnerWildcard(t *testing.T) {
 func TestDevBuildValidate_RejectsBadEntries(t *testing.T) {
 	for _, entry := range []string{"*/*", "*/tidb", "pingcap/tid*", "pingcap", "pingcap/", ""} {
 		d := DevBuild{GithubRepoAllowlist: []string{"pingcap/tidb", entry}}
-		err := d.Validate(nil)
+		err := d.Validate()
 		if err == nil {
 			t.Errorf("Validate() with entry %q error = nil, want error", entry)
 			continue
@@ -110,26 +110,25 @@ func TestDevBuildValidate_RejectsBadEntries(t *testing.T) {
 
 func TestDevBuildValidate_DedupesCaseInsensitively(t *testing.T) {
 	d := DevBuild{GithubRepoAllowlist: []string{"PingCAP/TiDB", "pingcap/tidb", "pingcap/tidb"}}
-	if err := d.Validate(nil); err != nil {
+	if err := d.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
 }
 
 func TestDevBuildValidate_EmptySkipsProductCoverage(t *testing.T) {
-	d := DevBuild{}
-	products := map[string]string{"tidb": "pingcap/tidb", "pd": "pingcap/pd"}
-	if err := d.Validate(products); err != nil {
+	d := DevBuild{Products: map[string]DevBuildProduct{"tidb": {Repo: "pingcap/tidb"}, "pd": {Repo: "pingcap/pd"}}}
+	if err := d.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v, want nil (empty allowlist skips coverage)", err)
 	}
 }
 
 func TestDevBuildValidate_RequiresProductCoverage(t *testing.T) {
 	d := DevBuild{GithubRepoAllowlist: []string{"tidbcloud/*"}}
-	products := map[string]string{
-		"tidb": "pingcap/tidb",
-		"cse":  "tidbcloud/cloud-storage-engine",
+	d.Products = map[string]DevBuildProduct{
+		"tidb": {Repo: "pingcap/tidb"},
+		"cse":  {Repo: "tidbcloud/cloud-storage-engine"},
 	}
-	err := d.Validate(products)
+	err := d.Validate()
 	if err == nil {
 		t.Fatal("Validate() error = nil, want coverage error")
 	}
@@ -143,7 +142,7 @@ func TestDevBuildValidate_RequiresProductCoverage(t *testing.T) {
 
 	// Covering every product value makes the revision valid again.
 	d.GithubRepoAllowlist = append(d.GithubRepoAllowlist, "pingcap/tidb")
-	if err := d.Validate(products); err != nil {
+	if err := d.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v, want nil", err)
 	}
 }

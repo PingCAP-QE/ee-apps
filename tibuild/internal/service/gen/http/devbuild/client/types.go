@@ -286,13 +286,15 @@ type DevBuildProductCapabilityResponseBody struct {
 	EditionLabels map[string]string `form:"editionLabels,omitempty" json:"editionLabels,omitempty" xml:"editionLabels,omitempty"`
 	Platforms     []string          `form:"platforms,omitempty" json:"platforms,omitempty" xml:"platforms,omitempty"`
 	// Platforms available for editions with narrower platform support
-	EditionPlatforms  map[string][]string                 `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
-	DefaultEdition    *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
-	DefaultPlatform   *string                             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
-	DefaultRepository *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
-	Repositories      []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
-	PluginEditions    []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
-	BuilderImages     []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
+	EditionPlatforms map[string][]string `form:"editionPlatforms,omitempty" json:"editionPlatforms,omitempty" xml:"editionPlatforms,omitempty"`
+	// Source repositories required for editions with repository restrictions
+	EditionRepositories map[string][]string                 `form:"editionRepositories,omitempty" json:"editionRepositories,omitempty" xml:"editionRepositories,omitempty"`
+	DefaultEdition      *string                             `form:"defaultEdition,omitempty" json:"defaultEdition,omitempty" xml:"defaultEdition,omitempty"`
+	DefaultPlatform     *string                             `form:"defaultPlatform,omitempty" json:"defaultPlatform,omitempty" xml:"defaultPlatform,omitempty"`
+	DefaultRepository   *string                             `form:"defaultRepository,omitempty" json:"defaultRepository,omitempty" xml:"defaultRepository,omitempty"`
+	Repositories        []string                            `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
+	PluginEditions      []string                            `form:"pluginEditions,omitempty" json:"pluginEditions,omitempty" xml:"pluginEditions,omitempty"`
+	BuilderImages       []*DevBuildBuilderImageResponseBody `form:"builderImages,omitempty" json:"builderImages,omitempty" xml:"builderImages,omitempty"`
 }
 
 // DevBuildBuilderImageResponseBody is used to define fields on response body

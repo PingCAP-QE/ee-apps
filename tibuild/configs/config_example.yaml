@@ -102,20 +102,28 @@ lark:
     - name: "devbuild-team"
       chat_id: "oc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
-# Devbuild request policy.
+# DevBuild capabilities and request policy.
 devbuild:
-  # Optional full replacement of the browser edition list for each product
-  # listed here. Other products use pkg/config/browser_devbuild.yaml.
-  # The first edition is selected by default. Only products present in
-  # product_repo_map are shown. Use "*" to override the fallback for products
-  # without a specific list. Hot-reloadable.
-  # browser_editions:
-  #   tidb:
-  #     - {id: community, label: Community}
-  #     - {id: enterprise, label: Enterprise, plugin_git_ref: true}
-  #   tiflash:
-  #     - {id: community, label: Community}
-  #     - {id: enterprise, label: Enterprise, platforms: [linux, linux/amd64, linux/arm64]}
+  # Configured products and their default source repositories. An optional
+  # editions list replaces that product's defaults from
+  # pkg/config/devbuild_editions.yaml for all create callers. Entries can
+  # restrict platforms and source repositories. Hot-reloadable.
+  products:
+    tidb-cse: {repo: tidbcloud/tidb-cse}
+    pd-cse: {repo: tidbcloud/pd-cse}
+    tidb-operator-cse: {repo: tidbcloud/tidb-operator-cse}
+    cassandra-on-mysql: {repo: tidbcloud/cassandra-on-mysql}
+    qdrant-on-tidb: {repo: tidbcloud/qdrant-on-tidb}
+    pd: {repo: tikv/pd}
+    tidb:
+      repo: pingcap/tidb
+      # editions:
+      #   - {id: community, label: Community}
+      #   - {id: enterprise, label: Enterprise, plugin_git_ref: true}
+
+  # Map image URL prefix to the internal mirror URL prefix shown in build details.
+  image_mirror_url_map:
+    "gcr.io/": "<your-mirror>/"
 
   # Optional Delivery Approval form URL for binary artifacts.
   delivery_approval_url: ""
@@ -139,8 +147,8 @@ devbuild:
   # "<owner>/<repo>" or "<owner>/*"; matching is case-insensitive.
   #
   # A non-empty list is fail-closed and must cover every value of
-  # product_repo_map (the product default is used without the lookup), so add a
-  # product's repository here whenever product_repo_map gains that product.
+  # products (the product default is used without the lookup), so add each
+  # product's repository here when enabling it.
   # Empty means only an explicit value equal to the product default is allowed.
   # Hot-reloadable: changes take effect without a restart.
   github_repo_allowlist: []
@@ -148,20 +156,6 @@ devbuild:
   # github_repo_allowlist:
   #   - pingcap/tidb
   #   - tidbcloud/*
-
-# Map product name -> GitHub repo (<org>/<repo>)
-product_repo_map:
-  tidb-cse: tidbcloud/tidb-cse
-  pd-cse: tidbcloud/pd-cse
-  tidb-operator-cse: tidbcloud/tidb-operator-cse
-  cassandra-on-mysql: tidbcloud/cassandra-on-mysql
-  qdrant-on-tidb: tidbcloud/qdrant-on-tidb
-  pd: pingcap/pd
-  tidb: pingcap/tidb
-
-# Map image URL prefix -> mirror URL prefix
-image_mirror_url_map:
-  "gcr.io/": "<your-mirror>/"
 
 # Image sync (copy) service configuration
 image_sync:

@@ -31,7 +31,6 @@ type devbuildsrvc struct {
 	logger                *zerolog.Logger
 	dbClient              *ent.Client
 	products              atomic.Pointer[devbuildProducts]
-	imageMirrorURLMap     map[string]string
 	builderImageAllowlist []string
 	// repoAllowlist holds the current devbuild githubRepo policy. It is
 	// replaced as a whole by Reload, so request handlers read it without a lock.
@@ -78,7 +77,6 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 	srvc := devbuildsrvc{
 		logger:                 logger,
 		dbClient:               dbClient,
-		imageMirrorURLMap:      cfg.ImageMirrorURLMap,
 		builderImageAllowlist:  cfg.DevBuild.BuilderImageAllowedRepositories,
 		ghClient:               NewGitHubClientWithConfig(cfg.Github),
 		tektonCloudEventClient: client,
@@ -223,7 +221,7 @@ func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabi
 // supportedPlatforms lists the build platforms advertised to clients. macOS
 // (darwin) devbuilds run through the Tekton pipeline backed by a MacBuild
 // CustomRun; platforms are advertised uniformly across products.
-var supportedPlatforms = config.BrowserBuildPlatforms()
+var supportedPlatforms = config.DevBuildPlatforms()
 
 // Create and trigger devbuild
 func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
@@ -254,7 +252,7 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	}
 
 	// 1. insert a new record into the database
-	record, refInfo, err := s.newBuildEntity(ctx, p, products.repos)
+	record, refInfo, err := s.newBuildEntity(ctx, p, products)
 	if err != nil {
 		// API errors from ref resolution are already specific (400 vs 500) and
 		// must reach the client unchanged.
@@ -307,9 +305,10 @@ func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbui
 	s.addArtifactLinks(res.Status.BuildReport)
 
 	// Append the internal image URL to the image list
+	mirrors := s.currentProducts().policy.ImageMirrorURLMap
 	for i, img := range res.Status.BuildReport.Images {
 		if img.InternalURL == nil {
-			res.Status.BuildReport.Images[i].InternalURL = s.getInternalImageURL(img.URL)
+			res.Status.BuildReport.Images[i].InternalURL = getInternalImageURL(img.URL, mirrors)
 		}
 	}
 
@@ -569,8 +568,8 @@ func (s *devbuildsrvc) extractDevBuildID(data any, source string) (int, error) {
 	return 0, nil
 }
 
-func (s *devbuildsrvc) getInternalImageURL(img string) *string {
-	for srcPrefix, dstPrefix := range s.imageMirrorURLMap {
+func getInternalImageURL(img string, mirrors map[string]string) *string {
+	for srcPrefix, dstPrefix := range mirrors {
 		if strings.HasPrefix(img, srcPrefix) {
 			ret := strings.Replace(img, srcPrefix, dstPrefix, 1)
 			return &ret

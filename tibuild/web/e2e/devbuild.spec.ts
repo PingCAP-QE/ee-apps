@@ -274,6 +274,7 @@ const createCapabilities = {
       community: "Community", enterprise: "Enterprise", "enterprise-without-plugins": "Enterprise build without plugins",
       nextgen: "NextGen", failpoint: "Failpoint",
     },
+    editionRepositories: { nextgen: ["pingcap-qe/tidb"] },
     platforms: ["linux", "linux/amd64"],
     defaultEdition: "community", defaultPlatform: "linux", defaultRepository: "pingcap/tidb",
     repositories: ["pingcap/tidb", "pingcap-qe/tidb"], pluginEditions: ["enterprise"],
@@ -343,6 +344,7 @@ test("validates dependent create inputs before submitting and opens the new buil
   expect(submitted).toHaveLength(0);
   await version.fill("  v8.5.0-test.1  ");
   await dialog.getByRole("combobox", { name: /Edition/ }).click();
+  await expect(page.getByRole("option", { name: "NextGen", exact: true })).toBeEnabled();
   await page.getByRole("option", { name: "Enterprise", exact: true }).click();
   const plugin = dialog.getByRole("textbox", { name: /Enterprise plugin/ });
   await plugin.fill("pull/42");
@@ -397,6 +399,7 @@ test("offers editions by product and switches to a supported platform", async ({
   await chooseTiDB(dialog);
   await expect(edition).toHaveText("Community");
   await edition.click();
+  await expect(page.getByRole("option", { name: "NextGen", exact: true })).toBeDisabled();
   await page.getByRole("option", { name: "Enterprise", exact: true }).click();
   await dialog.getByRole("button", { name: "Advanced options" }).click();
   await plugin.fill("branch/master");

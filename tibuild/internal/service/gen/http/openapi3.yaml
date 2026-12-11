@@ -1982,7 +1982,7 @@ paths:
             tags:
                 - devbuild
             summary: capabilities devbuild
-            description: List products and options supported by the EE Portal build form
+            description: List the configured DevBuild products, supported editions, and their constraints
             operationId: devbuild#capabilities
             responses:
                 "200":
@@ -4248,6 +4248,27 @@ components:
                             - Eveniet ad sed nemo.
                             - Id harum et.
                             - Ut magni.
+                editionRepositories:
+                    type: object
+                    description: Source repositories required for editions with repository restrictions
+                    example:
+                        Labore qui ut.:
+                            - Quod eaque.
+                            - Rerum quia omnis maxime incidunt et.
+                            - Ipsum consequatur esse non consequuntur.
+                        Officiis quas ut.:
+                            - At aut.
+                            - Dolores reprehenderit nobis et.
+                            - Repudiandae corrupti iure nam eius dicta corporis.
+                            - Ut veritatis beatae doloremque.
+                    additionalProperties:
+                        type: array
+                        items:
+                            type: string
+                            example: Modi eligendi nostrum.
+                        example:
+                            - At totam rem eaque aut.
+                            - Similique officia mollitia quasi quo accusamus.
                 editions:
                     type: array
                     items:

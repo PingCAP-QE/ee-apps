@@ -164,7 +164,7 @@ var _ = Service("devbuild", func() {
 	})
 
 	Method("capabilities", func() {
-		Description("List products and options supported by the EE Portal build form")
+		Description("List the configured DevBuild products, supported editions, and their constraints")
 		Result(DevBuildCapabilities)
 		HTTP(func() {
 			GET("/capabilities")
@@ -351,6 +351,7 @@ var DevBuildProductCapability = Type("DevBuildProductCapability", func() {
 	Attribute("editionLabels", MapOf(String, String), "Display labels keyed by edition ID")
 	Attribute("platforms", ArrayOf(String))
 	Attribute("editionPlatforms", MapOf(String, ArrayOf(String)), "Platforms available for editions with narrower platform support")
+	Attribute("editionRepositories", MapOf(String, ArrayOf(String)), "Source repositories required for editions with repository restrictions")
 	Attribute("defaultEdition", String)
 	Attribute("defaultPlatform", String)
 	Attribute("defaultRepository", String)

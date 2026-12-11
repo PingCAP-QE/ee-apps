@@ -32,7 +32,7 @@ func validatePipelineEngine(engine *string) error {
 	return nil
 }
 
-func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload, repos map[string]string) (*ent.DevBuild, gitRefInfo, error) {
+func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload, products devbuildProducts) (*ent.DevBuild, gitRefInfo, error) {
 	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
 		return nil, gitRefInfo{}, err
 	}
@@ -49,11 +49,15 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 
 	// 1. get the github full repo. Honor an explicit repo from the request,
 	// and fall back to the product default only when it is not provided.
-	githubFullRepo, err := resolveGithubRepo(derefString(p.Request.GithubRepo), repos, p.Request.Product, s.currentAllowlist())
+	githubFullRepo, err := resolveGithubRepo(derefString(p.Request.GithubRepo), products.repos, p.Request.Product, s.currentAllowlist())
 	if err != nil {
 		if isRepoDenied(err) {
 			s.recordRepoDenied("create", derefString(p.Request.GithubRepo), p.Request.Product, derefString(p.CreatedBy))
 		}
+		return nil, gitRefInfo{}, err
+	}
+	edition, err := validateBuildEdition(products.capability(p.Request.Product), p.Request, githubFullRepo)
+	if err != nil {
 		return nil, gitRefInfo{}, err
 	}
 	if !validGitRef(p.Request.GitRef) {
@@ -74,10 +78,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	}
 
 	// 3. create the entity
-	edition := normalizeEdition(p.Request.Edition)
-	if capability, ok := productBuildCapabilities[p.Request.Product]; ok && edition == "" {
-		edition = capability.Editions[0]
-	}
 	create := s.dbClient.DevBuild.Create().
 		SetProduct(p.Request.Product).
 		SetEdition(edition).
@@ -106,7 +106,7 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 func (s *devbuildsrvc) refResolutionError(err error, repo, ref string) error {
 	var notFound *gitRefNotFoundError
 	if errors.As(err, &notFound) {
-		return browserFieldError("gitRef", notFound.Error())
+		return devbuildFieldError("gitRef", notFound.Error())
 	}
 
 	s.logger.Err(err).Str("github_repo", repo).Str("git_ref", ref).Msg("failed to resolve devbuild git ref")

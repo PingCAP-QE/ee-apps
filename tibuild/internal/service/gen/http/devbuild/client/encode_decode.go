@@ -897,6 +897,17 @@ func unmarshalDevBuildProductCapabilityResponseBodyToDevbuildDevBuildProductCapa
 			res.EditionPlatforms[tk] = tv
 		}
 	}
+	if v.EditionRepositories != nil {
+		res.EditionRepositories = make(map[string][]string, len(v.EditionRepositories))
+		for key, val := range v.EditionRepositories {
+			tk := key
+			tv := make([]string, len(val))
+			for i, val := range val {
+				tv[i] = val
+			}
+			res.EditionRepositories[tk] = tv
+		}
+	}
 	if v.Repositories != nil {
 		res.Repositories = make([]string, len(v.Repositories))
 		for i, val := range v.Repositories {

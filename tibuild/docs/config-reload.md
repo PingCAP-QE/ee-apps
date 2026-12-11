@@ -30,11 +30,15 @@ A change to any of these takes effect within one poll interval.
 | `worker.alerts.*` | alert thresholds and recipients |
 | `lark.channels` | notification recipients |
 | `image_sync.source_regx`, `image_sync.target_regx` | image sync request validation |
-| `github.*`, `tekton.*` (except `reconciler_interval`), `product_repo_map`, `image_mirror_url_map` | devbuild/hotfix behaviour |
+| `github.*`, `tekton.*` (except `reconciler_interval`) | GitHub client and Tekton behaviour |
+| `devbuild.products`, `devbuild.image_mirror_url_map` | product defaults, edition validation and capability discovery, and mirror links |
 | `devbuild.github_repo_allowlist` | which explicit `githubRepo` values create/dryrun/rerun accept; a change applies to the next request |
 
 `docs/publish.md` and the README describe what each key means; this page only
 says whether it is hot.
+
+The top-level `product_repo_map` and `image_mirror_url_map` are read as
+compatibility fallbacks when their respective nested maps are omitted.
 
 ## Keys that require a restart
 

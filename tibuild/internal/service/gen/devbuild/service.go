@@ -16,7 +16,8 @@ import (
 type Service interface {
 	// List devbuild with pagination support
 	List(context.Context, *ListPayload) (res []*DevBuild, err error)
-	// List products and options supported by the EE Portal build form
+	// List the configured DevBuild products, supported editions, and their
+	// constraints
 	Capabilities(context.Context) (res *DevBuildCapabilities, err error)
 	// Create and trigger devbuild
 	Create(context.Context, *CreatePayload) (res *DevBuild, err error)
@@ -135,13 +136,15 @@ type DevBuildProductCapability struct {
 	EditionLabels map[string]string
 	Platforms     []string
 	// Platforms available for editions with narrower platform support
-	EditionPlatforms  map[string][]string
-	DefaultEdition    string
-	DefaultPlatform   string
-	DefaultRepository *string
-	Repositories      []string
-	PluginEditions    []string
-	BuilderImages     []*DevBuildBuilderImage
+	EditionPlatforms map[string][]string
+	// Source repositories required for editions with repository restrictions
+	EditionRepositories map[string][]string
+	DefaultEdition      string
+	DefaultPlatform     string
+	DefaultRepository   *string
+	Repositories        []string
+	PluginEditions      []string
+	BuilderImages       []*DevBuildBuilderImage
 }
 
 type DevBuildSpec struct {

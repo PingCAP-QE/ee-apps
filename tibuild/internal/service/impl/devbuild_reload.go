@@ -15,9 +15,8 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 	// Update GitHub client with new token.
 	s.ghClient = NewGitHubClientWithConfig(cfg.Github)
 
-	// Update product repo and image mirror maps.
+	// Update the product capabilities, repositories and image mirror rules.
 	s.configureProducts(cfg)
-	s.imageMirrorURLMap = cfg.ImageMirrorURLMap
 	// Update the builder image allowlist (empty disallows overrides).
 	s.builderImageAllowlist = cfg.DevBuild.BuilderImageAllowedRepositories
 
