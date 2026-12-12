@@ -194,6 +194,17 @@ def test_azure_mutations_recover_the_original_acknowledged_result(db, action):
     assert faulty.fired == 1
 
 
+def test_incompatible_or_oversized_native_group_cannot_take_leases(db):
+    day, _, snapshot = configured(db)
+    snapshot['instances'].append({**snapshot['instances'][0], 'region': 'japaneast', 'machine_id': MACHINE + '2'})
+    store.plan_azure_day(db, day, snapshot, store.begin_azure_plan(db, day, now=NOW), now=NOW)
+    refs = store.azure_day_progress(db, day, now=NOW)['task_ids']
+    for group in (refs, refs * 2):
+        with pytest.raises(ValueError):
+            store.claim_azure_tasks(db, group, now=NOW)
+        assert store.azure_day_progress(db, day, now=NOW)['checkpoint_counts'] == {'pending': 2}
+
+
 def test_day_progress_is_full_population_and_preserves_missing_vs_zero(db):
     day, task_id = planned(db)
     initial = store.azure_day_progress(db, day, now=NOW)

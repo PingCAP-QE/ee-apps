@@ -201,7 +201,7 @@ def test_three_days_keep_source_scope_and_one_day_children_with_hardened_fixed_c
             assert args[args.index("--expected-epoch") + 1] == EPOCH
         if phase == "plan":
             assert "--require-source-dates" in args
-        assert spec["activeDeadlineSeconds"] == (2700 if worker else 1200)
+        assert spec["activeDeadlineSeconds"] == {"canary": 2700, "day": 7200}.get(phase, 1200)
         assert spec["ttlSecondsAfterFinished"] == 604800
         assert meta["labels"]["window-start"] == meta["labels"]["window-end"]
         assert meta["labels"]["run-start"] == "2026-11-01" and meta["labels"]["run-end"] == "2026-11-03"
