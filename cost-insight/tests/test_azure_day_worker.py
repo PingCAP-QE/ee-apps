@@ -32,6 +32,24 @@ def seed(setup,*ids):
     return engine,clock
 
 
+def test_compatible_native_group_needs_only_one_claim_and_one_settlement_commit(setup):
+    from sqlalchemy import event
+    engine, _ = seed(setup, A, B, A + '3')
+    commits = []
+    def on_commit(connection):
+        commits.append(1)
+    event.listen(engine, 'commit', on_commit)
+    try:
+        result = process_day(engine, DAY, now=NOW, reader=Reader({
+            A: {key: 0. for key in VALUES}, B: EMPTY, A + '3': {**EMPTY, 'cpu_avg_percent': 5., 'cpu_peak_percent': 8.},
+        }))
+    finally:
+        event.remove(engine, 'commit', on_commit)
+    assert len(commits) == 2
+    assert result['checkpoint_counts'] == {'done': 1, 'retry': 2}
+    assert (result['cpu_measured'], result['memory_measured'], result['missing_tasks']) == (2, 1, 2)
+
+
 def test_day_processing_distinct_from_measurement_coverage(setup):
     engine,_=seed(setup,A,B)
     reader=Reader({A:dict(VALUES),B:dict(EMPTY)})
@@ -77,6 +95,14 @@ def test_native_resource_not_found_is_missing_and_other_machine_is_committed(set
     assert details[A]['memory_peak_percent'] == 14
     assert all(details[B][key] is None for key in VALUES)
     assert details[B]['memory_supported'] is True
+
+
+def test_full_day_packs_compatible_native_groups_without_chunk_boundary_singletons(setup):
+    ids = [A + str(i) for i in range(18)]
+    engine, _ = seed(setup, *ids)
+    reader = Reader()
+    assert process_day(engine, DAY, reader=reader, now=NOW)['processing_complete']
+    assert [len(call[3]) for call in reader.calls] == [3] * 6
 
 
 def test_missing_retries_cannot_starve_later_refs_during_a_long_pass(setup):

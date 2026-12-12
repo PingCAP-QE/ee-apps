@@ -10,6 +10,7 @@ import os
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import event, inspect, select
@@ -216,6 +217,177 @@ def azure_retry_day(tidb):
         {"region": "westus3", "machine_id": ARM_ID, "resource_class": "azure_vmss",
          "billed_minutes": None, "memory_supported": True}]}
     return day, p, snapshot
+
+
+@pytest.fixture
+def azure_group(tidb, azure_retry_day):
+    day, profile, snapshot = azure_retry_day
+    instance = snapshot["instances"][0]
+    snapshot["instances"] = [{**instance, "machine_id": ARM_ID[:-1] + str(i)} for i in range(3)]
+    store.plan_azure_day(tidb, day, snapshot, store.begin_azure_plan(tidb, day))
+    progress = store.azure_day_progress(tidb, day)
+    return day, profile, progress["task_ids"], progress["lease_epoch"]
+
+
+@pytest.mark.parametrize("entrypoint", ["store", "worker"])
+@pytest.mark.parametrize("damage", ["duplicate_arm", "invalid_arm"])
+def test_invalid_native_identity_rejected_before_any_sibling_lease(tidb, azure_group, entrypoint, damage):
+    _, _, ids, epoch = azure_group
+    with tidb.begin() as conn:
+        group = rows(conn, tasks)
+        target = dict(group[-1]["payload_json"])
+        target["machine_id"] = (group[0]["payload_json"]["machine_id"]
+                                if damage == "duplicate_arm" else "not-an-arm-id")
+        conn.execute(tasks.update().where(tasks.c.id == ids[-1]).values(payload_json=target))
+        before = rows(conn, tasks)
+    reader = azure.AzureReader(credential=Mock(), opener=Mock())
+    updates = []
+    def watch(connection, cursor, statement, parameters, context, many):
+        if statement.strip().upper().startswith("UPDATE UTILIZATION_TASK "):
+            updates.append(statement)
+    event.listen(tidb, "before_cursor_execute", watch)
+    try:
+        with pytest.raises(ValueError):
+            if entrypoint == "store":
+                store.claim_azure_tasks(tidb, ids, expected_epoch=epoch)
+            else:
+                runner.work_batch(tidb, None, ids, azure_epoch=epoch, azure_reader=reader)
+    finally:
+        event.remove(tidb, "before_cursor_execute", watch)
+    assert updates == []
+    reader.credential.get_token.assert_not_called()
+    reader.opener.assert_not_called()
+    with tidb.connect() as conn:
+        assert rows(conn, tasks) == before
+
+
+def test_native_group_preserves_unknown_references_and_duplicate_delivery(tidb, azure_group):
+    _, _, ids, epoch = azure_group
+    unknown = "f" * 64
+    assert unknown not in ids
+    claims = store.claim_azure_tasks(tidb, [ids[0], unknown, ids[0]], expected_epoch=epoch)
+    assert claims[0]["id"] == ids[0] and claims[1:] == [None, None]
+    assert store.claim_task(tidb, unknown, account_id=azure.ACCOUNT_ID, expected_epoch=epoch) is None
+    assert store.claim_task(tidb, ids[0], account_id=azure.ACCOUNT_ID, expected_epoch=epoch) is None
+    with tidb.connect() as conn:
+        group = rows(conn, tasks)
+    assert [row["status"] for row in group] == ["running", "pending", "pending"]
+    assert group[0]["lease_token"] == claims[0]["lease_token"]
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_native_group_recovers_all_original_tokens_and_mixed_results(tidb, azure_group, phase):
+    from test_azure_db_retry import VALUES, FaultEngine
+    day, _, ids, epoch = azure_group
+    faulty = FaultEngine(tidb, phase=phase)
+    claims = store.claim_azure_tasks(faulty, ids, expected_epoch=epoch)
+    tokens = [task['lease_token'] for task in claims]
+    assert faulty.fired == 1 and len(set(tokens)) == 3 and all(t.startswith(epoch) for t in tokens)
+    with tidb.connect() as conn:
+        assert conn.execute(select(tasks.c.lease_token).order_by(tasks.c.id)).scalars().all() == tokens
+    values = [{key: 0 for key in VALUES}, {'cpu_avg_percent': 3, 'cpu_peak_percent': 4}, None]
+    entries = {ref: (token, value) for ref, token, value in zip(ids, tokens, values, strict=True)}
+    if phase == 'after_commit':
+        with tidb.begin() as conn:
+            until = store.database_now(conn) + timedelta(seconds=2)
+            conn.execute(tasks.update().where(tasks.c.id.in_(ids)).values(lease_until=until))
+    faulty = FaultEngine(tidb, phase=phase, after_fault=(lambda: time.sleep(2.2)) if phase == 'after_commit' else None)
+    assert store.settle_azure_tasks(faulty, entries, expected_epoch=epoch) == [True, 'retry', 'retry']
+    progress = store.azure_day_progress(tidb, day)
+    assert faulty.fired == 1 and progress['checkpoint_counts'] == {'done': 1, 'retry': 2}
+    assert (progress['cpu_measured'], progress['memory_measured']) == (2, 1)
+    assert [progress['task_details'][ref]['cpu_avg_percent'] for ref in ids] == [0, 3, None]
+    assert [progress['task_details'][ref]['memory_peak_percent'] for ref in ids] == [0, None, None]
+
+
+@pytest.mark.parametrize('change', ['intermediate', 'billing', 'owner', 'epoch'])
+def test_changed_native_group_is_not_replayed(tidb, azure_group, change, monkeypatch):
+    from test_azure_db_retry import VALUES, FaultEngine
+    day, profile, ids, epoch = azure_group
+    claims = store.claim_azure_tasks(tidb, ids, expected_epoch=epoch)
+    entries = {task['id']: (task['lease_token'], VALUES) for task in claims}
+    def change_sibling():
+        if change == 'epoch':
+            store.configure_azure(tidb, profile, start_date=day, enabled=False, expected_epoch=epoch)
+            store.configure_azure(tidb, profile, start_date=day, enabled=True)
+        else:
+            with tidb.begin() as conn:
+                if change == 'billing':
+                    conn.execute(machines.update().where(machines.c.machine_id == claims[-1]['payload_json']['machine_id'])
+                                 .values(cpu_sample_minutes=90, memory_sample_minutes=90))
+                else:
+                    conn.execute(tasks.update().where(tasks.c.id == ids[-1]).values(lease_token='other-owner'))
+    if change == 'intermediate':
+        faulty = FaultEngine(tidb, phase='after_write')  # Durable subset is neither BEFORE nor AFTER.
+    else:
+        faulty = FaultEngine(tidb, phase='before_commit')
+        monkeypatch.setattr(time, 'sleep', lambda _: change_sibling())  # Only after BEFORE readback.
+    with pytest.raises(store.AzureCollectionDisabled if change == 'epoch' else store.AzureWriteUncertain):
+        store.settle_azure_tasks(faulty, entries, expected_epoch=epoch)
+    assert faulty.fired == 1
+    progress = store.azure_day_progress(tidb, day)
+    assert progress['checkpoint_counts'] == {'running': 3}
+    assert progress['cpu_measured'] == int(change == 'intermediate')
+    with tidb.connect() as conn:
+        if change == 'owner':
+            assert conn.execute(select(tasks.c.lease_token).where(tasks.c.id == ids[-1])).scalar_one() == 'other-owner'
+        elif change == 'billing':
+            assert conn.execute(select(machines.c.cpu_sample_minutes).where(
+                machines.c.machine_id == claims[-1]['payload_json']['machine_id'])).scalar_one() == 90
+        elif change == 'epoch':
+            assert progress['lease_epoch'] != epoch
+
+
+def test_native_group_earliest_expiry_after_proof_rolls_back_every_member(tidb, azure_group):
+    from test_azure_db_retry import VALUES, ProofBoundary
+    day, _, ids, epoch = azure_group
+    claims = store.claim_azure_tasks(tidb, ids, expected_epoch=epoch)
+    entries = {c['id']: (c['lease_token'], VALUES) for c in claims}
+    with tidb.begin() as conn:
+        until = store.database_now(conn) + timedelta(seconds=2)
+        conn.execute(tasks.update().where(tasks.c.id == ids[-1]).values(lease_until=until))
+    with ProofBoundary(tidb, lambda: time.sleep(2.2)) as proof, pytest.raises(ValueError, match='lease/deadline'):
+        store.settle_azure_tasks(tidb, entries, expected_epoch=epoch)
+    progress = store.azure_day_progress(tidb, day)
+    assert proof.fired and progress['cpu_measured'] == 0 and progress['checkpoint_counts'] == {'running': 3}
+    assert store.settle_azure_tasks(tidb, entries, expected_epoch=epoch) == [True, True, False]
+
+
+def test_resumed_full_day_preserves_done_and_revisits_due_missing_only_once(tidb, azure_retry_day):
+    from cost_insight.jobs.azure_utilization_day import process_day
+    from test_azure_db_retry import VALUES
+    day, profile, snapshot = azure_retry_day
+    epoch = store.configure_azure(tidb, {**profile, 'credential': 'workload_identity'},
+                                  start_date=day, enabled=True)['lease_epoch']
+    base = ARM_ID.rsplit('/', 1)[0]
+    snapshot['instances'] = [dict(snapshot['instances'][0], machine_id=f'{base}/{i}',
+                                  region='westus3' if i < 988 else 'japaneast') for i in range(1336)]
+    store.plan_azure_day(tidb, day, snapshot, store.begin_azure_plan(tidb, day, expected_epoch=epoch))
+    progress = store.azure_day_progress(tidb, day)
+    refs = {int(d['machine_id'].rsplit('/', 1)[1]): ref for ref, d in progress['task_details'].items()}
+    done = set(range(516)) | set(range(988, 1021))
+    remaining = sorted(refs.keys() - done)
+    missing = set(remaining[:535])
+    with tidb.begin() as conn:
+        conn.execute(tasks.update().where(tasks.c.id.in_([refs[i] for i in done])).values(status='done'))
+        conn.execute(machines.update().where(machines.c.machine_id.in_([f'{base}/{i}' for i in done])).values(
+            cpu_percent_sum=12, cpu_peak_percent=32, memory_percent_sum=15, memory_peak_percent=70))
+        conn.execute(tasks.update().where(tasks.c.id.in_([refs[i] for i in missing])).values(status='retry'))
+    assert store.azure_day_progress(tidb, day)['checkpoint_counts'] == {'done': 549, 'retry': 535, 'pending': 252}
+    seen = []
+    class Reader:
+        def daily(self, date, region, kind, machines):
+            ids = [int(mid.rsplit('/', 1)[1]) for mid in machines]
+            assert 1 <= len(ids) <= 3 and all(region == ('westus3' if i < 988 else 'japaneast') for i in ids)
+            seen.extend(ids)
+            return {mid: {} if i in missing else VALUES for mid, i in zip(machines, ids, strict=True)}
+    receipt = process_day(tidb, day, reader=Reader(), expected_epoch=epoch)
+    assert sorted(seen) == remaining
+    assert receipt['processing_complete'] and not receipt['measurement_complete']
+    assert receipt['checkpoint_counts'] == {'done': 801, 'retry': 535}
+    assert (receipt['cpu_measured'], receipt['memory_measured'], receipt['missing_tasks']) == (801, 801, 535)
+    details = store.azure_day_progress(tidb, day)['task_details']
+    assert all(details[refs[i]]['cpu_avg_percent'] == 12 and details[refs[i]]['memory_peak_percent'] == 70 for i in done)
 
 
 @pytest.mark.parametrize("action", ["configure", "begin", "release", "publish", "claim", "complete", "partial", "fail"])

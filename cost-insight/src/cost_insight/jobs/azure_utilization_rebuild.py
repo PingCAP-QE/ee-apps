@@ -183,7 +183,8 @@ def _manifest(config, phase, day, scope_hash, *, expected_epoch=None):
                "resources": {"requests": {"cpu": "250m", "memory": "512Mi"},
                              "limits": {"cpu": "1", "memory": "1Gi"}}}]}
     spec = {"backoffLimit": 0, "parallelism": 1, "completions": 1, "podReplacementPolicy": "Failed",
-            "activeDeadlineSeconds": 2700 if worker else 1200, "ttlSecondsAfterFinished": 7 * 86400,
+            "activeDeadlineSeconds": {"day": 7200, "canary": 2700}.get(phase, 1200),
+            "ttlSecondsAfterFinished": 7 * 86400,
             "template": {"metadata": {"labels": labels}, "spec": pod}}
     return {"apiVersion": "batch/v1", "kind": "Job", "metadata": {
         "name": name, "namespace": config["namespace"], "labels": labels,
