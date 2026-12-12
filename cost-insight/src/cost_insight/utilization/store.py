@@ -1288,11 +1288,21 @@ def _claim(connection, row, state, clock, now):
 
 def claim_azure_tasks(engine, task_ids, *, now=None, expected_epoch=None):
     task_ids = tuple(task_ids)
+    if any(not isinstance(ref, str) or len(ref) != 64
+           or any(char not in "0123456789abcdef" for char in ref) for ref in task_ids):
+        raise ValueError("invalid Azure checkpoint reference")
     def operation(connection, guard, scope, clock):
         rows = {row["id"]: row for row in scope["tasks"]}
-        if any(row["kind"] != "machine" or row["payload_json"].get("contract_version") != azure.CONTRACT
-               or row["payload_json"].get("cluster_id") != "" for row in rows.values()):
-            raise ValueError("Azure immutable task contract does not match")
+        machine_ids = set()
+        for row in rows.values():
+            target = row["payload_json"]
+            if (row["kind"] != "machine" or target.get("contract_version") != azure.CONTRACT
+                    or target.get("cluster_id") != ""):
+                raise ValueError("Azure immutable task contract does not match")
+            azure.validate_identity(target["region"], target["machine_id"], target["resource_class"])
+            if target["machine_id"] in machine_ids:
+                raise ValueError("duplicate Azure machine identity in checkpoint group")
+            machine_ids.add(target["machine_id"])
         # A duplicate Kafka reference must not acquire a second token.
         claims = [_claim(connection, rows.pop(ref, None), guard, clock, now) for ref in task_ids]
         return claims, min((row["lease_until"] for row in claims if row), default=None)

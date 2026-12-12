@@ -10,6 +10,7 @@ import os
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import event, inspect, select
@@ -226,6 +227,52 @@ def azure_group(tidb, azure_retry_day):
     store.plan_azure_day(tidb, day, snapshot, store.begin_azure_plan(tidb, day))
     progress = store.azure_day_progress(tidb, day)
     return day, profile, progress["task_ids"], progress["lease_epoch"]
+
+
+@pytest.mark.parametrize("entrypoint", ["store", "worker"])
+@pytest.mark.parametrize("damage", ["duplicate_arm", "invalid_arm"])
+def test_invalid_native_identity_rejected_before_any_sibling_lease(tidb, azure_group, entrypoint, damage):
+    _, _, ids, epoch = azure_group
+    with tidb.begin() as conn:
+        group = rows(conn, tasks)
+        target = dict(group[-1]["payload_json"])
+        target["machine_id"] = (group[0]["payload_json"]["machine_id"]
+                                if damage == "duplicate_arm" else "not-an-arm-id")
+        conn.execute(tasks.update().where(tasks.c.id == ids[-1]).values(payload_json=target))
+        before = rows(conn, tasks)
+    reader = azure.AzureReader(credential=Mock(), opener=Mock())
+    updates = []
+    def watch(connection, cursor, statement, parameters, context, many):
+        if statement.strip().upper().startswith("UPDATE UTILIZATION_TASK "):
+            updates.append(statement)
+    event.listen(tidb, "before_cursor_execute", watch)
+    try:
+        with pytest.raises(ValueError):
+            if entrypoint == "store":
+                store.claim_azure_tasks(tidb, ids, expected_epoch=epoch)
+            else:
+                runner.work_batch(tidb, None, ids, azure_epoch=epoch, azure_reader=reader)
+    finally:
+        event.remove(tidb, "before_cursor_execute", watch)
+    assert updates == []
+    reader.credential.get_token.assert_not_called()
+    reader.opener.assert_not_called()
+    with tidb.connect() as conn:
+        assert rows(conn, tasks) == before
+
+
+def test_native_group_preserves_unknown_references_and_duplicate_delivery(tidb, azure_group):
+    _, _, ids, epoch = azure_group
+    unknown = "f" * 64
+    assert unknown not in ids
+    claims = store.claim_azure_tasks(tidb, [ids[0], unknown, ids[0]], expected_epoch=epoch)
+    assert claims[0]["id"] == ids[0] and claims[1:] == [None, None]
+    assert store.claim_task(tidb, unknown, account_id=azure.ACCOUNT_ID, expected_epoch=epoch) is None
+    assert store.claim_task(tidb, ids[0], account_id=azure.ACCOUNT_ID, expected_epoch=epoch) is None
+    with tidb.connect() as conn:
+        group = rows(conn, tasks)
+    assert [row["status"] for row in group] == ["running", "pending", "pending"]
+    assert group[0]["lease_token"] == claims[0]["lease_token"]
 
 
 @pytest.mark.parametrize("phase", ["before_commit", "after_commit"])

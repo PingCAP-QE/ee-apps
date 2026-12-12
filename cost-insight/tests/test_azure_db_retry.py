@@ -205,6 +205,17 @@ def test_incompatible_or_oversized_native_group_cannot_take_leases(db):
         assert store.azure_day_progress(db, day, now=NOW)['checkpoint_counts'] == {'pending': 2}
 
 
+@pytest.mark.parametrize("reference", [
+    "not-a-checkpoint-ref", "", "a" * 63, "a" * 65, "A" * 64, "g" * 64,
+    "a" * 63 + "\n", None, 1, b"a" * 64, [],
+])
+def test_malformed_native_reference_cannot_take_sibling_lease(db, reference):
+    day, task_id = planned(db)
+    with pytest.raises(ValueError, match="reference"):
+        store.claim_azure_tasks(db, [task_id, reference], now=NOW)
+    assert store.azure_day_progress(db, day, now=NOW)["checkpoint_counts"] == {"pending": 1}
+
+
 def test_day_progress_is_full_population_and_preserves_missing_vs_zero(db):
     day, task_id = planned(db)
     initial = store.azure_day_progress(db, day, now=NOW)
