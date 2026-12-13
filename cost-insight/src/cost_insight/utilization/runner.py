@@ -4,10 +4,7 @@ import json
 import logging
 from collections import Counter
 from datetime import date, timedelta
-from ssl import SSLCertVerificationError
-from urllib.error import HTTPError, URLError
 
-from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 from sqlalchemy.exc import DBAPIError
 
 from cost_insight.utilization import aws, azure, policy, store
@@ -26,16 +23,6 @@ MAX_MACHINE_CANDIDATES = 5_000  # Tencent day inventory, separate from the reten
 
 class AzureSourceFailure(RuntimeError):
     """A permanent/unknown Azure source failure must stop, never be mistaken for N/A."""
-
-
-def _azure_transient(error):
-    if isinstance(error, HTTPError):
-        return error.code in (408, 429, 500, 502, 503, 504)
-    if isinstance(error, URLError):
-        error = error.reason
-    if isinstance(error, SSLCertVerificationError):
-        return False
-    return isinstance(error, (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError))
 
 
 def _ready(engine, profile, now=None):
@@ -304,7 +291,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
         except Exception as exc:  # durable source retry, no source payload in logs
             if is_azure and isinstance(exc, DBAPIError):
                 raise  # A database failure must never become source retry or Kafka ACK.
-            permanent_azure = is_azure and not _azure_transient(exc)
+            permanent_azure = is_azure and not azure.transient_error(exc)
             replay_subset = isinstance(exc, SourceReplayExpired) and any(
                 task["window_start"] > start for task in batch
             )
@@ -319,12 +306,13 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                 for task in batch:
                     settle([task])
                 return
-            LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
             if is_azure:
+                LOG.warning("utilization source attempt failed: %s status=%s", azure.error_class(exc), azure.http_status(exc))
                 saved = settle_azure(batch, {})
                 if permanent_azure and saved:
                     raise AzureSourceFailure("Azure source authentication, contract or unknown failure; stopping") from None
             else:
+                LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
                 for task in batch:
                     store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
                     results.append("retry")

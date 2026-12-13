@@ -11,11 +11,16 @@ import math
 import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException, HTTPResponse
 from pathlib import Path
-from urllib.error import HTTPError
+from ssl import SSLCertVerificationError
+from time import monotonic, sleep, time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 from google.cloud import bigquery
 
 from cost_insight.common.bigquery import build_billing_bigquery_client
@@ -33,6 +38,9 @@ CONTRACT = "azure-vm-native-daily-v1"
 MAX_CANDIDATES = 5_000
 MAX_BATCH = 3  # Only a three-resource Batch has independent source validation.
 MAX_RESPONSE_BYTES = 1024**2
+_READ_BUDGET_SECONDS = 120
+_MAX_READ_RETRIES = 2  # Shared across every remaining-member request in one daily read.
+_NETWORK_ERRORS = (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError)
 MAX_SOURCE_ROWS = 50_000
 BILLING_TABLE = "warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_*"
 NAMESPACES = {"azure_vm": "Microsoft.Compute/virtualMachines",
@@ -247,6 +255,69 @@ class _NoRedirect(HTTPRedirectHandler):
         raise ValueError("Azure metrics redirects are not permitted")
 
 
+def http_status(error):
+    if isinstance(error, HTTPError) and isinstance(error.code, int):
+        code = int.__int__(error.code)  # Strip subclasses before comparison or logging.
+        if 100 <= code <= 599:
+            return code
+    return None
+
+
+def transient_error(error):
+    if isinstance(error, HTTPError):
+        return http_status(error) in (408, 429, 500, 502, 503, 504)
+    if isinstance(error, URLError):
+        error = error.reason
+    return not isinstance(error, SSLCertVerificationError) and isinstance(error, _NETWORK_ERRORS)
+
+
+def error_class(error):
+    # Only fixed labels: never format a provider object, even its dynamic class name.
+    return next((cls.__name__ for cls in (HTTPError, URLError, *_NETWORK_ERRORS, ValueError)
+                 if isinstance(error, cls)), 'OtherError')
+
+
+def _retry_wait(error, retries):
+    backoff = 2 ** retries
+    hint = error.headers.get('Retry-After') if isinstance(error, HTTPError) and error.headers else None
+    if type(hint) is not str:
+        return backoff
+    hint = hint.strip()
+    if hint.isascii() and hint.isdigit():
+        return max(backoff, float(hint))  # Oversize numbers become infinity and never fit.
+    try:
+        stamp = parsedate_to_datetime(hint)
+        if stamp.tzinfo is None:  # The obsolete HTTP asctime form is also UTC.
+            stamp = stamp.replace(tzinfo=UTC)
+        return max(backoff, stamp.timestamp() - time())
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return backoff
+
+
+def _unavailable_member(exc, machine_ids):
+    try:
+        body = exc.read(MAX_RESPONSE_BYTES + 1)
+    except (OSError, HTTPException, ServiceRequestError, ServiceResponseError):
+        return None  # An unreadable 404 is still an unknown 404, not a transient response.
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError("Azure metrics error response exceeds byte budget") from None
+    # HTTPResponse.read(limit) can return a parseable prefix on early EOF without raising.
+    if isinstance(exc.fp, HTTPResponse) and exc.fp.length not in (None, 0):
+        return None
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return None
+    message = error.get("message") if isinstance(error, dict) else None
+    resource = re.search(r"(?:^|\s)Resource:\s+(\S+)\.\s+TraceId:", message) if isinstance(message, str) else None
+    if (not isinstance(error, dict) or error.get("code") != "NotFound" or resource is None
+            or resource[1].lower() not in machine_ids or not message.startswith(
+                "The request includes a resource that could not be resolved, so no metrics could be returned.")):
+        return None
+    return resource[1].lower()
+
+
 class AzureReader:
     """Read the independently verified regional FULL daily contract, not minute data."""
 
@@ -264,6 +335,26 @@ class AzureReader:
         self.credential = credential
         self.opener = opener if opener is not None else build_opener(_NoRedirect()).open
 
+    def _native_batch(self, request, pending, timeout):
+        try:
+            with self.opener(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise ValueError("Azure metrics HTTP request failed")
+                return response.read(MAX_RESPONSE_BYTES + 1), None
+        except HTTPError as exc:
+            unavailable = None
+            try:
+                if http_status(exc) == 404:
+                    unavailable = _unavailable_member(exc, pending)
+            finally:
+                try:
+                    exc.close()
+                except Exception:  # noqa: BLE001 -- preserve source errors and fail closed on disposal
+                    unavailable = None
+            if unavailable is not None:
+                return None, unavailable
+            raise
+
     def daily(self, day, region, resource_class, machine_ids):
         if not 1 <= len(machine_ids) <= MAX_BATCH or len(set(machine_ids)) != len(machine_ids):
             raise ValueError("Azure daily Batch requires 1..3 unique machine IDs")
@@ -276,49 +367,50 @@ class AzureReader:
                             "starttime": start, "endtime": end, "interval": "FULL",
                             "aggregation": "average,minimum,maximum",
                             "metricnames": "Percentage CPU,Available Memory Percentage"}))
+        deadline = monotonic() + _READ_BUDGET_SECONDS
         token = self.credential.get_token("https://metrics.monitor.azure.com/.default").token
-        request = Request(url, data=json.dumps({"resourceids": list(machine_ids)}).encode(),
-                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                          method="POST")
-        try:
-            with self.opener(request, timeout=30) as response:
-                if response.status != 200:
-                    raise ValueError("Azure metrics HTTP request failed")
-                payload = response.read(MAX_RESPONSE_BYTES + 1)
-                LOG.info("Azure daily Batch region=%s machines=%d response_bytes=%d",
-                         region, len(machine_ids), len(payload))
-                if len(payload) > MAX_RESPONSE_BYTES:
-                    raise ValueError("Azure metrics response exceeds byte budget")
-        except HTTPError as exc:
-            if exc.code != 404:
-                raise
-            with exc:
-                body = exc.read(MAX_RESPONSE_BYTES + 1)
-            if len(body) > MAX_RESPONSE_BYTES:
-                raise ValueError("Azure metrics error response exceeds byte budget") from None
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        pending = list(machine_ids)
+        result = {}
+        retries = attempts = 0
+        while pending:
+            request = Request(url, data=json.dumps({"resourceids": pending}).encode(), headers=headers, method="POST")
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Azure daily read budget exhausted")
+            attempts += 1
             try:
-                error = json.loads(body).get("error")
-            except (ValueError, AttributeError):
-                raise exc from None
-            message = error.get("message") if isinstance(error, dict) else None
-            resource = re.search(r"(?:^|\s)Resource:\s+(\S+)\.\s+TraceId:", message) if isinstance(message, str) else None
-            if (not isinstance(error, dict) or error.get("code") != "NotFound" or resource is None
-                    or resource[1].lower() not in machine_ids or not message.startswith(
-                        "The request includes a resource that could not be resolved, so no metrics could be returned.")):
-                raise
-            # The native error identifies one unavailable member, not the whole Batch.
-            unavailable = resource[1].lower()
-            LOG.info("Azure daily resource unavailable region=%s; keeping metrics unknown", region)
-            result = {unavailable: {"cpu_avg_percent": None, "cpu_peak_percent": None,
-                                    "memory_avg_percent": None, "memory_peak_percent": None}}
-            remaining = [machine_id for machine_id in machine_ids if machine_id != unavailable]
-            if remaining:
-                result.update(self.daily(day, region, resource_class, remaining))
-            return result
-        try:
-            return _daily(json.loads(payload), set(machine_ids), region, namespace, start, end)
-        except (KeyError, TypeError, AttributeError, IndexError) as exc:
-            raise ValueError("Azure metrics returned a malformed or error response") from exc
+                payload, unavailable = self._native_batch(request, pending, min(30, remaining))
+            except (URLError, *_NETWORK_ERRORS) as exc:
+                wait = _retry_wait(exc, retries) if retries < _MAX_READ_RETRIES and transient_error(exc) else None
+                if wait is not None and wait >= deadline - monotonic():
+                    wait = None  # Do not retry earlier than a server hint, or reset the logical budget.
+                LOG.warning("Azure daily transport error=%s status=%s attempt=%d retry_wait_s=%s",
+                            error_class(exc), http_status(exc), attempts, wait)
+                if wait is None:
+                    raise
+                sleep(wait)
+                if monotonic() >= deadline:
+                    raise  # Preserve this transport failure and its durable retry classification.
+                retries += 1
+                continue
+            if unavailable is not None:
+                LOG.info("Azure daily resource unavailable region=%s; keeping metrics unknown", region)
+                result[unavailable] = {"cpu_avg_percent": None, "cpu_peak_percent": None,
+                                       "memory_avg_percent": None, "memory_peak_percent": None}
+                pending.remove(unavailable)
+                continue
+            LOG.info("Azure daily Batch region=%s machines=%d response_bytes=%d", region, len(pending), len(payload))
+            if len(payload) > MAX_RESPONSE_BYTES:
+                raise ValueError("Azure metrics response exceeds byte budget")
+            try:
+                result.update(_daily(json.loads(payload), set(pending), region, namespace, start, end))
+            except (KeyError, TypeError, AttributeError, IndexError) as exc:
+                raise ValueError("Azure metrics returned a malformed or error response") from exc
+            break
+        if monotonic() >= deadline:
+            raise TimeoutError("Azure daily read budget exhausted")
+        return result
 
 
 def _daily(payload, expected, region, namespace, start, end):
