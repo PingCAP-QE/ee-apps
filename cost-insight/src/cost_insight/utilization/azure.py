@@ -342,11 +342,17 @@ class AzureReader:
                     raise ValueError("Azure metrics HTTP request failed")
                 return response.read(MAX_RESPONSE_BYTES + 1), None
         except HTTPError as exc:
-            with exc:
+            unavailable = None
+            try:
                 if http_status(exc) == 404:
                     unavailable = _unavailable_member(exc, pending)
-                    if unavailable is not None:
-                        return None, unavailable
+            finally:
+                try:
+                    exc.close()
+                except Exception:  # noqa: BLE001 -- preserve source errors and fail closed on disposal
+                    unavailable = None
+            if unavailable is not None:
+                return None, unavailable
             raise
 
     def daily(self, day, region, resource_class, machine_ids):

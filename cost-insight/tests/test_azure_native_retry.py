@@ -18,6 +18,96 @@ def read(opener, *, ids=(VMSS,), credential=None):
     return reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', ids)
 
 
+class CloseFailureBody(io.BytesIO):
+    close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+        super().close()
+        raise ConnectionResetError('offline disposal failure')
+
+
+@pytest.mark.parametrize('code,known_missing', [
+    (400, False), (401, False), (403, False), (404, False), (404, True),
+])
+def test_disposal_failure_preserves_permanent_http_error(monkeypatch, caplog, code, known_missing):
+    from cost_insight.jobs.azure_utilization_day import _ObservedReader
+
+    message = ('The request includes a resource that could not be resolved, so no metrics could be returned. '
+               f'Resource: {VMSS}. TraceId: fixture.')
+    payload = json.dumps({'error': {'code': 'NotFound', 'message': message}}).encode()
+    body = CloseFailureBody(payload if known_missing else b'unknown error')
+    error = HTTPError('SECRET_URL', code, 'SECRET_REASON', {}, body)
+    calls, waits = [], []
+
+    def native(request, *, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise error
+        return Response(json.dumps(native_response()).encode())
+
+    monkeypatch.setattr(azure, 'sleep', waits.append)
+    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    with pytest.raises(HTTPError) as caught:
+        reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
+    assert caught.value is error and body.closed and body.close_calls == 1
+    assert calls == [30] and waits == [] and reader.failed and not reader.values
+    assert f'status={code}' in caplog.text and 'SECRET' not in caplog.text
+
+
+@pytest.mark.parametrize('hint,waits_expected,timeouts_expected', [
+    ('4', [4, 4], [30, 30, 30]), ('119', [119], [30, 1]), ('120', [], [30]),
+    ('Thu, 01 Jan 1970 00:01:59 GMT', [119], [30, 1]),
+])
+def test_disposal_failure_preserves_retry_after_and_budget(
+        monkeypatch, caplog, hint, waits_expected, timeouts_expected):
+    from cost_insight.jobs.azure_utilization_day import _ObservedReader
+
+    now, waits, timeouts, errors = [0], [], [], []
+
+    def native(request, *, timeout):
+        timeouts.append(timeout)
+        error = HTTPError('SECRET_URL', 503, 'SECRET_REASON', {'Retry-After': hint}, CloseFailureBody())
+        errors.append(error)
+        raise error
+
+    def delay(seconds):
+        assert errors[-1].fp.closed and errors[-1].fp.close_calls == 1
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(azure, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(azure, 'time', lambda: 0)
+    monkeypatch.setattr(azure, 'sleep', delay)
+    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    with pytest.raises(HTTPError) as caught:
+        reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
+    assert caught.value is errors[-1] and reader.failed and not reader.values
+    assert waits == waits_expected and timeouts == timeouts_expected
+    assert all(error.fp.closed and error.fp.close_calls == 1 for error in errors)
+    assert 'status=503' in caplog.text and 'status=None' not in caplog.text and 'SECRET' not in caplog.text
+
+
+def test_disposal_failure_does_not_replace_oversize_body_validation(monkeypatch):
+    from cost_insight.jobs.azure_utilization_day import _ObservedReader
+
+    body = CloseFailureBody(b'x' * 9)
+    error = HTTPError('offline', 404, 'fixture', {}, body)
+    calls = []
+
+    def native(request, *, timeout):
+        calls.append(timeout)
+        raise error
+
+    monkeypatch.setattr(azure, 'MAX_RESPONSE_BYTES', 8)
+    monkeypatch.setattr(azure, 'sleep', lambda _: pytest.fail('oversize body was retried'))
+    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    with pytest.raises(ValueError, match='error response exceeds byte budget'):
+        reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
+    assert body.closed and body.close_calls == 1 and calls == [30]
+    assert reader.failed and not reader.values
+
+
 def test_native_retry_recovers_identical_request_and_closes_before_delay(monkeypatch, caplog):
     requests, waits = [], []
     body = io.BytesIO(b'SECRET_SQL_BODY')
