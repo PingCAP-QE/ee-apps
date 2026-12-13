@@ -25,6 +25,7 @@ def test_permanent_http_errors_stop_after_releasing_claims(setup,capsys,caplog,c
         runner.work_batch(engine,None,refs,now=NOW,azure_reader=reader)
     assert reader.calls==1
     assert store.azure_day_progress(engine,DAY,now=NOW)['checkpoint_counts']=={'retry':2}
+    assert f'HTTPError status={code}' in caplog.text
     assert 'SECRET_SOURCE_BODY' not in caplog.text+capsys.readouterr().out
 
 

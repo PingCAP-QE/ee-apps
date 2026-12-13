@@ -153,7 +153,7 @@ def test_all_unavailable_members_remain_unknown_with_bounded_requests():
 
 @pytest.mark.parametrize("size", [1, 2])
 @pytest.mark.parametrize("status,damage", [
-    (401, None), (403, None), (429, None), (500, None), (504, None),
+    (400, None), (401, None), (403, None), (409, None),
     (404, "wrong_code"), (404, "wrong_resource"), (404, "wrong_message"),
     (404, "missing_resource"), (404, "prefixed_resource"), (404, "invalid_json"),
     (404, "array"), (404, "nonobject_error"),

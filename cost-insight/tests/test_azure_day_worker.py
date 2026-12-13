@@ -8,8 +8,8 @@ import pytest
 
 from cost_insight.jobs import cli
 from cost_insight.jobs.azure_utilization_day import AzureDayIncomplete, process_day
-from cost_insight.utilization import azure, store
-from test_azure_machine_jobs import DAY, NOW, A, B, configure, plan
+from cost_insight.utilization import azure, policy, store
+from test_azure_machine_jobs import DAY, NOW, A, B, configure, native_reader, plan
 
 pytest_plugins = ['test_azure_machine_jobs']
 VALUES={'cpu_avg_percent':2.,'cpu_peak_percent':6.,'memory_avg_percent':12.,'memory_peak_percent':14.}
@@ -133,6 +133,56 @@ def test_source_failure_stops_day_not_legitimate_missing(setup):
     with pytest.raises(AzureDayIncomplete,match='source'):
         process_day(engine,DAY,reader=reader,now=NOW)
     assert len(reader.calls)==1
+
+
+@pytest.mark.parametrize(('statuses', 'outcome'), [
+    ((429, 503, 200), 'done'),
+    ((503, 429, 503), 'retry'),
+    ((429, 200), 'fenced'),
+])
+def test_day_native_retry_settlement(setup, monkeypatch, statuses, outcome):
+    engine, db_clock = seed(setup, A)
+    reader = native_reader(setup[2], [A], cpu=6, available=86)
+    success = reader.opener
+    attempts, waits = [], []
+
+    def open_native(request, *, timeout):
+        assert engine.pool.checkedout() == 0, 'native read held a database connection'
+        status = statuses[len(attempts)]
+        attempts.append(status)
+        if status != 200:
+            raise HTTPError(request.full_url, status, 'fixture', {'Retry-After': '1'}, io.BytesIO(b''))
+        if outcome == 'fenced':
+            # A slow worker can outlive the DB lease even if its source call returns valid data.
+            db_clock[0] += timedelta(minutes=6)
+        return success(request, timeout)
+
+    def delay(seconds):
+        assert engine.pool.checkedout() == 0, 'retry delay held a database connection'
+        waits.append(seconds)
+
+    reader.opener = open_native
+    monkeypatch.setattr(azure, 'monotonic', lambda: sum(waits), raising=False)
+    monkeypatch.setattr(azure, 'sleep', delay, raising=False)
+    if outcome == 'done':
+        result = process_day(engine, DAY, reader=reader)
+        assert result['processing_complete'] and result['measurement_complete']
+        assert result['missing_tasks'] == 0
+    else:
+        with pytest.raises(AzureDayIncomplete, match='source.*fenced' if outcome == 'fenced' else 'source'):
+            process_day(engine, DAY, reader=reader)
+
+    assert attempts == list(statuses)
+    assert len(waits) == len(attempts) - 1 and all(seconds >= 1 for seconds in waits)
+    progress = store.azure_day_progress(engine, DAY)
+    assert progress['checkpoint_counts'] == {('running' if outcome == 'fenced' else outcome): 1}
+    detail, = progress['task_details'].values()
+    expected = [6, 6, 14, 14] if outcome == 'done' else [None] * 4
+    assert [detail[key] for key in VALUES] == expected
+    if outcome == 'retry':
+        assert not store.due_tasks(engine, account_id=azure.ACCOUNT_ID)
+        db_clock[0] += policy.RETRY_INTERVAL
+        assert len(store.due_tasks(engine, account_id=azure.ACCOUNT_ID)) == 1
 
 
 def test_canary_is_not_a_full_population_completion(setup):
