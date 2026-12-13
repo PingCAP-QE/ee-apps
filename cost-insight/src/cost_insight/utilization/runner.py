@@ -195,7 +195,7 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
         if azure_epoch is None:
             azure_epoch = azure_state.get("lease_epoch")
         azure_fenced = not azure_state.get("enabled") or azure_epoch != azure_state.get("lease_epoch")
-        if not azure_fenced and any(not isinstance(row["payload_json"], dict)
+        if not azure_fenced and any(row["kind"] != "machine" or not isinstance(row["payload_json"], dict)
                 or row["payload_json"].get("contract_version") != azure.CONTRACT for row in azure_hints):
             # Reject a known bad immutable contract before leasing unaffected siblings.
             raise AzureSourceFailure("Azure immutable task contract does not match")
@@ -210,29 +210,17 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
             reader = sources["tencent"]
 
     def claim(task_id):
-        nonlocal azure_fenced
         account = hints[task_id]["account_id"]
-        ec2, is_azure = account == aws.ACCOUNT_ID, account == azure.ACCOUNT_ID
-        if is_azure and azure_fenced:
-            results.append("fenced")
-            return None
-        scope = {"account_id": account} if ec2 or is_azure else {}
-        claim_scope = {**scope, "expected_epoch": azure_epoch} if is_azure else scope
-        try:
-            task = store.claim_task(engine, task_id, now=now, **claim_scope)
-        except store.AzureCollectionDisabled:
-            azure_fenced = True
-            results.append("fenced")
-            return None
+        ec2 = account == aws.ACCOUNT_ID
+        scope = {"account_id": account} if ec2 else {}
+        task = store.claim_task(engine, task_id, now=now, **scope)
         if task is None:
             results.append("ignored")
             return None
         version_key = "pod_contract_version" if task["kind"] == "pod" else "contract_version"
-        expected = store.EC2_CONTRACT if ec2 else azure.CONTRACT if is_azure else state[version_key]
+        expected = store.EC2_CONTRACT if ec2 else state[version_key]
         if task["payload_json"].get("contract_version") != expected:
             store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
-            if is_azure:
-                raise AzureSourceFailure("Azure immutable task contract does not match")
             results.append("retry")
             return None
         return task
@@ -241,6 +229,9 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
         hint = hints.get(task_id)
         if hint is None:
             results.append("ignored")
+            continue
+        if hint["account_id"] == azure.ACCOUNT_ID and azure_fenced:
+            results.append("fenced")
             continue
         if hint["kind"] == "machine":
             target = hint["payload_json"]
@@ -276,13 +267,23 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                 break
         pod_groups.setdefault(key, []).append(task)
 
-    def settle(batch):
+    def settle_azure(batch, daily):
         nonlocal azure_fenced
+        entries = {t["id"]: (t["lease_token"], daily.get(t["payload_json"]["machine_id"])) for t in batch}
+        try:
+            outcomes = store.settle_azure_tasks(engine, entries, now=now, expected_epoch=azure_epoch)
+        except store.AzureCollectionDisabled:
+            outcomes = [False] * len(batch)
+        azure_fenced |= not all(outcomes)
+        results.extend("retry" if outcome == "retry" else "done" if outcome else "fenced" for outcome in outcomes)
+        return any(outcomes)
+
+    def settle(batch):
         start = min(task["window_start"] for task in batch)
         end = max(task["window_end"] for task in batch)
         account = batch[0]["account_id"]
         ec2, is_azure = account == aws.ACCOUNT_ID, account == azure.ACCOUNT_ID
-        scope = {"account_id": account} if ec2 or is_azure else {}
+        scope = {"account_id": account} if ec2 else {}
         # Registry/DB failures must escape the provider retry boundary before Kafka ACK.
         azure_profile = (store.load_azure_state(engine)["profile"]
                          if is_azure and "azure" not in sources and azure_reader is None else None)
@@ -319,35 +320,28 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
                     settle([task])
                 return
             LOG.warning("utilization source attempt failed: %s", type(exc).__name__)
-            saved_azure_failure = False
-            for task in batch:
-                try:
-                    failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
-                    saved_azure_failure |= is_azure and bool(failed)
-                    azure_fenced |= is_azure and not failed
-                    results.append("fenced" if is_azure and not failed else "retry")
-                except store.AzureCollectionDisabled:
-                    azure_fenced = True
-                    results.append("fenced")
-            if permanent_azure and saved_azure_failure:
-                raise AzureSourceFailure("Azure source authentication, contract or unknown failure; stopping") from None
+            if is_azure:
+                saved = settle_azure(batch, {})
+                if permanent_azure and saved:
+                    raise AzureSourceFailure("Azure source authentication, contract or unknown failure; stopping") from None
+            else:
+                for task in batch:
+                    store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                    results.append("retry")
+            return
+        if is_azure:
+            settle_azure(batch, daily)
             return
         for task in batch:
             target = task["payload_json"]
-            if ec2 or is_azure:
+            if ec2:
                 values = daily.get(target["machine_id"])
-                try:
-                    if values is None:
-                        failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
-                        azure_fenced |= is_azure and not failed
-                        results.append("retry" if failed else "fenced")
-                    else:
-                        done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
-                        azure_fenced |= is_azure and not done
-                        results.append("retry" if done == "retry" else "done" if done else "fenced")
-                except store.AzureCollectionDisabled:
-                    azure_fenced = True
-                    results.append("fenced")
+                if values is None:
+                    failed = store.fail_task(engine, task["id"], task["lease_token"], now=now, **scope)
+                    results.append("retry" if failed else "fenced")
+                else:
+                    done = store.complete_task(engine, task["id"], task["lease_token"], values, now=now, **scope)
+                    results.append("done" if done else "fenced")
                 continue
             entity = target.get("machine_id") or target["pod_uid"]
             own = [point for point in points if point["entity"] == entity]
@@ -358,24 +352,23 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
     for batch in pod_groups.values():
         settle(batch)
     for refs in machine_groups.values():
-        width = azure.MAX_BATCH if hints[refs[0]]["account_id"] == azure.ACCOUNT_ID else 10
+        is_azure = hints[refs[0]]["account_id"] == azure.ACCOUNT_ID
+        width = azure.MAX_BATCH if is_azure else 10
         for offset in range(0, len(refs), width):
-            batch = []
-            try:
-                for task_id in refs[offset:offset + width]:
-                    task = claim(task_id)
-                    if task is not None:
-                        batch.append(task)
-            except AzureSourceFailure:
-                # Only known contract rejection authorizes token-aware lease return;
-                # DB/unknown-write failures must still escape without blind cleanup.
-                for task in batch:
+            group = refs[offset:offset + width]
+            if is_azure:
+                if not azure_fenced:
                     try:
-                        store.fail_task(engine, task["id"], task["lease_token"], now=now,
-                                        account_id=azure.ACCOUNT_ID)
+                        claims = store.claim_azure_tasks(engine, group, now=now, expected_epoch=azure_epoch)
                     except store.AzureCollectionDisabled:
-                        pass
-                raise
+                        azure_fenced = True
+                if azure_fenced:
+                    results.extend(["fenced"] * len(group))
+                    continue
+                batch = [t for t in claims if t is not None]
+                results.extend(["ignored"] * (len(group) - len(batch)))
+            else:
+                batch = [t for ref in group if (t := claim(ref)) is not None]
             if batch:
                 settle(batch)
     return results

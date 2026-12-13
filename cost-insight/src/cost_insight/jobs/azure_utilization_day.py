@@ -83,19 +83,23 @@ def process_day(engine, day: date, *, reader=None, canary_task_ids=None, dry_run
         raise ValueError("GKE Azure import requires explicit workload identity, never CLI fallback")
     observed = _ObservedReader(reader or azure.AzureReader(state["profile"]))
     outcomes = Counter()
-    for offset in range(0, len(ids), 10):
-        batch = [task_id for task_id in ids[offset:offset + 10]
-                 if initial["task_states"][task_id] != "done"]
-        if batch:
+    pending_groups = {}
+    for ref in ids:
+        detail = initial["task_details"][ref]
+        if detail["status"] != "done":
+            pending_groups.setdefault((detail["region"], detail["resource_class"]), []).append(ref)
+    # Nine is the largest multiple of the native group size (3) within the worker limit (10).
+    for refs in pending_groups.values():
+        for offset in range(0, len(refs), 9):
             try:
-                outcomes.update(runner.work_batch(engine, None, batch, now=now, azure_reader=observed,
-                                                   azure_epoch=epoch))
+                outcomes.update(runner.work_batch(engine, None, refs[offset:offset + 9], now=now,
+                                                  azure_reader=observed, azure_epoch=epoch))
             except runner.AzureSourceFailure:
                 raise AzureDayIncomplete("permanent Azure source failure; stopping the day") from None
-        if observed.failed:
-            raise AzureDayIncomplete("Azure source attempt failed; not a legitimate missing-data result")
-        if outcomes["fenced"]:
-            raise AzureDayIncomplete("Azure source result was fenced")
+            if observed.failed:
+                raise AzureDayIncomplete("Azure source attempt failed; not a legitimate missing-data result")
+            if outcomes["fenced"]:
+                raise AzureDayIncomplete("Azure source result was fenced")
     if mode == "canary":
         # Even an already/concurrently completed checkpoint needs a live source
         # observation; a saved fact alone cannot certify current source access.

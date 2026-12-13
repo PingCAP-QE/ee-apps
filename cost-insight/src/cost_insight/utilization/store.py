@@ -392,9 +392,15 @@ class AzureWriteUncertain(RuntimeError):
     """The guarded durable scope no longer proves either transaction outcome."""
 
 
-def _azure_scope(connection, *, day=None, task_id=None, state=None):
+def _azure_fact_key(task):
+    payload = task["payload_json"]
+    return (policy.usage_date(task["window_start"]), payload["region"], payload.get("cluster_id", ""),
+            payload["machine_id"])
+
+
+def _azure_scope(connection, *, day=None, task_ids=None, state=None):
     state = _state(connection, key=AZURE_GUARD) if state is None else state
-    if day is None and task_id is None:
+    if day is None and task_ids is None:
         scope = state
     else:
         scope = {key: state.get(key) for key in (
@@ -412,15 +418,12 @@ def _azure_scope(connection, *, day=None, task_id=None, state=None):
             fact_query = select(machines).where(
                 machines.c.account_id == azure.ACCOUNT_ID, machines.c.usage_date == day)
         else:
-            row = _task(connection, azure.ACCOUNT_ID, task_id)
-            scope["task"] = dict(row) if row else None
-            payload = row["payload_json"] if row else {}
-            fact_query = select(machines).where(
-                machines.c.account_id == azure.ACCOUNT_ID,
-                machines.c.usage_date == policy.usage_date(row["window_start"]) if row else False,
-                machines.c.region == payload.get("region"),
-                machines.c.cluster_id == payload.get("cluster_id", ""),
-                machines.c.machine_id == payload.get("machine_id"))
+            rows = connection.execute(select(tasks).where(
+                tasks.c.account_id == azure.ACCOUNT_ID, tasks.c.id.in_(task_ids)).order_by(tasks.c.id)).mappings()
+            scope["tasks"] = [dict(row) for row in rows]
+            keys = [_azure_fact_key(row) for row in scope["tasks"]]
+            fact_query = select(machines).where(machines.c.account_id == azure.ACCOUNT_ID,
+                tuple_(machines.c.usage_date, machines.c.region, machines.c.cluster_id, machines.c.machine_id).in_(keys))
             task_query = None
         for name, query, table in (("facts", fact_query, machines), ("tasks", task_query, tasks)):
             if query is not None:
@@ -429,8 +432,11 @@ def _azure_scope(connection, *, day=None, task_id=None, state=None):
                 if len(rows) > azure.MAX_CANDIDATES:
                     raise ValueError("Azure reconciliation scope exceeds candidate bound")
                 scope[name] = rows
-    return hashlib.sha256(json.dumps(scope, sort_keys=True, default=str,
-                                    separators=(",", ":")).encode()).digest()
+    return scope
+
+
+def _fingerprint(scope):
+    return hashlib.sha256(json.dumps(scope, sort_keys=True, default=str, separators=(",", ":")).encode()).digest()
 
 
 def _azure_disconnect(error, *, connecting=False):
@@ -469,25 +475,39 @@ def _azure_commit_check(connection, expires_at, now):
         raise ValueError("Azure lease/deadline expired during commit")
 
 
-def _azure_transaction(engine, operation, *, day=None, task_id=None, final_check=None, expected_epoch=None):
+def _azure_transaction(engine, operation, *, day=None, task_ids=None, now=None, final_check=None, expected_epoch=None):
+    if task_ids is not None and not 1 <= len(task_ids) <= azure.MAX_BATCH:
+        raise ValueError("Azure checkpoint batch must contain 1..3 references")
     expected_before = None
     for attempt in range(3):
         before = after = None
         started = False
         try:
             with transaction(engine) as connection:
-                _lock_ec2(connection, key=AZURE_GUARD)
-                guard = _state(connection, key=AZURE_GUARD)
+                if task_ids is None:
+                    _lock_ec2(connection, key=AZURE_GUARD)  # Configure can initialize the row.
+                guard = _state(connection, key=AZURE_GUARD, lock=task_ids is not None)
                 _check_azure_epoch(guard, expected_epoch)
-                before = _azure_scope(connection, day=day, task_id=task_id, state=guard)
+                scope = _azure_scope(connection, day=day, task_ids=task_ids, state=guard)
+                before = _fingerprint(scope)
                 if expected_before is not None and before != expected_before:
                     raise AzureWriteUncertain("Azure write scope changed before retry; refusing replay")
                 started = True
-                result = operation(connection)
-                # Read database casts/defaults, not in-memory write parameters.
-                # Task mutations do not edit the registry; config/day mutations do.
-                after = _azure_scope(connection, day=day, task_id=task_id,
-                                     state=guard if task_id is not None else None)
+                if task_ids is None:
+                    del scope  # Do not retain the whole day snapshot during planning or the AFTER read.
+                    result = operation(connection)
+                else:
+                    _azure_enabled(guard)
+                    groups = {(row["window_start"], row["window_end"], row["payload_json"]["region"],
+                               row["payload_json"]["resource_class"]) for row in scope["tasks"]}
+                    if len(groups) > 1:
+                        raise ValueError("incompatible Azure checkpoint group")
+                    result, expires_at = operation(connection, guard, scope, database_now(connection, now))
+                # Fingerprint durable casts/defaults, never the intended writes.
+                after = _fingerprint(_azure_scope(connection, day=day, task_ids=task_ids,
+                                     state=guard if task_ids is not None else None))
+                if task_ids is not None:
+                    _azure_commit_check(connection, expires_at, now)
                 if final_check is not None:
                     final_check(connection)  # Last DB admission, after proof reads and hashing.
             return result
@@ -499,7 +519,7 @@ def _azure_transaction(engine, operation, *, day=None, task_id=None, final_check
                     with transaction(engine) as connection:
                         # This lock waits for the disconnected transaction to settle.
                         _lock_ec2(connection, key=AZURE_GUARD)
-                        return _azure_scope(connection, day=day, task_id=task_id)
+                        return _fingerprint(_azure_scope(connection, day=day, task_ids=task_ids))
                 try:
                     durable = _azure_read(readback)
                 except Exception as read_error:
@@ -513,14 +533,6 @@ def _azure_transaction(engine, operation, *, day=None, task_id=None, final_check
             if attempt == 2:
                 raise
             _azure_pause(attempt)
-
-
-def _task_transaction(engine, operation, account_id, task_id, *, final_check=None, expected_epoch=None):
-    if account_id == azure.ACCOUNT_ID:
-        return _azure_transaction(engine, operation, task_id=task_id, final_check=final_check,
-                                  expected_epoch=expected_epoch)
-    with transaction(engine) as connection:
-        return operation(connection)
 
 
 def load_azure_state(engine):
@@ -1100,6 +1112,12 @@ def plan_contexts(engine, *, now=None, limit=1000):
         return {"planned": added}
 
 
+def _azure_enabled(state):
+    if (state.get("provider_contract") != azure.CONTRACT or state.get("enabled") is not True
+            or not state.get("lease_epoch")):
+        raise AzureCollectionDisabled("Azure utilization is disabled")
+
+
 def _task_guard(connection, account_id, now, *, lock=False, expected_epoch=None):
     if account_id != azure.ACCOUNT_ID and expected_epoch is not None:
         raise AzureCollectionDisabled("Azure epoch fence cannot be used for another account")
@@ -1107,9 +1125,7 @@ def _task_guard(connection, account_id, now, *, lock=False, expected_epoch=None)
         if lock:
             _lock_ec2(connection, key=AZURE_GUARD)
         state = _state(connection, key=AZURE_GUARD)
-        if (state.get("provider_contract") != azure.CONTRACT or state.get("enabled") is not True
-                or not state.get("lease_epoch")):
-            raise AzureCollectionDisabled("Azure utilization is disabled")
+        _azure_enabled(state)
         _check_azure_epoch(state, expected_epoch)
         return state, database_now(connection, now)
     if account_id == aws.ACCOUNT_ID:
@@ -1257,34 +1273,48 @@ def _task(connection, account_id, task_id):
     )).mappings().first()
 
 
+def _claim(connection, row, state, clock, now):
+    if (not row or row["status"] in TERMINAL or row["due_at"] > clock or row["deadline_at"] <= clock
+            or (row["status"] == "running" and row["lease_until"] > clock)):
+        return None
+    target = _task_target(connection, row, state)
+    epoch = state["lease_epoch"] if row["account_id"] == azure.ACCOUNT_ID else ""
+    values = {"status": "running", "lease_token": epoch + uuid.uuid4().hex,
+              "lease_until": min(row["deadline_at"], clock + timedelta(minutes=5))}
+    connection.execute(tasks.update().where(tasks.c.id == row["id"]).values(**values))
+    _finish(connection, state, now)
+    return {**row, **values, "payload_json": target}
+
+
+def claim_azure_tasks(engine, task_ids, *, now=None, expected_epoch=None):
+    task_ids = tuple(task_ids)
+    if any(not isinstance(ref, str) or len(ref) != 64
+           or any(char not in "0123456789abcdef" for char in ref) for ref in task_ids):
+        raise ValueError("invalid Azure checkpoint reference")
+    def operation(connection, guard, scope, clock):
+        rows = {row["id"]: row for row in scope["tasks"]}
+        machine_ids = set()
+        for row in rows.values():
+            target = row["payload_json"]
+            if (row["kind"] != "machine" or target.get("contract_version") != azure.CONTRACT
+                    or target.get("cluster_id") != ""):
+                raise ValueError("Azure immutable task contract does not match")
+            azure.validate_identity(target["region"], target["machine_id"], target["resource_class"])
+            if target["machine_id"] in machine_ids:
+                raise ValueError("duplicate Azure machine identity in checkpoint group")
+            machine_ids.add(target["machine_id"])
+        # A duplicate Kafka reference must not acquire a second token.
+        claims = [_claim(connection, rows.pop(ref, None), guard, clock, now) for ref in task_ids]
+        return claims, min((row["lease_until"] for row in claims if row), default=None)
+    return _azure_transaction(engine, operation, task_ids=task_ids, now=now, expected_epoch=expected_epoch)
+
+
 def claim_task(engine, task_id, *, now=None, account_id=policy.ACCOUNT_ID, expected_epoch=None):
-    expires_at = None
-    def operation(connection):
-        nonlocal expires_at
-        expires_at = None
-        state, clock = _task_guard(connection, account_id, now, lock=account_id != azure.ACCOUNT_ID,
-                                   expected_epoch=expected_epoch)
-        row = _task(connection, account_id, task_id)
-        if (
-            not row
-            or row["status"] in TERMINAL
-            or row["due_at"] > clock
-            or row["deadline_at"] <= clock
-            or (row["status"] == "running" and row["lease_until"] > clock)
-        ):
-            return None
-        target = _task_target(connection, row, state)
-        values = {
-            "status": "running",
-            "lease_token": (state["lease_epoch"] if account_id == azure.ACCOUNT_ID else "") + uuid.uuid4().hex,
-            "lease_until": min(row["deadline_at"], clock + timedelta(minutes=5)),
-        }
-        expires_at = values["lease_until"]
-        connection.execute(tasks.update().where(tasks.c.id == task_id).values(**values))
-        _finish(connection, state, now)
-        return {**dict(row), **values, "payload_json": target}
-    return _task_transaction(engine, operation, account_id, task_id, expected_epoch=expected_epoch,
-                             final_check=lambda c: _azure_commit_check(c, expires_at, now))
+    if account_id == azure.ACCOUNT_ID:
+        return claim_azure_tasks(engine, [task_id], now=now, expected_epoch=expected_epoch)[0]
+    with transaction(engine) as connection:
+        state, clock = _task_guard(connection, account_id, now, lock=True, expected_epoch=expected_epoch)
+        return _claim(connection, _task(connection, account_id, task_id), state, clock, now)
 
 
 def _apply(connection, task, values, clock):
@@ -1363,13 +1393,10 @@ def _replace_ec2_cpu(connection, task, values):
         raise ValueError("missing billed EC2 fact for task")
 
 
-def _replace_azure_daily(connection, task, values):
+def _replace_azure_daily(connection, task, values, old):
     target = task["payload_json"]
-    old = connection.execute(select(machines).where(
-        machines.c.account_id == azure.ACCOUNT_ID, machines.c.usage_date == policy.usage_date(task["window_start"]),
-        machines.c.region == target["region"], machines.c.machine_id == target["machine_id"],
-        machines.c.cluster_id == "", machines.c.resource_class == target["resource_class"],
-    )).mappings().one()
+    if not old or old["cluster_id"] != "" or old["resource_class"] != target["resource_class"]:
+        raise ValueError("missing or incompatible billed Azure fact for task")
     updates, ready = {}, []
     for metric in policy.METRICS:
         if metric == "memory" and not target["memory_supported"]:
@@ -1389,34 +1416,59 @@ def _replace_azure_daily(connection, task, values):
     return all(ready)
 
 
+def _retry_values(row, clock):
+    return {"status": "retry", "lease_token": None, "lease_until": None, "dispatched_at": None,
+            "due_at": min(row["deadline_at"], clock + policy.RETRY_INTERVAL)}
+
+
+def settle_azure_tasks(engine, entries, *, now=None, expected_epoch=None):
+    """Settle one native group. None values mean source failure; missing pairs remain retryable."""
+    entries = {ref: (token, dict(values) if values is not None else None) for ref, (token, values) in entries.items()}
+    def operation(connection, guard, scope, clock):
+        rows = {row["id"]: row for row in scope["tasks"]}
+        facts = {(row["usage_date"], row["region"], row["cluster_id"], row["machine_id"]): row for row in scope["facts"]}
+        results, expiries = [], []
+        for ref, (token, values) in entries.items():
+            row = rows.get(ref)
+            if (not row or row["status"] != "running" or row["lease_token"] != token
+                    or not (token or "").startswith(guard["lease_epoch"])
+                    or clock >= min(row["lease_until"], row["deadline_at"])):
+                results.append(False)
+                continue
+            if values is not None and row["payload_json"].get("contract_version") != azure.CONTRACT:
+                raise ValueError("task contract differs from registry")
+            done = values is not None and _replace_azure_daily(connection, row, values, facts.get(_azure_fact_key(row)))
+            updates = {"status": "done", "lease_token": None, "lease_until": None} if done else _retry_values(row, clock)
+            connection.execute(tasks.update().where(tasks.c.id == ref).values(**updates))
+            results.append(True if done else "retry")
+            expiries.append(min(row["lease_until"], row["deadline_at"]))
+        expires_at = min(expiries, default=None)
+        if any(values is not None for _, values in entries.values()):
+            _azure_commit_check(connection, expires_at, now)  # Reject late results even before the AFTER read.
+        return results, expires_at
+    return _azure_transaction(engine, operation, task_ids=tuple(entries), now=now, expected_epoch=expected_epoch)
+
+
 def complete_task(engine, task_id, token, values, *, now=None, account_id=policy.ACCOUNT_ID):
     """Settle atomically: True=done, False=fenced, 'retry'=saved Azure partial pair."""
     values = dict(values)
-    expires_at = None
-    def operation(connection):
-        nonlocal expires_at
-        expires_at = None
-        state, clock = _task_guard(connection, account_id, now, lock=account_id != azure.ACCOUNT_ID)
+    if account_id == azure.ACCOUNT_ID:
+        return settle_azure_tasks(engine, {task_id: (token, values)}, now=now)[0]
+    with transaction(engine) as connection:
+        state, clock = _task_guard(connection, account_id, now, lock=True)
         row = _task(connection, account_id, task_id)
         if (
             not row
             or row["status"] != "running"
             or row["lease_token"] != token
-            or (account_id == azure.ACCOUNT_ID and not (row["lease_token"] or "").startswith(state["lease_epoch"]))
             or clock >= row["lease_until"]
             or clock >= row["deadline_at"]
         ):
             return False
-        expected = (EC2_CONTRACT if account_id == aws.ACCOUNT_ID else azure.CONTRACT
-                    if account_id == azure.ACCOUNT_ID else _contract_version(state, row["kind"]))
+        expected = EC2_CONTRACT if account_id == aws.ACCOUNT_ID else _contract_version(state, row["kind"])
         if row["payload_json"].get("contract_version") != expected:
             raise ValueError("task contract differs from registry")
-        expires_at = min(row["lease_until"], row["deadline_at"])
-        done = True
-        if account_id == azure.ACCOUNT_ID:
-            done = _replace_azure_daily(connection, row, values)
-            delta = 0
-        elif account_id == aws.ACCOUNT_ID:
+        if account_id == aws.ACCOUNT_ID:
             _replace_ec2_cpu(connection, row, values)
             delta = 0  # The planner already seeded the fact.
         else:
@@ -1425,52 +1477,31 @@ def complete_task(engine, task_id, token, values, *, now=None, account_id=policy
         connection.execute(
             tasks.update()
             .where(tasks.c.id == task_id)
-            .values(**({"status": "done", "lease_token": None, "lease_until": None} if done else {
-                "status": "retry", "lease_token": None, "lease_until": None, "dispatched_at": None,
-                "due_at": min(row["deadline_at"], clock + policy.RETRY_INTERVAL),
-            }))
+            .values(status="done", lease_token=None, lease_until=None)
         )
         _finish(connection, state, now, delta=delta)
-        # Azure repeats this check after its AFTER proof; other providers commit next.
         if database_now(connection, now) >= min(row["lease_until"], row["deadline_at"]):
             raise ValueError("task lease/deadline passed during result commit")
-        return "retry" if not done else True
-    return _task_transaction(engine, operation, account_id, task_id,
-                             final_check=lambda c: _azure_commit_check(c, expires_at, now))
+        return True
 
 
 def fail_task(engine, task_id, token, *, now=None, account_id=policy.ACCOUNT_ID):
-    expires_at = None
-    def operation(connection):
-        nonlocal expires_at
-        expires_at = None
-        state, clock = _task_guard(connection, account_id, now, lock=account_id != azure.ACCOUNT_ID)
+    if account_id == azure.ACCOUNT_ID:
+        return bool(settle_azure_tasks(engine, {task_id: (token, None)}, now=now)[0])
+    with transaction(engine) as connection:
+        state, clock = _task_guard(connection, account_id, now, lock=True)
         row = _task(connection, account_id, task_id)
         if (
             not row
             or row["status"] != "running"
             or row["lease_token"] != token
-            or (account_id == azure.ACCOUNT_ID and not (row["lease_token"] or "").startswith(state["lease_epoch"]))
             or clock >= row["lease_until"]
         ):
             return False
         # Only maintenance settles expired tasks; retries never change the deadline.
-        expires_at = min(row["lease_until"], row["deadline_at"])
-        connection.execute(
-            tasks.update()
-            .where(tasks.c.id == task_id)
-            .values(
-                status="retry",
-                lease_token=None,
-                lease_until=None,
-                dispatched_at=None,
-                due_at=min(row["deadline_at"], clock + policy.RETRY_INTERVAL),
-            )
-        )
+        connection.execute(tasks.update().where(tasks.c.id == task_id).values(**_retry_values(row, clock)))
         _finish(connection, state, now)
         return True
-    return _task_transaction(engine, operation, account_id, task_id,
-                             final_check=lambda c: _azure_commit_check(c, expires_at, now))
 
 
 def _bytes(connection):
