@@ -2,6 +2,7 @@
 import io
 import json
 from datetime import date
+from http.client import IncompleteRead
 from ssl import SSLCertVerificationError
 from urllib.error import HTTPError, URLError
 
@@ -106,6 +107,32 @@ def test_native_transport_retries_only_whitelisted_network_types(monkeypatch, er
     with pytest.raises(type(error)) as caught:
         read(native)
     assert caught.value is error and len(calls) == (3 if retry else 1)
+
+
+@pytest.mark.parametrize('interruption', [TimeoutError(), ConnectionResetError(), IncompleteRead(b'')])
+def test_unreadable_404_preserves_original_status_and_stops(monkeypatch, caplog, interruption):
+    from cost_insight.jobs.azure_utilization_day import _ObservedReader
+
+    class InterruptedBody(io.BytesIO):
+        def read(self, size):
+            raise interruption
+
+    calls, waits = [], []
+    error = HTTPError('SECRET_URL', 404, 'SECRET_REASON', {}, InterruptedBody())
+
+    def native(request, *, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise error
+        return Response(json.dumps(native_response()).encode())
+
+    monkeypatch.setattr(azure, 'sleep', waits.append)
+    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    with pytest.raises(HTTPError) as caught:
+        reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
+    assert reader.failed and not reader.values
+    assert caught.value is error and error.closed and calls == [30] and waits == []
+    assert 'status=404' in caplog.text and 'SECRET' not in caplog.text
 
 
 def test_does_not_retry_token_minting():

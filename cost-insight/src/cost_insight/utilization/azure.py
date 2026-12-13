@@ -12,6 +12,7 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from pathlib import Path
 from ssl import SSLCertVerificationError
 from time import monotonic, sleep, time
@@ -295,7 +296,10 @@ def _retry_wait(error, retries):
 
 
 def _unavailable_member(exc, machine_ids):
-    body = exc.read(MAX_RESPONSE_BYTES + 1)
+    try:
+        body = exc.read(MAX_RESPONSE_BYTES + 1)
+    except (OSError, HTTPException, ServiceRequestError, ServiceResponseError):
+        return None  # An unreadable 404 is still an unknown 404, not a transient response.
     if len(body) > MAX_RESPONSE_BYTES:
         raise ValueError("Azure metrics error response exceeds byte budget") from None
     try:
