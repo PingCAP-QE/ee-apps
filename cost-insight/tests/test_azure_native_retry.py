@@ -2,7 +2,7 @@
 import io
 import json
 from datetime import date
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
 from ssl import SSLCertVerificationError
 from urllib.error import HTTPError, URLError
 
@@ -133,6 +133,34 @@ def test_unreadable_404_preserves_original_status_and_stops(monkeypatch, caplog,
     assert reader.failed and not reader.values
     assert caught.value is error and error.closed and calls == [30] and waits == []
     assert 'status=404' in caplog.text and 'SECRET' not in caplog.text
+
+
+@pytest.mark.parametrize('truncated', [True, False])
+def test_404_requires_complete_fixed_length_body(truncated, monkeypatch):
+    msg = ('The request includes a resource that could not be resolved, so no metrics could be returned. '
+           f'Resource: {VMSS}. TraceId: fixture.')
+    body = json.dumps({'error': {'code': 'NotFound', 'message': msg}}).encode()
+
+    class Socket:
+        def makefile(self, mode):
+            header = f'HTTP/1.1 404 Not Found\r\nContent-Length: {len(body) + int(truncated)}\r\n\r\n'
+            return io.BytesIO(header.encode() + body)
+
+    response = HTTPResponse(Socket())
+    response.begin()
+    error = HTTPError('offline', 404, 'fixture', response.headers, response)
+
+    def native(request, *, timeout):
+        raise error
+
+    monkeypatch.setattr(azure, 'sleep', lambda _: pytest.fail('unknown 404 was retried'))
+    if truncated:
+        with pytest.raises(HTTPError) as caught:
+            read(native)
+        assert caught.value is error
+    else:
+        assert all(value is None for value in read(native)[VMSS].values())
+    assert error.closed
 
 
 def test_does_not_retry_token_minting():

@@ -12,7 +12,7 @@ import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from http.client import HTTPException, HTTPResponse
 from pathlib import Path
 from ssl import SSLCertVerificationError
 from time import monotonic, sleep, time
@@ -302,6 +302,9 @@ def _unavailable_member(exc, machine_ids):
         return None  # An unreadable 404 is still an unknown 404, not a transient response.
     if len(body) > MAX_RESPONSE_BYTES:
         raise ValueError("Azure metrics error response exceeds byte budget") from None
+    # HTTPResponse.read(limit) can return a parseable prefix on early EOF without raising.
+    if isinstance(exc.fp, HTTPResponse) and exc.fp.length not in (None, 0):
+        return None
     try:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
