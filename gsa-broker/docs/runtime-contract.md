@@ -24,15 +24,20 @@ review of log routing and readers before handling private candidate output.
 
 ## First infrastructure change
 
-Prepare ee-ops configuration only after the target environment is selected and
-its network enforcement is confirmed. The environment must provide:
+The selected target is the **existing GCP `prow` cluster** in
+`pingcap-testing-account / us-central1-c`. This is the long-term environment,
+not a canary-only cluster. Use separate `security-ci-control` and `security-ci`
+namespaces for trusted onboarding and candidate execution. No separate cluster
+is planned. Prepare inactive ee-ops configuration before activation; the
+environment must provide:
 
 - An isolated, long-lived execution boundary for `security-ci`, with default-deny
   ingress/egress and measured allowed dependencies. The controller/source-fetch
   and untrusted build workloads have distinct identities and access paths.
-- An enforcement-capable GKE deployment or an independently isolated approved
-  runner environment. Enabling policies on the existing shared cluster needs
-  impact assessment; a separate cluster/project is a candidate to evaluate.
+- Effective network enforcement on the shared cluster. The current inventory
+  has nine node pools, fourteen nodes and twenty-two existing NetworkPolicies.
+  Enabling enforcement recreates nodes and activates existing policies too;
+  traffic review and an approved maintenance plan are required.
 - Workload identities limited to each role and GCS object/bucket set. The build
   identity receives no GitHub PAT, signing keys, or hotfix registry credentials.
 - Separate verify/release staging, protected source input and cache boundaries;
@@ -48,7 +53,16 @@ For the trusted onboarding worker itself, prepare one replica, a private POSIX
 ReadWriteOnce ledger volume, recreate upgrades, a non-root security context,
 three separately mounted credential Secrets and operator-only registration
 configuration. Do not attach these credentials to candidate TaskRuns. The
-initial implementation does not ship an automatically reconciled deployment.
+ee-ops foundation remains outside the parent Flux Kustomization, with zero
+worker replicas and a zero-Pod candidate quota until activation gates pass.
+A dedicated namespaced SecretStore must use a separately scoped sync identity.
+The current project has unconditional Secret Accessor grants to shared secret
+sync/CI identities; those inherited paths must be closed for all GSA keys before
+uploading long-term credentials. Dedicated per-secret grants do not override
+inherited access. Validate allowed and denied reads with actual identities.
+
+The inactive manifests and shared-cluster change review are in
+[ee-ops#3103](https://github.com/PingCAP-QE/ee-ops/pull/3103).
 
 ## Remaining rollout work
 
