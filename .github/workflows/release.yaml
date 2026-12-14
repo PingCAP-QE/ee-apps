@@ -86,6 +86,8 @@ jobs:
               - 'experiments/portal/**'
             github-token-broker:
               - 'github-token-broker/**'
+            gsa-broker:
+              - 'gsa-broker/**'
             delivery-approval:
               - 'delivery-approval/**'
             tekton-logs-bridge:
@@ -168,6 +170,11 @@ jobs:
       - name: Publish image - delivery-approval
         if: steps.changes.outputs.delivery-approval == 'true'
         working-directory: delivery-approval
+        run: |
+          skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
+      - name: Publish image - gsa-broker
+        if: steps.changes.outputs.gsa-broker == 'true'
+        working-directory: gsa-broker
         run: |
           skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
       - name: Publish image - tekton-logs-bridge

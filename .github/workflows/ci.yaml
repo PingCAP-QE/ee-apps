@@ -80,6 +80,8 @@ jobs:
               - 'experiments/portal/**'
             github-token-broker:
               - 'github-token-broker/**'
+            gsa-broker:
+              - 'gsa-broker/**'
             delivery-approval:
               - 'delivery-approval/**'
             authzd:
@@ -166,6 +168,11 @@ jobs:
             --push=false \
             --platform ${{ matrix.platform }} \
             --default-repo ghcr.io/pingcap-qe/ee-apps
+      - name: Build image - gsa-broker
+        if: steps.changes.outputs.gsa-broker == 'true'
+        working-directory: gsa-broker
+        run: |
+          skaffold build --push=false --platform ${{ matrix.platform }} --default-repo ghcr.io/pingcap-qe/ee-apps
       - name: Build image - authzd
         if: steps.changes.outputs.authzd == 'true'
         working-directory: authzd

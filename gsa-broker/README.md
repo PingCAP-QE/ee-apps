@@ -1,0 +1,117 @@
+# GSA onboarding controller
+
+This first slice turns the validated non-owner bot onboarding flow into a
+configuration-driven, single-instance worker. An operator-approved registration
+binds an upstream repository ID, GHSA, private-fork ID, bot ID, approval window,
+and allowed invitation senders. Configuration is a trusted control-plane input;
+restrict it to security operators. There is no unauthenticated registration API.
+
+The worker preserves other collaborators, adds the bot to the advisory, accepts
+only a matching `write` repository invitation, and independently checks access
+with the source credential. It persists grant intent before calling GitHub,
+reconciles lost acceptance responses by actual access, and stops re-granting an
+operation once its collaborator has been removed.
+
+## Build and verify
+
+```bash
+go test -race ./...
+go vet ./...
+go build ./...
+```
+
+The module uses the Go standard library. Its Skaffold configuration follows the
+repository's Ko build path; PR builds do not push images. Normal release builds
+publish the trusted controller image through the existing release workflow.
+
+## Configure and run
+
+Start with `config.example.json`. Mount three **different** PATs from separate
+Secrets: management, invitation acceptance, and source reading. The manager
+must authenticate the configured admin ID; both bot credentials must authenticate
+the configured bot ID. The source token is also used for advisory, private-fork,
+PR and branch metadata probes. The invitation token never provides evidence of
+source-read readiness. No GitHub App-token or shared PAT fallback is used.
+
+Credentials are snapshotted at the beginning of each reconciliation and checked
+before use, avoiding a token change between identity verification and mutation.
+The next reconciliation reloads mounted token files, supporting Secret rotation.
+The canary's existing single `repo` PAT cannot satisfy this worker's required
+credential separation; isolated invitation/source token rollout and rotation
+remain deployment prerequisites. `repo:invite` is a candidate scope for the
+invitation credential and needs the target organization's canary validation.
+
+An approved registration has this shape (example IDs only):
+
+```json
+{
+  "operation_id": "approved-operation-001",
+  "approved_by": "security-operator",
+  "approved_at": "2026-12-14T12:00:00Z",
+  "expires_at": "2026-12-15T12:00:00Z",
+  "enabled": true,
+  "upstream_repo_id": 10,
+  "upstream": "owner/upstream",
+  "ghsa": "GHSA-aaaa-bbbb-cccc",
+  "fork_repo_id": 20,
+  "fork": "owner/private-fork",
+  "inviter_user_ids": [1]
+}
+```
+
+Add it to `registrations`. IDs and names are verified against GitHub; guessed
+fork names and event-supplied invitation IDs cannot authorize access. Duplicate
+JSON keys, unknown fields, duplicate operations/scopes and incomplete approvals
+are rejected. Changing approval inputs requires a new `operation_id`.
+
+```bash
+go run ./cmd/gsa-broker -config /etc/gsa/config.json -ledger /var/lib/gsa-broker/ledger
+```
+
+`-once` processes a single reconciliation for controlled validation; exit zero
+means the pass completed, not that every registration reached readiness. The
+worker reloads configuration and credentials every minute by default. A mounted
+configuration that changes identity, fork or approval input under an existing
+operation is blocked. Process logs contain no GHSA identifiers, response bodies
+or credentials; inspect the restricted ledger for operation-level diagnostics.
+
+## States, revocation and persistence
+
+The states are `registered`, `granting`, `awaiting_acceptance`, `access_ready`,
+`revoked` and `blocked`. `access_ready` means source metadata and PR/branch
+access were verified. It does **not** authorize a build or release: trusted fixed
+SHA checkout, source bundle/manifest generation, authenticated tibuild integration,
+and runtime isolation remain subsequent slices. Readiness also requires an empty
+`reason`, fresh `verified_at`, and an unexpired approval; an old ledger state is
+not a reusable authorization decision.
+
+Removing a registration, setting `enabled=false`, or expiring it marks its
+operation revoked. A bot grant made by this worker is then removed, preserving
+other users and teams. Pre-existing grants are left alone; their operation is
+locally revoked. Re-enabling the **same** operation does not reactivate it. A
+new approval and operation ID are required. A new operation cannot race an
+unfinished managed withdrawal of the previous operation on the same scope.
+
+The ledger uses a private `0700` directory, `0600` files, atomic replacement,
+file/directory fsync and an exclusive process lock. Run **one replica** on a POSIX
+ReadWriteOnce persistent volume, using a recreate upgrade strategy. Restore the
+ledger together with the approved configuration after disaster recovery; dropping
+it loses revocation/ownership history and requires operator reconciliation.
+A failed persistence operation stops the worker before further reconciliation.
+This initial backend is not suitable for multiple replicas or shared network
+filesystems without equivalent locking/durability guarantees.
+
+Full-set collaborator updates have no documented compare-and-swap guarantee.
+Coordinate operator membership edits with this worker; post-update checks detect
+lost existing members but cannot make an external UI writer atomic. Remaining
+rollout validation includes multiple users/teams, real credential rotation,
+unknown/expired invitations, permission revocation and controller restart.
+
+The standalone worker retains all three logical credential clients inside the
+trusted control plane. It does not execute candidate code, fetch source bundles,
+mount credentials into CI jobs, or implement disclosure, hotfix promotion or TiUP
+publishing. Deployment manifests and cluster admission/network/log isolation must
+be reviewed before enabling real advisories.
+
+Protocol references: [advisory updates](https://docs.github.com/en/rest/security-advisories/repository-advisories#update-a-repository-security-advisory),
+[repository invitations](https://docs.github.com/en/rest/collaborators/invitations).
