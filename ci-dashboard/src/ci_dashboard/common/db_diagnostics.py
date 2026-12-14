@@ -26,6 +26,8 @@ _ERROR_CLASSES = {
     "ConnectionRefusedError",
     "ConnectionResetError",
     "SSLError",
+    "InvalidatePoolError",
+    "DisconnectionError",
 }
 
 

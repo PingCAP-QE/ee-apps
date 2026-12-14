@@ -181,6 +181,8 @@ def test_pool_reuse_reconnect_and_statement_failure_do_not_reuse_old_epoch(monke
         rows = failures(caplog)
         assert len(rows) == 2
         assert rows[0]["phase"] == "pool_invalidation"
+        assert rows[0]["error_class"] == "InvalidatePoolError"
+        assert rows[0]["error_code"] is None  # pool's synthetic error has no driver code
         assert rows[1]["phase"] == "statement"
         assert rows[0]["local"] == ["192.0.2.10", 42001]
         assert rows[1]["local"] == ["192.0.2.10", 42002]
@@ -440,6 +442,18 @@ def test_failure_volume_is_one_bounded_line_per_physical_failure(monkeypatch, ca
         assert max(len(json.dumps(r).encode()) for r in rows) < 2048
         assert "private-marker" not in json.dumps(rows)
         assert engine.dialect.loaded_dbapi.connect.call_count == 20
+    finally:
+        engine.dispose()
+
+
+def test_explicit_pool_invalidation_without_error_does_not_log_failure(monkeypatch, caplog):
+    conn = connection(44006)
+    engine = pooled_engine(monkeypatch, conn)
+    try:
+        with engine.connect() as c:
+            c.invalidate()
+        assert failures(caplog) == []
+        assert engine.dialect.loaded_dbapi.connect.call_count == 1
     finally:
         engine.dispose()
 
