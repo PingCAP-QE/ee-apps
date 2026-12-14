@@ -1,0 +1,18 @@
+apiVersion: skaffold/v4beta6
+kind: Config
+metadata:
+  name: gsa-broker
+build:
+  platforms: [linux/amd64, linux/arm64]
+  artifacts:
+    - image: gsa-broker
+      ko:
+        fromImage: gcr.io/distroless/static:nonroot
+        main: ./cmd/gsa-broker
+        dependencies:
+          paths: ["**/*.go", go.mod]
+        flags: [-trimpath]
+        labels:
+          org.opencontainers.image.description: Trusted GSA collaborator onboarding controller
+          org.opencontainers.image.licenses: MIT
+          org.opencontainers.image.source: https://github.com/PingCAP-QE/ee-apps
