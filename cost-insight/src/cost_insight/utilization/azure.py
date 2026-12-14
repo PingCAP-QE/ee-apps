@@ -331,9 +331,15 @@ class AzureReader:
             if self.profile["credential"] == "cli":
                 credential = AzureCliCredential(tenant_id=TENANT_ID, process_timeout=30)
             else:
-                credential = WorkloadIdentityCredential(tenant_id=TENANT_ID)
+                credential = WorkloadIdentityCredential(tenant_id=TENANT_ID, connection_timeout=10,
+                                                        read_timeout=30, retry_total=0)
         self.credential = credential
         self.opener = opener if opener is not None else build_opener(_NoRedirect()).open
+
+    def close(self):
+        close = getattr(self.credential, "close", None)
+        if close is not None:
+            close()
 
     def _native_batch(self, request, pending, timeout):
         try:

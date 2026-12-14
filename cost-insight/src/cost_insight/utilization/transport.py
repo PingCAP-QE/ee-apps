@@ -36,8 +36,9 @@ class Producer:
             value_serializer=lambda value: json.dumps(value).encode(),
         )
 
-    def publish(self, message):
-        self.client.send(self.topic, value=message).get(timeout=20)
+    def publish(self, message, *, key=None):
+        options = {} if key is None else {"key": key}
+        self.client.send(self.topic, value=message, **options).get(timeout=20)
 
     def close(self):
         self.client.close(timeout=20)

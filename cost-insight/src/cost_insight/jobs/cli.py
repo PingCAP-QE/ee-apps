@@ -4,10 +4,9 @@ import argparse
 import json
 import logging
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
-from pathlib import Path
 
 from cost_insight.common.bigquery import build_billing_bigquery_client
 from cost_insight.common.config import (
@@ -80,7 +79,6 @@ from cost_insight.jobs.validate_aws_reconciliation import (
     resolve_reconciliation_source,
     run_aws_reconciliation,
 )
-from cost_insight.utilization.azure import ACCOUNT_ID as AZURE_UTILIZATION_ACCOUNT_ID
 
 
 class _ConnectionBoundEngine:
@@ -452,37 +450,28 @@ def build_parser() -> argparse.ArgumentParser:
     ec2_plan.add_argument("--usage-day", required=True, type=_parse_date)
     ec2_plan.add_argument("--dry-run", action="store_true", help="Count CUR candidates without connecting to TiDB")
 
-    azure_plan = subparsers.add_parser("plan-azure-utilization", help="Plan one explicit Azure billing-candidate day")
+    azure_plan = subparsers.add_parser("plan-azure-utilization", help="Publish one Azure machine-day message per billed candidate")
     azure_plan.add_argument("--usage-day", required=True, type=_parse_date)
     azure_plan.add_argument("--profile", required=True)
     azure_plan.add_argument("--dry-run", action="store_true")
-    azure_plan.add_argument("--expected-epoch", help="Immutable GKE run epoch; checked under the write guard")
-    azure_plan.add_argument("--require-source-dates", action="store_true", help="Historical run: require observed rows on every selected source date")
+    azure_plan.add_argument("--recompute", action="store_true", help="Explicitly replace existing measured daily values")
+    azure_plan.add_argument("--require-source-dates", action="store_true", help="Require observed billing rows on every selected source date")
+    azure_plan.set_defaults(require_database=False)
 
-    azure_rebuild = subparsers.add_parser("rebuild-azure-utilization", help="GKE-owned sequential Azure Dev day orchestration")
-    azure_rebuild.add_argument("--run-config", required=True)
-    azure_rebuild.set_defaults(require_database=False)
-
-    azure_drain = subparsers.add_parser("drain-azure-utilization-day", help="One complete source-attempt pass; missing data stays N/A")
-    azure_drain.add_argument("--account-id", choices=[AZURE_UTILIZATION_ACCOUNT_ID], required=True)
-    azure_drain.add_argument("--usage-day", type=_parse_date, required=True)
-    azure_drain.add_argument("--canary-task-id", action="append", help="1..3 explicit already-planned canary references, not a population limit")
-    azure_drain.add_argument("--dry-run", action="store_true")
-    azure_drain.add_argument("--expected-epoch", help="Immutable GKE run epoch, never refreshed after freeze/resume")
+    azure_worker = subparsers.add_parser("azure-utilization-worker", help="Consume complete Azure machine-day messages; no task table")
+    azure_worker.add_argument("--profile", required=True)
+    azure_worker.add_argument("--limit", type=_parse_positive_int, default=100)
 
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
-    utilization_configure.add_argument("--account-id", choices=[AZURE_UTILIZATION_ACCOUNT_ID],
-                                       help="Configure Azure instead of Tencent")
     utilization_configure.add_argument("--profile", required=True)
     utilization_configure.add_argument("--start-date", type=_parse_date, required=True)
     utilization_configure.add_argument("--enable", action="store_true")
     utilization_configure.add_argument("--confirm-source-horizons", action="store_true")
     utilization_configure.add_argument("--dry-run", action="store_true")
-    utilization_configure.add_argument("--expected-epoch", help="Azure-only guard for a run's final freeze")
     utilization_maintain = subparsers.add_parser("utilization-maintain", help="Bounded active-work cleanup and admission checks")
     utilization_maintain.add_argument("--dry-run", action="store_true")
-    utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID, AZURE_UTILIZATION_ACCOUNT_ID],
-                                     help="Maintain machine-day checkpoints instead of Tencent")
+    utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID],
+                                     help="Maintain EC2 machine-day checkpoints instead of Tencent")
     for command in ("sync-tencent-utilization", "utilization-dispatch", "utilization-worker"):
         utilization = subparsers.add_parser(command)
         utilization.add_argument("--dry-run", action="store_true")
@@ -496,8 +485,8 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             scope = utilization.add_mutually_exclusive_group(required=True)
             scope.add_argument("--profile", help="Tencent profile (also required for the shared Kafka consumer)")
-            scope.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID, AZURE_UTILIZATION_ACCOUNT_ID],
-                               help="AWS/Azure dispatch or date-scoped backfill")
+            scope.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID],
+                               help="AWS dispatch or date-scoped backfill")
             utilization.add_argument("--limit", type=_parse_positive_int, default=100)
             if command == "utilization-worker":
                 utilization.add_argument("--machine-usage-day", type=_parse_date, action="append",
@@ -517,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
-    if args.command in {"plan-aws-ec2-utilization", "plan-azure-utilization"}:
+    if args.command == "plan-aws-ec2-utilization":
         require_database = not args.dry_run
     if args.command == "utilization-worker" and args.account_id and not args.machine_usage_day:
         raise ValueError("--account-id requires --machine-usage-day; shared Kafka workers need --profile")
@@ -579,68 +568,39 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(summary, default=str))
         return 0
 
-    if args.command == "rebuild-azure-utilization":
-        from cost_insight.jobs.azure_utilization_rebuild import coordinate
+    if args.command in {"plan-azure-utilization", "azure-utilization-worker"}:
+        from cost_insight.utilization import azure, azure_queue, transport
 
         try:
-            config = json.loads(Path(args.run_config).read_text(encoding="utf-8"))
-            result = coordinate(config)
+            profile = azure.validate_profile(azure.load_profile(args.profile), enabled=True)
+            with ExitStack() as resources:
+                if args.command == "plan-azure-utilization":
+                    snapshot = azure.fetch_inventory(args.usage_day, profile,
+                                                     require_source_dates=args.require_source_dates)
+                    result = {"account_id": azure.ACCOUNT_ID, "usage_date": str(args.usage_day),
+                              "candidates": len(snapshot["instances"]), "dry_run": args.dry_run, "sent": 0}
+                    if not args.dry_run:
+                        azure_queue.require_kafka_scope()
+                        producer = transport.Producer()
+                        resources.callback(producer.close)
+                        result["sent"] = azure_queue.publish_day(snapshot, producer, recompute=args.recompute)
+                else:
+                    azure_queue.require_kafka_scope()
+                    engine = build_engine(settings)
+                    resources.callback(engine.dispose)
+                    producer = transport.Producer()
+                    resources.callback(producer.close)
+                    consumer = transport.consumer()
+                    resources.callback(consumer.close)
+                    reader = azure.AzureReader(profile)
+                    resources.callback(reader.close)
+                    result = azure_queue.consume(engine, reader, consumer, producer, limit=args.limit,
+                                                 replay_days=profile["replay_days"])
             print(json.dumps(result, sort_keys=True))
-            return 0
-        except Exception as exc:  # noqa: BLE001 -- never dump API responses or a projected token.
-            logging.getLogger(__name__).error("Azure rebuild coordinator failed (%s)", type(exc).__name__)
+            return 2 if result.get("failed") or result.get("invalid") else 0
+        except Exception as exc:  # noqa: BLE001 -- SDK/SQL exceptions may contain credentials or payloads.
+            logging.getLogger(__name__).error("Azure utilization failed (%s)", type(exc).__name__)
             return 1
-
-    if args.command == "drain-azure-utilization-day":
-        from cost_insight.jobs.azure_utilization_day import process_day, publish_result
-
-        engine = build_engine(settings)
-        try:
-            result = process_day(engine, args.usage_day, canary_task_ids=args.canary_task_id,
-                                 dry_run=args.dry_run, expected_epoch=args.expected_epoch)
-            publish_result(result)
-            return 0
-        except Exception as exc:  # noqa: BLE001 -- source/DB exceptions can contain credentials or SQL.
-            logging.getLogger(__name__).error("Azure day processing failed (%s)", type(exc).__name__)
-            return 1
-        finally:
-            engine.dispose()
-
-    if args.command == "plan-azure-utilization":
-        from cost_insight.jobs.azure_utilization_day import publish_result
-        from cost_insight.utilization import azure, store
-
-        engine, token = None, None
-        epoch = None
-        try:
-            profile = azure.load_profile(args.profile)
-            if not args.dry_run:
-                engine = build_engine(settings)
-                epoch = args.expected_epoch or store.load_azure_state(engine).get("lease_epoch")
-                token = store.begin_azure_plan(engine, args.usage_day, profile=profile,
-                                               expected_epoch=args.expected_epoch)
-            snapshot = azure.fetch_inventory(args.usage_day, profile,
-                                             require_source_dates=args.require_source_dates)
-            summary = {"account_id": azure.ACCOUNT_ID, "usage_date": str(args.usage_day),
-                       "candidates": len(snapshot["instances"]), "dry_run": args.dry_run}
-            if not args.dry_run:
-                summary.update(store.plan_azure_day(engine, args.usage_day, snapshot, token))
-                current = store.load_azure_state(engine)
-                if not current.get("enabled") or current.get("lease_epoch") != epoch:
-                    raise store.AzureCollectionDisabled("Azure ownership changed during planning")
-                summary["lease_epoch"] = epoch
-        except Exception as exc:  # noqa: BLE001 -- never expose source/DB payloads or signed URLs.
-            logging.getLogger(__name__).error("Azure planning failed for %s (%s)", args.usage_day, type(exc).__name__)
-            return 1
-        finally:
-            if engine is not None:
-                try:
-                    if token is not None:
-                        store.release_azure_plan(engine, args.usage_day, token)
-                finally:
-                    engine.dispose()
-        publish_result(summary)
-        return 0
 
     if args.command == "utilization-probe":
         from cost_insight.utilization.tencent import load_profile, probe
@@ -655,40 +615,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         engine = build_engine(settings)
         try:
             if args.command == "utilization-maintain":
-                maintain = (store.maintain_azure if args.account_id == AZURE_UTILIZATION_ACCOUNT_ID
-                            else store.maintain_ec2 if args.account_id else store.maintain)
+                maintain = store.maintain_ec2 if args.account_id else store.maintain
                 result = maintain(engine, dry_run=args.dry_run)
             else:
-                is_azure = getattr(args, "account_id", None) == AZURE_UTILIZATION_ACCOUNT_ID
-                if is_azure and args.command == "utilization-configure":
-                    from cost_insight.utilization.azure import load_profile as load_azure_profile
-                    profile = load_azure_profile(args.profile)
-                else:
-                    profile = load_profile(args.profile) if args.profile else None
+                profile = load_profile(args.profile) if args.profile else None
                 scope = {"account_id": args.account_id} if getattr(args, "account_id", None) else {}
                 if args.command == "utilization-configure":
                     if args.enable and not args.confirm_source_horizons:
                         raise ValueError("--enable requires --confirm-source-horizons and recorded canary evidence")
-                    configure = store.configure_azure if is_azure else store.configure
-                    if args.expected_epoch is not None and not is_azure:
-                        raise ValueError("expected-epoch is only valid for Azure")
-                    if is_azure:
-                        try:
-                            result = configure(engine, profile, start_date=args.start_date,
-                                               enabled=args.enable, dry_run=args.dry_run,
-                                               expected_epoch=args.expected_epoch)
-                        except Exception as exc:  # noqa: BLE001 -- guard/DB failures stop without SQL/parameter dumping.
-                            logging.getLogger(__name__).error("Azure configuration failed (%s)", type(exc).__name__)
-                            return 1
-                    else:
-                        result = configure(engine, profile, start_date=args.start_date,
-                                           enabled=args.enable, dry_run=args.dry_run)
-                    if is_azure and not args.dry_run:
-                        from cost_insight.jobs.azure_utilization_day import persist_result
-
-                        persist_result({"account_id": AZURE_UTILIZATION_ACCOUNT_ID,
-                                        "enabled": result["enabled"], "lease_epoch": result["lease_epoch"],
-                                        "start_date": result["start_date"]})
+                    result = store.configure(engine, profile, start_date=args.start_date,
+                                             enabled=args.enable, dry_run=args.dry_run)
                 elif args.command == "utilization-worker" and args.machine_usage_day:
                     result = runner.collect_machine_backfill(engine, profile, args.machine_usage_day,
                                                              limit=args.limit, dry_run=args.dry_run, **scope)

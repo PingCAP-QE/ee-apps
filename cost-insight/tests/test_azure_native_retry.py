@@ -31,8 +31,6 @@ class CloseFailureBody(io.BytesIO):
     (400, False), (401, False), (403, False), (404, False), (404, True),
 ])
 def test_disposal_failure_preserves_permanent_http_error(monkeypatch, caplog, code, known_missing):
-    from cost_insight.jobs.azure_utilization_day import _ObservedReader
-
     message = ('The request includes a resource that could not be resolved, so no metrics could be returned. '
                f'Resource: {VMSS}. TraceId: fixture.')
     payload = json.dumps({'error': {'code': 'NotFound', 'message': message}}).encode()
@@ -47,11 +45,11 @@ def test_disposal_failure_preserves_permanent_http_error(monkeypatch, caplog, co
         return Response(json.dumps(native_response()).encode())
 
     monkeypatch.setattr(azure, 'sleep', waits.append)
-    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    reader = azure.AzureReader(credential=Credential(), opener=native)
     with pytest.raises(HTTPError) as caught:
         reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
     assert caught.value is error and body.closed and body.close_calls == 1
-    assert calls == [30] and waits == [] and reader.failed and not reader.values
+    assert calls == [30] and waits == []
     assert f'status={code}' in caplog.text and 'SECRET' not in caplog.text
 
 
@@ -61,8 +59,6 @@ def test_disposal_failure_preserves_permanent_http_error(monkeypatch, caplog, co
 ])
 def test_disposal_failure_preserves_retry_after_and_budget(
         monkeypatch, caplog, hint, waits_expected, timeouts_expected):
-    from cost_insight.jobs.azure_utilization_day import _ObservedReader
-
     now, waits, timeouts, errors = [0], [], [], []
 
     def native(request, *, timeout):
@@ -79,18 +75,16 @@ def test_disposal_failure_preserves_retry_after_and_budget(
     monkeypatch.setattr(azure, 'monotonic', lambda: now[0])
     monkeypatch.setattr(azure, 'time', lambda: 0)
     monkeypatch.setattr(azure, 'sleep', delay)
-    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    reader = azure.AzureReader(credential=Credential(), opener=native)
     with pytest.raises(HTTPError) as caught:
         reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
-    assert caught.value is errors[-1] and reader.failed and not reader.values
+    assert caught.value is errors[-1]
     assert waits == waits_expected and timeouts == timeouts_expected
     assert all(error.fp.closed and error.fp.close_calls == 1 for error in errors)
     assert 'status=503' in caplog.text and 'status=None' not in caplog.text and 'SECRET' not in caplog.text
 
 
 def test_disposal_failure_does_not_replace_oversize_body_validation(monkeypatch):
-    from cost_insight.jobs.azure_utilization_day import _ObservedReader
-
     body = CloseFailureBody(b'x' * 9)
     error = HTTPError('offline', 404, 'fixture', {}, body)
     calls = []
@@ -101,11 +95,10 @@ def test_disposal_failure_does_not_replace_oversize_body_validation(monkeypatch)
 
     monkeypatch.setattr(azure, 'MAX_RESPONSE_BYTES', 8)
     monkeypatch.setattr(azure, 'sleep', lambda _: pytest.fail('oversize body was retried'))
-    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    reader = azure.AzureReader(credential=Credential(), opener=native)
     with pytest.raises(ValueError, match='error response exceeds byte budget'):
         reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
     assert body.closed and body.close_calls == 1 and calls == [30]
-    assert reader.failed and not reader.values
 
 
 def test_native_retry_recovers_identical_request_and_closes_before_delay(monkeypatch, caplog):
@@ -201,8 +194,6 @@ def test_native_transport_retries_only_whitelisted_network_types(monkeypatch, er
 
 @pytest.mark.parametrize('interruption', [TimeoutError(), ConnectionResetError(), IncompleteRead(b'')])
 def test_unreadable_404_preserves_original_status_and_stops(monkeypatch, caplog, interruption):
-    from cost_insight.jobs.azure_utilization_day import _ObservedReader
-
     class InterruptedBody(io.BytesIO):
         def read(self, size):
             raise interruption
@@ -217,10 +208,9 @@ def test_unreadable_404_preserves_original_status_and_stops(monkeypatch, caplog,
         return Response(json.dumps(native_response()).encode())
 
     monkeypatch.setattr(azure, 'sleep', waits.append)
-    reader = _ObservedReader(azure.AzureReader(credential=Credential(), opener=native))
+    reader = azure.AzureReader(credential=Credential(), opener=native)
     with pytest.raises(HTTPError) as caught:
         reader.daily(date(2026, 12, 7), 'westus3', 'azure_vmss', [VMSS])
-    assert reader.failed and not reader.values
     assert caught.value is error and error.closed and calls == [30] and waits == []
     assert 'status=404' in caplog.text and 'SECRET' not in caplog.text
 

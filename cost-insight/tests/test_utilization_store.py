@@ -176,7 +176,7 @@ def test_missing_only_plan_is_bounded_atomic_and_does_not_recreate_expired_days(
         assert connection.execute(select(contexts.c.planned_until)).scalar_one() == END + timedelta(minutes=10)
 
 
-def test_schema_contains_only_machine_days_generic_workload_active_context_and_tasks():
+def test_schema_contains_only_existing_shared_machine_workload_context_and_task_tables():
     assert set(metadata.tables) == {
         "machine_utilization_daily",
         "workload_utilization_daily",
