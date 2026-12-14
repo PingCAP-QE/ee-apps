@@ -1,80 +1,65 @@
-# Runtime contract and deployment prerequisites
+# Runtime contract and current rollout scope
 
-The onboarding worker is trusted control-plane software. The long-term
-`security-ci` execution environment runs candidate code and requires separate
-validation. A successful onboarding ledger does not establish CI isolation.
+The current milestone is **build-only** on the existing GCP `prow` cluster
+(`pingcap-testing-account / us-central1-c`). Reuse the build implementation in
+`PingCAP-QE/ci` and its existing execution resources. No dedicated Kubernetes
+namespace, node pool, network-policy rollout or new isolated source/staging
+system is required for this milestone.
 
-## Verified current GCP state (2026-12-14)
+## Current implementation boundary
 
-Read-only `gcloud container clusters describe prow --zone=us-central1-c
---project=pingcap-testing-account` confirmed:
+The onboarding worker is trusted control-plane software. It verifies approved
+identity/repository bindings, grants collaborator access, accepts matching
+invitations and reconciles revocation using its persistent ledger. It does not
+execute candidate code or trigger builds. `access_ready` verifies metadata and
+PR/branch access; it is not build-request authorization or a test/release verdict.
 
-| Field | Observed value |
-| --- | --- |
-| `addonsConfig.networkPolicyConfig.disabled` | `true` |
-| `networkPolicy` | empty |
-| `workloadIdentityConfig.workloadPool` | `pingcap-testing-account.svc.id.goog` |
-| `loggingConfig.componentConfig.enableComponents` | `SYSTEM_COMPONENTS`, `WORKLOADS` |
+The worker's own deployment still needs one replica, a private POSIX ledger,
+recreate upgrades, scoped credentials and operator-controlled registrations.
+These are requirements for this worker, not a requirement to introduce a new
+namespace or replace the shared CI runtime. Existing manually completed bot
+onboarding can be used to prove the first fixed-SHA build independently of
+rolling out the automatic controller.
 
-The existing ee-ops `apps/gcp/tekton/configs/networkpolicy.yaml` is explicitly
-declarative-only and does not restrict egress. Adding a namespace and policy
-objects to this cluster cannot establish the required network boundary by
-itself. The current workload logging configuration also requires an explicit
-review of log routing and readers before handling private candidate output.
+## First build integration
 
-## First infrastructure change
+1. Adapt GSA source resolution to produce a fixed private-repository ID and SHA.
+   Explicitly select the bot credential for the existing checkout path; do not
+   expect an installation token to read the advisory private fork or silently
+   fall back to another identity/public source.
+2. Reuse `ci/tekton/v1/pipelines/pingcap-build-package-linux.yaml`, its builder and
+   upload tasks, and the hotfix output settings. Prove one component on Linux
+   amd64 before expanding the existing platform matrix.
+3. Protect GSA task lists, details, parameters, status APIs and logs with the
+   existing CI login system. Check real backend and raw-storage routes too.
+   The current read policy is coarse: existing authenticated CI users may view;
+   existing create/retry permissions remain separate. Do not promise per-advisory
+   access control or candidate-code sandbox isolation in this shared runtime.
+4. Record actual commit/tree, platform and artifact digest/checksum. Report
+   build completion separately from `tests=not_run`. Reuse hotfix locations,
+   keep publisher notifications disabled and do not trigger TiUP or automatic
+   public promotion. No dedicated security GAR repository is planned.
 
-The selected target is the **existing GCP `prow` cluster** in
-`pingcap-testing-account / us-central1-c`. This is the long-term environment,
-not a canary-only cluster. Use separate `security-ci-control` and `security-ci`
-namespaces for trusted onboarding and candidate execution. No separate cluster
-is planned. Prepare inactive ee-ops configuration before activation; the
-environment must provide:
+## Deferred work
 
-- An isolated, long-lived execution boundary for `security-ci`, with default-deny
-  ingress/egress and measured allowed dependencies. The controller/source-fetch
-  and untrusted build workloads have distinct identities and access paths.
-- Effective network enforcement on the shared cluster. The current inventory
-  has nine node pools, fourteen nodes and twenty-two existing NetworkPolicies.
-  Enabling enforcement recreates nodes and activates existing policies too;
-  traffic review and an approved maintenance plan are required.
-- Workload identities limited to each role and GCS object/bucket set. The build
-  identity receives no GitHub PAT, signing keys, or hotfix registry credentials.
-- Separate verify/release staging, protected source input and cache boundaries;
-  final images continue to use the existing hotfix GAR repository after release
-  gates. No dedicated security GAR repository is required.
-- Restricted dashboard/API, Kubernetes log and Cloud Logging readers. Private
-  output must not inherit the ordinary company-wide CI visibility.
-- Live probes from the actual workload identities, including denied GitHub/PAT,
-  TiUP, cross-run storage/cache and arbitrary egress paths, and approved dependency
-  reads. Policy YAML alone is not acceptance evidence.
+Product CI test tasks, test matrices and test gates belong to the next milestone.
+Signing, coordinated merge/disclosure checks and automatic promotion follow
+separately. Dedicated namespaces, default-deny networking, cross-run cache/log
+isolation and finer read authorization are optional future proposals requiring
+their own design; they do not block the current build-only milestone.
 
-For the trusted onboarding worker itself, prepare one replica, a private POSIX
-ReadWriteOnce ledger volume, recreate upgrades, a non-root security context,
-three separately mounted credential Secrets and operator-only registration
-configuration. Do not attach these credentials to candidate TaskRuns. The
-ee-ops foundation remains outside the parent Flux Kustomization, with zero
-worker replicas and a zero-Pod candidate quota until activation gates pass.
-A dedicated namespaced SecretStore must use a separately scoped sync identity.
-The current project has unconditional Secret Accessor grants to shared secret
-sync/CI identities; those inherited paths must be closed for all GSA keys before
-uploading long-term credentials. Dedicated per-secret grants do not override
-inherited access. Validate allowed and denied reads with actual identities.
+The inactive namespace foundation in
+[ee-ops#3103](https://github.com/PingCAP-QE/ee-ops/pull/3103) is superseded by this
+scope decision and must not be activated as the current rollout plan. It has
+not been deployed. The current design does not call for recreating GKE nodes.
 
-The inactive manifests and shared-cluster change review are in
-[ee-ops#3103](https://github.com/PingCAP-QE/ee-ops/pull/3103).
+## Recorded operational observations
 
-## Remaining rollout work
-
-1. Configure separate invitation/source PATs and a scoped management identity;
-   validate rotation, actual invitation scope and organization restrictions.
-2. Run the worker against an approved no-vulnerability advisory, covering restart,
-   missing registrations, unknown invitations and concurrent membership edits.
-3. Review and apply environment-specific infrastructure, then execute the actual
-   workload isolation probes before any real advisory or candidate execution.
-4. Implement trusted fixed-SHA source bundles and manifests, tibuild triggering,
-   and a single-component Linux amd64 verify build. `access_ready` alone is not
-   build authorization. Extend to multi-platform release and hotfix delivery only
-   after their independent gates pass.
-
-Reference: [GKE network policy enforcement](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy).
+Read-only inspection on 2026-12-14 found NetworkPolicy enforcement disabled,
+the existing Workload Identity pool, and workload log collection enabled. The
+project also has broad shared Secret Accessor grants. These observations remain
+relevant to future permission/rotation work; they do not establish isolation.
+Do not put tokens or private advisory parameters in the public CI repository,
+command output or shared notifications. The existing secret-management trust
+boundary and long-term credential separation/rotation must be described honestly
+when the automatic worker is deployed.

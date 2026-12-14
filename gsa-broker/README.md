@@ -79,10 +79,12 @@ or credentials; inspect the restricted ledger for operation-level diagnostics.
 
 The states are `registered`, `granting`, `awaiting_acceptance`, `access_ready`,
 `revoked` and `blocked`. `access_ready` means source metadata and PR/branch
-access were verified. It does **not** authorize a build or release: trusted fixed
-SHA checkout, source bundle/manifest generation, authenticated tibuild integration,
-and runtime isolation remain subsequent slices. Readiness also requires an empty
-`reason`, fresh `verified_at`, and an unexpired approval; an old ledger state is
+access were verified. It does **not** authorize a build or release: fixed-SHA
+checkout and authenticated integration with the existing CI build path remain subsequent
+slices. The current milestone reuses shared CI execution resources and requires
+login-protected task/log reads; product tests, test gates and dedicated runtime
+isolation are deferred. See [the current runtime contract](docs/runtime-contract.md).
+Readiness also requires an empty `reason`, fresh `verified_at`, and an unexpired approval; an old ledger state is
 not a reusable authorization decision.
 
 Removing a registration, setting `enabled=false`, or expiring it marks its
@@ -110,8 +112,9 @@ unknown/expired invitations, permission revocation and controller restart.
 The standalone worker retains all three logical credential clients inside the
 trusted control plane. It does not execute candidate code, fetch source bundles,
 mount credentials into CI jobs, or implement disclosure, hotfix promotion or TiUP
-publishing. Deployment manifests and cluster admission/network/log isolation must
-be reviewed before enabling real advisories.
+publishing. The current rollout reuses existing CI resources without a dedicated namespace. Login access
+to actual task/log read paths must be verified before exposing private builds;
+this is not a claim of candidate-code or cross-run sandbox isolation.
 
 Protocol references: [advisory updates](https://docs.github.com/en/rest/security-advisories/repository-advisories#update-a-repository-security-advisory),
 [repository invitations](https://docs.github.com/en/rest/collaborators/invitations).
