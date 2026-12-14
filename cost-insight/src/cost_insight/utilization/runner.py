@@ -2,7 +2,9 @@
 
 import json
 import logging
+import threading
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, timedelta
 
 from sqlalchemy.exc import DBAPIError
@@ -360,6 +362,96 @@ def work_batch(engine, profile, task_ids, *, now=None, reader=None, ec2_reader=N
             if batch:
                 settle(batch)
     return results
+
+
+def work_azure_round(rounds, day, number, reader_factory, *, concurrency=1, stop=None):
+    """Day-only executor: a slot exists before claim, and source I/O owns no DB lease.
+
+    Kafka/work_one keep their existing synchronous, task-only contract. Each
+    executor thread owns its reader and credential; neither crosses slots.
+    """
+    if type(concurrency) is not int or concurrency not in (1, 4):
+        raise ValueError("Azure concurrency must be 1 or 4 (the locally verified range)")
+    _, remaining = rounds.resume(day, number)
+    hints = store.task_hints(rounds.engine, remaining) if remaining else {}
+    groups = {}
+    for ref in remaining:
+        task = hints[ref]
+        target = task["payload_json"]
+        groups.setdefault((task["window_start"], task["window_end"], target["region"], target["resource_class"]), []).append(ref)
+    batches = iter(refs[i:i + azure.MAX_BATCH] for refs in groups.values()
+                   for i in range(0, len(refs), azure.MAX_BATCH))
+    stop = stop if stop is not None else threading.Event()
+    local, readers, errors = threading.local(), [], []
+    readers_lock = threading.Lock()
+
+    def worker(refs):
+        if stop.is_set() or rounds.stopped.is_set():
+            return
+        claims = rounds.claim(number, refs)
+        if not claims:
+            return
+        try:
+            if not hasattr(local, "reader"):
+                local.reader = reader_factory()
+                with readers_lock:
+                    credential = getattr(local.reader, "credential", None)
+                    if any(source is local.reader or (credential is not None and
+                           getattr(source, "credential", None) is credential) for source in readers):
+                        raise ValueError("Azure slots cannot share readers or credentials")
+                    readers.append(local.reader)
+            target = claims[0]["payload_json"]
+            daily = local.reader.daily(day, target["region"], target["resource_class"],
+                                       [row["payload_json"]["machine_id"] for row in claims])
+            if not isinstance(daily, dict) or set(daily) != {row["payload_json"]["machine_id"] for row in claims}:
+                raise ValueError("incomplete Azure source response identities")
+            if any(not isinstance(values, dict) for values in daily.values()):
+                raise ValueError("invalid Azure source measurement object")
+        except DBAPIError:
+            rounds.stopped.set()
+            raise
+        except Exception as exc:  # noqa: BLE001 -- classify source failures without exposing payloads.
+            rounds.stopped.set()
+            rounds.settle(number, claims, None, source_error={"class": azure.error_class(exc),
+                                                           "http_status": azure.http_status(exc)})
+            raise AzureSourceFailure("Azure source failed; not a legitimate missing result") from None
+        try:
+            return rounds.settle(number, claims, daily)
+        except BaseException:
+            rounds.stopped.set()
+            raise
+
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            active = set()
+            while True:
+                while not stop.is_set() and not rounds.stopped.is_set() and len(active) < concurrency:
+                    refs = next(batches, None)
+                    if refs is None:
+                        break
+                    active.add(pool.submit(worker, refs))
+                if not active:
+                    break
+                done, active = wait(active, return_when=FIRST_COMPLETED)
+                for future in done:
+                    try:
+                        future.result()
+                    except BaseException as exc:  # noqa: BLE001 -- drain admitted writers before propagating interrupts.
+                        rounds.stopped.set()
+                        errors.append(exc)
+    finally:
+        # Executor context drains every admitted writer before disposing readers.
+        for source in readers:
+            close = getattr(source, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except BaseException as exc:  # noqa: BLE001 -- close all slots without masking Unknown/Fenced.
+                    rounds.stopped.set()
+                    errors.append(exc)
+    if errors:
+        raise errors[0]
+    return {"stopped": stop.is_set() or rounds.stopped.is_set()}
 
 
 def work_one(engine, profile, task_id, *, now=None, reader=None):

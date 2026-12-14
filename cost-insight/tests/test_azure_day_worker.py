@@ -45,7 +45,9 @@ def test_compatible_native_group_needs_only_one_claim_and_one_settlement_commit(
         }))
     finally:
         event.remove(engine, 'commit', on_commit)
-    assert len(commits) == 2
+    # Create, fixed-population resume, close are lifecycle transactions;
+    # the one hot source group still uses exactly claim + settlement.
+    assert len(commits) == 5
     assert result['checkpoint_counts'] == {'done': 1, 'retry': 2}
     assert (result['cpu_measured'], result['memory_measured'], result['missing_tasks']) == (2, 1, 2)
 

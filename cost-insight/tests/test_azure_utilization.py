@@ -765,7 +765,8 @@ def test_credential_selection_is_explicit_and_tenant_bound(monkeypatch):
             date(2026, 12, 7), "westus3", "azure_vmss", [VMSS])
     assert calls == [
         {"tenant_id": "6c865c34-8ff8-4792-bbca-8c9d15efb29d", "process_timeout": 30},
-        {"tenant_id": "6c865c34-8ff8-4792-bbca-8c9d15efb29d"},
+        {"tenant_id": "6c865c34-8ff8-4792-bbca-8c9d15efb29d", "connection_timeout": 10,
+         "read_timeout": 30, "retry_total": 0},
     ]
     with pytest.raises(ValueError, match="explicit credential"):
         azure.AzureReader()

@@ -469,6 +469,12 @@ def build_parser() -> argparse.ArgumentParser:
     azure_drain.add_argument("--canary-task-id", action="append", help="1..3 explicit already-planned canary references, not a population limit")
     azure_drain.add_argument("--dry-run", action="store_true")
     azure_drain.add_argument("--expected-epoch", help="Immutable GKE run epoch, never refreshed after freeze/resume")
+    azure_drain.add_argument("--concurrency", type=int, choices=(1, 4), default=1,
+                             help="Isolated source slots; 1 by default, locally verified choices only")
+    azure_drain.add_argument("--round-id", type=_parse_positive_int,
+                             help="Explicitly resume this durable round; omitted creates a new account sequence")
+    azure_drain.add_argument("--retention-seconds", type=_parse_non_negative_int,
+                             help="Explicit evidence retention after close; omitted disables GC eligibility")
 
     utilization_configure = subparsers.add_parser("utilization-configure", help="Explicit opt-in V3 source registry")
     utilization_configure.add_argument("--account-id", choices=[AZURE_UTILIZATION_ACCOUNT_ID],
@@ -481,6 +487,10 @@ def build_parser() -> argparse.ArgumentParser:
     utilization_configure.add_argument("--expected-epoch", help="Azure-only guard for a run's final freeze")
     utilization_maintain = subparsers.add_parser("utilization-maintain", help="Bounded active-work cleanup and admission checks")
     utilization_maintain.add_argument("--dry-run", action="store_true")
+    utilization_maintain.add_argument("--round-id", type=_parse_positive_int)
+    utilization_maintain.add_argument("--round-action", choices=("recover", "retire", "gc"))
+    utilization_maintain.add_argument("--retention-seconds", type=_parse_non_negative_int)
+    utilization_maintain.add_argument("--round-batch-size", type=_parse_positive_int, default=100)
     utilization_maintain.add_argument("--account-id", choices=[AWS_7266_ACCOUNT_ID, AZURE_UTILIZATION_ACCOUNT_ID],
                                      help="Maintain machine-day checkpoints instead of Tencent")
     for command in ("sync-tencent-utilization", "utilization-dispatch", "utilization-worker"):
@@ -594,14 +604,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "drain-azure-utilization-day":
         from cost_insight.jobs.azure_utilization_day import process_day, publish_result
 
-        engine = build_engine(settings)
+        engine = build_engine(settings, pool_size=args.concurrency, pool_timeout=30)
         try:
             result = process_day(engine, args.usage_day, canary_task_ids=args.canary_task_id,
-                                 dry_run=args.dry_run, expected_epoch=args.expected_epoch)
+                                 dry_run=args.dry_run, expected_epoch=args.expected_epoch,
+                                 concurrency=args.concurrency, round_id=args.round_id,
+                                 retention_seconds=args.retention_seconds)
             publish_result(result)
-            return 0
+            return 0 if args.dry_run or result.get("canary_complete") or result.get("processing_complete") else 2
         except Exception as exc:  # noqa: BLE001 -- source/DB exceptions can contain credentials or SQL.
             logging.getLogger(__name__).error("Azure day processing failed (%s)", type(exc).__name__)
+            if getattr(exc, "round_id", None) is not None:
+                publish_result({"account_id": AZURE_UTILIZATION_ACCOUNT_ID, "usage_day": str(args.usage_day),
+                                "round_id": exc.round_id, "population_hash": exc.population_hash,
+                                "processing_complete": False, "error_type": type(exc).__name__})
             return 1
         finally:
             engine.dispose()
@@ -625,6 +641,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "candidates": len(snapshot["instances"]), "dry_run": args.dry_run}
             if not args.dry_run:
                 summary.update(store.plan_azure_day(engine, args.usage_day, snapshot, token))
+                summary["population_hash"] = store.azure_day_population_hash(engine, args.usage_day,
+                                                                           expected_epoch=epoch)
                 current = store.load_azure_state(engine)
                 if not current.get("enabled") or current.get("lease_epoch") != epoch:
                     raise store.AzureCollectionDisabled("Azure ownership changed during planning")
@@ -657,7 +675,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "utilization-maintain":
                 maintain = (store.maintain_azure if args.account_id == AZURE_UTILIZATION_ACCOUNT_ID
                             else store.maintain_ec2 if args.account_id else store.maintain)
-                result = maintain(engine, dry_run=args.dry_run)
+                round_options = (args.round_id, args.round_action, args.retention_seconds)
+                if any(value is not None for value in round_options):
+                    if args.account_id != AZURE_UTILIZATION_ACCOUNT_ID:
+                        raise ValueError("round maintenance is Azure-only")
+                    result = maintain(engine, dry_run=args.dry_run, round_id=args.round_id,
+                                      round_action=args.round_action, retention_seconds=args.retention_seconds,
+                                      round_batch_size=args.round_batch_size)
+                else:
+                    result = maintain(engine, dry_run=args.dry_run)
             else:
                 is_azure = getattr(args, "account_id", None) == AZURE_UTILIZATION_ACCOUNT_ID
                 if is_azure and args.command == "utilization-configure":

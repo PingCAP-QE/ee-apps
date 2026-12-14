@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sqlalchemy.exc import DBAPIError
 
-from cost_insight.utilization import azure, runner, store
+from cost_insight.utilization import azure, azure_rounds, runner, store
 
 
 class AzureDayIncomplete(RuntimeError):
@@ -56,8 +56,67 @@ def _receipt(reader, day, detail):
     return reader.values.get((str(day), detail["region"], detail["resource_class"], detail["machine_id"]))
 
 
-def process_day(engine, day: date, *, reader=None, canary_task_ids=None, dry_run=False, now=None,
-                expected_epoch=None):
+def process_day(engine, day: date, *, reader=None, reader_factory=None, canary_task_ids=None,
+                dry_run=False, now=None, expected_epoch=None, concurrency=1, round_id=None,
+                retention_seconds=None, stop=None):
+    """Create a new durable round, or explicitly resume the supplied round only.
+
+    Missing/partial is a legal attempt, not measurement completion. Omitted
+    retention disables evidence GC, rather than choosing a production policy.
+    """
+    if type(concurrency) is not int or concurrency not in (1, 4):
+        raise ValueError("Azure concurrency must be 1 or 4")
+    azure_rounds.Rounds.validate_retention(retention_seconds)
+    if canary_task_ids is not None or dry_run:
+        if round_id is not None or retention_seconds is not None or (canary_task_ids is not None and concurrency != 1):
+            raise ValueError("canary/dry-run cannot create or resume durable rounds")
+        return _process_canary(engine, day, reader=reader, canary_task_ids=canary_task_ids,
+                               dry_run=dry_run, now=now, expected_epoch=expected_epoch)
+    if reader is not None and (concurrency != 1 or reader_factory is not None):
+        raise ValueError("concurrent slots require isolated reader factories, never a shared reader")
+    initial = store.azure_day_progress(engine, day, now=now, expected_epoch=expected_epoch)
+    state = store.load_azure_state(engine)
+    if state["profile"]["credential"] != "workload_identity":
+        raise ValueError("GKE Azure import requires explicit workload identity, never CLI fallback")
+    epoch = initial["lease_epoch"]
+    rounds = azure_rounds.Rounds(engine, epoch, now=now)
+    header = rounds.create(day) if round_id is None else rounds.resume(day, round_id)[0]
+    number = header["round"]
+    try:
+        execution = runner.work_azure_round(rounds, day, number,
+            reader_factory or (lambda: reader if reader is not None else azure.AzureReader(state["profile"])),
+            concurrency=concurrency, stop=stop)
+        completion = (rounds.finish(day, number, retention_seconds) if not execution["stopped"]
+                      else {"round_complete": False, "measurement_complete": False})
+        final = store.azure_day_progress(engine, day, now=now, expected_epoch=epoch)
+        if initial["task_ids"] != final["task_ids"]:
+            raise AzureDayIncomplete("Azure population changed during the round")
+        complete = completion["round_complete"] and not execution["stopped"]
+        return {"account_id": azure.ACCOUNT_ID, "usage_day": str(day), "mode": "day",
+                "candidates": initial["candidates"], "selected_tasks": initial["candidates"],
+                "dry_run": False, "lease_epoch": epoch, "round_id": number,
+                "population_hash": header["population"], "round_deadline": header["deadline"],
+                "checkpoint_counts": final["checkpoint_counts"],
+                "missing_tasks": final["checkpoint_counts"].get("retry", 0),
+                "cpu_measured": final["cpu_measured"], "memory_measured": final["memory_measured"],
+                "memory_supported": final["memory_supported"], "processing_complete": complete,
+                "canary_complete": False, "measurement_complete": completion["measurement_complete"],
+                "stopped": execution["stopped"],
+                "basis": "durable round attempts and measured coverage are separate; missing remains N/A"}
+    except Exception as exc:
+        # Identity survives a failing CLI invocation without guessing the latest round.
+        exc.round_id = number
+        exc.population_hash = header["population"]
+        if isinstance(exc, (runner.AzureSourceFailure, azure_rounds.Fenced, azure_rounds.Expired,
+                            store.AzureCollectionDisabled)):
+            failure = AzureDayIncomplete("Azure source failed or was fenced; round remains incomplete")
+            failure.round_id, failure.population_hash = number, header["population"]
+            raise failure from None
+        raise
+
+
+def _process_canary(engine, day: date, *, reader=None, canary_task_ids=None, dry_run=False, now=None,
+                    expected_epoch=None):
     """Use the same public planner/task state, but do not repeatedly drain legitimate gaps.
 
     The old utilization-worker exit2 contract stays unchanged. Here a completed

@@ -81,7 +81,7 @@ def _sample(sample):
 def _config(config):
     keys = {"run_id", "namespace", "start_date", "end_date", "image", "config_map", "progress_map",
             "profile_key", "canary_task_ids", "expected_canary_values"}
-    if not isinstance(config, dict) or set(config) != keys:
+    if not isinstance(config, dict) or set(config) - keys - {"concurrency", "round_ids"} or keys - set(config):
         raise ValueError("Azure rebuild requires the exact bounded run configuration")
     config = json.loads(json.dumps(config, allow_nan=False))
     if (config["namespace"] != "apps" or config["profile_key"] != "azure-profile.json"
@@ -107,7 +107,15 @@ def _config(config):
             or len(set(ids)) != len(ids) or not isinstance(samples, list) or len(samples) != len(ids)
             or len({_sample(s) for s in samples}) != len(samples)):
         raise ValueError("Canary requires 1..3 distinct task IDs and corresponding measured samples")
-    return config, [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    concurrency = config.get("concurrency", 1)
+    rounds = config.get("round_ids", {})
+    if type(concurrency) is not int or concurrency not in (1, 4):
+        raise ValueError("Azure source slots must be 1 or 4")
+    if (not isinstance(rounds, dict) or set(rounds) - {str(day) for day in days}
+            or any(type(number) is not int or not 1 <= number < 2**63 for number in rounds.values())):
+        raise ValueError("round_ids must explicitly map selected days to positive account round sequences")
+    return config, days
 
 
 def _stages(config, days):
@@ -144,6 +152,10 @@ def _manifest(config, phase, day, scope_hash, *, expected_epoch=None):
         if phase == "canary":
             for task_id in config["canary_task_ids"]:
                 args += ["--canary-task-id", task_id]
+        else:
+            args += ["--concurrency", str(config.get("concurrency", 1))]
+            if str(day) in config.get("round_ids", {}):
+                args += ["--round-id", str(config["round_ids"][str(day)])]
     if phase != "configure":
         args += ["--expected-epoch", expected_epoch]
     if phase == "plan":
@@ -320,7 +332,11 @@ def _accept(receipt, phase, day, config, context, progress):
     candidates = _integer(receipt, "candidates", 1)
     if phase == "plan":
         _integer(receipt, "planned", maximum=candidates)
+        population = receipt.get("population_hash")
+        if not isinstance(population, str) or not re.fullmatch(r"[a-f0-9]{64}", population):
+            raise ValueError("Planner receipt requires its validated population hash")
         context["candidates"][str(day)] = candidates
+        context.setdefault("populations", {})[str(day)] = population
         return
     if candidates != context["candidates"].get(str(day)):
         raise ValueError("Worker receipt population differs from planner")
@@ -340,7 +356,8 @@ def _accept(receipt, phase, day, config, context, progress):
     cpu = _integer(receipt, "cpu_measured", maximum=candidates)
     memory = _integer(receipt, "memory_measured", maximum=candidates)
     missing = _integer(receipt, "missing_tasks", maximum=selected)
-    if counts.get("done", 0) > min(cpu, memory):
+    supported = _integer(receipt, "memory_supported", maximum=candidates)
+    if counts.get("done", 0) > cpu or counts.get("done", 0) > memory + candidates - supported:
         raise ValueError("Done checkpoints lack complete supported pairs")
     if ("measurement_complete" in receipt
             and receipt["measurement_complete"] is not (counts.get("done", 0) == candidates)):
@@ -357,6 +374,12 @@ def _accept(receipt, phase, day, config, context, progress):
             if any(abs(sample[k] - expected[identity][k]) > 1e-9 for k in _METRICS):
                 raise ValueError("Canary stored values differ from source oracle")
     else:
+        number = receipt.get("round_id")
+        expected_number = config.get("round_ids", {}).get(str(day))
+        if (type(number) is not int or not 1 <= number < 2**63
+                or (expected_number is not None and number != expected_number)
+                or receipt.get("population_hash") != context.get("populations", {}).get(str(day))):
+            raise ValueError("Day receipt has wrong durable round or planned population")
         if (any(counts.get(k, 0) for k in ("pending", "running", "expired"))
                 or missing != counts.get("retry", 0)):
             raise ValueError("Day processing has unsettled or unattempted tasks")
@@ -510,8 +533,8 @@ def coordinate(config, *, api=None, sleep=time.sleep, monotonic=time.monotonic, 
                 raise ValueError("Durable canary approval hold has a different Job UID")
         keys = {"account_id", "start_date", "usage_date", "usage_day", "enabled", "lease_epoch",
                 "candidates", "planned", "mode", "selected_tasks", "checkpoint_counts", "cpu_measured",
-                "memory_measured", "missing_tasks", "processing_complete", "canary_complete",
-                "measurement_complete", "stored_samples"}
+                "memory_measured", "memory_supported", "missing_tasks", "processing_complete", "canary_complete",
+                "measurement_complete", "stored_samples", "round_id", "population_hash", "round_deadline"}
         progress["last_receipt"] = {"phase": stages[index][0], **{k: v for k, v in receipt.items() if k in keys}}
         progress["lease_epoch"] = receipt["lease_epoch"]
 

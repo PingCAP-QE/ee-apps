@@ -640,6 +640,16 @@ def azure_day_progress(engine, day, *, now=None, expected_epoch=None):
     return _azure_read(read)
 
 
+def azure_day_population_hash(engine, day, *, expected_epoch=None):
+    """Planner receipt binding, using the same validated immutable population as a round."""
+    from cost_insight.utilization.azure_rounds import Rounds, digest, task_identity
+    epoch = expected_epoch if expected_epoch is not None else load_azure_state(engine).get("lease_epoch")
+    rounds = Rounds(engine, epoch)
+    with rounds.locked() as (connection, guard):
+        rows, _ = rounds.population(connection, day, guard)
+        return digest([(row["id"], digest(task_identity(row))) for row in rows])
+
+
 def _check_azure_epoch(state, expected_epoch):
     if expected_epoch is not None and (
         type(expected_epoch) is not str or not expected_epoch or state.get("lease_epoch") != expected_epoch
@@ -1535,8 +1545,22 @@ def _bytes(connection):
     return int(row["size"])
 
 
-def maintain_azure(engine, *, now=None, dry_run=False):
-    """Expire a bounded checkpoint batch, even while frozen; never delete day facts."""
+def maintain_azure(engine, *, now=None, dry_run=False, round_id=None, round_action=None,
+                   retention_seconds=None, round_batch_size=100):
+    """Bounded cleanup; durable evidence maintenance is explicit, never TTL-enabled."""
+    if round_id is not None or round_action is not None or retention_seconds is not None:
+        from cost_insight.utilization.azure_rounds import Rounds
+        if round_id is None or round_action not in ("recover", "retire", "gc") or dry_run:
+            raise ValueError("explicit round/action required; evidence maintenance does not support dry-run")
+        if retention_seconds is not None and round_action != "retire":
+            raise ValueError("retention is only set during explicit retirement")
+        rounds = Rounds(engine, None, now=now)
+        rounds.key(round_id)
+        if round_action == "recover":
+            return {"round_id": round_id, "recovered": rounds.recover(round_id, round_batch_size)}
+        if round_action == "retire":
+            return {"round_id": round_id, **rounds.retire(round_id, retention_seconds)}
+        return {"round_id": round_id, **rounds.gc(round_id, round_batch_size)}
     with (engine.connect() if dry_run else transaction(engine)) as connection:
         if not dry_run:
             _lock_ec2(connection, key=AZURE_GUARD)

@@ -132,15 +132,16 @@ class API:
             return {**base, "start_date": "2026-11-01", "enabled": phase == "configure",
                     "lease_epoch": EPOCH if phase == "configure" else "b" * 32}
         if phase == "plan":
-            return {**base, "usage_date": day, "candidates": 5, "planned": 5}
+            return {**base, "usage_date": day, "candidates": 5, "planned": 5, "population_hash": "f" * 64}
         canary = phase == "canary"
         return {**base, "usage_day": day, "mode": "canary" if canary else "day",
                 "candidates": 5, "selected_tasks": 3 if canary else 5,
                 "checkpoint_counts": {"done": 3, "pending": 2} if canary else {"done": 4, "retry": 1},
                 "cpu_measured": 3 if canary else 5, "memory_measured": 3 if canary else 4,
+                "memory_supported": 5,
                 "missing_tasks": 0 if canary else 1,
                 "processing_complete": not canary, "canary_complete": canary,
-                **({"stored_samples": copy.deepcopy(SAMPLES)} if canary else {})}
+                **({"stored_samples": copy.deepcopy(SAMPLES)} if canary else {"round_id": 1, "population_hash": "f" * 64})}
 
     def list_pods(self, job_name):
         self.events.append(("pods", job_name))

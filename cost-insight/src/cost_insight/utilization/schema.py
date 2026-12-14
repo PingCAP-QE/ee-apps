@@ -132,4 +132,35 @@ tasks = Table(
 Index("ix_utilization_task_due", tasks.c.account_id, tasks.c.status, tasks.c.due_at)
 Index("ix_utilization_task_expiry", tasks.c.deadline_at, tasks.c.id)
 Index("ix_utilization_task_context", tasks.c.context_id)
+# Azure round evidence is separate from the shared provider task schema. These
+# tables are installed only by migration 034, never by a collection entrypoint.
+azure_members = Table(
+    "azure_utilization_member", metadata,
+    Column("round_no", BigInteger, primary_key=True, autoincrement=False),
+    Column("task_id", String(64), primary_key=True),
+    Column("task_hash", String(64), nullable=False),
+    Column("header_hash", String(64), nullable=False),
+    Column("inherited_hash", String(64)),
+    Column("initial_op", String(48)),
+    Column("completed_op", String(48)),
+    Column("owner_op", String(48)),
+    **_MYSQL_OPTIONS,
+)
+Index("ix_azure_member_remaining", azure_members.c.round_no, azure_members.c.completed_op, azure_members.c.task_id)
+azure_operations = Table(
+    "azure_utilization_operation", metadata,
+    Column("operation_id", String(48), primary_key=True),
+    Column("round_no", BigInteger, nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("request_hash", String(64), nullable=False),
+    Column("epoch", String(32), nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("lease_until", DateTime, nullable=False),
+    Column("result_json", JSON),
+    **_MYSQL_OPTIONS,
+)
+Index("ix_azure_round_operations", azure_operations.c.round_no, azure_operations.c.operation_id)
+Index("ix_azure_unresolved", azure_operations.c.round_no, azure_operations.c.state, azure_operations.c.lease_until)
+# Shared Tencent byte admission intentionally retains its existing table scope.
 TABLES = (machines, workloads, contexts, tasks)
+AZURE_EVIDENCE_TABLES = (azure_members, azure_operations)
