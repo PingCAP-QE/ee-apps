@@ -275,6 +275,7 @@ def test_cli_publishes_azure_day_without_database_or_execution_registry(profile_
 
 
 def test_cli_worker_uses_complete_messages_and_only_fact_table(engine, profile_path, monkeypatch, capsys):
+    monkeypatch.setattr(azure, "datetime", SimpleNamespace(now=lambda tz: NOW))
     queue = Queue([message()])
     monkeypatch.setenv("COST_INSIGHT_DB_URL", str(engine.url))
     monkeypatch.setattr(cli, "build_engine", lambda *a, **kw: engine)
