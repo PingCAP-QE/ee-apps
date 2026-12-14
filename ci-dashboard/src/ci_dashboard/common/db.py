@@ -6,11 +6,13 @@ import socket
 import time
 from collections import deque
 from contextlib import ExitStack
+from contextvars import ContextVar
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, URL
 
 from .config import DatabaseSettings, Settings, get_settings
+from . import db_diagnostics as diagnostics
 from ci_dashboard.jobs.build_url_matcher import (
     normalize_build_url,
     normalize_github_actions_build_url,
@@ -58,7 +60,7 @@ def _build_engine_kwargs(database: DatabaseSettings) -> dict[str, object]:
     }
 
 
-def _connect_api_tcp(dialect, args, params, addresses, deadline):
+def _connect_api_tcp(dialect, args, params, addresses, deadline, observation=None):
     """Share one TCP budget across DNS answers; PyMySQL still owns TLS and authentication."""
     conn = dialect.connect(*args, **params, defer_connect=True)
     if conn.unix_socket:  # Can also come from a MySQL option file.
@@ -66,6 +68,7 @@ def _connect_api_tcp(dialect, args, params, addresses, deadline):
         return conn
 
     try:
+        diagnostics.observe(observation, "set_phase", "dns")
         if not addresses:
             addresses.extend(dict.fromkeys(socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)))
         if not addresses:
@@ -75,16 +78,26 @@ def _connect_api_tcp(dialect, args, params, addresses, deadline):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("TCP connection budget exhausted")
+            diagnostics.observe(observation, "start_dial", peer)
             try:
                 with ExitStack() as cleanup:
                     sock = socket.socket(family, kind, proto)
                     cleanup.callback(sock.close)
-                    sock.settimeout(remaining / left)
-                    if conn.bind_address is not None:
-                        sock.bind((conn.bind_address, 0))
-                    sock.connect(peer)
+                    try:
+                        sock.settimeout(remaining / left)
+                        if conn.bind_address is not None:
+                            sock.bind((conn.bind_address, 0))
+                        sock.connect(peer)
+                    except OSError as exc:
+                        diagnostics.observe(observation, "capture", sock, connected=False)
+                        diagnostics.observe(observation, "failure", exc)
+                        raise
+                    # Copy the actual tuple before PyMySQL can close/clear its socket.
+                    diagnostics.observe(observation, "capture", sock)
+                    diagnostics.observe(observation, "set_phase", "tcp_socket_setup")
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                    diagnostics.observe(observation, "set_phase", "mysql_connect_setup_unknown")
                     cleanup.pop_all()  # Transfer ownership to the driver below.
             except OSError:
                 addresses.rotate(-1)
@@ -122,13 +135,19 @@ def _install_connection_retry(engine: Engine, *, retry_connect_timeout: bool = F
     if engine.dialect.name != "mysql" or engine.dialect.driver != "pymysql":
         return
 
+    # Covers SQLAlchemy's initial SET NAMES/version setup, before a Connection exists.
+    pending = ContextVar("dashboard_db_connect", default=None)
+
     @event.listens_for(engine, "do_connect")
     def _connect(dialect, _record, args, params):
         if not all(name in params for name in ("connect_timeout", "read_timeout", "write_timeout")):
             raise ValueError("Connection retry requires explicit connect/read/write timeouts")
         deadline = time.monotonic() + params["connect_timeout"]
         addresses = deque()  # Per fresh connection, never a process-wide DNS cache.
+        diagnostics.set_pending(pending, None)
+        diagnostics.forget(_record)
         for attempt in range(2):
+            observation = diagnostics.new_diagnostics(attempt + 1)
             now = time.monotonic()
             remaining = max(0.001, deadline - now)
             if retry_connect_timeout and attempt == 0 and remaining >= (
@@ -141,7 +160,9 @@ def _install_connection_retry(engine: Engine, *, retry_connect_timeout: bool = F
                 connect_params[name] = min(params[name], remaining)
             try:
                 if retry_connect_timeout:
-                    connection = _connect_api_tcp(dialect, args, connect_params, addresses, now + remaining)
+                    connection = _connect_api_tcp(
+                        dialect, args, connect_params, addresses, now + remaining, observation,
+                    )
                 else:
                     connection = dialect.connect(*args, **connect_params)
                 if not all(hasattr(connection, name) for name in ("_read_timeout", "_write_timeout")):
@@ -151,8 +172,14 @@ def _install_connection_retry(engine: Engine, *, retry_connect_timeout: bool = F
                 # Restore business-query timeouts after the handshake, not on its socket.
                 connection._read_timeout = params["read_timeout"]
                 connection._write_timeout = params["write_timeout"]
+                if not retry_connect_timeout:
+                    diagnostics.capture_connection(observation, connection)
+                diagnostics.observe(observation, "set_phase", "pool_connection_setup")
+                diagnostics.remember(_record, observation)
+                diagnostics.set_pending(pending, observation)
                 return connection
             except dialect.loaded_dbapi.OperationalError as exc:
+                diagnostics.observe(observation, "failure", exc)
                 code = exc.args[0] if exc.args else None
                 delay = random.uniform(*CONNECT_RETRY_JITTER_SECONDS)
                 # Reserve at least a second after jitter for a useful handshake retry.
@@ -166,6 +193,46 @@ def _install_connection_retry(engine: Engine, *, retry_connect_timeout: bool = F
                 if deadline - time.monotonic() < MIN_CONNECT_RETRY_BUDGET_SECONDS:
                     # Sleep/scheduling may have consumed more budget than requested.
                     raise
+            except Exception as exc:
+                diagnostics.observe(observation, "failure", exc)
+                raise
+
+    @event.listens_for(engine, "connect")
+    def _connection_ready(connection, record):
+        diagnostics.set_pending(pending, None)
+        diagnostics.set_phase(record, "driver_operation_unknown")
+
+    @event.listens_for(engine, "handle_error")
+    def _log_connection_error(context):
+        diagnostics.connection_failure(context, pending)
+
+    @event.listens_for(engine, "invalidate")
+    def _log_pool_invalidation(connection, record, error):
+        diagnostics.pool_failure(connection, record, error)
+
+    @event.listens_for(engine, "reset")
+    def _reset_phase(connection, record, state):
+        diagnostics.set_phase(record, "pool_reset")
+
+    @event.listens_for(engine, "checkin")
+    def _idle_phase(connection, record):
+        diagnostics.set_phase(record, "pool_idle")
+
+    @event.listens_for(engine, "checkout")
+    def _checkout_phase(connection, record, proxy):
+        diagnostics.set_phase(record, "driver_operation_unknown")
+
+    @event.listens_for(engine, "commit")
+    def _commit_phase(connection):
+        diagnostics.mark_connection(connection, "commit")
+
+    @event.listens_for(engine, "rollback")
+    def _rollback_phase(connection):
+        diagnostics.mark_connection(connection, "rollback")
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def _statement_finished(connection, cursor, statement, parameters, context, executemany):
+        diagnostics.mark_connection(connection, "driver_operation_unknown")
 
 
 def _install_pool_socket_budgets(engine: Engine, database: DatabaseSettings) -> None:
