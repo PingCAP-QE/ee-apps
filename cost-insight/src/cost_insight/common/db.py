@@ -8,21 +8,14 @@ from sqlalchemy.engine import URL, Engine, make_url
 from cost_insight.common.config import DatabaseSettings, Settings, get_settings
 
 
-def build_engine(settings: Settings | None = None, *, pool_size: int | None = None,
-                 pool_timeout: int = 30) -> Engine:
+def build_engine(settings: Settings | None = None) -> Engine:
     resolved = settings or get_settings()
-    bounded_pool = {}
-    if pool_size is not None:
-        if type(pool_size) is not int or pool_size not in (1, 4) or type(pool_timeout) is not int or pool_timeout <= 0:
-            raise ValueError("Azure bounded pool requires size 1 or 4 and a positive timeout")
-        bounded_pool = {"pool_size": pool_size, "max_overflow": 0, "pool_timeout": pool_timeout}
     if resolved.database.url:
         return create_engine(
             resolved.database.url,
             pool_pre_ping=True,
             future=True,
             connect_args=_build_connect_args(resolved.database),
-            **bounded_pool,
         )
 
     url = URL.create(
@@ -39,7 +32,6 @@ def build_engine(settings: Settings | None = None, *, pool_size: int | None = No
         pool_pre_ping=True,
         future=True,
         connect_args=_build_connect_args(resolved.database),
-        **bounded_pool,
     )
 
 
