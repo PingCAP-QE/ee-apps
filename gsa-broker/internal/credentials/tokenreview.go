@@ -40,23 +40,23 @@ func (k *KubernetesReviewer) Review(ctx context.Context, token string) (Identity
 		return Identity{}, fail
 	}
 	reviewer, err := os.ReadFile(k.TokenFile)
-	if err != nil {
-		return Identity{}, fail
+	if err != nil || strings.TrimSpace(string(reviewer)) == "" {
+		return Identity{}, ErrUnavailable
 	}
 	data, _ := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]string{"token": token}})
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, k.URL+"/apis/authentication.k8s.io/v1/tokenreviews", bytes.NewReader(data))
 	if err != nil {
-		return Identity{}, fail
+		return Identity{}, ErrUnavailable
 	}
 	r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(reviewer)))
 	r.Header.Set("Content-Type", "application/json")
 	resp, err := k.Client.Do(r)
 	if err != nil {
-		return Identity{}, fail
+		return Identity{}, ErrUnavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return Identity{}, fail
+		return Identity{}, ErrUnavailable
 	}
 	var result struct {
 		Status struct {
@@ -67,7 +67,10 @@ func (k *KubernetesReviewer) Review(ctx context.Context, token string) (Identity
 			} `json:"user"`
 		} `json:"status"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&result) != nil || !result.Status.Authenticated || result.Status.Error != "" {
+	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&result) != nil || result.Status.Error != "" {
+		return Identity{}, ErrUnavailable
+	}
+	if !result.Status.Authenticated {
 		return Identity{}, fail
 	}
 	parts := strings.Split(result.Status.User.Username, ":")

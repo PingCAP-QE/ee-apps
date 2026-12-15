@@ -15,6 +15,17 @@ import (
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
 
+// ReadinessMaxAge expires controller checks; the listener leaves two thirds
+// of that window for reconciliation and upstream request latency.
+const ReadinessMaxAge = 3 * time.Minute
+const MaxReconcileInterval = ReadinessMaxAge / 3
+
+// ErrUnavailable distinguishes dependency outages from rejected identities.
+// It is sanitized and must not wrap upstream bodies or credentials.
+var ErrUnavailable = errors.New("credential_dependency_unavailable")
+
+var errSourceDenied = errors.New("source_not_authorized")
+
 type Identity struct {
 	Namespace      string `json:"namespace"`
 	ServiceAccount string `json:"service_account"`
@@ -80,12 +91,12 @@ func NewHandler(opts Options) http.Handler {
 		}
 		relay, err := opts.Reviewer.Review(ctx, relayToken)
 		if err != nil || relay != policy.Relay {
-			deny(w, http.StatusUnauthorized)
+			denyDependency(w, err, http.StatusUnauthorized)
 			return
 		}
 		caller, err := opts.Reviewer.Review(ctx, r.Header.Get("X-GSA-Caller-Token"))
 		if err != nil || !allowed(policy.Callers, caller) {
-			deny(w, http.StatusForbidden)
+			denyDependency(w, err, http.StatusForbidden)
 			return
 		}
 		var req struct {
@@ -97,27 +108,21 @@ func NewHandler(opts Options) http.Handler {
 			deny(w, http.StatusBadRequest)
 			return
 		}
-		cfg, reg, err := readyRegistration(opts, req.Repo)
+		cfg, reg, token, err := readyRegistration(opts, req.Repo)
 		if err != nil {
-			deny(w, http.StatusForbidden)
-			return
-		}
-		token, err := onboarding.ReadToken(cfg.SourceTokenFile)
-		if err != nil {
-			deny(w, http.StatusServiceUnavailable)
+			denyDependency(w, err, http.StatusForbidden)
 			return
 		}
 		source := opts.NewSource(token)
-		if !verifySource(ctx, source, cfg.BotID, reg) {
-			deny(w, http.StatusForbidden)
+		if err := verifySource(ctx, source, cfg.BotID, reg); err != nil {
+			denyDependency(w, err, http.StatusForbidden)
 			return
 		}
 		// A concurrent config/ledger change must not reuse the approval checked
 		// before the live GitHub calls. Token rotation also requires a new check.
-		latest, latestReg, err := readyRegistration(opts, req.Repo)
-		currentToken, tokenErr := onboarding.ReadToken(cfg.SourceTokenFile)
-		if err != nil || latest.BotID != cfg.BotID || latest.SourceTokenFile != cfg.SourceTokenFile || latestReg.Fingerprint() != reg.Fingerprint() || tokenErr != nil || currentToken != token {
-			deny(w, http.StatusForbidden)
+		latest, latestReg, currentToken, err := readyRegistration(opts, req.Repo)
+		if err != nil || latest.BotID != cfg.BotID || latest.SourceTokenFile != cfg.SourceTokenFile || latestReg.Fingerprint() != reg.Fingerprint() || currentToken != token {
+			denyDependency(w, err, http.StatusForbidden)
 			return
 		}
 		json.NewEncoder(w).Encode(struct {
@@ -161,11 +166,11 @@ func allowed(callers []Identity, caller Identity) bool {
 	return false
 }
 
-func readyRegistration(opts Options, repo string) (onboarding.Config, onboarding.Registration, error) {
+func readyRegistration(opts Options, repo string) (onboarding.Config, onboarding.Registration, string, error) {
 	fail := errors.New("registration_not_ready")
 	cfg, err := onboarding.LoadConfig(opts.ConfigFile)
 	if err != nil {
-		return cfg, onboarding.Registration{}, fail
+		return cfg, onboarding.Registration{}, "", fail
 	}
 	var reg onboarding.Registration
 	count := 0
@@ -177,36 +182,69 @@ func readyRegistration(opts Options, repo string) (onboarding.Config, onboarding
 	}
 	now := opts.Now()
 	if count != 1 || !reg.Enabled || !now.Before(reg.ExpiresAt) || reg.ApprovedAt.After(now.Add(30*time.Second)) {
-		return cfg, reg, fail
+		return cfg, reg, "", fail
 	}
 	info, err := os.Lstat(opts.LedgerFile)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return cfg, reg, fail
+		return cfg, reg, "", fail
 	}
 	data, err := os.ReadFile(opts.LedgerFile)
 	var records map[string]*onboarding.Record
 	if err != nil || json.Unmarshal(data, &records) != nil {
-		return cfg, reg, fail
+		return cfg, reg, "", fail
 	}
 	record := records[reg.OperationID]
-	if record == nil || record.State != onboarding.AccessReady || record.Reason != "" || record.BotID != cfg.BotID || record.Fingerprint != reg.Fingerprint() || record.Registration.Fingerprint() != reg.Fingerprint() || record.VerifiedAt.IsZero() || record.VerifiedAt.After(now.Add(30*time.Second)) || now.Sub(record.VerifiedAt) > 3*time.Minute {
-		return cfg, reg, fail
+	if record == nil || record.State != onboarding.AccessReady || record.Reason != "" || record.BotID != cfg.BotID || record.Fingerprint != reg.Fingerprint() || record.Registration.Fingerprint() != reg.Fingerprint() || record.VerifiedAt.IsZero() || record.VerifiedAt.After(now.Add(30*time.Second)) || now.Sub(record.VerifiedAt) > ReadinessMaxAge {
+		return cfg, reg, "", fail
 	}
-	return cfg, reg, nil
+	token, err := onboarding.ReadToken(cfg.SourceTokenFile)
+	if err != nil {
+		return cfg, reg, "", ErrUnavailable
+	}
+	if record.SourceCredentialFingerprint == "" || record.SourceCredentialFingerprint != onboarding.CredentialFingerprint(token) {
+		return cfg, reg, "", fail
+	}
+	return cfg, reg, token, nil
 }
 
-func verifySource(ctx context.Context, source Source, botID int64, reg onboarding.Registration) bool {
+// dependencyError preserves availability failures without leaking upstream data.
+func dependencyError(err error) error {
+	var api *onboarding.APIError
+	if errors.As(err, &api) && api.RetryAt.IsZero() && (api.Status == 401 || api.Status == 403 || api.Status == 404) {
+		return errSourceDenied
+	}
+	return ErrUnavailable
+}
+
+func denyDependency(w http.ResponseWriter, err error, deniedStatus int) {
+	if errors.Is(err, ErrUnavailable) {
+		deny(w, http.StatusServiceUnavailable)
+		return
+	}
+	deny(w, deniedStatus)
+}
+
+func verifySource(ctx context.Context, source Source, botID int64, reg onboarding.Registration) error {
 	u, err := source.Identity(ctx)
-	if err != nil || u.ID != botID {
-		return false
+	if err != nil {
+		return dependencyError(err)
+	}
+	if u.ID != botID {
+		return errSourceDenied
 	}
 	upstream, err := source.Repo(ctx, reg.Upstream)
-	if err != nil || upstream.ID != reg.UpstreamID || upstream.FullName != reg.Upstream {
-		return false
+	if err != nil {
+		return dependencyError(err)
+	}
+	if upstream.ID != reg.UpstreamID || upstream.FullName != reg.Upstream {
+		return errSourceDenied
 	}
 	a, err := source.Advisory(ctx, reg)
-	if err != nil || a.GHSA != reg.GHSA || a.State != "draft" || a.Fork == nil || a.Fork.ID != reg.ForkID || a.Fork.FullName != reg.Fork || !a.Fork.Private {
-		return false
+	if err != nil {
+		return dependencyError(err)
+	}
+	if a.GHSA != reg.GHSA || a.State != "draft" || a.Fork == nil || a.Fork.ID != reg.ForkID || a.Fork.FullName != reg.Fork || !a.Fork.Private {
+		return errSourceDenied
 	}
 	member := false
 	for _, user := range a.Users {
@@ -215,8 +253,14 @@ func verifySource(ctx context.Context, source Source, botID int64, reg onboardin
 		}
 	}
 	if !member {
-		return false
+		return errSourceDenied
 	}
 	fork, err := source.Repo(ctx, reg.Fork)
-	return err == nil && fork.ID == reg.ForkID && fork.FullName == reg.Fork && fork.Private
+	if err != nil {
+		return dependencyError(err)
+	}
+	if fork.ID != reg.ForkID || fork.FullName != reg.Fork || !fork.Private {
+		return errSourceDenied
+	}
+	return nil
 }

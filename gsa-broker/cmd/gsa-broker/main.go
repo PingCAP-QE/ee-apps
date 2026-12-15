@@ -32,6 +32,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "interval_too_short")
 		os.Exit(1)
 	}
+	if *listen != "" && *interval > credentials.MaxReconcileInterval {
+		fmt.Fprintln(os.Stderr, "credential_interval_too_long")
+		os.Exit(1)
+	}
 	store, err := onboarding.OpenStore(*ledgerPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ledger_unavailable")
