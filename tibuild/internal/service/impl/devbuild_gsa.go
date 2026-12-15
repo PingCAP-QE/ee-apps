@@ -3,6 +3,7 @@ package impl
 import (
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/client/githubauth"
@@ -17,6 +18,9 @@ var gsaFork = regexp.MustCompile(`(?i)^([a-z0-9_.-]+/[a-z0-9_.-]+)-ghsa(-[a-z0-9
 // policy as dev and hotfix. The fork name is only a routing convention;
 // broker registration and live advisory/fork checks authorize actual access.
 func (cfg devbuildProducts) resolveGSABuildTarget(request *devbuild.DevBuildSpec) (string, string, error) {
+	if !strings.HasPrefix(request.GitRef, "pull/") || !validGitRef(request.GitRef) {
+		return "", "", devbuildFieldError("gitRef", "GSA builds require pull/<positive PR number>.")
+	}
 	repo := derefString(request.GithubRepo)
 	match := gsaFork.FindStringSubmatch(repo)
 	if match == nil {

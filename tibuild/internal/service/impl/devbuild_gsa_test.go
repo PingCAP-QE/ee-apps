@@ -23,27 +23,35 @@ const gsaTestFork = "pingcap/tidb-ghsa-aaaa-bbbb-cccc"
 
 func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 	s := &devbuildsrvc{}
-	for _, ref := range []string{"branch/release-8.5", "pull/1", "commit/" + allowlistTestSHA, "tag/v8.5.6"} {
-		record := &ent.DevBuild{ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa), GithubRepo: gsaTestFork, GitRef: ref, GitHash: allowlistTestSHA}
-		event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/release-8.5", BaseRef: "release-8.5", SHA: allowlistTestSHA})
-		require.NoError(t, err)
-		kind := "push"
-		if ref == "pull/1" {
-			kind = "pull_request"
-		}
-		if ref == "tag/v8.5.6" {
-			kind = "create"
-		}
-		require.Equal(t, "net.pingcap.tibuild.gsa."+kind, event.Type())
-		var body map[string]any
-		require.NoError(t, json.Unmarshal(event.Data(), &body))
-		require.Equal(t, map[string]any{"scenario": "gsa"}, body["tibuild"])
-		require.Equal(t, gsaTestFork, body["repository"].(map[string]any)["full_name"])
-		require.Equal(t, allowlistTestSHA, event.Extensions()["paramgitrevision"])
-		if kind == "create" {
-			require.Equal(t, allowlistTestSHA, body["after"])
-		}
+	record := &ent.DevBuild{ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa), GithubRepo: gsaTestFork, GitRef: "pull/1", GitHash: allowlistTestSHA}
+	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{BaseRef: "release-8.5", SHA: allowlistTestSHA})
+	require.NoError(t, err)
+	require.Equal(t, "net.pingcap.tibuild.gsa.pull_request", event.Type())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(event.Data(), &body))
+	require.Equal(t, map[string]any{"scenario": "gsa"}, body["tibuild"])
+	require.Equal(t, gsaTestFork, body["repository"].(map[string]any)["full_name"])
+	require.Equal(t, allowlistTestSHA, body["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])
+	require.Equal(t, allowlistTestSHA, event.Extensions()["paramgitrevision"])
+	for _, ref := range []string{"branch/release-8.5", "tag/v8.5.6", "commit/" + allowlistTestSHA} {
+		record.GitRef = ref
+		_, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/release-8.5", SHA: allowlistTestSHA})
+		require.Error(t, err, ref)
 	}
+}
+
+func TestGSACreateRejectsNonPRBeforeSourceReadOrPersistence(t *testing.T) {
+	env := newAllowlistTestEnv(t, nil, nil)
+	env.service.gsaSourceClient = func(string) (*github.Client, error) {
+		t.Fatal("non-PR must be rejected before broker read")
+		return nil, nil
+	}
+	for _, ref := range []string{"branch/master", "tag/v8.5.6", "commit/" + allowlistTestSHA, allowlistTestSHA, "pull/0", "pull/nope"} {
+		_, err := env.service.Create(t.Context(), &devbuild.CreatePayload{Request: &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: "tidb", GithubRepo: new(gsaTestFork), Edition: "community", Platform: LinuxAmd64, GitRef: ref}})
+		require.Error(t, err, ref)
+	}
+	require.Zero(t, env.count(t))
+	require.Zero(t, env.events())
 }
 
 func TestGSAPrivateForkTargetPreservesProductPolicy(t *testing.T) {
@@ -52,9 +60,9 @@ func TestGSAPrivateForkTargetPreservesProductPolicy(t *testing.T) {
 	})
 	for _, tc := range []struct{ product, repo, edition, platform, ref string }{
 		{"tidb", gsaTestFork, "community", LinuxAmd64, "pull/1"},
-		{"pd", "tikv/pd-ghsa-aaaa-bbbb-cccc", "enterprise", LinuxArm64, "branch/release-8.5"},
-		{"tikv", "tikv/tikv-ghsa-aaaa-bbbb-cccc", "fips", "linux", "commit/" + allowlistTestSHA},
-		{"br", gsaTestFork, "enterprise", DarwinArm64, "tag/v8.5.6"},
+		{"pd", "tikv/pd-ghsa-aaaa-bbbb-cccc", "enterprise", LinuxArm64, "pull/2"},
+		{"tikv", "tikv/tikv-ghsa-aaaa-bbbb-cccc", "fips", "linux", "pull/3"},
+		{"br", gsaTestFork, "enterprise", DarwinArm64, "pull/4"},
 		{"custom", "example/custom-engine-ghsa-aaaa-bbbb-cccc", "community", "linux", "pull/2"},
 	} {
 		t.Run(tc.product, func(t *testing.T) {

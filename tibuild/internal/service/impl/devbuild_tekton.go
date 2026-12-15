@@ -90,6 +90,9 @@ func (s *devbuildsrvc) newDevBuildCloudEvents(record *ent.DevBuild, refInfo gitR
 
 func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform string, refInfo gitRefInfo) (*cloudevents.Event, error) {
 	scenario := recordBuildScenario(record)
+	if scenario == "gsa" && (!strings.HasPrefix(record.GitRef, "pull/") || !validGitRef(record.GitRef)) {
+		return nil, fmt.Errorf("GSA builds require a pull request")
+	}
 	prefix := map[string]string{"dev": "devbuild", "hotfix": "hotfix", "gsa": "gsa"}[scenario]
 	if prefix == "" {
 		return nil, fmt.Errorf("invalid stored build scenario")
@@ -130,14 +133,6 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
-	}
-	// Unlike a real tag-create webhook, this simulated event already resolved
-	// its commit. Keep that SHA in the signed body for the GSA receiver.
-	if scenario == "gsa" && strings.HasPrefix(record.GitRef, "tag/") {
-		payload["after"], err = json.Marshal(refInfo.SHA)
-		if err != nil {
-			return nil, err
-		}
 	}
 	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario})
 	if err != nil {
