@@ -38,6 +38,7 @@ func NewClient(issue, healthz, readyz goa.Endpoint) *Client {
 //   - "forbidden" (type *goa.ServiceError): Caller is not allowed to request this token.
 //   - "not_found" (type *goa.ServiceError): The GitHub App is not installed for the repository.
 //   - "rate_limited" (type *goa.ServiceError): The caller exceeded the request limit.
+//   - "gsa_unavailable" (type *goa.ServiceError): GSA credential service is unavailable; do not use another credential source.
 //   - "upstream" (type *goa.ServiceError): The GitHub API request failed.
 //   - "timeout" (type *goa.ServiceError): The GitHub API request timed out.
 //   - "not_ready" (type *goa.ServiceError): The service is not ready to serve requests.
@@ -58,6 +59,7 @@ func (c *Client) Issue(ctx context.Context, p *TokenPayload) (res *TokenResult, 
 //   - "forbidden" (type *goa.ServiceError): Caller is not allowed to request this token.
 //   - "not_found" (type *goa.ServiceError): The GitHub App is not installed for the repository.
 //   - "rate_limited" (type *goa.ServiceError): The caller exceeded the request limit.
+//   - "gsa_unavailable" (type *goa.ServiceError): GSA credential service is unavailable; do not use another credential source.
 //   - "upstream" (type *goa.ServiceError): The GitHub API request failed.
 //   - "timeout" (type *goa.ServiceError): The GitHub API request timed out.
 //   - "not_ready" (type *goa.ServiceError): The service is not ready to serve requests.
@@ -78,6 +80,7 @@ func (c *Client) Healthz(ctx context.Context) (res string, err error) {
 //   - "forbidden" (type *goa.ServiceError): Caller is not allowed to request this token.
 //   - "not_found" (type *goa.ServiceError): The GitHub App is not installed for the repository.
 //   - "rate_limited" (type *goa.ServiceError): The caller exceeded the request limit.
+//   - "gsa_unavailable" (type *goa.ServiceError): GSA credential service is unavailable; do not use another credential source.
 //   - "upstream" (type *goa.ServiceError): The GitHub API request failed.
 //   - "timeout" (type *goa.ServiceError): The GitHub API request timed out.
 //   - "not_ready" (type *goa.ServiceError): The service is not ready to serve requests.

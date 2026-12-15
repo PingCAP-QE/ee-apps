@@ -129,6 +129,24 @@ type IssueRateLimitedResponseBody struct {
 	Fault bool `form:"fault" json:"fault" xml:"fault"`
 }
 
+// IssueGsaUnavailableResponseBody is the type of the "token" service "issue"
+// endpoint HTTP response body for the "gsa_unavailable" error.
+type IssueGsaUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
 // IssueUpstreamResponseBody is the type of the "token" service "issue"
 // endpoint HTTP response body for the "upstream" error.
 type IssueUpstreamResponseBody struct {
@@ -255,6 +273,20 @@ func NewIssueNotFoundResponseBody(res *goa.ServiceError) *IssueNotFoundResponseB
 // result of the "issue" endpoint of the "token" service.
 func NewIssueRateLimitedResponseBody(res *goa.ServiceError) *IssueRateLimitedResponseBody {
 	body := &IssueRateLimitedResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewIssueGsaUnavailableResponseBody builds the HTTP response body from the
+// result of the "issue" endpoint of the "token" service.
+func NewIssueGsaUnavailableResponseBody(res *goa.ServiceError) *IssueGsaUnavailableResponseBody {
+	body := &IssueGsaUnavailableResponseBody{
 		Name:      res.Name,
 		ID:        res.ID,
 		Message:   res.Message,

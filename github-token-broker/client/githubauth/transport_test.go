@@ -532,3 +532,27 @@ func TestGSACredentialIsNeverCached(t *testing.T) {
 		}
 	}
 }
+
+func TestGSAUnavailableNeverUsesStaticFallback(t *testing.T) {
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("goa-error", "gsa_unavailable")
+		http.Error(w, `{"name":"gsa_unavailable","message":"credential service unavailable"}`, http.StatusServiceUnavailable)
+	}))
+	defer broker.Close()
+	calls := 0
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(http.NoBody), Request: req}, nil
+	})
+	transport := testTransport(t, broker.URL, "static-fallback", base)
+	fallbacks := 0
+	transport.onFallback = func(string, error) { fallbacks++ }
+	client := &http.Client{Transport: transport}
+	if resp, err := client.Get("https://api.github.com/repos/example-org/example-repo/git/ref/heads/main"); err == nil {
+		resp.Body.Close()
+		t.Fatal("GSA failure used a static token")
+	}
+	if calls != 0 || fallbacks != 0 {
+		t.Fatal("terminal delegation failure reached static fallback or GitHub")
+	}
+}

@@ -60,6 +60,7 @@ func EncodeIssueRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.
 //   - "forbidden" (type *goa.ServiceError): http.StatusForbidden
 //   - "not_found" (type *goa.ServiceError): http.StatusNotFound
 //   - "rate_limited" (type *goa.ServiceError): http.StatusTooManyRequests
+//   - "gsa_unavailable" (type *goa.ServiceError): http.StatusServiceUnavailable
 //   - "upstream" (type *goa.ServiceError): http.StatusBadGateway
 //   - "timeout" (type *goa.ServiceError): http.StatusGatewayTimeout
 //   - error: internal error
@@ -163,6 +164,20 @@ func DecodeIssueResponse(decoder func(*http.Response) goahttp.Decoder, restoreBo
 				return nil, goahttp.ErrValidationError("token", "issue", err)
 			}
 			return nil, NewIssueRateLimited(&body)
+		case http.StatusServiceUnavailable:
+			var (
+				body IssueGsaUnavailableResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("token", "issue", err)
+			}
+			err = ValidateIssueGsaUnavailableResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("token", "issue", err)
+			}
+			return nil, NewIssueGsaUnavailable(&body)
 		case http.StatusBadGateway:
 			var (
 				body IssueUpstreamResponseBody

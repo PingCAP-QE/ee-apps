@@ -29,7 +29,16 @@ bot's original PAT, not a narrowed or short-lived installation token. Neither
 broker nor the updated git helper caches them. The helper reports the actual
 source and supports `check-gsa-support` so checkout can reject older helper
 images before requesting a PAT. HTTP responses prohibit caching. GSA failure
-is terminal; it does not fall back to a locally stored PAT.
+is terminal; it does not fall back to a locally stored PAT. A delegation outage
+returns HTTP 503 with `goa-error: gsa_unavailable`; the HTTP client preserves
+that error and suppresses its static-token fallback. Actual GSA denials remain
+403. Unsupported GSA scopes keep the original App not-found result without
+calling GSA. Successful App and GSA issuance both emit token-free caller,
+repository, permission and source audit events.
+
+Upgrade every HTTP client consumer (including tibuild and chatops) and the git
+helper before enabling `gsa.url`. Older HTTP clients do not recognize the new
+terminal error and may cache GSA credentials.
 
 Optional configuration (disabled by default):
 

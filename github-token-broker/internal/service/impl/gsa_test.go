@@ -1,13 +1,20 @@
 package impl
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/authn"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/config"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/githubapp"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/gsadelegate"
+	tokenserver "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/http/token/server"
 	tokenapi "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/token"
+	goahttp "goa.design/goa/v3/http"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -96,6 +103,74 @@ func TestGSAIsNotCachedAndCannotExpandScope(t *testing.T) {
 		delegate.err = err
 		if _, got := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"}); got == nil {
 			t.Fatal("GSA failure accepted")
+		}
+	}
+}
+
+func TestGSAUnavailableHasTerminalErrorCode(t *testing.T) {
+	cfg := testConfig(t, "read")
+	cfg.GSA.URL = "https://gsa.example.com"
+	svc := newService(cfg, &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
+	svc.delegate = &fakeDelegate{err: gsadelegate.ErrUnavailable}
+	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
+	if got := serviceError(t, err).Name; got != "gsa_unavailable" {
+		t.Fatalf("error name = %q, want terminal gsa_unavailable", got)
+	}
+	response := httptest.NewRecorder()
+	if encodeErr := tokenserver.EncodeIssueError(goahttp.ResponseEncoder, nil)(context.Background(), response, err); encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
+	if response.Code != 503 || response.Header().Get("goa-error") != "gsa_unavailable" {
+		t.Fatal("wire response lost the terminal GSA error discriminator")
+	}
+}
+
+func TestUnsupportedGSAScopesKeepNotFound(t *testing.T) {
+	cfg := testConfig(t, "write")
+	cfg.GSA.URL = "https://gsa.example.com"
+	svc := newService(cfg, &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
+	delegate := &fakeDelegate{}
+	svc.delegate = delegate
+	for _, payload := range []*tokenapi.TokenPayload{
+		{Repo: "example-org/example-repo", Permissions: map[string]string{"contents": "write"}},
+		{Repo: "example-org/example-repo", Repositories: []string{"example-repo", "another-repo"}},
+	} {
+		_, err := svc.Issue(callerContext(), payload)
+		if got := serviceError(t, err).Name; got != "not_found" {
+			t.Fatalf("unsupported scope returned %s instead of original not_found", got)
+		}
+	}
+	if delegate.calls != 0 {
+		t.Fatal("unsupported scope delegated")
+	}
+}
+
+func TestGSASuccessEmitsTokenFreeAudit(t *testing.T) {
+	cfg := testConfig(t, "read")
+	cfg.GSA.URL = "https://gsa.example.com"
+	svc := newService(cfg, &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
+	svc.delegate = &fakeDelegate{}
+	var log bytes.Buffer
+	svc.logger = slog.New(slog.NewJSONHandler(&log, nil))
+	ctx := authn.WithCallerToken(callerContext(), "original-caller-proof")
+	if _, err := svc.Issue(ctx, &tokenapi.TokenPayload{Repo: "example-org/example-repo"}); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(log.Bytes(), &event); err != nil {
+		t.Fatal("successful GSA issuance has no audit event")
+	}
+	for key, want := range map[string]string{"msg": "issued github token", "namespace": "ci", "service_account": "checkout", "owner": "example-org", "repository": "example-repo", "source": "gsa"} {
+		if event[key] != want {
+			t.Fatalf("missing audit field %s", key)
+		}
+	}
+	if event["permissions"].(map[string]any)["contents"] != "read" {
+		t.Fatal("missing permissions")
+	}
+	for _, secret := range []string{"source-test-credential", "original-caller-proof"} {
+		if strings.Contains(log.String(), secret) {
+			t.Fatal("audit exposed credentials")
 		}
 	}
 }

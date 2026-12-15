@@ -91,6 +91,11 @@ func MakeRateLimited(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "rate_limited", false, false, false)
 }
 
+// MakeGsaUnavailable builds a goa.ServiceError from an error.
+func MakeGsaUnavailable(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "gsa_unavailable", false, false, false)
+}
+
 // MakeUpstream builds a goa.ServiceError from an error.
 func MakeUpstream(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "upstream", false, false, false)
