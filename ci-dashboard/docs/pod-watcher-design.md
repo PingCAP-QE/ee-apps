@@ -156,3 +156,60 @@ be missed.
 
 - add a freshness monitor for latest `metadata_observed_at` by namespace
 - add durable watch state only if startup relist is not precise enough
+
+## 12. Container exit evidence (opt-in)
+
+`CI_DASHBOARD_POD_EXIT_ARCHIVE_ENABLED=true` enables an additive archive in
+`ci_l1_pod_container_exits`. Apply migration
+`034_create_ci_l1_pod_container_exits.sql` and namespace-scoped `get` on `pods/log`
+before enabling it in a released jobs image. The RBAC renderer accepts
+`--include-container-logs true`; its default permissions remain unchanged.
+
+Pod LIST and ADDED/MODIFIED/DELETED observations inspect `state.terminated` and
+`lastState.terminated` for regular, init and ephemeral containers, even when the
+Pod itself remains Running. Every observed exit stores container name/ID, kind,
+node, restart count, reason, exit code, signal, termination message (up to 4,096
+characters), and start/finish/observation times in UTC. The key includes source,
+namespace, Pod UID, container kind/name, restart count and finish time, so relists
+and watcher restarts deduplicate one exit while later failures remain separate.
+Pod cleanup events cannot replace this evidence.
+
+Exit metadata commits before log collection. Successful `Completed`/code-zero
+exits do not request logs. Two background workers read failed-container log tails
+with `timestamps=true`, `follow=false`, `tailLines=200`, `limitBytes=65536` and a
+three-second socket timeout per request. The 256-entry queue bounds memory;
+`QUEUE_FULL` still leaves exit metadata in the database. Each exit allows up to
+three capture attempts on subsequent Pod observations. A current/previous exit
+is revalidated against the Pod UID and attempt before and after the read; stale
+or replaced attempts are recorded as unavailable rather than attaching another
+container attempt's logs. The service-account token is reread for each request
+and refreshed once after HTTP 401.
+
+`log_status=CAPTURED` means a bounded tail was stored (it may be empty).
+`log_tail_lines` and `log_limit_bytes` record the bounds; `log_truncated` records
+hitting the byte cap. HTTP status codes, timeouts, queue pressure and lost/replaced
+attempts are explicit statuses, with no HTTP error bodies or bearer tokens
+stored. Captured content is never overwritten on a relist. Logs remain in the
+existing access-controlled database; there is no new unauthenticated endpoint.
+No retention deletion is introduced; include this table in the existing history
+storage/retention review.
+
+For a deleted Pod, first find its lifecycle row by build URL, then inspect exits:
+
+```sql
+SELECT exits.*
+FROM ci_l1_pod_container_exits AS exits
+JOIN ci_l1_pod_lifecycle AS pod
+  ON pod.source_project = exits.source_project
+ AND pod.namespace_name = exits.namespace_name
+ AND pod.pod_uid = exits.pod_uid
+WHERE pod.normalized_build_url = '<Jenkins build URL with trailing slash>'
+ORDER BY exits.finished_at, exits.container_name;
+```
+
+This is best-effort collection while the Pod/container logs still exist. Fast
+Pod deletion, node loss, rotated previous logs, collector downtime or an abrupt
+watcher shutdown can still prevent log capture. Committed exit metadata and
+previously captured tails survive Pod deletion, but this does not backfill the
+missing Kafka logs from build `1185`. To roll back, disable the flag and leave the
+additive table intact.
