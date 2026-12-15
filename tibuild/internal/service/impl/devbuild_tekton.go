@@ -2,6 +2,7 @@ package impl
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -88,31 +89,27 @@ func (s *devbuildsrvc) newDevBuildCloudEvents(record *ent.DevBuild, refInfo gitR
 }
 
 func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform string, refInfo gitRefInfo) (*cloudevents.Event, error) {
+	scenario := recordBuildScenario(record)
+	if err := requireConnectedScenario(scenario); err != nil {
+		return nil, err
+	}
+	prefix := map[string]string{"dev": "devbuild", "hotfix": "hotfix", "gsa": "gsa"}[scenario]
+	if prefix == "" {
+		return nil, fmt.Errorf("invalid stored build scenario")
+	}
 	event := cloudevents.NewEvent()
 	var eventData any
 	switch {
 	case strings.HasPrefix(record.GitRef, "branch/"):
-		if record.IsHotfix {
-			event.SetType(ceTypeFakeGHPushHotfixBuild)
-		} else {
-			event.SetType(ceTypeFakeGHPushDevBuild)
-		}
+		event.SetType("net.pingcap.tibuild." + prefix + ".push")
 
 		eventData = newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
 	case strings.HasPrefix(record.GitRef, "tag/"):
-		if record.IsHotfix {
-			event.SetType(ceTypeFakeGHCreateHotfixBuild)
-		} else {
-			event.SetType(ceTypeFakeGHCreateDevBuild)
-		}
+		event.SetType("net.pingcap.tibuild." + prefix + ".create")
 
 		eventData = newFakeGitHubTagCreateEventPayload(record.GithubRepo, refInfo.Ref)
 	case strings.HasPrefix(record.GitRef, "pull/"):
-		if record.IsHotfix {
-			event.SetType(ceTypeFakeGHPrHotfixBuild)
-		} else {
-			event.SetType(ceTypeFakeGHPrDevBuild)
-		}
+		event.SetType("net.pingcap.tibuild." + prefix + ".pull_request")
 		prNumberStr := strings.TrimPrefix(record.GitRef, "pull/")
 		prNumber, err := strconv.Atoi(prNumberStr)
 		if err != nil {
@@ -121,17 +118,29 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 
 		eventData = newFakeGitHubPullRequestPayload(record.GithubRepo, refInfo.BaseRef, refInfo.SHA, prNumber)
 	case strings.HasPrefix(record.GitRef, "commit/"):
-		if record.IsHotfix {
-			event.SetType(ceTypeFakeGHPushHotfixBuild)
-		} else {
-			event.SetType(ceTypeFakeGHPushDevBuild)
-		}
+		event.SetType("net.pingcap.tibuild." + prefix + ".push")
 		eventData = newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
 	default:
 		return nil, fmt.Errorf("unknown git ref format")
 	}
 
-	event.SetData(cloudevents.ApplicationJSON, eventData)
+	// The existing HMAC authenticates the JSON body, not CloudEvent headers.
+	// Carry only the normalized scene; CI owns its registry configuration.
+	data, err := json.Marshal(eventData)
+	if err != nil {
+		return nil, err
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, err
+	}
+	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario})
+	if err != nil {
+		return nil, err
+	}
+	if err := event.SetData(cloudevents.ApplicationJSON, payload); err != nil {
+		return nil, err
+	}
 	event.SetSubject(fmt.Sprint(record.ID))
 	event.SetSource("tibuild.pingcap.net/api/v2/devbuilds/" + fmt.Sprint(record.ID))
 	event.SetExtension("user", record.CreatedBy)
@@ -144,7 +153,8 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 		event.SetExtension("paramVersion", record.Version)
 	}
 	event.SetExtension("paramProfile", normalizeEdition(string(record.Edition)))
-	event.SetExtension("paramIsHotfix", record.IsHotfix)
+	event.SetExtension("paramScenario", scenario)
+	event.SetExtension("paramIsHotfix", scenario == "hotfix") // Derived legacy metadata only.
 	event.SetExtension("paramIsPushGcr", record.IsPushGCR)
 	if record.GithubRepo != "" {
 		event.SetExtension("paramGithubRepo", record.GithubRepo)

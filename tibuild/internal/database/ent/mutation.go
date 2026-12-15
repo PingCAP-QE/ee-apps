@@ -1070,6 +1070,7 @@ type DevBuildMutation struct {
 	gitRef             *string
 	gitHash            *string
 	pluginGitRef       *string
+	scenario           *devbuild.Scenario
 	isHotfix           *bool
 	isPushGCR          *bool
 	targetImg          *string
@@ -1655,6 +1656,55 @@ func (m *DevBuildMutation) PluginGitRefCleared() bool {
 func (m *DevBuildMutation) ResetPluginGitRef() {
 	m.pluginGitRef = nil
 	delete(m.clearedFields, devbuild.FieldPluginGitRef)
+}
+
+// SetScenario sets the "scenario" field.
+func (m *DevBuildMutation) SetScenario(d devbuild.Scenario) {
+	m.scenario = &d
+}
+
+// Scenario returns the value of the "scenario" field in the mutation.
+func (m *DevBuildMutation) Scenario() (r devbuild.Scenario, exists bool) {
+	v := m.scenario
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScenario returns the old "scenario" field's value of the DevBuild entity.
+// If the DevBuild object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DevBuildMutation) OldScenario(ctx context.Context) (v *devbuild.Scenario, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScenario is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScenario requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScenario: %w", err)
+	}
+	return oldValue.Scenario, nil
+}
+
+// ClearScenario clears the value of the "scenario" field.
+func (m *DevBuildMutation) ClearScenario() {
+	m.scenario = nil
+	m.clearedFields[devbuild.FieldScenario] = struct{}{}
+}
+
+// ScenarioCleared returns if the "scenario" field was cleared in this mutation.
+func (m *DevBuildMutation) ScenarioCleared() bool {
+	_, ok := m.clearedFields[devbuild.FieldScenario]
+	return ok
+}
+
+// ResetScenario resets all changes to the "scenario" field.
+func (m *DevBuildMutation) ResetScenario() {
+	m.scenario = nil
+	delete(m.clearedFields, devbuild.FieldScenario)
 }
 
 // SetIsHotfix sets the "isHotfix" field.
@@ -2581,7 +2631,7 @@ func (m *DevBuildMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DevBuildMutation) Fields() []string {
-	fields := make([]string, 0, 28)
+	fields := make([]string, 0, 29)
 	if m.createdBy != nil {
 		fields = append(fields, devbuild.FieldCreatedBy)
 	}
@@ -2611,6 +2661,9 @@ func (m *DevBuildMutation) Fields() []string {
 	}
 	if m.pluginGitRef != nil {
 		fields = append(fields, devbuild.FieldPluginGitRef)
+	}
+	if m.scenario != nil {
+		fields = append(fields, devbuild.FieldScenario)
 	}
 	if m.isHotfix != nil {
 		fields = append(fields, devbuild.FieldIsHotfix)
@@ -2694,6 +2747,8 @@ func (m *DevBuildMutation) Field(name string) (ent.Value, bool) {
 		return m.GitHash()
 	case devbuild.FieldPluginGitRef:
 		return m.PluginGitRef()
+	case devbuild.FieldScenario:
+		return m.Scenario()
 	case devbuild.FieldIsHotfix:
 		return m.IsHotfix()
 	case devbuild.FieldIsPushGCR:
@@ -2759,6 +2814,8 @@ func (m *DevBuildMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldGitHash(ctx)
 	case devbuild.FieldPluginGitRef:
 		return m.OldPluginGitRef(ctx)
+	case devbuild.FieldScenario:
+		return m.OldScenario(ctx)
 	case devbuild.FieldIsHotfix:
 		return m.OldIsHotfix(ctx)
 	case devbuild.FieldIsPushGCR:
@@ -2873,6 +2930,13 @@ func (m *DevBuildMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPluginGitRef(v)
+		return nil
+	case devbuild.FieldScenario:
+		v, ok := value.(devbuild.Scenario)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScenario(v)
 		return nil
 	case devbuild.FieldIsHotfix:
 		v, ok := value.(bool)
@@ -3069,6 +3133,9 @@ func (m *DevBuildMutation) ClearedFields() []string {
 	if m.FieldCleared(devbuild.FieldPluginGitRef) {
 		fields = append(fields, devbuild.FieldPluginGitRef)
 	}
+	if m.FieldCleared(devbuild.FieldScenario) {
+		fields = append(fields, devbuild.FieldScenario)
+	}
 	if m.FieldCleared(devbuild.FieldIsPushGCR) {
 		fields = append(fields, devbuild.FieldIsPushGCR)
 	}
@@ -3158,6 +3225,9 @@ func (m *DevBuildMutation) ClearField(name string) error {
 	case devbuild.FieldPluginGitRef:
 		m.ClearPluginGitRef()
 		return nil
+	case devbuild.FieldScenario:
+		m.ClearScenario()
+		return nil
 	case devbuild.FieldIsPushGCR:
 		m.ClearIsPushGCR()
 		return nil
@@ -3246,6 +3316,9 @@ func (m *DevBuildMutation) ResetField(name string) error {
 		return nil
 	case devbuild.FieldPluginGitRef:
 		m.ResetPluginGitRef()
+		return nil
+	case devbuild.FieldScenario:
+		m.ResetScenario()
 		return nil
 	case devbuild.FieldIsHotfix:
 		m.ResetIsHotfix()

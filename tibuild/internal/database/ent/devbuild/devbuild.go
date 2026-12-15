@@ -3,6 +3,7 @@
 package devbuild
 
 import (
+	"fmt"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -33,6 +34,8 @@ const (
 	FieldGitHash = "git_hash"
 	// FieldPluginGitRef holds the string denoting the plugingitref field in the database.
 	FieldPluginGitRef = "plugin_git_ref"
+	// FieldScenario holds the string denoting the scenario field in the database.
+	FieldScenario = "scenario"
 	// FieldIsHotfix holds the string denoting the ishotfix field in the database.
 	FieldIsHotfix = "is_hotfix"
 	// FieldIsPushGCR holds the string denoting the ispushgcr field in the database.
@@ -86,6 +89,7 @@ var Columns = []string{
 	FieldGitRef,
 	FieldGitHash,
 	FieldPluginGitRef,
+	FieldScenario,
 	FieldIsHotfix,
 	FieldIsPushGCR,
 	FieldTargetImg,
@@ -167,6 +171,30 @@ var (
 	ErrMsgValidator func(string) error
 )
 
+// Scenario defines the type for the "scenario" enum field.
+type Scenario string
+
+// Scenario values.
+const (
+	ScenarioDev    Scenario = "dev"
+	ScenarioHotfix Scenario = "hotfix"
+	ScenarioGsa    Scenario = "gsa"
+)
+
+func (s Scenario) String() string {
+	return string(s)
+}
+
+// ScenarioValidator is a validator for the "scenario" field enum values. It is called by the builders before save.
+func ScenarioValidator(s Scenario) error {
+	switch s {
+	case ScenarioDev, ScenarioHotfix, ScenarioGsa:
+		return nil
+	default:
+		return fmt.Errorf("devbuild: invalid enum value for scenario field: %q", s)
+	}
+}
+
 // OrderOption defines the ordering options for the DevBuild queries.
 type OrderOption func(*sql.Selector)
 
@@ -223,6 +251,11 @@ func ByGitHash(opts ...sql.OrderTermOption) OrderOption {
 // ByPluginGitRef orders the results by the pluginGitRef field.
 func ByPluginGitRef(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPluginGitRef, opts...).ToFunc()
+}
+
+// ByScenario orders the results by the scenario field.
+func ByScenario(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScenario, opts...).ToFunc()
 }
 
 // ByIsHotfix orders the results by the isHotfix field.

@@ -29,6 +29,7 @@ type NotificationInfo struct {
 	Product      string
 	Edition      string
 	Version      string
+	Scenario     string
 	IsHotfix     bool
 	Status       string
 	CreatedBy    string
@@ -63,7 +64,8 @@ func buildNotificationInfo(build *ent.DevBuild) *NotificationInfo {
 		Product:     build.Product,
 		Edition:     build.Edition,
 		Version:     build.Version,
-		IsHotfix:    build.IsHotfix,
+		Scenario:    recordBuildScenario(build),
+		IsHotfix:    recordBuildScenario(build) == "hotfix",
 		Status:      build.Status,
 		CreatedBy:   build.CreatedBy,
 		CreatedAt:   build.CreatedAt.UTC().Format(time.RFC3339),

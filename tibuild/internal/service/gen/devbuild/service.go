@@ -155,10 +155,13 @@ type DevBuildSpec struct {
 	Edition    string
 	Platform   string
 	// [Deprecated] use buildEnv for custom features
-	Features          *string
-	GitRef            string
-	GitHash           *string
-	GithubRepo        *string
+	Features   *string
+	GitRef     string
+	GitHash    *string
+	GithubRepo *string
+	// Build scenario
+	Scenario *string
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool
 	IsPushGCR         *bool
 	PipelineEngine    *string
@@ -209,6 +212,8 @@ type ListPayload struct {
 	PageSize int
 	// Filter hotfix
 	Hotfix bool
+	// Build scenario; replaces the legacy hotfix filter
+	Scenario *string
 	// What to sort results by
 	Sort string
 	// The direction of the sort

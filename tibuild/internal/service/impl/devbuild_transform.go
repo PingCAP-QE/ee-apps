@@ -14,6 +14,8 @@ var sensitiveErrorValue = regexp.MustCompile(`(?i)(token|password|secret|authori
 
 // transformDevBuild converts an ent.DevBuild to a devbuild.DevBuild
 func transformDevBuild(build *ent.DevBuild) *devbuild.DevBuild {
+	scenario := recordBuildScenario(build)
+	legacyHotfix := scenario == "hotfix"
 	status := &devbuild.DevBuildStatus{
 		BuildReport:     transformBuildReport(&build.BuildReport),
 		ErrMsg:          safeErrorSummary(build.ErrMsg),
@@ -53,7 +55,8 @@ func transformDevBuild(build *ent.DevBuild) *devbuild.DevBuild {
 			GitHash:           &build.GitHash,
 			GitRef:            build.GitRef,
 			GithubRepo:        &build.GithubRepo,
-			IsHotfix:          &build.IsHotfix,
+			Scenario:          &scenario,
+			IsHotfix:          &legacyHotfix,
 			IsPushGCR:         &build.IsPushGCR,
 			PipelineEngine:    &build.PipelineEngine,
 			Platform:          build.Platform,

@@ -112,6 +112,12 @@ func (DevBuildSpec) Fields() []ent.Field {
 			Comment("Git reference of the plugin"),
 
 		// Publish configuration fields
+		// Nullable during the migration: old rows derive their scenario from
+		// isHotfix until backfilled. New writes always persist the enum.
+		field.Enum("scenario").
+			Values("dev", "hotfix", "gsa").
+			Optional().
+			Nillable(),
 		field.Bool("isHotfix").
 			Default(false).
 			Comment("Whether the build is a hotfix"),

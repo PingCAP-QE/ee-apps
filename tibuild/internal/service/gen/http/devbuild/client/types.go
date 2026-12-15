@@ -129,6 +129,13 @@ type GetNotFoundResponseBody struct {
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
 
+// GetUnauthorizedResponseBody is the type of the "devbuild" service "get"
+// endpoint HTTP response body for the "Unauthorized" error.
+type GetUnauthorizedResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
 // RerunBadRequestResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "BadRequest" error.
 type RerunBadRequestResponseBody struct {
@@ -189,10 +196,13 @@ type DevBuildSpecResponse struct {
 	Edition    *string `form:"edition,omitempty" json:"edition,omitempty" xml:"edition,omitempty"`
 	Platform   *string `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -322,10 +332,13 @@ type DevBuildSpecRequestBody struct {
 	Edition    string  `form:"edition" json:"edition" xml:"edition"`
 	Platform   string  `form:"platform" json:"platform" xml:"platform"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -351,10 +364,13 @@ type DevBuildSpecResponseBody struct {
 	Edition    *string `form:"edition,omitempty" json:"edition,omitempty" xml:"edition,omitempty"`
 	Platform   *string `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -620,6 +636,16 @@ func NewGetInternalServerError(body *GetInternalServerErrorResponseBody) *devbui
 // NewGetNotFound builds a devbuild service get endpoint NotFound error.
 func NewGetNotFound(body *GetNotFoundResponseBody) *devbuild.DevBuildNotFoundError {
 	v := &devbuild.DevBuildNotFoundError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
+// NewGetUnauthorized builds a devbuild service get endpoint Unauthorized error.
+func NewGetUnauthorized(body *GetUnauthorizedResponseBody) *devbuild.DevBuildUnauthorizedError {
+	v := &devbuild.DevBuildUnauthorizedError{
 		Code:    *body.Code,
 		Message: *body.Message,
 	}
@@ -937,6 +963,18 @@ func ValidateGetNotFoundResponseBody(body *GetNotFoundResponseBody) (err error) 
 	return
 }
 
+// ValidateGetUnauthorizedResponseBody runs the validations defined on
+// get_Unauthorized_response_body
+func ValidateGetUnauthorizedResponseBody(body *GetUnauthorizedResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
 // ValidateRerunBadRequestResponseBody runs the validations defined on
 // rerun_BadRequest_response_body
 func ValidateRerunBadRequestResponseBody(body *RerunBadRequestResponseBody) (err error) {
@@ -1078,6 +1116,11 @@ func ValidateDevBuildSpecResponse(body *DevBuildSpecResponse) (err error) {
 	if body.Platform != nil {
 		if !(*body.Platform == "all" || *body.Platform == "linux" || *body.Platform == "darwin" || *body.Platform == "linux/amd64" || *body.Platform == "linux/arm64" || *body.Platform == "darwin/amd64" || *body.Platform == "darwin/arm64") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", *body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
+		}
+	}
+	if body.Scenario != nil {
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
 		}
 	}
 	if body.PipelineEngine != nil {
@@ -1351,6 +1394,11 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 	if !(body.Platform == "all" || body.Platform == "linux" || body.Platform == "darwin" || body.Platform == "linux/amd64" || body.Platform == "linux/arm64" || body.Platform == "darwin/amd64" || body.Platform == "darwin/arm64") {
 		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
 	}
+	if body.Scenario != nil {
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		}
+	}
 	if body.PipelineEngine != nil {
 		if !(*body.PipelineEngine == "jenkins" || *body.PipelineEngine == "tekton") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.pipelineEngine", *body.PipelineEngine, []any{"jenkins", "tekton"}))
@@ -1406,6 +1454,11 @@ func ValidateDevBuildSpecResponseBody(body *DevBuildSpecResponseBody) (err error
 	if body.Platform != nil {
 		if !(*body.Platform == "all" || *body.Platform == "linux" || *body.Platform == "darwin" || *body.Platform == "linux/amd64" || *body.Platform == "linux/arm64" || *body.Platform == "darwin/amd64" || *body.Platform == "darwin/arm64") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", *body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
+		}
+	}
+	if body.Scenario != nil {
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
 		}
 	}
 	if body.PipelineEngine != nil {

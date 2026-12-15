@@ -124,8 +124,21 @@ func logTektonURLs(logger *zerolog.Logger, cfg *config.Service) {
 // List devbuild with pagination support
 func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.list")
+	scenario, err := normalizeBuildScenario(p.Scenario, nil)
+	if p.Scenario != nil && p.Hotfix && *p.Scenario != "hotfix" {
+		return nil, devbuildFieldError("scenario", "scenario conflicts with deprecated hotfix filter.")
+	}
+	if p.Scenario == nil && p.Hotfix {
+		scenario = "hotfix"
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := requireScenarioRead(ctx, scenario); err != nil {
+		return nil, err
+	}
 	query := s.dbClient.DevBuild.Query().
-		Where(entdevbuild.IsHotfix(p.Hotfix)).
+		Where(scenarioPredicate(scenario)).
 		Offset(p.PageSize * (p.Page - 1)).
 		Limit(p.PageSize)
 	if p.CreatedBy != nil {
@@ -288,6 +301,9 @@ func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbui
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to get build"}
 	}
 
+	if err := requireScenarioRead(ctx, recordBuildScenario(build)); err != nil {
+		return nil, err
+	}
 	res := transformDevBuild(build)
 	s.applyPermissions(ctx, res)
 	if res.Status.BuildReport == nil {
@@ -324,6 +340,10 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	// build's stored spec; the rule lives in authorizeBuildMutation so a missing
 	// identity can never skip it.
 	if err := s.authorizeBuildMutation(ctx, existingBuild, "rerun"); err != nil {
+		return nil, err
+	}
+	scenario := recordBuildScenario(existingBuild)
+	if err := requireConnectedScenario(scenario); err != nil {
 		return nil, err
 	}
 	if !isTerminalStatus(existingBuild.Status) {
@@ -376,7 +396,8 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		SetGitRef(existingBuild.GitRef).
 		SetGitHash(refInfo.SHA).
 		SetPluginGitRef(existingBuild.PluginGitRef).
-		SetIsHotfix(existingBuild.IsHotfix).
+		SetScenario(entdevbuild.Scenario(scenario)).
+		SetIsHotfix(scenario == "hotfix").
 		SetIsPushGCR(existingBuild.IsPushGCR).
 		SetBuilderImg(existingBuild.BuilderImg).
 		SetPlatform(existingBuild.Platform).

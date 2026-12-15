@@ -126,6 +126,9 @@ var _ = Service("devbuild", func() {
 			Attribute("hotfix", Boolean, "Filter hotfix", func() {
 				Default(false)
 			})
+			Attribute("scenario", String, "Build scenario; replaces the legacy hotfix filter", func() {
+				Enum("dev", "hotfix", "gsa")
+			})
 			Attribute("sort", String, "What to sort results by", func() {
 				Enum("createdAt", "updatedAt")
 				Default("createdAt")
@@ -149,6 +152,7 @@ var _ = Service("devbuild", func() {
 			Param("page")
 			Param("pageSize")
 			Param("hotfix")
+			Param("scenario")
 			Param("sort")
 			Param("direction")
 			Param("createdBy")
@@ -210,6 +214,7 @@ var _ = Service("devbuild", func() {
 		HTTP(func() {
 			GET("/{id}")
 			Response(StatusOK)
+			Response("Unauthorized", StatusUnauthorized)
 			Response("NotFound", StatusNotFound)
 			Response("InternalServerError", StatusInternalServerError)
 		})
@@ -402,7 +407,10 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("gitRef", String)
 	Attribute("gitHash", String)
 	Attribute("githubRepo", String)
-	Attribute("isHotfix", Boolean)
+	Attribute("scenario", String, "Build scenario", func() {
+		Enum("dev", "hotfix", "gsa")
+	})
+	Attribute("isHotfix", Boolean, "Deprecated compatibility input; use scenario instead")
 	Attribute("isPushGCR", Boolean)
 	Attribute("pipelineEngine", String, func() {
 		Enum("jenkins", "tekton")

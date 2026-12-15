@@ -859,6 +859,36 @@ func PluginGitRefContainsFold(v string) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldContainsFold(FieldPluginGitRef, v))
 }
 
+// ScenarioEQ applies the EQ predicate on the "scenario" field.
+func ScenarioEQ(v Scenario) predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldEQ(FieldScenario, v))
+}
+
+// ScenarioNEQ applies the NEQ predicate on the "scenario" field.
+func ScenarioNEQ(v Scenario) predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldNEQ(FieldScenario, v))
+}
+
+// ScenarioIn applies the In predicate on the "scenario" field.
+func ScenarioIn(vs ...Scenario) predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldIn(FieldScenario, vs...))
+}
+
+// ScenarioNotIn applies the NotIn predicate on the "scenario" field.
+func ScenarioNotIn(vs ...Scenario) predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldNotIn(FieldScenario, vs...))
+}
+
+// ScenarioIsNil applies the IsNil predicate on the "scenario" field.
+func ScenarioIsNil() predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldIsNull(FieldScenario))
+}
+
+// ScenarioNotNil applies the NotNil predicate on the "scenario" field.
+func ScenarioNotNil() predicate.DevBuild {
+	return predicate.DevBuild(sql.FieldNotNull(FieldScenario))
+}
+
 // IsHotfixEQ applies the EQ predicate on the "isHotfix" field.
 func IsHotfixEQ(v bool) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldEQ(FieldIsHotfix, v))
