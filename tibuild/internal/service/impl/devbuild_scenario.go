@@ -47,15 +47,6 @@ func scenarioPredicate(scenario string) predicate.DevBuild {
 	return entdevbuild.Or(explicit, entdevbuild.And(entdevbuild.ScenarioIsNil(), entdevbuild.IsHotfix(scenario == config.ScenarioHotfix)))
 }
 
-// Until the registered-source adapter is connected, a new enum value must not
-// run through the public/App-token checkout path, even when its GAR exists.
-func requireConnectedScenario(scenario string) error {
-	if scenario == config.ScenarioGSA {
-		return devbuildFieldError("scenario", "GSA requires the registered private-source build adapter, which is not enabled yet.")
-	}
-	return nil
-}
-
 func requireScenarioRead(ctx context.Context, scenario string) error {
 	if scenario == config.ScenarioGSA {
 		user, ok := identity.FromContext(ctx)

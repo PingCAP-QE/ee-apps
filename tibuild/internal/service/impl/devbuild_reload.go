@@ -18,6 +18,7 @@ func (s *devbuildsrvc) Reload(cfg *config.Service) {
 		return
 	}
 	s.ghClient = NewGitHubClientWithConfig(cfg.Github)
+	s.gsaSourceClient = newGSASourceClientFactory(cfg.Github)
 	// Update the builder image allowlist (empty disallows overrides).
 	s.builderImageAllowlist = cfg.DevBuild.BuilderImageAllowedRepositories
 

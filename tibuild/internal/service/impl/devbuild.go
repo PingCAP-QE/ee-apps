@@ -34,6 +34,7 @@ type devbuildsrvc struct {
 	builderImageAllowlist  []string
 	repoMetrics            *devbuildRepoMetrics
 	ghClient               *github.Client
+	gsaSourceClient        func(string) (*github.Client, error)
 	tektonCloudEventClient cloudevents.Client
 	dashboardAPIURL        string
 	dashboardViewURL       string
@@ -76,6 +77,7 @@ func NewDevbuild(logger *zerolog.Logger, cfg *config.Service, registerer prometh
 		dbClient:               dbClient,
 		builderImageAllowlist:  cfg.DevBuild.BuilderImageAllowedRepositories,
 		ghClient:               NewGitHubClientWithConfig(cfg.Github),
+		gsaSourceClient:        newGSASourceClientFactory(cfg.Github),
 		tektonCloudEventClient: client,
 		dashboardAPIURL:        cfg.Tekton.APIBaseURL(),
 		dashboardViewURL:       cfg.Tekton.ViewBaseURL(),
@@ -343,9 +345,6 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		return nil, err
 	}
 	scenario := recordBuildScenario(existingBuild)
-	if err := requireConnectedScenario(scenario); err != nil {
-		return nil, err
-	}
 	if !isTerminalStatus(existingBuild.Status) {
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
 	}
@@ -358,6 +357,7 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	}
 	githubRepo, edition, err := s.currentProducts().resolveBuildTarget(&devbuild.DevBuildSpec{
 		Product: existingBuild.Product, Edition: storedEdition, GithubRepo: &existingBuild.GithubRepo,
+		Scenario: &scenario, GitRef: existingBuild.GitRef, BuilderImg: &existingBuild.BuilderImg,
 		Platform: existingBuild.Platform, PluginGitRef: &existingBuild.PluginGitRef,
 	})
 	if err != nil {
@@ -379,10 +379,25 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	// Reuse the stored SHA when possible; legacy rows with an empty gitHash are
 	// resolved once here so a rerun never triggers an empty revision.
 	refInfo := gitRefInfoFromRecord(existingBuild)
-	if refInfo.SHA == "" {
-		refInfo, err = getGitRefInfo(ctx, s.ghClient, githubRepo, existingBuild.GitRef)
+	if refInfo.SHA == "" || scenario == "gsa" {
+		client, clientErr := s.buildSourceClient(scenario, githubRepo)
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		ref := existingBuild.GitRef
+		if scenario == "gsa" && refInfo.SHA != "" {
+			ref = "commit/" + refInfo.SHA
+		}
+		resolved, resolveErr := getGitRefInfo(ctx, client, githubRepo, ref)
+		err = resolveErr
 		if err != nil {
-			return nil, s.refResolutionError(err, githubRepo, existingBuild.GitRef)
+			return nil, s.refResolutionError(err, githubRepo, ref)
+		}
+		if scenario == "gsa" && (!isHex(resolved.SHA) || (refInfo.SHA != "" && resolved.SHA != refInfo.SHA)) {
+			return nil, devbuildFieldError("gitRef", "GSA rerun must retain the recorded commit SHA.")
+		}
+		if refInfo.SHA == "" {
+			refInfo = resolved
 		}
 	}
 

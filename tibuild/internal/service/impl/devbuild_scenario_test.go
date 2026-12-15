@@ -74,7 +74,7 @@ func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestScenarioCreatePinsSceneAndRejectsUnconnectedGSA(t *testing.T) {
+func TestScenarioCreatePinsSceneAndRejectsInvalidGSA(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
 	for _, scenario := range []string{"unknown", "gsa"} {
 		_, err := env.service.Create(t.Context(), &devbuild.CreatePayload{CreatedBy: new("operator@pingcap.com"), Request: &devbuild.DevBuildSpec{Scenario: &scenario, Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64}})
