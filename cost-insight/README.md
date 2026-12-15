@@ -39,14 +39,10 @@ Current design:
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
 - [Azure UTC machine-day collection: source contract, Kafka messages and recovery limits](docs/azure-utilization-backfill.md)
 
-The default-off public billing migration covers exactly 13 accounts (GCP 5,
-AWS 5 including F04, Azure 2, Alibaba 1). AWS `946646677266` retains
-`pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` /
-`aws_split_cost_v1`: its collection, amounts, allocation, attribution, publication,
-monitoring, history and checkpoints are unchanged. It is rejected by public
-scope/query/CLI/import and must not enter December replacement, rebuild or rollback.
-The public three-NULL rule does not apply to its legacy amounts. Tencent is unchanged.
-See the [exact account list and scoped operations](docs/pub-ci-qa-billing-operations.md).
+The default-off public billing importer covers 13 accounts (GCP 5, AWS 5 including
+F04, Azure 2, Alibaba 1). AWS `946646677266` retains its original split-source chain
+and amounts; Tencent is unchanged. See the [source contract, exact scope and
+replacement/recovery safeguards](docs/pub-ci-qa-billing-operations.md).
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain

@@ -57,31 +57,10 @@ def test_actual_freshness_dispatches_only_exact_public_view(vendor, account):
 
 
 @pytest.mark.parametrize('pollution', [None, 'net_zero', 'old_pointer', 'pending', 'mixed_profile'])
-def test_public_integrity_checks_nulls_lineage_and_exact_run_pointer(pollution):
-    import json
-    db=create_engine('sqlite://')
+def test_public_integrity_checks_nulls_lineage_and_exact_run_pointer(pollution, cost_check_db):
+    db = cost_check_db
     with db.begin() as c:
-        c.exec_driver_sql('CREATE TABLE cost_sources(vendor TEXT,account_id TEXT,is_active INTEGER,'
-            'source_schema_version TEXT,source_available_from DATE,source_table TEXT,billing_cutover_usage_date DATE)')
-        c.exec_driver_sql("INSERT INTO cost_sources VALUES('gcp','pingcap-testing-account',1,'pub_ci_qa_usd_v1',"
-            "'2026-01-01','warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.gcp_resource_daily_cost','2026-12-01')")
-        for table in ('cost_bq_export_summary_daily','cost_attribution_daily','cost_resource_serving_daily'):
-            c.exec_driver_sql(f'CREATE TABLE {table}(vendor TEXT,account_id TEXT,usage_date DATE,currency TEXT,'
-                'source_row_hash TEXT,source_summary_row_hash TEXT,source_schema_version TEXT,'
-                'list_cost NUMERIC,effective_cost NUMERIC,credit_amount NUMERIC,net_cost NUMERIC,'
-                'source_rows INTEGER,updated_at DATETIME,basis_key TEXT,materialization_version TEXT)')
-            c.exec_driver_sql(f"INSERT INTO {table} VALUES('gcp','pingcap-testing-account','2026-12-11','USD',"
-                "'hash','hash','pub_ci_qa_usd_v1',1.125,NULL,NULL,NULL,1,'2026-12-12','native','v1')")
-        c.exec_driver_sql('CREATE TABLE cost_resource_serving_publication(vendor TEXT,account_id TEXT,'
-            'usage_date DATE,basis_key TEXT,active_materialization_version TEXT,currency TEXT,'
-            'source_row_count INTEGER,total_list_cost NUMERIC,published_at DATETIME)')
-        c.exec_driver_sql("INSERT INTO cost_resource_serving_publication VALUES('gcp','pingcap-testing-account',"
-            "'2026-12-11','native','v1','USD',1,1.125,'2026-12-12')")
-        c.exec_driver_sql('CREATE TABLE cost_job_state(job_name TEXT,watermark_json TEXT,last_status TEXT)')
-        c.execute(text('INSERT INTO cost_job_state VALUES(:name,:wm,\'succeeded\')'),
-            {'name':'pub_billing:gcp:pingcap-testing-account:2026-12-11',
-             'wm':json.dumps({'profile':'pub_ci_qa_usd_v1','stage':'complete','input_digest':'input',
-                              'binding_digest':'binding','materialization_version':'v1'})})
+        _add_account(c, 'gcp', 'pingcap-testing-account')
         if pollution=='net_zero':
             c.exec_driver_sql('UPDATE cost_attribution_daily SET net_cost=0')
         elif pollution=='old_pointer':
@@ -96,9 +75,7 @@ def test_public_integrity_checks_nulls_lineage_and_exact_run_pointer(pollution):
 
 
 @pytest.fixture
-def mixed_registry():
-    import json
-
+def cost_check_db():
     db = create_engine('sqlite://')
     with db.begin() as c:
         c.exec_driver_sql('CREATE TABLE cost_sources(vendor TEXT,account_id TEXT,is_active INTEGER,'
@@ -113,32 +90,44 @@ def mixed_registry():
             'usage_date DATE,basis_key TEXT,active_materialization_version TEXT,currency TEXT,'
             'source_row_count INTEGER,total_list_cost NUMERIC,published_at DATETIME)')
         c.exec_driver_sql('CREATE TABLE cost_job_state(job_name TEXT,watermark_json TEXT,last_status TEXT)')
-        for vendor, account in [*APPROVED_ACCOUNTS, ('aws', '946646677266'), ('tencent', '100050658403')]:
-            public = (vendor, account) in APPROVED_ACCOUNTS
-            profile = 'pub_ci_qa_usd_v1' if public else 'aws_split_cost_v1' if vendor == 'aws' else None
-            table = (f'warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.{vendor}_resource_daily_cost' if public else
-                'pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost' if vendor == 'aws' else 'api')
-            c.execute(text("INSERT INTO cost_sources VALUES(:v,:a,1,:profile,'2026-01-01',:table,:cutover)"),
-                {'v': vendor, 'a': account, 'profile': profile, 'table': table,
-                 'cutover': '2026-12-01' if public else None})
-            params = {'v': vendor, 'a': account, 'profile': profile, 'list': 1.125 if public else 12.5,
-                'effective': None if public else 10, 'credit': None if public else -2.5,
-                'net': None if public else 7.5, 'currency': 'CNY' if vendor == 'tencent' else 'USD',
-                'tags': '{"usedby":"prod-us-west-2-f04"}' if account == '380838443567' else '{}'}
-            for facts in ('cost_bq_export_summary_daily', 'cost_attribution_daily', 'cost_resource_serving_daily'):
-                c.execute(text(f"INSERT INTO {facts} VALUES(:v,:a,'2026-12-11',:currency,'hash','hash',"
-                    ":profile,:list,:effective,:credit,:net,1,'2026-12-12','native','v1',:tags,'CPU')"), params)
-            c.execute(text("INSERT INTO cost_resource_serving_publication VALUES(:v,:a,'2026-12-11',"
-                "'native','v1',:currency,1,:list,'2026-12-12')"), params)
-            if public:
-                c.execute(text("INSERT INTO cost_job_state VALUES(:name,:wm,'succeeded')"),
-                    {'name': f'pub_billing:{vendor}:{account}:2026-12-11',
-                     'wm': json.dumps({'profile': profile, 'stage': 'complete', 'input_digest': 'input',
-                         'binding_digest': 'binding', 'materialization_version': 'v1'})})
-        c.exec_driver_sql("INSERT INTO cost_job_state VALUES('sync_aws_billing_summary:aws:946646677266',"
-            "'{\"export_partition_date\":\"2026-12-12\"}','succeeded')")
     yield db
     db.dispose()
+
+
+def _add_account(c, vendor, account):
+    import json
+
+    public = (vendor, account) in APPROVED_ACCOUNTS
+    profile = 'pub_ci_qa_usd_v1' if public else 'aws_split_cost_v1' if vendor == 'aws' else None
+    table = (f'warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.{vendor}_resource_daily_cost' if public else
+        'pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost' if vendor == 'aws' else 'api')
+    c.execute(text("INSERT INTO cost_sources VALUES(:v,:a,1,:profile,'2026-01-01',:table,:cutover)"),
+        {'v': vendor, 'a': account, 'profile': profile, 'table': table,
+         'cutover': '2026-12-01' if public else None})
+    params = {'v': vendor, 'a': account, 'profile': profile, 'list': 1.125 if public else 12.5,
+        'effective': None if public else 10, 'credit': None if public else -2.5,
+        'net': None if public else 7.5, 'currency': 'CNY' if vendor == 'tencent' else 'USD',
+        'tags': '{"usedby":"prod-us-west-2-f04"}' if account == '380838443567' else '{}'}
+    for facts in ('cost_bq_export_summary_daily', 'cost_attribution_daily', 'cost_resource_serving_daily'):
+        c.execute(text(f"INSERT INTO {facts} VALUES(:v,:a,'2026-12-11',:currency,'hash','hash',"
+            ":profile,:list,:effective,:credit,:net,1,'2026-12-12','native','v1',:tags,'CPU')"), params)
+    c.execute(text("INSERT INTO cost_resource_serving_publication VALUES(:v,:a,'2026-12-11',"
+        "'native','v1',:currency,1,:list,'2026-12-12')"), params)
+    if public:
+        c.execute(text("INSERT INTO cost_job_state VALUES(:name,:wm,'succeeded')"),
+            {'name': f'pub_billing:{vendor}:{account}:2026-12-11',
+             'wm': json.dumps({'profile': profile, 'stage': 'complete', 'input_digest': 'input',
+                 'binding_digest': 'binding', 'materialization_version': 'v1'})})
+
+
+@pytest.fixture
+def mixed_registry(cost_check_db):
+    with cost_check_db.begin() as c:
+        for vendor, account in [*APPROVED_ACCOUNTS, ('aws', '946646677266'), ('tencent', '100050658403')]:
+            _add_account(c, vendor, account)
+        c.exec_driver_sql("INSERT INTO cost_job_state VALUES('sync_aws_billing_summary:aws:946646677266',"
+            "'{\"export_partition_date\":\"2026-12-12\"}','succeeded')")
+    return cost_check_db
 
 
 def test_mixed_registry_routes_thirteen_public_and_7266_legacy_without_split_reader(mixed_registry):

@@ -1,101 +1,92 @@
-# Public CI/QA billing: opt-in frozen-day import
+# Public CI/QA billing: frozen-day import and recovery
 
-This is product support for `pub_ci_qa_usd_v1`, **not a production cutover approval**.
-The migration design and its current approval boundaries remain authoritative.
-No registry row is activated by migration `032`; no December rebuild runs by default.
+`pub_ci_qa_usd_v1` is **opt-in**, not production cutover approval. Migration `032`
+does not activate registry rows or schedule a rebuild. Production scope, source
+completeness, backups, maintenance and rollback require separate approval.
 
-## Contract and migration scope
+## Source and amount contract
 
-- Only the four dedicated `warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost` views in
-  `us-west1` and the fixed 13 accounts below are accepted. F04 requires both its account
-  and `tag_used_by=prod-us-west-2-f04`, including conflict checks against raw tags.
-- `list_price_usd` becomes USD `list_cost`, quantized once to nine decimal places
-  with `ROUND_HALF_UP`. Original Decimal strings, payer metadata, full key/ledger,
-  period/date, labels, charge/SKU and resource identities stay in the audit payload.
-  Missing payer metadata stays NULL online; its original empty value is retained.
-  Effective cost, credits and net cost remain strictly NULL.
-- `billing_cutover_usage_date=2026-12-01` is independent of historical
-  `source_available_from`. Earlier usage days cannot be imported by this entrypoint.
-- GCP consumes the existing raw-label GKE classification, including the old
-  non-NULL empty-workload boundary. It does not allocate the price a second time.
-- **AWS `946646677266` is not migrating.** It retains the independent
-  `pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` table and
-  `aws_split_cost_v1` profile, with no public cutover date. Its existing collection,
-  amounts, parent/child/residual allocation, attribution, publication, monitoring,
-  history and checkpoints remain unchanged. The public three-NULL amount rule does
-  not apply to this legacy account. No public-price contract is awaited for it.
-  Scope construction, query, CLI and frozen-input import reject it before source
-  input reads or replacement SQL; old or forged frozen objects are also rejected.
+Only the four `{vendor}_resource_daily_cost` views in
+`warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost`, location `us-west1`, are accepted:
 
-The exact public migration identities are:
-
-| Vendor | Accounts |
+| Vendor | Migration accounts |
 | --- | --- |
 | GCP | `pingcap-testing-account`, `qa-infra-dev`, `gcp-qa-system-testing-dev`, `qa-kernel-test`, `gcp-qa-dbaas-dev` |
-| AWS | `131464424160`, `296171618728`, `380838443567` (F04 tag boundary), `676546228356`, `986330900858` |
+| AWS | `131464424160`, `296171618728`, `380838443567` (F04 only), `676546228356`, `986330900858` |
 | Azure | `aaa5414d-7537-4e24-99bd-a7a841221810`, `abd27163-b965-4217-8cba-2a4c799579fe` |
 | Alibaba | `5028760335873601` |
 
-Tencent remains unchanged. Do not include 7266 in any December replacement,
-rebuild, source activation, writer drain, checkpoint reset or rollback manifest.
-Keep its existing `sync-aws-billing-summary --account-id 946646677266
---daily-attribution` chain and monitoring enabled. Backups/restores and DELETEs
-for this migration must be scoped to the 13 identities, never whole shared tables
-or a registry restore that overwrites 7266. The existing global API maintenance
-switch remains global read isolation; it does not stop this legacy collector.
+- F04 requires `account_id=380838443567 AND tag_used_by=prod-us-west-2-f04`;
+  conflicting raw usedby aliases are rejected, not overridden.
+- Source `list_price_usd` becomes USD `list_cost`, rounded once to nine decimal
+  places with `ROUND_HALF_UP`. Effective cost, credits and net cost stay NULL.
+  Original Decimal strings, payer metadata, full key/ledger, period/date, labels,
+  charge/SKU and resource identities remain in `source_payload_json`. Empty payer
+  metadata stays NULL online. Zero/negative and unidentified-resource charges remain.
+- `billing_cutover_usage_date=2026-12-01` does not replace historical
+  `source_available_from`; this importer refuses earlier usage days. GCP reuses
+  existing raw-label GKE classification, including non-NULL empty workloads,
+  without allocating the price again.
+- **AWS `946646677266` is not migrating.** Keep its
+  `pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` /
+  `aws_split_cost_v1` registration without a public cutover date, original amounts,
+  allocations, history and checkpoints. Keep its
+  `sync-aws-billing-summary --account-id 946646677266 --daily-attribution` chain
+  and monitoring enabled. Public scope/query/CLI/import/inspection reject it,
+  including forged frozen objects. The three-NULL rule does not apply to it.
+  Tencent also remains unchanged.
 
-Dashboard freshness retains the existing `accountwide_diagnostic_only` observation
-for `aws_split_cost_v1`; this is neither an exclusion nor a new BigQuery split
-reader. Local missing/stale data and attribution gaps still alert. Latest integrity
-continues checking all legacy amounts and publication. Ordinary warehouse or
-public billing Jobs cannot defer 7266 anomalies as `processing`. A mistakenly
-registered public profile is an explicit `invalid_registry` failure, including
-when exclusion settings or active Jobs would otherwise defer checks. It does not
-read the public view for 7266, auto-repair the registry or bypass legacy guards.
+Backups, DELETEs, rebuilds, writer drains, registry restores and rollbacks must
+use the exact 13-account manifest, never whole shared tables or all AWS accounts.
+For 7266, Dashboard's existing `accountwide_diagnostic_only` is not a split-detail
+completeness check or exclusion: local stale/missing data and attribution gaps
+still alert; ordinary/public Jobs cannot defer them as `processing`. A mistaken
+public registration reports `invalid_registry` even under exclusions or active
+Jobs; monitoring neither reads its public view nor auto-repairs its registration.
 
-## Explicit entrypoint
+## Explicit input and replacement authority
 
-`sync-pub-ci-qa-billing` requires all of:
+Run `sync-pub-ci-qa-billing` with `--manifest`, matching `--vendor`, `--account-id`
+and `--usage-date`, and `--enable-pub-billing` (default off). The registry must be
+active with the exact public view/profile/cutover. There is no automatic discovery
+or registry update. `config/pub-ci-qa-manifest.json.example` is incomplete and
+**does not grant authority**.
 
-- `--manifest <immutable manifest>`;
-- `--vendor`, `--account-id`, and `--usage-date`, matching the manifest;
-- `--enable-pub-billing` (off unless explicitly supplied);
-- an active registry row with the exact public table/profile and cutover date.
+The manifest binds an immutable input file and its SHA-256, known revision,
+complete expected billing-period set, input digest, `owner`, `run_id`,
+`lookup_digest`, and explicit `authority.authorization_id` / `complete_day`.
+A completed SELECT alone grants no DELETE authority: empty, truncated,
+missing-period or unknown-revision input cannot replace a day. Azure no-row
+observations remain `observed_empty`/`no_data_unknown`, not zero-cost evidence.
+`local_fixture` authority works only with SQLite or the explicitly isolated
+loopback implementation-test target, never as production authority.
 
-See `config/pub-ci-qa-manifest.json.example`. It is deliberately incomplete and
-non-authoritative. There is no automatic source discovery or registry update.
-The source reader supports bounded collection and a shared cumulative scan/encoding
-budget, but current implementation validation uses existing frozen files only;
-no additional external queries have been approved.
+`fetch_billing_day` supports bounded collection with a shared `QueryBudget`:
+dry-run then one SELECT, server scan cap bounded by both per-query and remaining
+budget, full paging, row/deadline checks and canonical UTF-8 budgeting **before
+encoding**. Defaults are 512 MiB/query, 2 GiB cumulative scan, 256 MiB canonical
+input, 100,000 rows/day, 150,000 cumulative rows and 120 seconds/query. Unknown or
+failed results stop that budget; there is no raw fallback. A frozen manifest file
+is also bounded to 256 MiB. These limits do not authorize external queries or
+prove a complete billing period.
 
-A completed SELECT is not full-day replacement authority. The caller must provide
-known revision, complete expected billing periods, exact input digest, explicit
-approval identity and, for a correction, the complete predecessor binding digest.
-Empty, truncated, missing-period or unknown-revision input cannot delete a day.
-The local-fixture authority is accepted only for SQLite or the explicitly isolated
-loopback implementation-test target; it is not a production escape hatch.
+Freeze actual roster/group/PVC/TCMS inputs with
+`reference_digest(connection, scope, tcms_table)`; guarded transactions recheck
+them using existing matching rules. AWS/Azure require an explicit nonempty
+`tcms_allocation_table`. Missing configuration, invalid identifiers/columns or a
+changed lookup digest reject replacement before facts change. Correct a first
+import's configuration and retry without clearing state; changed lookup inputs
+require a new authorized binding, not a pending-run resume.
 
-Use `reference_digest(connection, scope, tcms_table)` to freeze the existing
-roster/group/PVC/TCMS inputs. It hashes inputs; it does not introduce a new matching
-algorithm. Those inputs are rechecked in the guarded transactions. AWS/Azure must
-explicitly configure a nonempty `tcms_allocation_table`: the source transaction
-rejects omission before creating a run state or replacing facts. Existing identifier,
-required-column and actual lookup-digest queries also run before replacement DML;
-there is no default table. Correct the configuration before retrying the untouched
-first import, rather than clearing state. Changed lookup inputs require a new
-explicitly authorized binding, not a pending-run resume.
+## First legacy replacement: approve the actual old snapshot
 
-## Legacy export partitions: evidence before approval
+Old `export_partition_date` is **not** the new billing period: daily GCP/Alibaba
+export partitions and month-start warehouse partitions may coexist. Summary and
+detail can have different partition sets. Do not normalize old dates or use the
+new period list as old deletion authority.
 
-For a **first legacy-to-L4 replacement**, old `export_partition_date` is not the
-new billing period. GCP/Alibaba can retain several daily export partitions for
-one usage day; older warehouse paths can retain month-start partitions. Do not
-truncate dates to month starts or use the new billing-period list as old deletion
-authority. Summary and detail partition sets may differ and must be bound separately.
-
-Use the SELECT-only helper below on an **already approved read-only connection**
-in one consistent database snapshot. The example does not configure credentials,
-open a source query, create a file or grant replacement approval:
+After final schema, backup/restore rehearsal and writer drain, capture evidence
+in one separately approved consistent read-only snapshot:
 
 ```python
 from datetime import date
@@ -103,109 +94,74 @@ from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
 from cost_insight.sources.pub_ci_qa_billing_export import BillingScope, canonical_json
 
 scope = BillingScope("gcp", "pingcap-testing-account", date(2026, 12, 11),
-                     (date(2026, 12, 1),))  # New complete periods, not old export days.
-# connection is supplied by the separately approved read-only snapshot procedure.
+                     (date(2026, 12, 1),))  # New periods, not old export days.
+# connection comes from the separately approved read-only snapshot procedure.
 print(canonical_json(inspect_legacy_billing_day(connection, scope)))
 ```
 
-The result records exact vendor/account/usage day and, **for each of summary and
-detail**, all actual partitions, row count and row-set SHA-256. Each persisted row
-is canonical-JSON encoded (sorted keys, compact separators, UTF-8, Decimal/date
-strings), hashed separately, then the sorted list of row hashes is canonical-JSON
-encoded and hashed. Multiplicity, old amounts/NULLs, keys, labels, payload column,
-IDs and timestamps are included; hashing row hashes avoids retaining a second set
-of large serialized payloads. The detail table has no profile column: its
-`(export_partition_date, source_summary_row_hash)` must resolve to an old summary
-in this exact account/day. Known GCP NULL/`gke_cost_allocation_v1` summaries and
-other migration vendors' NULL legacy profiles are accepted; L4/unknown profiles,
-L4 payloads and orphan detail lineage are not. This is ownership/drift evidence,
-not independent proof that the old or new bill is complete.
+The SELECT-only result contains vendor/account/day and, separately for summary
+and detail, actual partitions, count and row-set SHA-256. Each persisted row is
+canonical JSON (sorted keys, compact separators, UTF-8, Decimal/date strings),
+hashed separately; the sorted list of row hashes is canonical-JSON encoded and
+hashed. Multiplicity and **all columns**, including IDs, timestamps, old amounts,
+NULLs, labels and payload, count. Migration `032` adds `source_payload_json`, so
+pre-migration evidence will not match. Record the driver/tool version and final
+recovery point, approve the result as `authority.legacy_snapshot`, then store the
+whole immutable manifest and its SHA-256 in the approved change record. Inspection
+does not authorize itself, write a manifest, activate a source or prove bill completeness.
 
-Capture and approve evidence **after the final schema and recovery point are
-fixed**, with the deployed driver/tool version recorded. In particular, migration
-032 adds `source_payload_json`; an earlier `SELECT *` digest will not match even
-when all old business values are unchanged. Complete the separately approved
-backup/restore rehearsal and writer drain, then freeze the final evidence together
-with its approval reference in `authority.legacy_snapshot`. Store the entire
-manifest immutably with its SHA-256 in the approved change record. The importer
-never calls the inspection helper to auto-authorize its observed rows, never
-writes/refreshes a manifest, and never activates a registry row.
+Immediately before DELETE, the transaction locks/re-reads both fact tables and
+compares the approved scope/partitions/count/content. Known GCP NULL or
+`gke_cost_allocation_v1` summaries and other migration vendors' NULL legacy
+profiles are accepted; unknown/L4/mixed profiles or L4 payloads are not. Detail
+has no profile column: `(export_partition_date, source_summary_row_hash)` must
+resolve to a summary in this exact account/day. Drift, omitted partitions or
+unknown lineage cause zero DELETEs. An approved empty snapshot rejects later
+arrivals. Without a snapshot, both fact tables must be empty with no orphan
+attribution/serving/publication outputs. Nonempty old facts always require approval.
 
-Immediately before DELETE, the source transaction locks/re-reads summary and
-detail and checks both against that exact approved snapshot. Missing tables or
-partitions, wrong scope, changed counts/content (even within the same partition),
-new rows, mixed sources or unknown lineage cause **zero DELETEs**. This does not
-replace draining old binaries: snapshot/row checks alone cannot prove production
-writer isolation. No old facts means explicit evidence has empty partitions and
-count zero for both tables; an approved empty snapshot rejects later arrivals.
-Without `legacy_snapshot`, admission is allowed only when both fact tables are
-currently empty and no attribution/serving/publication output remains. Nonempty
-legacy facts always require evidence, including month-start partitions. Orphan
-outputs are not an empty day and require a separate reconciliation plan.
+F04 summary and **all** native serving versions require positive F04 tags. Detail
+and attribution require valid summary lineage with no conflicting usedby alias;
+empty child labels may inherit only through a proven parent. An unprovable active
+version or non-native publication dependency blocks replacement, not broadens it.
 
-A committed first replacement retains the snapshot in its immutable run binding.
-Resume/unknown-ACK recovery reuses that same manifest; it must not compare the old
-snapshot with already committed L4 rows. An L4 correction instead supplies the
-complete predecessor binding, full new periods and source revision, with
-`legacy_snapshot` omitted/null. It rechecks existing L4 profiles/lineage and period
-coverage; a lost state binding, mixed old/new rows, or reusing a legacy snapshot
-cannot authorize a correction. Every nonempty stored binding must have all original
-binding fields, a matching full SHA-256 and its matching materialization version.
-A completed predecessor must still be `succeeded`/`complete`, own the current
-native publication pointer and have no newer daily queue stamp, checked under the
-source transaction fence. The new authority must explicitly name that full digest;
-missing/null/empty or damaged predecessor data is not first-import authority. An
-authorized correction may bind new lookup inputs; it does not require the old
-lookup digest to equal the current one. Same-input ACK/resume still uses its original
-intact binding.
+## Transactions, corrections and recovery
 
-F04 summary and serving tags retain their strict positive F04 proof. Old detail
-and attribution additionally require valid summary lineage and must have no
-conflicting value under any supported usedby alias. Empty child labels may inherit
-only through that valid parent; an explicit non-F04 child label cannot be overridden
-by a matching parent hash. Legacy bounded detail replacement also checks cutover
-inside its initial DELETE/publication-invalidation transaction, before committing
-any removal; its later batch fences and other target-table behavior are unchanged.
-7266 is rejected before inspection as well as before importing.
+One source transaction replaces the authorized whole day, writes summary/detail,
+invalidates native publication, enqueues a unique stamp and persists the binding.
+Existing attribution and native materialization run under the same registry,
+lookup, owner/run/input fence. Publication, completion and acknowledgement of
+that exact queue stamp commit together. Legacy writers are fenced at cutover,
+including the initial bounded-detail DELETE and every later write transaction;
+generic discovery skips public sources and the legacy queue drain leaves their
+work pending. These guards do **not** stop old binaries that lack them.
 
-## Atomicity and recovery
+- **Resume / unknown COMMIT ACK:** retain read isolation and reconcile the same
+  manifest, owner/run/input, state, queue and pointer. Reuse the original binding
+  and legacy snapshot, without comparing that snapshot to already committed L4
+  rows. An exception is not proof of rollback. Never clear failed state, replace
+  a pending binding or invent a new run/job key to bypass ownership. Overlapping
+  failed/running legacy owners block admission; utilization/GCS state does not.
+- **Correction:** supply a new complete revision/period/input authority and the
+  full predecessor binding digest; omit/null `legacy_snapshot`. All predecessor
+  fields and SHA-256/version must be intact; completed state must remain
+  `succeeded`/`complete`, own the current native pointer and have no newer queue.
+  Existing rows must have L4 profiles, valid lineage and covered periods. Missing
+  or damaged state is not first-import authority. A correction may authorize new
+  lookups; a same-input resume must retain the original ones.
+- **Production window:** separately approve dated scope, source completeness,
+  backup/restore rehearsal, all writers/old-binary drain, maintenance and rollback.
+  `032` is forward-only: after partial DDL failure inspect actual columns/indexes
+  and resume only unapplied statements; never blindly rerun or assume DDL/data
+  transaction atomicity. Restore all affected facts/versions/pointers/state/config
+  together, excluding 7266, and verify before reopening readers.
 
-One guarded source transaction replaces the full authorized day across its billing
-periods, writes summary and detail (including payload), invalidates native
-publication, enqueues a unique stamp and persists the run/input binding. F04 mixed
-old tags/lineage, an unprovable active version or another publication basis blocks
-replacement rather than broadening deletion.
-
-The existing attribution SQL and native resource materializer run under the same
-binding fence. Publication, completion state and acknowledgement of that exact
-queue stamp commit together. Old runs cannot invalidate a successor pointer or
-acknowledge a newer stamp. The generic legacy daily drain deliberately leaves
-public-profile work pending; resume through the same frozen manifest/binding.
-Legacy import/repair/follow-up write transactions are fenced at the registry
-cutover; generic discovery skips public sources rather than routing them to raw.
-
-After an unknown COMMIT outcome, retain isolation and reconcile the same input,
-owner/run, queue stamp and publication. Replay only the same manifest. Do not clear
-failed state, replace a pending binding, generate a new run to bypass it, or assume
-an exception means rollback. Overlapping known legacy owners block admission;
-unrelated utilization/GCS state does not own billing facts.
-
-## Production preconditions remain separate
-
-Before any production change, obtain the separately approved dated scope, complete
-source contract/revision/period evidence, backup and restore rehearsal, writer
-inventory/drain (including old binaries), maintenance window and rollback plan.
-New guards do not stop an already running old binary. Migration `032` is forward-only:
-after partial failure inspect actual columns/indexes and resume only unapplied
-statements. Do not blindly rerun or combine DDL with a data transaction.
-
-The Dashboard's default-off `CI_DASHBOARD_COST_MAINTENANCE` returns 503/no-store
-for all cost/weekly routes before business SQL and makes AWS billing metadata
-unavailable before its first SQL. It does not pause collectors or ordinary CI APIs.
-All API instances and in-flight readers must be isolated before replacement; a
-single local TestClient pass is not evidence of production reader drain.
-
-Local tests do not establish full billing-period completeness, independent public
-prices, real employee coverage, production restore safety, TiKV/HA, historical
-scale or accepted commercial rounding residuals. Missing-net display remains the
-explicitly deferred existing UI behavior; do not manufacture a net value to hide it.
+Default-off `CI_DASHBOARD_COST_MAINTENANCE` returns 503/no-store for all cost/weekly
+routes before business SQL and makes AWS billing metadata unavailable before its
+first SQL. It globally isolates reads, including Tencent/7266 cost display, but
+does not stop collectors or ordinary CI APIs. Isolate **all** API instances and
+in-flight readers before replacement; a local TestClient pass cannot prove drain.
+Local tests do not establish full-period completeness, independent public prices,
+real employee coverage, production restore safety, TiKV/HA, historical scale or
+accepted rounding residuals. Missing-net display remains deferred; never invent
+net values to hide it.

@@ -82,7 +82,6 @@ class FrozenBillingDay:
     input_digest: str
     complete_result: bool
     revision: str | None
-    delete_authority: bool = False
 
 
 def _json_default(value):

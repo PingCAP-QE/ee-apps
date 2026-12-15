@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -184,18 +185,24 @@ def _guard(connection, frozen, binding, *, allow_complete=False):
     if current.watermark.get('stage') == 'complete' and not allow_complete:
         raise ValueError('Public binding is already complete; refusing another write phase')
     queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
+    lock = (' FOR UPDATE' if current.watermark.get('stage') == 'complete'
+            and connection.dialect.name != 'sqlite' else '')
     active = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} "
-        f"WHERE {SCOPE} AND basis_key='native'"), _params(frozen)).scalar_one_or_none()
+        f"WHERE {SCOPE} AND basis_key='native'" + lock), _params(frozen)).scalar_one_or_none()
     if active is not None and active != binding['materialization_version']:
         raise ValueError('Public billing publication is superseded')
     if current.watermark.get('stage') == 'complete' and (queue or active != binding['materialization_version']):
         raise ValueError('Completed public binding has a new queue stamp or changed publication')
+    generation = queue.watermark.get('generation') if queue else None
     if current.watermark.get('stage') != 'complete' and (
         not queue or queue.last_status != 'pending'
-        or queue.watermark.get('generation') != current.watermark.get('queue_stamp')
+        or not isinstance(generation, str) or re.fullmatch('[0-9a-f]{32}', generation) is None
+        or generation != current.watermark.get('queue_stamp')
+        or queue.watermark.get('profile') != PROFILE
+        or queue.watermark.get('binding_digest') != binding['binding_digest']
     ):
         raise ValueError('Public billing queue stamp changed')
-    return current
+    return current, active
 
 
 def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
@@ -206,6 +213,8 @@ def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
         # Corrections need only predecessor period/profile/lineage, not large L4 payloads.
         columns = '*' if legacy else ('export_partition_date,source_row_hash,source_schema_version'
             if table == SUMMARY else 'export_partition_date,source_summary_row_hash')
+        if not legacy and scope.account_id == F04:
+            columns += ',vendor_tags_json'
         stored[table] = [dict(row) for row in connection.execute(text(
             f'SELECT {columns} FROM {table} WHERE {SCOPE}' + lock), params).mappings()]
     if not any(stored.values()):
@@ -253,7 +262,16 @@ def inspect_legacy_billing_day(connection, scope):
     return _legacy_snapshot(scope, _stored_billing_rows(connection, scope))
 
 
-def _assert_replacement_snapshot(connection, frozen, binding, previous):
+def _assert_f04_labels(labels, *, inherited=False):
+    tags = parse_labels(labels)
+    if (not inherited and F04_TAG not in [tags.get(k) for k in USEDBY_KEYS]) or any(
+        tags.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
+    ):
+        raise ValueError('Mixed or unprovable old F04 scope/lineage/tags')
+
+
+def _assert_old_scope(connection, frozen, binding, previous, previous_version):
+    params = _params(frozen)
     stored = _stored_billing_rows(connection, frozen.scope, for_update=True, legacy=not previous)
     if previous:
         if binding['legacy_snapshot'] is not None:
@@ -275,46 +293,28 @@ def _assert_replacement_snapshot(connection, frozen, binding, previous):
                 raise ValueError('Approved legacy snapshot authority is required')
         elif binding['legacy_snapshot'] != actual:
             raise ValueError('Approved legacy snapshot changed or omits old partitions/rows/scope')
-
-
-def _assert_old_scope(connection, frozen, binding, previous):
-    params = _params(frozen)
-    _assert_replacement_snapshot(connection, frozen, binding, previous)
-    old = (list(connection.execute(text(
-        f'SELECT source_row_hash,vendor_tags_json FROM {SUMMARY} WHERE {SCOPE}'
-    ), params).mappings()) if frozen.scope.account_id == F04 else [])
     if connection.execute(text(f"SELECT 1 FROM {PUBLICATION} WHERE {SCOPE} AND basis_key<>'native' LIMIT 1"), params).first():
         raise ValueError('Non-native publication dependency requires a separate replacement plan')
     # F04 has no whole-account deletion authority when any old lineage is mixed.
     if frozen.scope.account_id == F04:
-        hashes = {r['source_row_hash'] for r in old}
-        for row in old:
-            labels = parse_labels(row.get('vendor_tags_json'))
-            if F04_TAG not in [labels.get(k) for k in USEDBY_KEYS] or any(
-                labels.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
-            ):
-                raise ValueError('Mixed or unprovable old F04 scope')
-        for table in (DETAIL, ATTRIBUTION):
-            rows = connection.execute(text(
-                f'SELECT source_summary_row_hash,vendor_tags_json FROM {table} WHERE {SCOPE}'), params).mappings()
+        hashes = {row['source_row_hash'] for row in stored[SUMMARY]}
+        for row in stored[SUMMARY]:
+            _assert_f04_labels(row['vendor_tags_json'])
+        attribution = connection.execute(text(
+            f'SELECT source_summary_row_hash,vendor_tags_json FROM {ATTRIBUTION} WHERE {SCOPE}'
+        ), params).mappings()
+        for rows in (stored[DETAIL], attribution):
             for row in rows:
-                tags = parse_labels(row['vendor_tags_json'])
-                if row['source_summary_row_hash'] not in hashes or any(
-                    tags.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
-                ):
+                if row['source_summary_row_hash'] not in hashes:
                     raise ValueError('Mixed or unprovable old F04 lineage/tags')
-        for labels in connection.execute(text(
-            f"SELECT representative_labels_json FROM {SERVING} WHERE {SCOPE} AND basis_key='native'"
-        ), params).scalars():
-            tags = parse_labels(labels)
-            if F04_TAG not in [tags.get(k) for k in USEDBY_KEYS] or any(
-                tags.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
-            ):
-                raise ValueError('Mixed old F04 publication/version scope')
-        pointer = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params).scalar_one_or_none()
-        serving = connection.execute(text(f"SELECT 1 FROM {SERVING} WHERE {SCOPE} AND basis_key='native' "
-            'AND materialization_version=:version LIMIT 1'), {**params, 'version': pointer}).first()
-        if pointer and (not serving or not old):
+                _assert_f04_labels(row['vendor_tags_json'], inherited=True)
+        active_serving = False
+        for row in connection.execute(text(
+            f"SELECT materialization_version,representative_labels_json FROM {SERVING} WHERE {SCOPE} AND basis_key='native'"
+        ), params).mappings():
+            _assert_f04_labels(row['representative_labels_json'])
+            active_serving |= row['materialization_version'] == previous_version
+        if previous_version and (not active_serving or not hashes):
             raise ValueError('Unprovable old F04 publication')
     # Do not bypass failed/running legacy ownership by inventing a new job key.
     for row in connection.execute(text(
@@ -372,6 +372,12 @@ def _write_day(connection, frozen, binding):
                             "VALUES(:name,'{}','never') " + conflict), {'name': name})
     state = _locked_state(connection, frozen)
     previous = state.watermark
+    params = _params(frozen)
+    queue = (state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
+             if previous.get('stage') == 'complete' else None)
+    lock = ' FOR UPDATE' if connection.dialect.name != 'sqlite' else ''
+    previous_version = connection.execute(text(f'SELECT active_materialization_version FROM {PUBLICATION} '
+        f"WHERE {SCOPE} AND basis_key='native'" + lock), params).scalar_one_or_none()
     if previous:
         keys = binding.keys() - {'binding_digest', 'materialization_version'}
         if not keys <= previous.keys():
@@ -381,14 +387,11 @@ def _write_day(connection, frozen, binding):
                 or previous.get('materialization_version') != 'pub_' + digest[:60]
                 or any(previous[k] != binding[k] for k in ('profile', 'vendor', 'account_id', 'usage_date'))):
             raise ValueError('Public billing predecessor binding is damaged')
-        if previous.get('stage') == 'complete':
-            # A correction must still own the old publication, but may authorize new lookups.
-            queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
-            lock = ' FOR UPDATE' if connection.dialect.name != 'sqlite' else ''
-            active = connection.execute(text(f'SELECT active_materialization_version FROM {PUBLICATION} '
-                f"WHERE {SCOPE} AND basis_key='native'" + lock), _params(frozen)).scalar_one_or_none()
-            if state.last_status != 'succeeded' or queue or active != previous['materialization_version']:
-                raise ValueError('Public billing predecessor publication/status is superseded')
+        # A correction must still own the old publication, but may authorize new lookups.
+        if previous.get('stage') == 'complete' and (
+            state.last_status != 'succeeded' or queue or previous_version != previous['materialization_version']
+        ):
+            raise ValueError('Public billing predecessor publication/status is superseded')
     if previous.get('binding_digest') == binding['binding_digest']:
         _guard(connection, frozen, binding, allow_complete=True)
         return previous
@@ -397,8 +400,7 @@ def _write_day(connection, frozen, binding):
         raise ValueError('Public billing predecessor is pending or superseded')
     if not previous and binding['predecessor'] is not None:
         raise ValueError('Public billing predecessor does not exist')
-    _assert_old_scope(connection, frozen, binding, previous)
-    params = _params(frozen)
+    _assert_old_scope(connection, frozen, binding, previous, previous_version)
     connection.execute(text(f'DELETE FROM {DETAIL} WHERE {SCOPE}'), params)
     connection.execute(text(f'DELETE FROM {SUMMARY} WHERE {SCOPE}'), params)
     for rows, write in (
@@ -408,8 +410,6 @@ def _write_day(connection, frozen, binding):
         iterator = iter(rows)
         while batch := list(islice(iterator, 500)):
             write(connection, batch)
-    previous_version = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} "
-        f"WHERE {SCOPE} AND basis_key='native'"), params).scalar_one_or_none()
     connection.execute(text(f"DELETE FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params)
     enqueue_days(connection, frozen.scope.vendor, frozen.scope.account_id, [frozen.scope.usage_date])
     queue = state_store.get_job_state(connection, _queue_name(frozen))
@@ -424,7 +424,7 @@ def _write_day(connection, frozen, binding):
 
 
 def _complete(connection, frozen, binding):
-    state = _guard(connection, frozen, binding, allow_complete=True)
+    state, pointer = _guard(connection, frozen, binding, allow_complete=True)
     params = _params(frozen)
     for table in (SUMMARY, ATTRIBUTION, SERVING):
         clause = " AND basis_key='native' AND materialization_version=:version" if table == SERVING else ''
@@ -444,13 +444,9 @@ def _complete(connection, frozen, binding):
     detail_count = connection.execute(text(f'SELECT COUNT(*) FROM {DETAIL} WHERE {SCOPE}'), params).scalar_one()
     if detail_count != len(frozen.details):
         raise ValueError('Public billing detail row coverage changed')
-    pointer = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params).scalar_one()
     if pointer != binding['materialization_version']:
         raise ValueError('Public billing publication binding changed')
     if state.watermark.get('stage') != 'complete':
-        queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
-        if queue.watermark['generation'] != state.watermark['queue_stamp']:
-            raise ValueError('Public billing queue changed before acknowledgement')
         connection.execute(text('DELETE FROM cost_job_state WHERE job_name=:name'), {'name': _queue_name(frozen)})
         state_store.mark_job_succeeded(connection, _state_name(frozen), {**state.watermark, 'stage': 'complete'})
         # Old net remains only in the separately required backup, not inactive online versions.
@@ -482,7 +478,8 @@ def sync_billing_day(engine, frozen: FrozenBillingDay, *, owner: str, run_id: st
             materialization_version=binding['materialization_version'],
         )
     with engine.begin() as connection:
-        return dict(_guard(connection, frozen, binding, allow_complete=True).watermark)
+        state, _ = _guard(connection, frozen, binding, allow_complete=True)
+        return dict(state.watermark)
 
 
 def sync_frozen_manifest(engine, manifest_path, *, enabled=False, expected_identity=None):

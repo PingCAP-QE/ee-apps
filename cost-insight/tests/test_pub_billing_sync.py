@@ -7,11 +7,49 @@ from sqlalchemy import event, text
 
 from cost_insight.jobs.sync_pub_ci_qa_billing import (
     ReplacementAuthority,
+    inspect_legacy_billing_day,
     reference_digest,
     sync_billing_day,
 )
 from cost_insight.sources.pub_ci_qa_billing_export import freeze_billing_day
 from test_pub_ci_qa_billing import APPROVED_ACCOUNTS, scope, source_row
+
+
+def _register_public_source(connection, billing_scope):
+    connection.execute(text("INSERT INTO cost_sources VALUES(:v,:a,NULL,NULL,1,:table,"
+        "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),
+        {'v': billing_scope.vendor, 'a': billing_scope.account_id, 'table': billing_scope.table})
+
+
+def _create_tcms_table(connection):
+    connection.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
+        'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
+        'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+
+
+def _legacy_replacement_args(engine, frozen, run_id, authorization_id='approved', tcms=None):
+    with engine.connect() as c:
+        evidence = inspect_legacy_billing_day(c, frozen.scope)
+        lookup = reference_digest(c, frozen.scope, tcms)
+    args = {'owner': 'fixture', 'run_id': run_id, 'lookup_digest': lookup, 'enabled': True,
+        'authority': ReplacementAuthority.local_fixture(frozen, authorization_id, legacy_snapshot=evidence)}
+    if tcms is not None:
+        args['tcms_allocation_table'] = tcms
+    return evidence, args
+
+
+@pytest.fixture
+def watch_deletes(pub_engine, request):
+    """Start observing at the call site, after intentional setup writes."""
+    def watch():
+        statements = []
+        def observe(c, cur, sql, *unused):
+            if sql.lstrip().upper().startswith('DELETE'):
+                statements.append(sql)
+        event.listen(pub_engine, 'before_cursor_execute', observe)
+        request.addfinalizer(lambda: event.remove(pub_engine, 'before_cursor_execute', observe))
+        return statements
+    return watch
 
 
 def test_disabled_and_unknown_revision_cannot_reach_database():
@@ -22,7 +60,7 @@ def test_disabled_and_unknown_revision_cannot_reach_database():
         sync_billing_day(None, frozen, owner='owner', run_id='run', lookup_digest='lookups', enabled=True)
 
 
-def test_day_entrypoint_uses_real_attribution_and_serving_then_fences_old_run(pub_engine):
+def test_day_entrypoint_uses_real_attribution_and_serving_then_fences_old_run(pub_engine, watch_deletes):
     frozen = freeze_billing_day(scope(), [source_row()])
     authority = ReplacementAuthority.local_fixture(frozen, 'synthetic-full-day')
     with pub_engine.connect() as connection:
@@ -43,9 +81,7 @@ def test_day_entrypoint_uses_real_attribution_and_serving_then_fences_old_run(pu
         lookup_digest=lookups, enabled=True,
         authority=ReplacementAuthority.local_fixture(changed, 'authorized-correction',
                                                      predecessor=first['binding_digest']))
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='predecessor|superseded'):
         sync_billing_day(pub_engine, frozen, **args)
     assert deletes == []
@@ -89,36 +125,120 @@ def test_pre_cutover_fails_before_database():
             authority=ReplacementAuthority.local_fixture(old,'fixture'))
 
 
-@pytest.mark.parametrize('phase', ['summary','detail','payload','queue','attribution','serving','publication'])
-def test_actual_transaction_failure_is_atomic_and_same_frozen_input_recovers(pub_engine, phase):
-    frozen=freeze_billing_day(scope(),[source_row()])
-    with pub_engine.connect() as c:lookup=reference_digest(c,frozen.scope)
-    args={'owner': 'fault-owner', 'run_id': 'fault-run', 'lookup_digest': lookup, 'enabled': True,
-          'authority': ReplacementAuthority.local_fixture(frozen,'fault-fixture')}
-    triggered=[]
-    def fail(c,cur,sql,params,ctx,many):
-        sql=sql.lower().strip()
-        markers={'summary':('insert','cost_bq_export_summary_daily'),
-                 'detail':('insert','cost_unmatched_resource_daily'),
-                 'payload':('insert','source_payload_json'),
-                 'queue':('insert',"'pending'"),
-                 'attribution':('insert','cost_attribution_daily'),
-                 'serving':('insert','cost_resource_serving_daily'),
-                 'publication':('insert','cost_resource_serving_publication')}
-        kind,marker=markers[phase]
-        if not triggered and sql.startswith(kind) and marker in sql:
-            triggered.append(True)
-            raise RuntimeError('synthetic database fault')
-    event.listen(pub_engine,'after_cursor_execute',fail)
-    with pytest.raises(RuntimeError, match='synthetic database fault'):
-        sync_billing_day(pub_engine,frozen,**args)
-    event.remove(pub_engine,'after_cursor_execute',fail)
-    assert triggered
+@pytest.mark.parametrize('legacy,phase', [
+    pytest.param(False, phase, id=f'new-{phase}')
+    for phase in ('summary', 'detail', 'payload', 'queue', 'attribution', 'serving', 'publication')
+] + [
+    pytest.param(True, phase, id=f'legacy-{phase}')
+    for phase in ('summary', 'detail', 'attribution', 'publication')
+])
+def test_actual_transaction_failure_is_atomic_and_same_frozen_input_recovers(pub_engine, legacy, phase):
+    if legacy:
+        _seed_legacy_day(pub_engine)
+    frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.connect() as c:
-        count=c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily')).scalar_one()
-        assert count==(0 if phase in ('summary','detail','payload','queue') else 1)
-        assert c.execute(text('SELECT COUNT(*) FROM cost_resource_serving_publication')).scalar_one()==0
-    assert sync_billing_day(pub_engine,frozen,**args)['stage']=='complete'
+        evidence = inspect_legacy_billing_day(c, frozen.scope) if legacy else None
+        lookup = reference_digest(c, frozen.scope)
+    args = {'owner': 'fixture' if legacy else 'fault-owner',
+        'run_id': 'old-partition-fault' if legacy else 'fault-run',
+        'lookup_digest': lookup, 'enabled': True,
+        'authority': ReplacementAuthority.local_fixture(
+            frozen, 'approved' if legacy else 'fault-fixture', legacy_snapshot=evidence)}
+    marker = {'summary': 'cost_bq_export_summary_daily', 'detail': 'cost_unmatched_resource_daily',
+        'payload': 'source_payload_json', 'queue': "'pending'", 'attribution': 'cost_attribution_daily',
+        'serving': 'cost_resource_serving_daily', 'publication': 'cost_resource_serving_publication'}[phase]
+    message = 'synthetic legacy replacement failure' if legacy else 'synthetic database fault'
+    triggered = []
+    def fail(c, cur, sql, *unused):
+        sql = sql.lower().strip()
+        if not triggered and sql.startswith('insert') and marker in sql:
+            triggered.append(True)
+            raise RuntimeError(message)
+    event.listen(pub_engine, 'after_cursor_execute', fail)
+    try:
+        with pytest.raises(RuntimeError, match=message):
+            sync_billing_day(pub_engine, frozen, **args)
+    finally:
+        event.remove(pub_engine, 'after_cursor_execute', fail)
+    assert triggered
+    if legacy and phase in ('summary', 'detail'):
+        assert _literal_legacy_evidence(pub_engine, frozen) == evidence
+    with pub_engine.connect() as c:
+        count = c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily')).scalar_one()
+        expected = evidence['tables']['cost_bq_export_summary_daily']['row_count'] if legacy else 0
+        assert count == (expected if phase in ('summary', 'detail', 'payload', 'queue') else 1)
+        assert c.execute(text('SELECT COUNT(*) FROM cost_resource_serving_publication')).scalar_one() == 0
+    result = sync_billing_day(pub_engine, frozen, **args)
+    assert result['stage'] == 'complete'
+    if legacy:
+        assert result['legacy_snapshot'] == evidence
+        assert sync_billing_day(pub_engine, frozen, **args) == result
+        corrected = freeze_billing_day(scope(), [source_row(list_price_usd='2.125')])
+        assert sync_billing_day(pub_engine, corrected, owner='fixture', run_id='l4-correction',
+            lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
+                corrected, 'correction', predecessor=result['binding_digest']))['stage'] == 'complete'
+
+
+@pytest.mark.parametrize('damage', ['absent', 'null', 'empty', 'profile', 'binding', 'control'])
+def test_same_input_resume_requires_intact_queue_ownership(pub_engine, watch_deletes, damage):
+    frozen = freeze_billing_day(scope(), [source_row()])
+    with pub_engine.connect() as c:
+        lookup = reference_digest(c, frozen.scope)
+    args = {'owner': 'fixture', 'run_id': 'queue-resume', 'lookup_digest': lookup, 'enabled': True,
+        'authority': ReplacementAuthority.local_fixture(frozen, 'approved')}
+    interrupted = []
+    def interrupt(c, cur, sql, *unused):
+        if sql.lstrip().upper().startswith('DELETE FROM COST_ATTRIBUTION_DAILY'):
+            interrupted.append(True)
+            raise RuntimeError('interrupt before attribution')
+    event.listen(pub_engine, 'before_cursor_execute', interrupt)
+    try:
+        with pytest.raises(RuntimeError, match='interrupt before attribution'):
+            sync_billing_day(pub_engine, frozen, **args)
+    finally:
+        event.remove(pub_engine, 'before_cursor_execute', interrupt)
+    assert interrupted
+    with pub_engine.begin() as c:
+        pending = c.execute(text("SELECT job_name,watermark_json FROM cost_job_state WHERE "
+            "job_name LIKE 'pub_billing:%' OR job_name LIKE 'daily_attribution:%'")).all()
+        assert len(pending) == 2
+        for name, raw in pending:
+            watermark = json.loads(raw)
+            key = 'generation' if name.startswith('daily_attribution:') else 'queue_stamp'
+            assert watermark[key]
+            if damage == 'absent':
+                del watermark[key]
+            elif damage in ('null', 'empty'):
+                watermark[key] = None if damage == 'null' else ''
+            elif name.startswith('daily_attribution:'):
+                if damage == 'profile':
+                    watermark['profile'] = 'legacy-profile'
+                elif damage == 'binding':
+                    watermark['binding_digest'] = 'f' * 64
+            c.execute(text('UPDATE cost_job_state SET watermark_json=:wm WHERE job_name=:name'),
+                {'name': name, 'wm': json.dumps(watermark)})
+    def queue_snapshot():
+        with pub_engine.connect() as c:
+            return c.execute(text('SELECT job_name,watermark_json,last_status FROM cost_job_state '
+                'ORDER BY job_name')).all()
+    before = queue_snapshot()
+    facts = _literal_legacy_evidence(pub_engine, frozen)
+    deletes = watch_deletes()
+    if damage == 'control':
+        result = sync_billing_day(pub_engine, frozen, **args)
+        assert result['stage'] == 'complete'
+        assert sync_billing_day(pub_engine, frozen, **args) == result
+    else:
+        with pytest.raises(ValueError, match='queue'):
+            sync_billing_day(pub_engine, frozen, **args)
+        assert deletes == []
+        assert queue_snapshot() == before
+    assert _literal_legacy_evidence(pub_engine, frozen) == facts
+    with pub_engine.connect() as c:
+        for table in ('cost_attribution_daily', 'cost_resource_serving_daily', 'cost_resource_serving_publication'):
+            assert c.execute(text(f'SELECT COUNT(*) FROM {table}')).scalar_one() == (1 if damage == 'control' else 0)
+        queued = c.execute(text("SELECT COUNT(*) FROM cost_job_state WHERE job_name LIKE 'daily_attribution:%'"))
+        assert queued.scalar_one() == (0 if damage == 'control' else 1)
 
 
 def test_generic_legacy_writers_and_queue_cannot_overwrite_public_day(pub_engine):
@@ -141,11 +261,8 @@ def test_public_source_labels_win_over_tcms_fallback(pub_engine):
     from cost_insight.sources.pub_ci_qa_billing_export import BillingScope
     s=BillingScope('aws','296171618728',date(2026,12,11),(date(2026,12,1),))
     with pub_engine.begin() as c:
-        c.execute(text("INSERT INTO cost_sources VALUES('aws','296171618728',NULL,NULL,1,:table,"
-                       "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),{'table':s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _register_public_source(c, s)
+        _create_tcms_table(c)
         c.exec_driver_sql("INSERT INTO resource_allocation VALUES(1,'aws','296171618728','{}',"
             "'fallback@fixture.invalid','fallback-service','fallback-project','fallback-exec',NULL,NULL)")
         c.exec_driver_sql("INSERT INTO roster_employees VALUES(900,'source@fixture.invalid','fixture-author','Fixture',9,10)")
@@ -162,7 +279,7 @@ def test_public_source_labels_win_over_tcms_fallback(pub_engine):
         assert tuple(row)==('source@fixture.invalid','source-project','source-service','source-exec','900')
 
 
-def test_roster_pvc_and_missing_governance_owner_use_real_rules(pub_engine):
+def test_roster_pvc_and_missing_governance_owner_use_real_rules(pub_engine, watch_deletes):
     with pub_engine.begin() as c:
         c.exec_driver_sql("INSERT INTO roster_employees VALUES(900,'synthetic@fixture.invalid','synthetic-pvc','Fixture',9,10)")
         c.exec_driver_sql("INSERT INTO cost_kubernetes_pvc_pod_mapping VALUES('gcp','pingcap-testing-account','pvc-synthetic','pod-1','synthetic-pvc','fixture-org','fixture-repo')")
@@ -176,8 +293,7 @@ def test_roster_pvc_and_missing_governance_owner_use_real_rules(pub_engine):
         row=c.execute(text('SELECT attribution_source,employee_id,repo FROM cost_attribution_daily')).one()
         assert tuple(row)==('pvc_pod_github','900','fixture-repo')
     with pub_engine.begin() as c:c.exec_driver_sql("UPDATE roster_employees SET github_id='changed'")
-    deletes=[]
-    event.listen(pub_engine,'before_cursor_execute',lambda c,cur,sql,*args:deletes.append(sql) if sql.lower().startswith('delete') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError,match='lookup input changed'):
         sync_billing_day(pub_engine,frozen,**args)
     assert deletes==[]
@@ -226,12 +342,8 @@ def test_each_public_replacement_preserves_7266_facts_history_registry_and_check
             "'pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost',"
             "'aws_split_cost_v1','2026-08-01',NULL)")
         if (vendor, account) != ('gcp', 'pingcap-testing-account'):
-            c.execute(text("INSERT INTO cost_sources VALUES(:v,:a,NULL,NULL,1,:table,"
-                "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),
-                {'v': vendor, 'a': account, 'table': s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+            _register_public_source(c, s)
+        _create_tcms_table(c)
         for table in tables[1:-1]:
             for day in ('2026-11-30', '2026-12-11'):
                 c.execute(text(f"INSERT INTO {table}(vendor,account_id,usage_date,currency,"
@@ -318,7 +430,7 @@ def test_mixed_registry_legacy_import_reads_original_split_query_and_keeps_legac
 
 
 @pytest.mark.parametrize('explicit', [False, True])
-def test_invalid_sibling_cutover_does_not_block_legacy_route_but_bad_public_source_stays_fenced(pub_engine, explicit):
+def test_invalid_sibling_cutover_does_not_block_legacy_route_but_bad_public_source_stays_fenced(pub_engine, watch_deletes, explicit):
     from cost_insight.common.config import AwsBillingSettings
     from cost_insight.jobs.billing_cutover import assert_legacy_scope
     from cost_insight.jobs.cli import _resolve_aws_sources
@@ -345,9 +457,7 @@ def test_invalid_sibling_cutover_does_not_block_legacy_route_but_bad_public_sour
             assert_legacy_scope(c, 'aws', '131464424160', date(2026, 12, 11), date(2026, 12, 11))
     frozen = freeze_billing_day(scope('aws', '131464424160'), [
         source_row(provider='aws', account_id='131464424160', billing_account_id='')])
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-        deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError):
         sync_billing_day(pub_engine, frozen, owner='fixture', run_id='bad-cutover', lookup_digest='unused',
             enabled=True, authority=ReplacementAuthority.local_fixture(frozen, 'fixture'))
@@ -363,15 +473,12 @@ def test_missing_billing_period_rejects_before_database():
             authority=authority,enabled=True)
 
 
-def test_f04_mixed_old_scope_cannot_gain_account_delete_authority(pub_engine):
+def test_f04_mixed_old_scope_cannot_gain_account_delete_authority(pub_engine, watch_deletes):
     from cost_insight.sources.pub_ci_qa_billing_export import BillingScope
     s=BillingScope('aws','380838443567',date(2026,12,11),(date(2026,12,1),))
     with pub_engine.begin() as c:
-        c.execute(text("INSERT INTO cost_sources VALUES('aws','380838443567',NULL,NULL,1,:table,"
-                       "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),{'table':s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _register_public_source(c, s)
+        _create_tcms_table(c)
     frozen=freeze_billing_day(s,[source_row(provider='aws',account_id=s.account_id,billing_account_id='',
         labels_json='{}',tag_used_by='prod-us-west-2-f04')])
     with pub_engine.connect() as c:lookup=reference_digest(c,s,'resource_allocation')
@@ -379,8 +486,7 @@ def test_f04_mixed_old_scope_cannot_gain_account_delete_authority(pub_engine):
         authority=ReplacementAuthority.local_fixture(frozen,'fixture'),enabled=True,tcms_allocation_table='resource_allocation')
     with pub_engine.begin() as c:
         c.execute(text('UPDATE cost_bq_export_summary_daily SET vendor_tags_json=:tags'),{'tags':'{"usedby":"other"}'})
-    deletes=[]
-    event.listen(pub_engine,'before_cursor_execute',lambda c,cur,sql,*args:deletes.append(sql) if sql.lower().startswith('delete') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError,match='old F04 scope'):
         sync_billing_day(pub_engine,frozen,owner='fixture',run_id='f04-next',lookup_digest=lookup,
             authority=ReplacementAuthority.local_fixture(frozen,'fixture',predecessor=first['binding_digest']),
@@ -426,7 +532,7 @@ def test_authorized_key_correction_and_deletion_preserve_siblings(pub_engine):
       'windows':[{'account_id':'pingcap-testing-account','start':'2026-12-01','end':'2026-12-10'}]}, False),
     ('utilization:synthetic', {'vendor':'gcp','account_id':'pingcap-testing-account'}, False),
 ])
-def test_existing_legacy_owner_shapes_are_not_bypassed_or_over_broad(pub_engine,legacy_name,watermark,blocked):
+def test_existing_legacy_owner_shapes_are_not_bypassed_or_over_broad(pub_engine,watch_deletes,legacy_name,watermark,blocked):
     frozen=freeze_billing_day(scope(),[source_row()])
     with pub_engine.begin() as c:
         c.execute(text("INSERT INTO cost_job_state(job_name,watermark_json,last_status) VALUES(:n,:w,'failed')"),
@@ -435,8 +541,7 @@ def test_existing_legacy_owner_shapes_are_not_bypassed_or_over_broad(pub_engine,
     args={'owner':'fixture','run_id':'legacy-fence','lookup_digest':lookup,'enabled':True,
           'authority':ReplacementAuthority.local_fixture(frozen,'fixture')}
     if blocked:
-        deletes=[]
-        event.listen(pub_engine,'before_cursor_execute',lambda c,cur,sql,*args:deletes.append(sql) if sql.lower().startswith('delete') else None)
+        deletes = watch_deletes()
         with pytest.raises(ValueError,match='legacy owner'):
             sync_billing_day(pub_engine,frozen,**args)
         assert deletes==[]
@@ -509,14 +614,11 @@ def test_pre_cutover_legacy_cleanup_cannot_delete_published_public_unknown_dimen
 
 @pytest.mark.parametrize('status', ['failed','running'])
 @pytest.mark.parametrize('overlap', [True, False])
-def test_actual_f04_warehouse_owner_key_is_fenced_without_reset(pub_engine,status,overlap):
+def test_actual_f04_warehouse_owner_key_is_fenced_without_reset(pub_engine,watch_deletes,status,overlap):
     s=scope('aws','380838443567')
     with pub_engine.begin() as c:
-        c.execute(text("INSERT INTO cost_sources VALUES('aws','380838443567',NULL,NULL,1,:table,"
-            "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),{'table':s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _register_public_source(c, s)
+        _create_tcms_table(c)
         wm={'vendor':'aws','accounts':[s.account_id],'source_profile':'aws_tidb_cloud_f04_v1',
             'windows':[{'account_id':s.account_id,'start':'2026-12-01',
                         'end':'2026-12-12' if overlap else '2026-12-10'}]}
@@ -530,8 +632,7 @@ def test_actual_f04_warehouse_owner_key_is_fenced_without_reset(pub_engine,statu
         billing_account_id='',labels_json='{}',tag_used_by='prod-us-west-2-f04')])
     args={'owner':'fixture','run_id':'f04-owner','lookup_digest':lookup,'enabled':True,
         'authority':ReplacementAuthority.local_fixture(frozen,'fixture'),'tcms_allocation_table':'resource_allocation'}
-    deletes=[]
-    event.listen(pub_engine,'before_cursor_execute',lambda c,cur,sql,*args:deletes.append(sql) if sql.lstrip().lower().startswith('delete') else None)
+    deletes = watch_deletes()
     if overlap:
         with pytest.raises(ValueError,match='legacy owner'):
             sync_billing_day(pub_engine,frozen,**args)
@@ -640,14 +741,10 @@ def test_legacy_export_days_are_independent_of_new_monthly_period_in_manifest(pu
 ])
 def test_real_legacy_shapes_are_bound_without_a_detail_profile_column(
         pub_engine, vendor, account, schema, partitions, details):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
     s = scope(vendor, account)
     if vendor != 'gcp':
         with pub_engine.begin() as c:
-            c.execute(text("INSERT INTO cost_sources VALUES(:v,:a,NULL,NULL,1,:table,"
-                "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"),
-                {'v': vendor, 'a': account, 'table': s.table})
+            _register_public_source(c, s)
     _seed_legacy_day(pub_engine, vendor=vendor, account=account, schema=schema,
                      partitions=partitions, details=details)
     frozen = freeze_billing_day(s, [source_row(provider=vendor, account_id=account, billing_account_id='')])
@@ -663,8 +760,6 @@ def test_real_legacy_shapes_are_bound_without_a_detail_profile_column(
 
 
 def test_legacy_inspection_is_select_only_and_binds_tables_separately(pub_engine):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
     _seed_legacy_day(pub_engine, partitions=('2026-12-01', '2026-12-11', '2026-12-13'))
     with pub_engine.begin() as c:
         c.exec_driver_sql("DELETE FROM cost_unmatched_resource_daily WHERE export_partition_date<>'2026-12-01'")
@@ -692,9 +787,7 @@ def test_legacy_inspection_is_select_only_and_binds_tables_separately(pub_engine
     'summary-amount', 'summary-timestamp', 'detail-amount', 'detail-resource',
     'unknown-source', 'mixed-public', 'unknown-lineage', 'legacy-payload',
 ])
-def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pub_engine, change):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
+def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pub_engine, watch_deletes, change):
     _seed_legacy_day(pub_engine)
     frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.connect() as c:
@@ -734,9 +827,7 @@ def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pu
         with pub_engine.begin() as c:
             c.exec_driver_sql(sql)
     before = _literal_legacy_evidence(pub_engine, frozen)
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='legacy|ownership'):
         sync_billing_day(pub_engine, frozen, owner='fixture', run_id='must-not-delete',
             lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
@@ -746,14 +837,12 @@ def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pu
 
 
 @pytest.mark.parametrize('partitions', [('2026-12-01',), ('2026-12-11', '2026-12-13')])
-def test_nonempty_legacy_day_never_auto_authorizes_without_a_snapshot(pub_engine, partitions):
+def test_nonempty_legacy_day_never_auto_authorizes_without_a_snapshot(pub_engine, watch_deletes, partitions):
     _seed_legacy_day(pub_engine, partitions=partitions)
     frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.connect() as c:
         lookup = reference_digest(c, frozen.scope)
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='snapshot authority'):
         sync_billing_day(pub_engine, frozen, owner='fixture', run_id='no-legacy-authority',
             lookup_digest=lookup, enabled=True,
@@ -763,9 +852,7 @@ def test_nonempty_legacy_day_never_auto_authorizes_without_a_snapshot(pub_engine
 
 @pytest.mark.parametrize('orphan', ['cost_attribution_daily', 'cost_resource_serving_daily',
                                   'cost_resource_serving_publication'])
-def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, orphan):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
+def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, watch_deletes, orphan):
     frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.begin() as c:
         evidence = inspect_legacy_billing_day(c, frozen.scope)
@@ -773,9 +860,7 @@ def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, orphan):
         lookup = reference_digest(c, frozen.scope)
         c.execute(text(f'INSERT INTO {orphan}(vendor,account_id,usage_date) VALUES(:v,:a,:d)'),
             {'v': 'gcp', 'a': 'pingcap-testing-account', 'd': '2026-12-11'})
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     for snapshot in (None, evidence):
         with pytest.raises(ValueError, match='Orphan'):
             sync_billing_day(pub_engine, frozen, owner='fixture', run_id='orphan-day',
@@ -785,21 +870,13 @@ def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, orphan):
 
 
 @pytest.mark.parametrize('arrived', [False, True])
-def test_explicit_empty_old_snapshot_is_bound_and_rejects_arriving_facts(pub_engine, arrived):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
+def test_explicit_empty_old_snapshot_is_bound_and_rejects_arriving_facts(pub_engine, watch_deletes, arrived):
     frozen = freeze_billing_day(scope(), [source_row()])
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, frozen.scope)
-        lookup = reference_digest(c, frozen.scope)
+    evidence, args = _legacy_replacement_args(pub_engine, frozen, 'empty-old-snapshot', 'empty-proof')
     if arrived:
         _seed_legacy_day(pub_engine, partitions=('2026-12-01',))
-    args = {'owner': 'fixture', 'run_id': 'empty-old-snapshot', 'lookup_digest': lookup, 'enabled': True,
-        'authority': ReplacementAuthority.local_fixture(frozen, 'empty-proof', legacy_snapshot=evidence)}
     if arrived:
-        deletes = []
-        event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                     deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+        deletes = watch_deletes()
         with pytest.raises(ValueError, match='snapshot changed'):
             sync_billing_day(pub_engine, frozen, **args)
         assert deletes == []
@@ -808,42 +885,8 @@ def test_explicit_empty_old_snapshot_is_bound_and_rejects_arriving_facts(pub_eng
         assert result['stage'] == 'complete' and result['legacy_snapshot'] == evidence
 
 
-@pytest.mark.parametrize('phase', ['summary', 'detail', 'attribution', 'publication'])
-def test_bound_legacy_replacement_failure_retains_original_or_resumes_same_binding(pub_engine, phase):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
-    _seed_legacy_day(pub_engine)
-    frozen = freeze_billing_day(scope(), [source_row()])
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, frozen.scope)
-        lookup = reference_digest(c, frozen.scope)
-    args = {'owner': 'fixture', 'run_id': 'old-partition-fault', 'lookup_digest': lookup, 'enabled': True,
-        'authority': ReplacementAuthority.local_fixture(frozen, 'approved', legacy_snapshot=evidence)}
-    target = {'summary': 'cost_bq_export_summary_daily', 'detail': 'cost_unmatched_resource_daily',
-              'attribution': 'cost_attribution_daily', 'publication': 'cost_resource_serving_publication'}[phase]
-    triggered = []
-    def fail(c, cur, sql, *unused):
-        if not triggered and sql.lstrip().lower().startswith('insert') and target in sql:
-            triggered.append(True)
-            raise RuntimeError('synthetic legacy replacement failure')
-    event.listen(pub_engine, 'after_cursor_execute', fail)
-    with pytest.raises(RuntimeError, match='synthetic legacy'):
-        sync_billing_day(pub_engine, frozen, **args)
-    event.remove(pub_engine, 'after_cursor_execute', fail)
-    assert triggered
-    if phase in ('summary', 'detail'):
-        assert _literal_legacy_evidence(pub_engine, frozen) == evidence
-    result = sync_billing_day(pub_engine, frozen, **args)
-    assert result['stage'] == 'complete' and result['legacy_snapshot'] == evidence
-    assert sync_billing_day(pub_engine, frozen, **args) == result
-    corrected = freeze_billing_day(scope(), [source_row(list_price_usd='2.125')])
-    assert sync_billing_day(pub_engine, corrected, owner='fixture', run_id='l4-correction',
-        lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
-            corrected, 'correction', predecessor=result['binding_digest']))['stage'] == 'complete'
-
-
 @pytest.mark.parametrize('loss', ['state', 'period', 'legacy-snapshot-on-correction'])
-def test_l4_predecessor_period_and_state_protection_survive_legacy_fix(pub_engine, loss):
+def test_l4_predecessor_period_and_state_protection_survive_legacy_fix(pub_engine, watch_deletes, loss):
     from cost_insight.sources.pub_ci_qa_billing_export import BillingScope
 
     s = BillingScope('gcp', 'pingcap-testing-account', date(2026, 12, 11),
@@ -860,9 +903,7 @@ def test_l4_predecessor_period_and_state_protection_survive_legacy_fix(pub_engin
     corrected = freeze_billing_day(scope(), [source_row()]) if loss == 'period' else frozen
     predecessor = None if loss == 'state' else first['binding_digest']
     snapshot = {} if loss == 'legacy-snapshot-on-correction' else None
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='mixed|billing period|predecessor'):
         sync_billing_day(pub_engine, corrected, owner='fixture', run_id='invalid-correction',
             lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
@@ -870,18 +911,12 @@ def test_l4_predecessor_period_and_state_protection_survive_legacy_fix(pub_engin
     assert deletes == []
 
 
-def test_lost_source_commit_ack_resumes_the_original_legacy_manifest_without_deleting_twice(pub_engine):
+def test_lost_source_commit_ack_resumes_the_original_legacy_manifest_without_deleting_twice(pub_engine, watch_deletes):
     from contextlib import contextmanager
-
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
 
     _seed_legacy_day(pub_engine)
     frozen = freeze_billing_day(scope(), [source_row()])
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, frozen.scope)
-        lookup = reference_digest(c, frozen.scope)
-    args = {'owner': 'fixture', 'run_id': 'unknown-commit', 'lookup_digest': lookup, 'enabled': True,
-        'authority': ReplacementAuthority.local_fixture(frozen, 'approved', legacy_snapshot=evidence)}
+    evidence, args = _legacy_replacement_args(pub_engine, frozen, 'unknown-commit')
     class LostAck:
         def __getattr__(self, name):
             return getattr(pub_engine, name)
@@ -895,40 +930,26 @@ def test_lost_source_commit_ack_resumes_the_original_legacy_manifest_without_del
     with pub_engine.connect() as c:
         wm = json.loads(c.execute(text("SELECT watermark_json FROM cost_job_state WHERE job_name LIKE 'pub_billing:%'")).scalar_one())
         assert wm['stage'] == 'pending' and wm['legacy_snapshot'] == evidence
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                 deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     assert sync_billing_day(pub_engine, frozen, **args)['stage'] == 'complete'
     assert not any('cost_bq_export_summary_daily' in sql or 'cost_unmatched_resource_daily' in sql for sql in deletes)
 
 
 @pytest.mark.parametrize('mixed', [False, True])
-def test_real_legacy_f04_snapshot_keeps_tag_and_lineage_boundary(pub_engine, mixed):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
+def test_real_legacy_f04_snapshot_keeps_tag_and_lineage_boundary(pub_engine, watch_deletes, mixed):
     s = scope('aws', '380838443567')
     with pub_engine.begin() as c:
-        c.execute(text("INSERT INTO cost_sources VALUES('aws','380838443567',NULL,NULL,1,:table,"
-            "'pub_ci_qa_usd_v1','2026-01-01','2026-12-01')"), {'table': s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _register_public_source(c, s)
+        _create_tcms_table(c)
     _seed_legacy_day(pub_engine, vendor='aws', account=s.account_id, partitions=('2026-12-01',))
     if mixed:
         with pub_engine.begin() as c:
             c.exec_driver_sql("UPDATE cost_bq_export_summary_daily SET vendor_tags_json='{}'")
     frozen = freeze_billing_day(s, [source_row(provider='aws', account_id=s.account_id,
         billing_account_id='', labels_json='{}', tag_used_by='prod-us-west-2-f04')])
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, s)
-        lookup = reference_digest(c, s, 'resource_allocation')
-    args = {'owner': 'fixture', 'run_id': 'old-f04', 'lookup_digest': lookup, 'enabled': True,
-        'tcms_allocation_table': 'resource_allocation', 'authority': ReplacementAuthority.local_fixture(
-            frozen, 'approved', legacy_snapshot=evidence)}
+    _, args = _legacy_replacement_args(pub_engine, frozen, 'old-f04', tcms='resource_allocation')
     if mixed:
-        deletes = []
-        event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *args:
-                     deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+        deletes = watch_deletes()
         with pytest.raises(ValueError, match='old F04 scope'):
             sync_billing_day(pub_engine, frozen, **args)
         assert deletes == []
@@ -937,8 +958,6 @@ def test_real_legacy_f04_snapshot_keeps_tag_and_lineage_boundary(pub_engine, mix
 
 
 def test_bound_old_replacement_preserves_adjacent_days_and_accounts(pub_engine):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
     _seed_legacy_day(pub_engine)
     _seed_legacy_day(pub_engine, day='2026-12-12')
     _seed_legacy_day(pub_engine, account='qa-infra-dev')
@@ -949,19 +968,14 @@ def test_bound_old_replacement_preserves_adjacent_days_and_accounts(pub_engine):
                 "usage_date='2026-12-12' OR account_id='qa-infra-dev' ORDER BY id")).all()
                 for table in ('cost_bq_export_summary_daily', 'cost_unmatched_resource_daily')}
     before = siblings()
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, frozen.scope)
-        lookup = reference_digest(c, frozen.scope)
-    assert sync_billing_day(pub_engine, frozen, owner='fixture', run_id='exact-old-scope',
-        lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
-            frozen, 'approved', legacy_snapshot=evidence))['stage'] == 'complete'
+    _, args = _legacy_replacement_args(pub_engine, frozen, 'exact-old-scope')
+    assert sync_billing_day(pub_engine, frozen, **args)['stage'] == 'complete'
     assert siblings() == before
 
 
 def test_legacy_inspection_rejects_7266_and_pre_cutover_before_sql():
     from types import SimpleNamespace
 
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
     from cost_insight.sources.pub_ci_qa_billing_export import BillingScope
 
     with pytest.raises(ValueError, match='legacy split'):
@@ -979,15 +993,11 @@ def test_legacy_inspection_rejects_7266_and_pre_cutover_before_sql():
 def test_required_tcms_config_rejects_before_dml_and_corrected_config_can_retry(pub_engine, vendor, account, table):
     from sqlalchemy.exc import SQLAlchemyError
 
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
     s = scope(vendor, account)
     with pub_engine.begin() as c:
         c.execute(text('UPDATE cost_sources SET vendor=:v,account_id=:a,source_table=:t'),
             {'v': vendor, 'a': account, 't': s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _create_tcms_table(c)
         c.exec_driver_sql('CREATE TABLE missing_columns(id INTEGER)')
     _seed_legacy_day(pub_engine, vendor=vendor, account=account, partitions=('2026-12-01',))
     frozen = freeze_billing_day(s, [source_row(provider=vendor, account_id=account, labels_json='{}')])
@@ -1015,7 +1025,7 @@ def test_required_tcms_config_rejects_before_dml_and_corrected_config_can_retry(
 
 @pytest.mark.parametrize('damage', ['missing', 'null', 'empty', 'short', 'forged',
                                     'missing-input', 'changed-owner', 'changed-version'])
-def test_damaged_complete_predecessor_never_authorizes_a_replacement(pub_engine, damage):
+def test_damaged_complete_predecessor_never_authorizes_a_replacement(pub_engine, watch_deletes, damage):
     frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.connect() as c:
         lookup = reference_digest(c, frozen.scope)
@@ -1041,9 +1051,7 @@ def test_damaged_complete_predecessor_never_authorizes_a_replacement(pub_engine,
             {'wm': json.dumps(damaged), 'name': row.job_name})
     before = _literal_legacy_evidence(pub_engine, frozen)
     changed = freeze_billing_day(scope(), [source_row(list_price_usd='9')])
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *unused:
-        deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='predecessor|binding|superseded'):
         sync_billing_day(pub_engine, changed, owner='fixture', run_id='damaged-predecessor',
             lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
@@ -1061,16 +1069,12 @@ def test_damaged_complete_predecessor_never_authorizes_a_replacement(pub_engine,
     for key in ('usedby', 'user_usedby', 'used_by', 'user:usedby', 'user_used_by')
 ] + [(None, True), ({}, True), ({'usedby': ''}, True),
      ({'user:usedby': 'prod-us-west-2-f04'}, True)])
-def test_f04_child_tags_cannot_conflict_even_with_valid_parent_lineage(pub_engine, layer, tags, valid):
-    from cost_insight.jobs.sync_pub_ci_qa_billing import inspect_legacy_billing_day
-
+def test_f04_child_tags_cannot_conflict_even_with_valid_parent_lineage(pub_engine, watch_deletes, layer, tags, valid):
     s = scope('aws', '380838443567')
     with pub_engine.begin() as c:
         c.execute(text('UPDATE cost_sources SET vendor=:v,account_id=:a,source_table=:t'),
             {'v': s.vendor, 'a': s.account_id, 't': s.table})
-        c.exec_driver_sql('CREATE TABLE resource_allocation(id INTEGER,vendor TEXT,account_id TEXT,'
-            'vendor_tags_json TEXT,icost_owner_email TEXT,icost_service TEXT,icost_project TEXT,'
-            'icost_service_exec_id TEXT,valid_from DATE,valid_to DATE)')
+        _create_tcms_table(c)
     _seed_legacy_day(pub_engine, vendor='aws', account=s.account_id, partitions=('2026-12-01',))
     with pub_engine.begin() as c:
         if layer == 'cost_attribution_daily':
@@ -1080,15 +1084,8 @@ def test_f04_child_tags_cannot_conflict_even_with_valid_parent_lineage(pub_engin
             {'tags': None if tags is None else json.dumps(tags)})
     frozen = freeze_billing_day(s, [source_row(provider='aws', account_id=s.account_id,
         labels_json='{}', tag_used_by='prod-us-west-2-f04')])
-    with pub_engine.connect() as c:
-        evidence = inspect_legacy_billing_day(c, s)
-        lookup = reference_digest(c, s, 'resource_allocation')
-    args = {'owner': 'fixture', 'run_id': 'f04-child-tags', 'lookup_digest': lookup, 'enabled': True,
-        'tcms_allocation_table': 'resource_allocation', 'authority': ReplacementAuthority.local_fixture(
-            frozen, 'approved', legacy_snapshot=evidence)}
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *unused:
-        deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    evidence, args = _legacy_replacement_args(pub_engine, frozen, 'f04-child-tags', tcms='resource_allocation')
+    deletes = watch_deletes()
     if valid:
         assert sync_billing_day(pub_engine, frozen, **args)['stage'] == 'complete'
     else:
@@ -1101,7 +1098,7 @@ def test_f04_child_tags_cannot_conflict_even_with_valid_parent_lineage(pub_engin
 
 
 @pytest.mark.parametrize('conflict', ['failed', 'running', 'missing-pointer', 'replaced-pointer', 'pending-queue'])
-def test_completed_predecessor_must_still_own_succeeded_publication_and_queue(pub_engine, conflict):
+def test_completed_predecessor_must_still_own_succeeded_publication_and_queue(pub_engine, watch_deletes, conflict):
     from cost_insight.jobs.daily_attribution import enqueue_days
 
     frozen = freeze_billing_day(scope(), [source_row()])
@@ -1121,9 +1118,7 @@ def test_completed_predecessor_must_still_own_succeeded_publication_and_queue(pu
             enqueue_days(c, frozen.scope.vendor, frozen.scope.account_id, [frozen.scope.usage_date])
     before = _literal_legacy_evidence(pub_engine, frozen)
     corrected = freeze_billing_day(scope(), [source_row(list_price_usd='2')])
-    deletes = []
-    event.listen(pub_engine, 'before_cursor_execute', lambda c, cur, sql, *unused:
-        deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+    deletes = watch_deletes()
     with pytest.raises(ValueError, match='predecessor|superseded'):
         sync_billing_day(pub_engine, corrected, owner='fixture', run_id='must-not-supersede',
             lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
@@ -1148,6 +1143,44 @@ def test_authorized_correction_may_bind_new_lookups_without_revalidating_old_loo
     result = sync_billing_day(pub_engine, corrected, **args)
     assert result['stage'] == 'complete' and result['lookup_digest'] == changed_lookup
     assert sync_billing_day(pub_engine, corrected, **args) == result
+
+
+@pytest.mark.parametrize('target_table', ['cost_unmatched_resource_daily', 'isolated_details'])
+def test_bounded_legacy_detail_delete_cannot_remove_published_public_day(pub_engine, watch_deletes, target_table):
+    from cost_insight.jobs.sync_gcp_unmatched_resources import (
+        replace_unmatched_resource_usage_dates,
+    )
+    from test_sync_gcp_unmatched_resources import _normalize_resource_row, _resource_row
+
+    frozen = freeze_billing_day(scope(), [source_row()])
+    with pub_engine.connect() as c:
+        lookup = reference_digest(c, frozen.scope)
+    sync_billing_day(pub_engine, frozen, owner='fixture', run_id='bounded-delete-fence',
+        lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(frozen, 'approved'))
+    def snapshot():
+        with pub_engine.connect() as c:
+            return {table: c.execute(text(f'SELECT * FROM {table}')).all() for table in (
+                'cost_unmatched_resource_daily', 'cost_resource_serving_publication')}
+    before = snapshot()
+    if target_table == 'isolated_details':
+        with pub_engine.begin() as c:
+            c.exec_driver_sql('CREATE TABLE isolated_details AS SELECT * FROM cost_unmatched_resource_daily')
+            c.exec_driver_sql('CREATE UNIQUE INDEX isolated_details_identity ON isolated_details '
+                '(vendor,account_id,export_partition_date,source_row_hash)')
+    legacy = _normalize_resource_row({**_resource_row(), 'usage_date': frozen.scope.usage_date,
+        'export_partition_date': frozen.scope.billing_periods[0]})
+    deletes = watch_deletes()
+    args = {'row_count': 1, 'vendor': 'gcp', 'account_id': frozen.scope.account_id,
+        'usage_start_date': frozen.scope.usage_date, 'usage_end_date': frozen.scope.usage_date,
+        'dry_run': False, 'batch_size': 1, 'transaction_row_limit': 1, 'target_table': target_table}
+    if target_table == 'cost_unmatched_resource_daily':
+        with pytest.raises(ValueError, match='cutover'):
+            replace_unmatched_resource_usage_dates(pub_engine, [legacy], **args)
+        assert deletes == []
+    else:
+        assert replace_unmatched_resource_usage_dates(pub_engine, [legacy], **args) == 1
+        assert all('isolated_details' in sql for sql in deletes)
+    assert snapshot() == before
 
 
 @pytest.fixture

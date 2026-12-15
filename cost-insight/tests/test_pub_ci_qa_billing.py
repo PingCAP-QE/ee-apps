@@ -93,7 +93,10 @@ def test_source_usd_projects_once_without_fake_net_or_losing_full_precision():
     assert frozen.details[0]['resource_id'] == 'synthetic-id'
     assert frozen.details[0]['resource_name'] == 'synthetic-name'
     assert frozen.details[0]['source_summary_row_hash'] == row['source_row_hash']
-    assert frozen.delete_authority is False
+    from cost_insight.jobs.sync_pub_ci_qa_billing import sync_billing_day
+
+    with pytest.raises(ValueError, match='replacement authority'):
+        sync_billing_day(None, frozen, enabled=True, owner='fixture', run_id='fixture', lookup_digest='fixture')
 
 
 def test_null_labels_preserve_missing_identity_and_all_charges():

@@ -99,9 +99,6 @@ def _ledger(c: Connection, table: str, params: dict) -> dict[str, dict]:
 def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResult:
     vendor, account = source['vendor'].lower(), source['account_id']
     result = LatestCostResult(vendor, account)
-    if not _public_registry_valid(source):
-        result.status, result.detail = 'invalid_registry', 'Invalid public billing registry contract'
-        return result
     params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, today=now.date())
     day = result.latest_day = _latest(c, 'cost_bq_export_summary_daily', params)
     if day is None or day < date(2026, 12, 1):
@@ -118,11 +115,22 @@ def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResul
     totals = {}
     for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily', 'cost_resource_serving_daily'):
         extra = " AND basis_key='native' AND materialization_version=:version" if table == 'cost_resource_serving_daily' else ''
+        checks = ''
+        if table == 'cost_bq_export_summary_daily':
+            checks = (",SUM(CASE WHEN source_schema_version IS NULL "
+                      "OR source_schema_version<>'pub_ci_qa_usd_v1' THEN 1 ELSE 0 END) AS mixed")
+        elif table == 'cost_attribution_daily':
+            checks = (',COUNT(DISTINCT source_summary_row_hash) AS source_count,'
+                      'SUM(source_rows) AS logical_rows,'
+                      'SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM cost_bq_export_summary_daily s '
+                      'WHERE s.vendor=a.vendor AND s.account_id=a.account_id AND s.usage_date=a.usage_date '
+                      "AND s.source_row_hash=a.source_summary_row_hash AND s.source_schema_version='pub_ci_qa_usd_v1') "
+                      'THEN 1 ELSE 0 END) AS orphan')
         row = c.execute(text(f'SELECT COUNT(*) AS n,SUM(list_cost) AS usd,'
             'SUM(CASE WHEN effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL '
             'THEN 1 ELSE 0 END) AS polluted, '
             "SUM(CASE WHEN currency IS NULL OR currency<>'USD' OR list_cost IS NULL THEN 1 ELSE 0 END) AS bad_currency "
-            f'FROM {table} WHERE {_SCOPE} AND usage_date=:day'+extra), params).mappings().one()
+            f'{checks} FROM {table} a WHERE {_SCOPE} AND usage_date=:day'+extra), params).mappings().one()
         totals[table] = row
         if not row['n'] or row['polluted'] or row['bad_currency']:
             problems.append(table + ': missing USD list or non-NULL unavailable amount')
@@ -130,17 +138,10 @@ def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResul
     for row in totals.values():
         if abs(_amount(row['usd']) - _amount(summary['usd'])) > _QUANTUM:
             problems.append('Public USD list is not conserved')
-    mixed = c.execute(text(f'SELECT COUNT(*) FROM cost_bq_export_summary_daily WHERE {_SCOPE} '
-        "AND usage_date=:day AND (source_schema_version IS NULL OR source_schema_version<>'pub_ci_qa_usd_v1')"), params).scalar_one()
-    orphan = c.execute(text(f'SELECT COUNT(*) FROM cost_attribution_daily a WHERE {_SCOPE} '
-        'AND usage_date=:day AND NOT EXISTS (SELECT 1 FROM cost_bq_export_summary_daily s '
-        'WHERE s.vendor=a.vendor AND s.account_id=a.account_id AND s.usage_date=a.usage_date '
-        "AND s.source_row_hash=a.source_summary_row_hash AND s.source_schema_version='pub_ci_qa_usd_v1')"), params).scalar_one()
-    if mixed or orphan:
+    attribution = totals['cost_attribution_daily']
+    if summary['mixed'] or attribution['orphan']:
         problems.append('Mixed public profile or broken summary lineage')
-    logical = c.execute(text(f'SELECT COUNT(DISTINCT source_summary_row_hash),SUM(source_rows) '
-        f'FROM cost_attribution_daily WHERE {_SCOPE} AND usage_date=:day'), params).one()
-    if logical[0] != summary['n'] or logical[1] != summary['n']:
+    if attribution['source_count'] != summary['n'] or attribution['logical_rows'] != summary['n']:
         problems.append('Public summary source-row coverage differs')
     if (not pointer or pointer['currency'] != 'USD'
             or int(pointer['source_row_count']) != summary['n']

@@ -79,6 +79,7 @@ from cost_insight.jobs.validate_aws_reconciliation import (
     resolve_reconciliation_source,
     run_aws_reconciliation,
 )
+from cost_insight.sources.pub_ci_qa_billing_export import PROFILE
 
 
 class _ConnectionBoundEngine:
@@ -1561,14 +1562,9 @@ def _resolve_gcp_sources(
     settings: GcpBillingSettings,
     account_id: str | None = None,
 ) -> tuple[GcpBillingSettings, ...]:
-    sources = _list_sources(engine, vendor="gcp")
-    public_accounts = {s.account_id for s in sources if getattr(s, 'source_schema_version', None) == 'pub_ci_qa_usd_v1'}
-    if account_id in public_accounts:
-        raise ValueError('Public source requires sync-pub-ci-qa-billing with a frozen input')
-    legacy_sources = tuple(s for s in sources if s.account_id not in public_accounts)
-    if sources and not legacy_sources:
+    registered, sources = _list_legacy_sources(engine, vendor="gcp", account_id=account_id)
+    if registered and not sources:
         return ()
-    sources = legacy_sources
     if account_id:
         if not any(source.account_id == account_id for source in sources):
             raise ValueError(f"GCP cost source is not active: {account_id}")
@@ -1584,14 +1580,9 @@ def _resolve_aws_sources(
     settings: AwsBillingSettings,
     account_id: str | None = None,
 ) -> tuple[AwsBillingSource, ...]:
-    sources = _list_sources(engine, vendor="aws")
-    public_accounts = {s.account_id for s in sources if getattr(s, 'source_schema_version', None) == 'pub_ci_qa_usd_v1'}
-    if account_id in public_accounts:
-        raise ValueError('Public source requires sync-pub-ci-qa-billing with a frozen input')
-    legacy_sources = tuple(s for s in sources if s.account_id not in public_accounts)
-    if sources and not legacy_sources:
+    registered, sources = _list_legacy_sources(engine, vendor="aws", account_id=account_id)
+    if registered and not sources:
         return ()
-    sources = legacy_sources
     if account_id and sources:
         sources = tuple(source for source in sources if source.account_id == account_id)
         if not sources:
@@ -1662,8 +1653,8 @@ def _resolve_attribution_sources(
     gcp_settings: GcpBillingSettings,
     aws_settings: AwsBillingSettings,
 ) -> tuple[CostAttributionSource, ...]:
-    sources = _list_sources(engine, vendor=None)
-    if sources:
+    registered, sources = _list_legacy_sources(engine, vendor=None)
+    if registered:
         return tuple(
             CostAttributionSource(
                 vendor=source.vendor,
@@ -1672,7 +1663,6 @@ def _resolve_attribution_sources(
             )
             for source in sources
             if (source.vendor, source.account_id) != _TENCENT_CI_SOURCE
-            and getattr(source, 'source_schema_version', None) != 'pub_ci_qa_usd_v1'
         )
     fallback_sources = [CostAttributionSource(vendor="gcp", account_id=gcp_settings.account_id)]
     if aws_settings.account_id:
@@ -1680,6 +1670,15 @@ def _resolve_attribution_sources(
             CostAttributionSource(vendor="aws", account_id=aws_settings.account_id)
         )
     return tuple(fallback_sources)
+
+
+def _list_legacy_sources(engine, *, vendor: str | None, account_id: str | None = None):
+    sources = _list_sources(engine, vendor=vendor)
+    public_accounts = {s.account_id for s in sources if getattr(s, 'source_schema_version', None) == PROFILE}
+    if account_id in public_accounts:
+        raise ValueError('Public source requires sync-pub-ci-qa-billing with a frozen input')
+    # Empty registry permits legacy settings fallback; an all-public registry does not.
+    return bool(sources), tuple(s for s in sources if getattr(s, 'source_schema_version', None) != PROFILE)
 
 
 def _list_sources(engine, *, vendor: str | None):

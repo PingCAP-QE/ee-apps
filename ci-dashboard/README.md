@@ -76,23 +76,9 @@ Tencent metadata and collectors are not disabled by this setting.
 This is a coordinated maintenance window, not an automatic cutover: isolate all
 API instances and drain in-flight readers before any separately authorized billing
 replacement. Enabling one process does not prove production read isolation.
-The public billing profile is opt-in for exactly 13 accounts (GCP 5, AWS 5
-including F04, Azure 2, Alibaba 1) and preserves unavailable net/effective/credit
-as NULL; budget algorithms and frontend behavior are unchanged. AWS `946646677266`
-retains `pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` /
-`aws_split_cost_v1`, its legacy amounts, allocation, collection, attribution,
-publication, monitoring, history and checkpoints; it does not participate in the
-December replacement/rebuild/rollback and is not waiting for a public-price contract.
-Tencent is unchanged. The Dashboard allowlist is the same exact 13 identities as
-the independently deployable Cost Insight importer; no cross-package import is needed.
-
-7266's existing freshness `accountwide_diagnostic_only` observation is retained,
-not excluded or replaced by a new split-source query. Latest integrity still checks
-its legacy amounts and publication, without imposing the public three-NULL rule.
-Ordinary warehouse and public billing Jobs cannot defer 7266 anomalies as
-`processing`. A mistaken public registry profile produces `invalid_registry`,
-not exclusion, deferred processing or an automatic registry repair. The API
-maintenance switch does not stop its legacy collector.
+The switch does not stop writers or collectors. For the opt-in public billing
+contract, exact 13-account scope, unchanged 7266/Tencent paths and monitoring rules,
+see [the billing operations guide](../cost-insight/docs/pub-ci-qa-billing-operations.md).
 
 ## Local Test Run
 

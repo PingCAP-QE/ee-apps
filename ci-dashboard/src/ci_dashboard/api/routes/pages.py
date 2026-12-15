@@ -3,7 +3,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.engine import Engine
 
-from ci_dashboard.api.cost_maintenance import require_cost_available
 from ci_dashboard.api.dependencies import get_engine
 from ci_dashboard.api.queries.base import MAX_RANKING_LIMIT, CommonFilters
 from ci_dashboard.api.queries.cost import COST_DRILLDOWN_CHILD_GROUPS, CIWeeklyCostSection
@@ -30,6 +29,7 @@ from ci_dashboard.api.queries.pages import (
 )
 from ci_dashboard.api.queries.runtime import get_error_builds, get_error_top_jobs
 from ci_dashboard.api.routes.common import get_common_filters, get_cost_filters
+from ci_dashboard.common.config import get_settings
 
 router = APIRouter(prefix="/api/v1/pages", tags=["pages"])
 
@@ -76,7 +76,18 @@ def runtime_insights_page(
     return get_runtime_insights_page(engine, filters)
 
 
-@router.get("/cost", dependencies=[Depends(require_cost_available)])
+def require_cost_available() -> None:
+    if get_settings().cost_maintenance:
+        raise HTTPException(
+            status_code=503, detail="Cost data is under maintenance",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+cost_router = APIRouter(dependencies=[Depends(require_cost_available)])
+
+
+@cost_router.get("/cost")
 def cost_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -84,14 +95,14 @@ def cost_page(
     return get_cost_insight_page(engine, filters)
 
 
-@router.get("/cost-sources", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-sources")
 def cost_sources_page(
     engine: Engine = Depends(get_engine),
 ) -> dict[str, object]:
     return get_cost_sources_page(engine)
 
 
-@router.get("/cost-filter-values", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-filter-values")
 def cost_filter_values_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -99,7 +110,7 @@ def cost_filter_values_page(
     return get_cost_filter_values_page(engine, filters)
 
 
-@router.get("/cost-trend", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-trend")
 def cost_trend_page(
     drilldown_group: str | None = Query(default=None, pattern="^(team|cost_driver)$"),
     drilldown_value: str | None = None,
@@ -115,7 +126,7 @@ def cost_trend_page(
     )
 
 
-@router.get("/cost-share", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-share")
 def cost_share_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     dimension: str = Query(
@@ -137,7 +148,7 @@ def cost_share_page(
     )
 
 
-@router.get("/cost-budget-pace", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-budget-pace")
 def cost_budget_pace_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -145,7 +156,7 @@ def cost_budget_pace_page(
     return get_cost_budget_pace_page(engine, filters)
 
 
-@router.get("/cost-weekly-account-summaries", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-weekly-account-summaries")
 def cost_weekly_account_summaries_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -153,7 +164,7 @@ def cost_weekly_account_summaries_page(
     return get_cost_weekly_account_summaries_page(engine, filters)
 
 
-@router.get("/ci-weekly-cost", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/ci-weekly-cost")
 def ci_weekly_cost_report_page(
     section: CIWeeklyCostSection = "all",
     engine: Engine = Depends(get_engine),
@@ -161,7 +172,7 @@ def ci_weekly_cost_report_page(
     return get_ci_weekly_cost_report_page(engine, section=section)
 
 
-@router.get("/weekly-cost", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/weekly-cost")
 def weekly_cost_report_page(
     include_trend: bool = Query(True),
     engine: Engine = Depends(get_engine),
@@ -169,14 +180,14 @@ def weekly_cost_report_page(
     return get_weekly_cost_report_page(engine, include_trend=include_trend)
 
 
-@router.get("/weekly-cost/trend", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/weekly-cost/trend")
 def weekly_cost_trend_page(
     engine: Engine = Depends(get_engine),
 ) -> dict[str, object]:
     return get_weekly_cost_trend_page(engine)
 
 
-@router.get("/weekly-cost/allocation", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/weekly-cost/allocation")
 def weekly_cost_allocation_page(
     period: str = Query("month", pattern="^(week|month|current_month)$"),
     engine: Engine = Depends(get_engine),
@@ -184,7 +195,7 @@ def weekly_cost_allocation_page(
     return get_weekly_cost_allocation_page(engine, period)
 
 
-@router.get("/cost-repo-group-stack", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-repo-group-stack")
 def cost_repo_group_stack_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     group_by: str = Query(
@@ -206,7 +217,7 @@ def cost_repo_group_stack_page(
     )
 
 
-@router.get("/cost-engineering-group-share", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-engineering-group-share")
 def cost_engineering_group_share_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     filters: CommonFilters = Depends(get_cost_filters),
@@ -218,7 +229,7 @@ def cost_engineering_group_share_page(
     )
 
 
-@router.get("/cost-unmatched-resources", dependencies=[Depends(require_cost_available)])
+@cost_router.get("/cost-unmatched-resources")
 def cost_unmatched_resources_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     owner: str | None = Query(default=None, max_length=255),
@@ -256,6 +267,9 @@ def _validate_cost_drilldown_child(child_group: str, drilldown_group: str | None
             status_code=400,
             detail=f"drilldown_group={drilldown_group!r} requires {expected_child!r} child group",
         )
+
+
+router.include_router(cost_router)
 
 
 @router.get("/runtime-error-top-jobs")

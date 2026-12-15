@@ -483,17 +483,7 @@ def _write_summary_rows(
         _delete_legacy_summary_rows(connection, rows)
         _delete_superseded_summary_rows(connection, rows)
         _delete_superseded_owner_override_rows(connection, rows)
-    statement = _build_upsert_statement(connection, target_table=target_table)
-    if allow_public:
-        # Extend the established batched upsert; no UPDATE per source row.
-        sql = re.sub(r'(?m)^(\s*)source_row_hash\s*$',
-                     r'\1source_row_hash,\n\1source_payload_json', statement.text)
-        sql = re.sub(r'(?m)^(\s*):source_row_hash\s*$',
-                     r'\1:source_row_hash,\n\1:source_payload_json', sql)
-        value = 'excluded.source_payload_json' if connection.dialect.name == 'sqlite' else 'VALUES(source_payload_json)'
-        sql = sql.replace('updated_at = CURRENT_TIMESTAMP',
-                          f'source_payload_json = {value}, updated_at = CURRENT_TIMESTAMP')
-        statement = text(sql)
+    statement = _build_upsert_statement(connection, target_table=target_table, include_payload=allow_public)
     connection.execute(statement, _bind_rows(connection, rows))
 
 
@@ -796,8 +786,14 @@ def _get_touched_usage_dates(
     return tuple(usage_dates)
 
 
-def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMARY_TABLE):
+def _build_upsert_statement(
+    connection: Connection, *, target_table: str = SUMMARY_TABLE, include_payload: bool = False,
+):
     table = _quote_sql_table(target_table)
+    payload_column = ', source_payload_json' if include_payload else ''
+    payload_bind = ', :source_payload_json' if include_payload else ''
+    payload_value = 'excluded.source_payload_json' if connection.dialect.name == 'sqlite' else 'VALUES(source_payload_json)'
+    payload_update = f'source_payload_json = {payload_value}, ' if include_payload else ''
     if connection.dialect.name == "sqlite":
         return text(
             f"""
@@ -838,7 +834,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
               net_cost,
               currency,
               source_export_time,
-              source_row_hash
+              source_row_hash{payload_column}
             ) VALUES (
               :vendor,
               :account_id,
@@ -876,7 +872,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
               :net_cost,
               :currency,
               :source_export_time,
-              :source_row_hash
+              :source_row_hash{payload_bind}
             )
             ON CONFLICT(vendor, account_id, export_partition_date, source_row_hash)
             DO UPDATE SET
@@ -912,7 +908,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
           service_exec_id = excluded.service_exec_id,
           currency = excluded.currency,
           source_export_time = excluded.source_export_time,
-          updated_at = CURRENT_TIMESTAMP
+          {payload_update}updated_at = CURRENT_TIMESTAMP
         """
         )
     return text(
@@ -954,7 +950,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
           net_cost,
           currency,
           source_export_time,
-          source_row_hash
+          source_row_hash{payload_column}
         ) VALUES (
           :vendor,
           :account_id,
@@ -992,7 +988,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
           :net_cost,
           :currency,
           :source_export_time,
-          :source_row_hash
+          :source_row_hash{payload_bind}
         )
         ON DUPLICATE KEY UPDATE
           -- usage_type and cost_driver_key are derived display fields refreshed in place.
@@ -1028,7 +1024,7 @@ def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMA
           service_exec_id = VALUES(service_exec_id),
           currency = VALUES(currency),
           source_export_time = VALUES(source_export_time),
-          updated_at = CURRENT_TIMESTAMP
+          {payload_update}updated_at = CURRENT_TIMESTAMP
         """
     )
 
