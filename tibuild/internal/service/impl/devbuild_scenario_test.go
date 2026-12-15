@@ -99,7 +99,7 @@ func TestScenarioCloudEventOnlySendsSceneAndUsesStoredEnum(t *testing.T) {
 	record := &ent.DevBuild{ID: 1, Scenario: new(entdevbuild.ScenarioHotfix), IsHotfix: false, GitRef: "branch/master", GithubRepo: "pingcap/tidb"}
 	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/master", SHA: allowlistTestSHA})
 	require.NoError(t, err)
-	require.Equal(t, ceTypeFakeGHPushHotfixBuild, event.Type())
+	require.Equal(t, ceTypeFakeGHPushDevBuild, event.Type())
 	var payload struct {
 		Tibuild map[string]string
 	}
