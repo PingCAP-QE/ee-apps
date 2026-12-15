@@ -90,9 +90,6 @@ func (s *devbuildsrvc) newDevBuildCloudEvents(record *ent.DevBuild, refInfo gitR
 
 func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform string, refInfo gitRefInfo) (*cloudevents.Event, error) {
 	scenario := recordBuildScenario(record)
-	if err := requireConnectedScenario(scenario); err != nil {
-		return nil, err
-	}
 	prefix := map[string]string{"dev": "devbuild", "hotfix": "hotfix", "gsa": "gsa"}[scenario]
 	if prefix == "" {
 		return nil, fmt.Errorf("invalid stored build scenario")

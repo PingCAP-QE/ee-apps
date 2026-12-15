@@ -37,9 +37,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	if err != nil {
 		return nil, gitRefInfo{}, err
 	}
-	if err := requireConnectedScenario(scenario); err != nil {
-		return nil, gitRefInfo{}, err
-	}
 	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
 		return nil, gitRefInfo{}, err
 	}
@@ -68,9 +65,17 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 
 	// 2. resolve the ref against GitHub before persisting anything. A missing
 	// ref or an upstream failure must not leave a DevBuild row behind.
-	refInfo, err := getGitRefInfo(ctx, s.ghClient, githubFullRepo, p.Request.GitRef)
+	client, err := s.buildSourceClient(scenario, githubFullRepo)
+	if err != nil {
+		return nil, gitRefInfo{}, err
+	}
+	refInfo, err := getGitRefInfo(ctx, client, githubFullRepo, p.Request.GitRef)
 	if err != nil {
 		return nil, gitRefInfo{}, s.refResolutionError(err, githubFullRepo, p.Request.GitRef)
+	}
+
+	if scenario == "gsa" && !isHex(refInfo.SHA) {
+		return nil, gitRefInfo{}, devbuildFieldError("gitRef", "GSA source must resolve to a full commit SHA.")
 	}
 
 	// Normalize raw hex SHA to "commit/<sha>" for consistent storage.

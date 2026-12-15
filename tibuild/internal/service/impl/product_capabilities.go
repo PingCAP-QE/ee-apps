@@ -169,6 +169,9 @@ func (cfg devbuildProducts) productAllowsRepository(product config.DevBuildProdu
 }
 
 func (cfg devbuildProducts) resolveBuildTarget(request *devbuild.DevBuildSpec) (repo, edition string, err error) {
+	if request.Scenario != nil && *request.Scenario == config.ScenarioGSA {
+		return cfg.resolveGSABuildTarget(request)
+	}
 	product, known := cfg.policy.Products[request.Product]
 	explicitRepo := derefString(request.GithubRepo)
 	if !known && (!cfg.legacyUnknown || explicitRepo == "") {
