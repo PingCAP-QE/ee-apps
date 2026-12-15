@@ -752,6 +752,25 @@
       ]
     },
     {
+      "name": "merged_common_jdbc_timeout",
+      "l1": "IT",
+      "l2": "TIMEOUT",
+      "job_name_patterns": [
+        "(^|/)merged_common_test$"
+      ],
+      "text_patterns": [
+        "\\A(?![\\s\\S]*(?:(?:---|===) FAIL:|^FAIL(?::|\\s|$)|^FAILED:|TEST FAILED\\b|(?:AssertionError|AssertionFailedError|ComparisonFailure)\\b|(?:^|[ \\t])//\\S+[ \\t]+FAILED\\b|Tests run:[^\\r\\n]*(?:Failures|Errors):[ \\t]*[1-9]|fatal error:|syntax error|compilation failed|undefined reference|error: (?:could not compile|expected)|go: updates to go\\.mod needed; to update it:|missing go\\.sum entry for module providing package|no required module provides package|invalid version: unknown revision|cannot find module|compilepkg: missing strict dependencies:|No dependencies were provided\\.|Check that imports in Go sources match importpath attributes in deps\\.|No matching distribution found|Could not resolve dependencies|failed to download module|FAILED TO BUILD|fails to build|failed to solve with frontend dockerfile|error building image|archive/tar|failed to push image|buildx failed|Jenkinsfile|MultipleCompilationErrorsException|WorkflowScript:[0-9]+: unexpected token:|Couldn't find any revision to build|base branch of tidb-test pr must be the same as the base branch of tidb pr))(?![\\s\\S]*^Finished: (?!ABORTED\\r?$)[^\\r\\n]*\\r?$)(?=[\\s\\S]*^Timeout has been exceeded\\r?$)(?=[\\s\\S]*^Finished: ABORTED\\r?$)[\\s\\S]*^Failed in branch Matrix - TEST_DIR = 'jdbc_test', TEST_CMD = '\\./test_(?:fast|slow)\\.sh'\\r?$"
+      ]
+    },
+    {
+      "name": "infra_pypi_download_timeout",
+      "l1": "INFRA",
+      "l2": "EXTERNAL_DEP",
+      "text_patterns": [
+        "\\A(?![\\s\\S]*(?:(?:---|===) FAIL:|^FAIL(?::|\\s|$)|^FAILED:|TEST FAILED\\b|(?:AssertionError|AssertionFailedError|ComparisonFailure)\\b|(?:^|[ \\t])//\\S+[ \\t]+FAILED\\b|Tests run:[^\\r\\n]*(?:Failures|Errors):[ \\t]*[1-9]|fatal error:|syntax error|compilation failed|undefined reference|error: (?:could not compile|expected)|go: updates to go\\.mod needed; to update it:|missing go\\.sum entry for module providing package|no required module provides package|invalid version: unknown revision|cannot find module|compilepkg: missing strict dependencies:|No dependencies were provided\\.|Check that imports in Go sources match importpath attributes in deps\\.|No matching distribution found|Could not resolve dependencies|failed to download module|FAILED TO BUILD|fails to build|failed to solve with frontend dockerfile|error building image|archive/tar|failed to push image|buildx failed|Jenkinsfile|MultipleCompilationErrorsException|WorkflowScript:[0-9]+: unexpected token:|Couldn't find any revision to build|base branch of tidb-test pr must be the same as the base branch of tidb pr))(?![\\s\\S]*^Finished: SUCCESS\\r?$)[\\s\\S]*?^ERROR: Exception:\\r?\\n(?:(?!^(?:===== Jenkins failed pipeline node log =====|ERROR: Exception:))[\\s\\S])*?^pip\\._vendor\\.urllib3\\.exceptions\\.ReadTimeoutError: HTTPSConnectionPool\\(host=['\"]files\\.pythonhosted\\.org['\"], port=443\\): Read timed out\\.\\r?$(?![\\s\\S]*^(?:Successfully installed\\b|Requirement already satisfied:))(?:\\n(?:WARNING: You are using pip[^\\r\\n]*|You should consider upgrading[^\\r\\n]*|[ \\t]*)\\r?)*\\n?(?=^===== Jenkins failed pipeline node log =====|\\Z)"
+      ]
+    },
+    {
       "name": "infra_jenkins_agent_offline",
       "l1": "INFRA",
       "l2": "JENKINS_AGENT_OFFLINE",

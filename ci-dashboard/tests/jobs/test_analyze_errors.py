@@ -859,6 +859,60 @@ def test_run_analyze_errors_skips_success_rows_even_with_archived_log(sqlite_eng
     assert row["error_l2_subcategory"] is None
 
 
+@pytest.mark.parametrize(
+    ("job_name", "state", "log_text", "l1", "l2"),
+    [
+        (
+            "pingcap/tidb/merged_integration_python_orm_test",
+            "failure",
+            "ERROR: Exception:\nTraceback (most recent call last):\n"
+            "pip._vendor.urllib3.exceptions.ReadTimeoutError: "
+            "HTTPSConnectionPool(host='files.pythonhosted.org', port=443): Read timed out.\n",
+            "INFRA",
+            "EXTERNAL_DEP",
+        ),
+        (
+            "pingcap/tidb/merged_common_test",
+            "aborted",
+            "Failed in branch Matrix - TEST_DIR = 'jdbc_test', TEST_CMD = './test_fast.sh'\n"
+            "Timeout has been exceeded\nFinished: ABORTED\n",
+            "IT",
+            "TIMEOUT",
+        ),
+    ],
+    ids=["pip-download", "jdbc-timeout"],
+)
+def test_run_analyze_errors_classifies_dependency_timeouts_without_llm(
+    sqlite_engine, job_name: str, state: str, log_text: str, l1: str, l2: str,
+) -> None:
+    _insert_build(
+        sqlite_engine,
+        build_id=202,
+        job_name=job_name,
+        state=state,
+        log_gcs_uri="gcs://ci-dashboard-test/2612/202.log",
+    )
+    classifier = _FakeClassifier(
+        ErrorClassification("OTHERS", "UNCLASSIFIED", source="llm:test"),
+    )
+    summary = run_analyze_errors(
+        sqlite_engine,
+        _settings(),
+        reader=_FakeReader({("ci-dashboard-test", "2612/202.log"): log_text}),
+        jenkins_fetcher=_FakeJenkinsFetcher({}),
+        llm_classifier=classifier,
+    )
+
+    assert summary.builds_rule_classified == 1
+    assert summary.builds_llm_classified == 0
+    assert classifier.calls == []
+    with sqlite_engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT error_l1_category, error_l2_subcategory FROM ci_l1_builds WHERE id = 202")
+        ).one()
+    assert tuple(row) == (l1, l2)
+
+
 def test_run_analyze_errors_falls_back_to_llm_classifier(sqlite_engine) -> None:
     _insert_build(
         sqlite_engine,
