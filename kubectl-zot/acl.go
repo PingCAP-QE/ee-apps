@@ -31,8 +31,30 @@ var roles = map[string][]string{"reader": {"read"}, "writer": {"read", "create",
 var namePattern = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 var emailPattern = regexp.MustCompile("^[^[:space:]@]+@[^[:space:]@]+$")
 
+const projectPrefix = "projects/"
+
 func validName(n string) bool {
-	return namePattern.MatchString(n) && n != "personal" && n != "mirrors" && !strings.HasPrefix(n, "ttl-")
+	for _, segment := range strings.Split(n, "/") {
+		if !namePattern.MatchString(segment) {
+			return false
+		}
+	}
+	return true
+}
+func projectKey(name string) string { return projectPrefix + name + "/**" }
+
+func validRuleKey(key string, rule *Rule) bool {
+	if !strings.HasSuffix(key, "/**") || rule == nil {
+		return false
+	}
+	name := strings.TrimSuffix(key, "/**")
+	if strings.HasPrefix(name, projectPrefix) {
+		return validName(strings.TrimPrefix(name, projectPrefix))
+	}
+	// Old top-level prefixes may only remain as deny tombstones. Never allow
+	// an old client or restored backup to grant access outside projects/.
+	return namePattern.MatchString(name) && name != "projects" && name != "personal" && name != "mirrors" &&
+		!strings.HasPrefix(name, "ttl-") && rule.retired() && rule.Default == nil
 }
 func (p Policy) role() string {
 	for k, a := range roles {
@@ -53,7 +75,7 @@ func decode(raw string) (*Document, error) {
 		return nil, fmt.Errorf("expected one ACL document with repositories")
 	}
 	for k, r := range d.HTTP.Access.Repos {
-		if !strings.HasSuffix(k, "/**") || !validName(strings.TrimSuffix(k, "/**")) || r == nil || r.Policies == nil || !r.validVisibility() {
+		if !validRuleKey(k, r) || r.Policies == nil || !r.validVisibility() {
 			return nil, fmt.Errorf("invalid project rule %q", k)
 		}
 		seen := map[string]bool{}
@@ -96,7 +118,7 @@ func (o options) change(d *Document) error {
 		return fmt.Errorf("invalid or reserved project %q", o.name)
 	}
 	repos := d.HTTP.Access.Repos
-	key := o.name + "/**"
+	key := projectKey(o.name)
 	r, exists := repos[key]
 	if o.op == "create" {
 		if exists {

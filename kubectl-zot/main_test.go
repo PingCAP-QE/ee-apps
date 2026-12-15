@@ -34,7 +34,7 @@ func (m *memory) Update(_ context.Context, c *core.ConfigMap, _ meta.UpdateOptio
 	if m.conflict {
 		m.conflict = false
 		m.cm.ResourceVersion = "2"
-		m.cm.Data[key] = strings.Replace(empty, "{}", "{other/**: {policies: [], anonymousPolicy: []}}", 1)
+		m.cm.Data[key] = strings.Replace(empty, "{}", "{projects/other/**: {policies: [], anonymousPolicy: []}}", 1)
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cmName, fmt.Errorf("conflict"))
 	}
 	m.cm = *c
@@ -54,7 +54,7 @@ func TestLifecycle(t *testing.T) {
 		}
 		return b.String()
 	}
-	if !strings.Contains(run(options{op: "create", dry: true}), "demo/**") || m.writes != 0 {
+	if !strings.Contains(run(options{op: "create", dry: true}), "projects/demo/**") || m.writes != 0 {
 		t.Fatal("dry run")
 	}
 	run(options{op: "create"})
@@ -78,7 +78,7 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 func TestInvalid(t *testing.T) {
-	for _, n := range []string{"personal", "mirrors", "ttl-1h", "*", "a/b", "", "UPPER", "invalid-"} {
+	for _, n := range []string{"*", "", "UPPER", "invalid-", "/a", "a/", "a//b", "a/../b", "a/*", "a/B"} {
 		if validName(n) {
 			t.Fatal(n)
 		}
@@ -86,6 +86,42 @@ func TestInvalid(t *testing.T) {
 	for _, raw := range []string{empty + "\n---\n{}", empty + "\nstorage: {}", strings.Replace(empty, "{}", "{personal/**: {policies: []}}", 1)} {
 		if _, err := decode(raw); err == nil {
 			t.Fatal(raw)
+		}
+	}
+}
+
+func TestNestedProjectsAndLegacyTombstones(t *testing.T) {
+	m := &memory{}
+	m.cm.Data = map[string]string{key: "http: {accessControl: {repositories: {old/**: {policies: []}}}}"}
+	for _, name := range []string{"a", "a/b", "mirrors"} {
+		for _, o := range []options{{op: "create", name: name}, {op: "add", name: name, user: name + "@example.org", role: "writer"}} {
+			if err := o.run(context.Background(), m, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := (options{op: "delete", name: "a"}).run(context.Background(), m, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := decode(m.cm.Data[key])
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := d.HTTP.Access.Repos
+	if !repos["old/**"].retired() || !repos["projects/a/**"].retired() || repos["projects/a/b/**"].retired() || len(repos) != 4 {
+		t.Fatalf("unexpected project rules: %+v", repos)
+	}
+	var out bytes.Buffer
+	if err := (options{op: "get", name: "a/b"}).run(context.Background(), m, &out); err != nil || !strings.Contains(out.String(), "writer") {
+		t.Fatalf("nested lookup: %s %v", &out, err)
+	}
+	for _, raw := range []string{
+		"http: {accessControl: {repositories: {old/**: {policies: [], anonymousPolicy: []}}}}",
+		"http: {accessControl: {repositories: {projects/**: {policies: []}}}}",
+		"http: {accessControl: {repositories: {projects/a/../b/**: {policies: []}}}}",
+	} {
+		if _, err := decode(raw); err == nil {
+			t.Fatalf("accepted unsafe ACL: %s", raw)
 		}
 	}
 }

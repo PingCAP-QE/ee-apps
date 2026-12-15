@@ -53,12 +53,12 @@ func (o options) run(ctx context.Context, s store, w io.Writer) error {
 			for _, k := range slices.Sorted(maps.Keys(repos)) {
 				r := repos[k]
 				if !r.retired() {
-					fmt.Fprintf(w, "%s\t%s\t%d\n", strings.TrimSuffix(k, "/**"), r.visibility(), len(r.Policies))
+					fmt.Fprintf(w, "%s\t%s\t%d\n", strings.TrimPrefix(strings.TrimSuffix(k, "/**"), projectPrefix), r.visibility(), len(r.Policies))
 				}
 			}
 			return nil
 		case "get", "members":
-			r := repos[o.name+"/**"]
+			r := repos[projectKey(o.name)]
 			if r == nil {
 				return fmt.Errorf("unknown project")
 			}
