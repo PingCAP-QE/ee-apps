@@ -15,7 +15,7 @@ spec:
     - Egress
     {{- end }}
   ingress:
-    {{- if .Values.networkPolicy.ingressNamespaces }}
+    {{- if and (eq .Values.server.address ":8080") .Values.networkPolicy.ingressNamespaces }}
     # Plaintext callers: port 8080 only. The TLS port is never added here, so a
     # consumer of the HTTP listener does not implicitly reach the TLS listener.
     - from:

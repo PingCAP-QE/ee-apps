@@ -43,6 +43,8 @@ service:
   httpsPort: 443
 
 server:
+  # Use 127.0.0.1:8080 with TLS enabled to keep HTTP inside the Pod network
+  # namespace. The Service then exposes HTTPS only and probes use HTTPS.
   address: ":8080"
   readTimeout: 10s
   writeTimeout: 30s

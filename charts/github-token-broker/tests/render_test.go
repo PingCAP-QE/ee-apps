@@ -230,6 +230,61 @@ func TestInvalidHTTPAddress(t *testing.T) {
 	}
 }
 
+func TestLoopbackHTTPUsesHTTPSForPodAccess(t *testing.T) {
+	objects, err := render(t, "server.address=127.0.0.1:8080", "server.tls.enabled=true",
+		"server.tls.existingSecret=broker-tls", "server.tls.port=9443", "service.httpsPort=444",
+		"networkPolicy.ingressNamespaces={legacy}", "networkPolicy.tlsIngressNamespaces={ci}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal([]byte(mapping(object(t, objects, "ConfigMap"), "data")["config.yaml"].(string)), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if mapping(cfg, "server")["address"] != "127.0.0.1:8080" || mapping(cfg, "server", "tls")["address"] != ":9443" {
+		t.Fatalf("listener configuration does not isolate HTTP: %v", cfg["server"])
+	}
+	container := mapping(object(t, objects, "Deployment"), "spec", "template", "spec")["containers"].([]any)[0].(map[string]any)
+	for probe, path := range map[string]string{"livenessProbe": "/healthz", "readinessProbe": "/readyz"} {
+		get := mapping(container, probe, "httpGet")
+		if get["scheme"] != "HTTPS" || get["port"] != "https" || get["path"] != path {
+			t.Fatalf("%s cannot reach the TLS listener: %v", probe, get)
+		}
+		if get["host"] != nil {
+			t.Fatalf("%s must target the Pod IP: %v", probe, get)
+		}
+	}
+	containerPorts := container["ports"].([]any)
+	if len(containerPorts) != 1 || mapping(containerPorts[0])["name"] != "https" || mapping(containerPorts[0])["containerPort"] != 9443 {
+		t.Fatalf("unexpected container ports: %v", containerPorts)
+	}
+	servicePorts := mapping(object(t, objects, "Service"), "spec")["ports"].([]any)
+	if len(servicePorts) != 1 || mapping(servicePorts[0])["name"] != "https" || mapping(servicePorts[0])["targetPort"] != "https" || mapping(servicePorts[0])["port"] != 444 {
+		t.Fatalf("Service must expose only HTTPS: %v", servicePorts)
+	}
+	ingress := mapping(object(t, objects, "NetworkPolicy"), "spec")["ingress"].([]any)
+	if len(ingress) != 1 {
+		t.Fatalf("unexpected ingress rules: %v", ingress)
+	}
+	ports := mapping(ingress[0])["ports"].([]any)
+	if len(ports) != 1 || mapping(ports[0])["port"] != 9443 {
+		t.Fatalf("HTTP must not be granted by the NetworkPolicy: %v", ports)
+	}
+}
+
+func TestInvalidLoopbackHTTPValues(t *testing.T) {
+	for _, settings := range [][]string{
+		{"server.address=127.0.0.1:8080"},
+		{"server.address=127.0.0.1:8080", "server.tls.enabled=true", "server.tls.existingSecret=broker-tls", "serviceMonitor.enabled=true"},
+	} {
+		t.Run(strings.Join(settings, ","), func(t *testing.T) {
+			if _, err := render(t, settings...); err == nil {
+				t.Fatal("expected unusable loopback configuration to fail rendering")
+			}
+		})
+	}
+}
+
 func TestInvalidTLSValues(t *testing.T) {
 	for _, settings := range [][]string{
 		{"server.tls.enabled=true"},

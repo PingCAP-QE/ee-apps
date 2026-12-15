@@ -7,10 +7,12 @@ metadata:
 spec:
   type: {{ .Values.service.type }}
   ports:
+    {{- if eq .Values.server.address ":8080" }}
     - port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
       name: http
+    {{- end }}
     {{- if .Values.server.tls.enabled }}
     - port: {{ .Values.service.httpsPort }}
       targetPort: https
