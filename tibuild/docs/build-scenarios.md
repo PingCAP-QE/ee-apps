@@ -1,42 +1,34 @@
 # Build scenarios
 
-`scenario` selects the build scene: `dev`, `hotfix`, or `gsa`. The API keeps
-`isHotfix` as a deprecated compatibility input. If `scenario` is absent, true
-maps to `hotfix` and false/omitted maps to `dev`; conflicting inputs are rejected.
-List requests use `scenario` with the same legacy `hotfix=true` fallback.
-Responses always return the normalized scenario, including historical rows.
+`scenario` selects `dev`, `hotfix`, or `gsa`. Its effective default is `dev`.
+The API keeps `isHotfix` as a deprecated compatibility input:
 
-The server resolves destinations from its configuration, never from a build
-request. For example:
+| Request | Normalized scene |
+| --- | --- |
+| Neither input, or only `isHotfix: false` | `dev` |
+| Only `isHotfix: true` | `hotfix` |
+| Only `scenario` | Explicit enum value |
+| Both supplied | Must agree, otherwise reject |
 
-```yaml
-devbuild:
-  scenario_registries:
-    dev: us-docker.pkg.dev/pingcap-testing-account/dev
-    hotfix: us-docker.pkg.dev/pingcap-testing-account/hotfix
-    gsa: us-docker.pkg.dev/pingcap-testing-account/security
-```
+The API field is `isHotfix` (camel case), not `is_hotfix`. The optional scenario
+pointer stays unset during HTTP decoding so omitted input can still select
+hotfix via the legacy boolean; a transport default of dev would hide that
+omission and break compatibility. Normalization applies the default afterward.
 
-When the map is absent, existing dev/hotfix destinations remain compatible.
-An explicit map is authoritative: omitted scenes are disabled and GSA never
-falls back to a public destination. Entries must be distinct GAR repository
-bases; image paths, tags, schemes, and unknown scenes are rejected at reload.
-New records store the resolved destination and normalized scene. Reruns retain
-both, together with the original commit SHA, even after configuration changes.
-Historical records resolve their destination from the current mapping when
-rerun for the first time.
+New records always persist the normalized scene and derived legacy boolean.
+Historical rows keep a nullable scene: reads, responses, filters and reruns
+normalize from their existing boolean (`true` to hotfix, otherwise dev). This
+change adds the enum column but does **not** bulk-backfill historical data or
+rewrite rows during reads. Reruns write a new row with the normalized scene and
+original SHA. List requests also retain the legacy `hotfix=true` filter.
 
-CloudEvent JSON contains `tibuild.scenario` and `tibuild.registry`, covered by
-the existing request-body HMAC. The CI receiver validates the scene against
-the event type and consumes this signed destination. No registry header or
-request-supplied destination is accepted. Deploy the compatible CI receiver
-before this sender; old receivers ignore the configured destination. The new
-receiver continues to accept old senders with existing dev/hotfix defaults.
+Tibuild sends only `tibuild.scenario` in the HMAC-protected CloudEvent body. It
+has no scene-to-GAR configuration, registry default, destination column or
+registry event field. CI resolves destinations using its own trusted deployment
+configuration; reruns retain source/scene while destination selection remains
+CI-owned as before. Do not accept request-supplied registry overrides.
 
-This migration prepares the enum and policy boundary. GSA create and rerun
-remain rejected until the registered private-source adapter is connected;
-configuring its GAR alone does not activate private builds. GSA reads require
-login and GSA records are excluded from the default dev list. The shared Lark
-notifier skips GSA records. A later adapter must preserve these restrictions
-and connect authorized source resolution, fixed-SHA checkout, and build-only
-artifact handling before enabling the scene.
+GSA create/rerun remain rejected until the registered private-source adapter is
+connected. GSA reads require login, are excluded from the default dev list and
+are skipped by shared Lark notification routing. This enum migration does not
+move registry policy into tibuild.

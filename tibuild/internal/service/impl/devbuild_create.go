@@ -37,10 +37,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	if err != nil {
 		return nil, gitRefInfo{}, err
 	}
-	registry, err := products.registryForScenario(scenario)
-	if err != nil {
-		return nil, gitRefInfo{}, err
-	}
 	if err := requireConnectedScenario(scenario); err != nil {
 		return nil, gitRefInfo{}, err
 	}
@@ -92,7 +88,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 		SetGitRef(gitRef).
 		SetGitHash(refInfo.SHA).
 		SetScenario(entdevbuild.Scenario(scenario)).
-		SetRegistry(registry).
 		SetIsHotfix(scenario == "hotfix").
 		SetCreatedAt(time.Now()).
 		SetCreatedBy(derefString(p.CreatedBy)).

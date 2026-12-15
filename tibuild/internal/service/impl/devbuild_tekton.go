@@ -97,14 +97,6 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if prefix == "" {
 		return nil, fmt.Errorf("invalid stored build scenario")
 	}
-	registry := record.Registry
-	if registry == "" {
-		var err error
-		registry, err = s.currentProducts().registryForScenario(scenario)
-		if err != nil {
-			return nil, err
-		}
-	}
 	event := cloudevents.NewEvent()
 	var eventData any
 	switch {
@@ -133,7 +125,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	}
 
 	// The existing HMAC authenticates the JSON body, not CloudEvent headers.
-	// Carry policy-resolved values in that body; never trust a registry header.
+	// Carry only the normalized scene; CI owns its registry configuration.
 	data, err := json.Marshal(eventData)
 	if err != nil {
 		return nil, err
@@ -142,7 +134,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
-	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario, "registry": registry})
+	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario})
 	if err != nil {
 		return nil, err
 	}

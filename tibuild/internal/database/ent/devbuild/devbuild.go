@@ -36,8 +36,6 @@ const (
 	FieldPluginGitRef = "plugin_git_ref"
 	// FieldScenario holds the string denoting the scenario field in the database.
 	FieldScenario = "scenario"
-	// FieldRegistry holds the string denoting the registry field in the database.
-	FieldRegistry = "registry"
 	// FieldIsHotfix holds the string denoting the ishotfix field in the database.
 	FieldIsHotfix = "is_hotfix"
 	// FieldIsPushGCR holds the string denoting the ispushgcr field in the database.
@@ -92,7 +90,6 @@ var Columns = []string{
 	FieldGitHash,
 	FieldPluginGitRef,
 	FieldScenario,
-	FieldRegistry,
 	FieldIsHotfix,
 	FieldIsPushGCR,
 	FieldTargetImg,
@@ -146,8 +143,6 @@ var (
 	GitHashValidator func(string) error
 	// PluginGitRefValidator is a validator for the "pluginGitRef" field. It is called by the builders before save.
 	PluginGitRefValidator func(string) error
-	// RegistryValidator is a validator for the "registry" field. It is called by the builders before save.
-	RegistryValidator func(string) error
 	// DefaultIsHotfix holds the default value on creation for the "isHotfix" field.
 	DefaultIsHotfix bool
 	// TargetImgValidator is a validator for the "targetImg" field. It is called by the builders before save.
@@ -261,11 +256,6 @@ func ByPluginGitRef(opts ...sql.OrderTermOption) OrderOption {
 // ByScenario orders the results by the scenario field.
 func ByScenario(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldScenario, opts...).ToFunc()
-}
-
-// ByRegistry orders the results by the registry field.
-func ByRegistry(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRegistry, opts...).ToFunc()
 }
 
 // ByIsHotfix orders the results by the isHotfix field.

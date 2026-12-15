@@ -229,26 +229,6 @@ func (_u *DevBuildUpdate) ClearScenario() *DevBuildUpdate {
 	return _u
 }
 
-// SetRegistry sets the "registry" field.
-func (_u *DevBuildUpdate) SetRegistry(v string) *DevBuildUpdate {
-	_u.mutation.SetRegistry(v)
-	return _u
-}
-
-// SetNillableRegistry sets the "registry" field if the given value is not nil.
-func (_u *DevBuildUpdate) SetNillableRegistry(v *string) *DevBuildUpdate {
-	if v != nil {
-		_u.SetRegistry(*v)
-	}
-	return _u
-}
-
-// ClearRegistry clears the value of the "registry" field.
-func (_u *DevBuildUpdate) ClearRegistry() *DevBuildUpdate {
-	_u.mutation.ClearRegistry()
-	return _u
-}
-
 // SetIsHotfix sets the "isHotfix" field.
 func (_u *DevBuildUpdate) SetIsHotfix(v bool) *DevBuildUpdate {
 	_u.mutation.SetIsHotfix(v)
@@ -698,11 +678,6 @@ func (_u *DevBuildUpdate) check() error {
 			return &ValidationError{Name: "scenario", err: fmt.Errorf(`ent: validator failed for field "DevBuild.scenario": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Registry(); ok {
-		if err := devbuild.RegistryValidator(v); err != nil {
-			return &ValidationError{Name: "registry", err: fmt.Errorf(`ent: validator failed for field "DevBuild.registry": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.TargetImg(); ok {
 		if err := devbuild.TargetImgValidator(v); err != nil {
 			return &ValidationError{Name: "targetImg", err: fmt.Errorf(`ent: validator failed for field "DevBuild.targetImg": %w`, err)}
@@ -822,12 +797,6 @@ func (_u *DevBuildUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.ScenarioCleared() {
 		_spec.ClearField(devbuild.FieldScenario, field.TypeEnum)
-	}
-	if value, ok := _u.mutation.Registry(); ok {
-		_spec.SetField(devbuild.FieldRegistry, field.TypeString, value)
-	}
-	if _u.mutation.RegistryCleared() {
-		_spec.ClearField(devbuild.FieldRegistry, field.TypeString)
 	}
 	if value, ok := _u.mutation.IsHotfix(); ok {
 		_spec.SetField(devbuild.FieldIsHotfix, field.TypeBool, value)
@@ -1154,26 +1123,6 @@ func (_u *DevBuildUpdateOne) SetNillableScenario(v *devbuild.Scenario) *DevBuild
 // ClearScenario clears the value of the "scenario" field.
 func (_u *DevBuildUpdateOne) ClearScenario() *DevBuildUpdateOne {
 	_u.mutation.ClearScenario()
-	return _u
-}
-
-// SetRegistry sets the "registry" field.
-func (_u *DevBuildUpdateOne) SetRegistry(v string) *DevBuildUpdateOne {
-	_u.mutation.SetRegistry(v)
-	return _u
-}
-
-// SetNillableRegistry sets the "registry" field if the given value is not nil.
-func (_u *DevBuildUpdateOne) SetNillableRegistry(v *string) *DevBuildUpdateOne {
-	if v != nil {
-		_u.SetRegistry(*v)
-	}
-	return _u
-}
-
-// ClearRegistry clears the value of the "registry" field.
-func (_u *DevBuildUpdateOne) ClearRegistry() *DevBuildUpdateOne {
-	_u.mutation.ClearRegistry()
 	return _u
 }
 
@@ -1639,11 +1588,6 @@ func (_u *DevBuildUpdateOne) check() error {
 			return &ValidationError{Name: "scenario", err: fmt.Errorf(`ent: validator failed for field "DevBuild.scenario": %w`, err)}
 		}
 	}
-	if v, ok := _u.mutation.Registry(); ok {
-		if err := devbuild.RegistryValidator(v); err != nil {
-			return &ValidationError{Name: "registry", err: fmt.Errorf(`ent: validator failed for field "DevBuild.registry": %w`, err)}
-		}
-	}
 	if v, ok := _u.mutation.TargetImg(); ok {
 		if err := devbuild.TargetImgValidator(v); err != nil {
 			return &ValidationError{Name: "targetImg", err: fmt.Errorf(`ent: validator failed for field "DevBuild.targetImg": %w`, err)}
@@ -1780,12 +1724,6 @@ func (_u *DevBuildUpdateOne) sqlSave(ctx context.Context) (_node *DevBuild, err 
 	}
 	if _u.mutation.ScenarioCleared() {
 		_spec.ClearField(devbuild.FieldScenario, field.TypeEnum)
-	}
-	if value, ok := _u.mutation.Registry(); ok {
-		_spec.SetField(devbuild.FieldRegistry, field.TypeString, value)
-	}
-	if _u.mutation.RegistryCleared() {
-		_spec.ClearField(devbuild.FieldRegistry, field.TypeString)
 	}
 	if value, ok := _u.mutation.IsHotfix(); ok {
 		_spec.SetField(devbuild.FieldIsHotfix, field.TypeBool, value)

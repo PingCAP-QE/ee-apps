@@ -103,46 +103,42 @@ func init() {
 	devbuildDescPluginGitRef := devbuildMixinFields1[6].Descriptor()
 	// devbuild.PluginGitRefValidator is a validator for the "pluginGitRef" field. It is called by the builders before save.
 	devbuild.PluginGitRefValidator = devbuildDescPluginGitRef.Validators[0].(func(string) error)
-	// devbuildDescRegistry is the schema descriptor for registry field.
-	devbuildDescRegistry := devbuildMixinFields1[8].Descriptor()
-	// devbuild.RegistryValidator is a validator for the "registry" field. It is called by the builders before save.
-	devbuild.RegistryValidator = devbuildDescRegistry.Validators[0].(func(string) error)
 	// devbuildDescIsHotfix is the schema descriptor for isHotfix field.
-	devbuildDescIsHotfix := devbuildMixinFields1[9].Descriptor()
+	devbuildDescIsHotfix := devbuildMixinFields1[8].Descriptor()
 	// devbuild.DefaultIsHotfix holds the default value on creation for the isHotfix field.
 	devbuild.DefaultIsHotfix = devbuildDescIsHotfix.Default.(bool)
 	// devbuildDescTargetImg is the schema descriptor for targetImg field.
-	devbuildDescTargetImg := devbuildMixinFields1[11].Descriptor()
+	devbuildDescTargetImg := devbuildMixinFields1[10].Descriptor()
 	// devbuild.TargetImgValidator is a validator for the "targetImg" field. It is called by the builders before save.
 	devbuild.TargetImgValidator = devbuildDescTargetImg.Validators[0].(func(string) error)
 	// devbuildDescPipelineEngine is the schema descriptor for pipelineEngine field.
-	devbuildDescPipelineEngine := devbuildMixinFields1[12].Descriptor()
+	devbuildDescPipelineEngine := devbuildMixinFields1[11].Descriptor()
 	// devbuild.DefaultPipelineEngine holds the default value on creation for the pipelineEngine field.
 	devbuild.DefaultPipelineEngine = devbuildDescPipelineEngine.Default.(string)
 	// devbuild.PipelineEngineValidator is a validator for the "pipelineEngine" field. It is called by the builders before save.
 	devbuild.PipelineEngineValidator = devbuildDescPipelineEngine.Validators[0].(func(string) error)
 	// devbuildDescPlatform is the schema descriptor for platform field.
-	devbuildDescPlatform := devbuildMixinFields1[13].Descriptor()
+	devbuildDescPlatform := devbuildMixinFields1[12].Descriptor()
 	// devbuild.DefaultPlatform holds the default value on creation for the platform field.
 	devbuild.DefaultPlatform = devbuildDescPlatform.Default.(string)
 	// devbuildDescBuilderImg is the schema descriptor for builderImg field.
-	devbuildDescBuilderImg := devbuildMixinFields1[14].Descriptor()
+	devbuildDescBuilderImg := devbuildMixinFields1[13].Descriptor()
 	// devbuild.BuilderImgValidator is a validator for the "builderImg" field. It is called by the builders before save.
 	devbuild.BuilderImgValidator = devbuildDescBuilderImg.Validators[0].(func(string) error)
 	// devbuildDescBuildEnv is the schema descriptor for buildEnv field.
-	devbuildDescBuildEnv := devbuildMixinFields1[15].Descriptor()
+	devbuildDescBuildEnv := devbuildMixinFields1[14].Descriptor()
 	// devbuild.BuildEnvValidator is a validator for the "buildEnv" field. It is called by the builders before save.
 	devbuild.BuildEnvValidator = devbuildDescBuildEnv.Validators[0].(func(string) error)
 	// devbuildDescFeatures is the schema descriptor for features field.
-	devbuildDescFeatures := devbuildMixinFields1[16].Descriptor()
+	devbuildDescFeatures := devbuildMixinFields1[15].Descriptor()
 	// devbuild.FeaturesValidator is a validator for the "features" field. It is called by the builders before save.
 	devbuild.FeaturesValidator = devbuildDescFeatures.Validators[0].(func(string) error)
 	// devbuildDescProductBaseImg is the schema descriptor for productBaseImg field.
-	devbuildDescProductBaseImg := devbuildMixinFields1[17].Descriptor()
+	devbuildDescProductBaseImg := devbuildMixinFields1[16].Descriptor()
 	// devbuild.ProductBaseImgValidator is a validator for the "productBaseImg" field. It is called by the builders before save.
 	devbuild.ProductBaseImgValidator = devbuildDescProductBaseImg.Validators[0].(func(string) error)
 	// devbuildDescProductDockerfile is the schema descriptor for productDockerfile field.
-	devbuildDescProductDockerfile := devbuildMixinFields1[18].Descriptor()
+	devbuildDescProductDockerfile := devbuildMixinFields1[17].Descriptor()
 	// devbuild.ProductDockerfileValidator is a validator for the "productDockerfile" field. It is called by the builders before save.
 	devbuild.ProductDockerfileValidator = devbuildDescProductDockerfile.Validators[0].(func(string) error)
 	// devbuildDescStatus is the schema descriptor for status field.

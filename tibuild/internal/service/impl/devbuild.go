@@ -346,13 +346,6 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	if err := requireConnectedScenario(scenario); err != nil {
 		return nil, err
 	}
-	registry := existingBuild.Registry
-	if registry == "" {
-		registry, err = s.currentProducts().registryForScenario(scenario)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if !isTerminalStatus(existingBuild.Status) {
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
 	}
@@ -404,7 +397,6 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		SetGitHash(refInfo.SHA).
 		SetPluginGitRef(existingBuild.PluginGitRef).
 		SetScenario(entdevbuild.Scenario(scenario)).
-		SetRegistry(registry).
 		SetIsHotfix(scenario == "hotfix").
 		SetIsPushGCR(existingBuild.IsPushGCR).
 		SetBuilderImg(existingBuild.BuilderImg).

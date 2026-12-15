@@ -104,11 +104,6 @@ func PluginGitRef(v string) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldEQ(FieldPluginGitRef, v))
 }
 
-// Registry applies equality check predicate on the "registry" field. It's identical to RegistryEQ.
-func Registry(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldEQ(FieldRegistry, v))
-}
-
 // IsHotfix applies equality check predicate on the "isHotfix" field. It's identical to IsHotfixEQ.
 func IsHotfix(v bool) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldEQ(FieldIsHotfix, v))
@@ -892,81 +887,6 @@ func ScenarioIsNil() predicate.DevBuild {
 // ScenarioNotNil applies the NotNil predicate on the "scenario" field.
 func ScenarioNotNil() predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldNotNull(FieldScenario))
-}
-
-// RegistryEQ applies the EQ predicate on the "registry" field.
-func RegistryEQ(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldEQ(FieldRegistry, v))
-}
-
-// RegistryNEQ applies the NEQ predicate on the "registry" field.
-func RegistryNEQ(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNEQ(FieldRegistry, v))
-}
-
-// RegistryIn applies the In predicate on the "registry" field.
-func RegistryIn(vs ...string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldIn(FieldRegistry, vs...))
-}
-
-// RegistryNotIn applies the NotIn predicate on the "registry" field.
-func RegistryNotIn(vs ...string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNotIn(FieldRegistry, vs...))
-}
-
-// RegistryGT applies the GT predicate on the "registry" field.
-func RegistryGT(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldGT(FieldRegistry, v))
-}
-
-// RegistryGTE applies the GTE predicate on the "registry" field.
-func RegistryGTE(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldGTE(FieldRegistry, v))
-}
-
-// RegistryLT applies the LT predicate on the "registry" field.
-func RegistryLT(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldLT(FieldRegistry, v))
-}
-
-// RegistryLTE applies the LTE predicate on the "registry" field.
-func RegistryLTE(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldLTE(FieldRegistry, v))
-}
-
-// RegistryContains applies the Contains predicate on the "registry" field.
-func RegistryContains(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldContains(FieldRegistry, v))
-}
-
-// RegistryHasPrefix applies the HasPrefix predicate on the "registry" field.
-func RegistryHasPrefix(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldHasPrefix(FieldRegistry, v))
-}
-
-// RegistryHasSuffix applies the HasSuffix predicate on the "registry" field.
-func RegistryHasSuffix(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldHasSuffix(FieldRegistry, v))
-}
-
-// RegistryIsNil applies the IsNil predicate on the "registry" field.
-func RegistryIsNil() predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldIsNull(FieldRegistry))
-}
-
-// RegistryNotNil applies the NotNil predicate on the "registry" field.
-func RegistryNotNil() predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNotNull(FieldRegistry))
-}
-
-// RegistryEqualFold applies the EqualFold predicate on the "registry" field.
-func RegistryEqualFold(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldEqualFold(FieldRegistry, v))
-}
-
-// RegistryContainsFold applies the ContainsFold predicate on the "registry" field.
-func RegistryContainsFold(v string) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldContainsFold(FieldRegistry, v))
 }
 
 // IsHotfixEQ applies the EQ predicate on the "isHotfix" field.

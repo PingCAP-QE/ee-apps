@@ -1071,7 +1071,6 @@ type DevBuildMutation struct {
 	gitHash            *string
 	pluginGitRef       *string
 	scenario           *devbuild.Scenario
-	registry           *string
 	isHotfix           *bool
 	isPushGCR          *bool
 	targetImg          *string
@@ -1706,55 +1705,6 @@ func (m *DevBuildMutation) ScenarioCleared() bool {
 func (m *DevBuildMutation) ResetScenario() {
 	m.scenario = nil
 	delete(m.clearedFields, devbuild.FieldScenario)
-}
-
-// SetRegistry sets the "registry" field.
-func (m *DevBuildMutation) SetRegistry(s string) {
-	m.registry = &s
-}
-
-// Registry returns the value of the "registry" field in the mutation.
-func (m *DevBuildMutation) Registry() (r string, exists bool) {
-	v := m.registry
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRegistry returns the old "registry" field's value of the DevBuild entity.
-// If the DevBuild object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *DevBuildMutation) OldRegistry(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRegistry is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRegistry requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRegistry: %w", err)
-	}
-	return oldValue.Registry, nil
-}
-
-// ClearRegistry clears the value of the "registry" field.
-func (m *DevBuildMutation) ClearRegistry() {
-	m.registry = nil
-	m.clearedFields[devbuild.FieldRegistry] = struct{}{}
-}
-
-// RegistryCleared returns if the "registry" field was cleared in this mutation.
-func (m *DevBuildMutation) RegistryCleared() bool {
-	_, ok := m.clearedFields[devbuild.FieldRegistry]
-	return ok
-}
-
-// ResetRegistry resets all changes to the "registry" field.
-func (m *DevBuildMutation) ResetRegistry() {
-	m.registry = nil
-	delete(m.clearedFields, devbuild.FieldRegistry)
 }
 
 // SetIsHotfix sets the "isHotfix" field.
@@ -2681,7 +2631,7 @@ func (m *DevBuildMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DevBuildMutation) Fields() []string {
-	fields := make([]string, 0, 30)
+	fields := make([]string, 0, 29)
 	if m.createdBy != nil {
 		fields = append(fields, devbuild.FieldCreatedBy)
 	}
@@ -2714,9 +2664,6 @@ func (m *DevBuildMutation) Fields() []string {
 	}
 	if m.scenario != nil {
 		fields = append(fields, devbuild.FieldScenario)
-	}
-	if m.registry != nil {
-		fields = append(fields, devbuild.FieldRegistry)
 	}
 	if m.isHotfix != nil {
 		fields = append(fields, devbuild.FieldIsHotfix)
@@ -2802,8 +2749,6 @@ func (m *DevBuildMutation) Field(name string) (ent.Value, bool) {
 		return m.PluginGitRef()
 	case devbuild.FieldScenario:
 		return m.Scenario()
-	case devbuild.FieldRegistry:
-		return m.Registry()
 	case devbuild.FieldIsHotfix:
 		return m.IsHotfix()
 	case devbuild.FieldIsPushGCR:
@@ -2871,8 +2816,6 @@ func (m *DevBuildMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldPluginGitRef(ctx)
 	case devbuild.FieldScenario:
 		return m.OldScenario(ctx)
-	case devbuild.FieldRegistry:
-		return m.OldRegistry(ctx)
 	case devbuild.FieldIsHotfix:
 		return m.OldIsHotfix(ctx)
 	case devbuild.FieldIsPushGCR:
@@ -2994,13 +2937,6 @@ func (m *DevBuildMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetScenario(v)
-		return nil
-	case devbuild.FieldRegistry:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRegistry(v)
 		return nil
 	case devbuild.FieldIsHotfix:
 		v, ok := value.(bool)
@@ -3200,9 +3136,6 @@ func (m *DevBuildMutation) ClearedFields() []string {
 	if m.FieldCleared(devbuild.FieldScenario) {
 		fields = append(fields, devbuild.FieldScenario)
 	}
-	if m.FieldCleared(devbuild.FieldRegistry) {
-		fields = append(fields, devbuild.FieldRegistry)
-	}
 	if m.FieldCleared(devbuild.FieldIsPushGCR) {
 		fields = append(fields, devbuild.FieldIsPushGCR)
 	}
@@ -3295,9 +3228,6 @@ func (m *DevBuildMutation) ClearField(name string) error {
 	case devbuild.FieldScenario:
 		m.ClearScenario()
 		return nil
-	case devbuild.FieldRegistry:
-		m.ClearRegistry()
-		return nil
 	case devbuild.FieldIsPushGCR:
 		m.ClearIsPushGCR()
 		return nil
@@ -3389,9 +3319,6 @@ func (m *DevBuildMutation) ResetField(name string) error {
 		return nil
 	case devbuild.FieldScenario:
 		m.ResetScenario()
-		return nil
-	case devbuild.FieldRegistry:
-		m.ResetRegistry()
 		return nil
 	case devbuild.FieldIsHotfix:
 		m.ResetIsHotfix()

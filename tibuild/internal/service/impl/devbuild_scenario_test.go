@@ -3,14 +3,18 @@ package impl
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
 )
 
 func TestNormalizeBuildScenario(t *testing.T) {
@@ -70,7 +74,7 @@ func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestScenarioCreatePinsRegistryAndRejectsUnconnectedGSA(t *testing.T) {
+func TestScenarioCreatePinsSceneAndRejectsUnconnectedGSA(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
 	for _, scenario := range []string{"unknown", "gsa"} {
 		_, err := env.service.Create(t.Context(), &devbuild.CreatePayload{CreatedBy: new("operator@pingcap.com"), Request: &devbuild.DevBuildSpec{Scenario: &scenario, Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64}})
@@ -82,51 +86,78 @@ func TestScenarioCreatePinsRegistryAndRejectsUnconnectedGSA(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "hotfix", *created.Spec.Scenario)
 	stored := env.db.DevBuild.GetX(t.Context(), created.ID)
-	require.Equal(t, "us-docker.pkg.dev/pingcap-testing-account/hotfix", stored.Registry)
 	stored = env.db.DevBuild.UpdateOne(stored).SetStatus("SUCCESS").SaveX(t.Context())
-	require.NoError(t, env.service.configureProducts(&config.Service{ProductRepoMap: map[string]string{"tidb": "pingcap/tidb"}, DevBuild: config.DevBuild{ScenarioRegistries: map[string]string{"hotfix": "us-docker.pkg.dev/project/reconfigured"}}}))
 	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
 	require.NoError(t, err)
 	copy := env.db.DevBuild.GetX(t.Context(), rerun.ID)
-	require.Equal(t, stored.Registry, copy.Registry)
 	require.Equal(t, stored.GitHash, copy.GitHash)
 	require.Equal(t, stored.Scenario, copy.Scenario)
 }
 
-func TestScenarioCloudEventUsesSignedBodyMappingAndStoredEnum(t *testing.T) {
+func TestScenarioCloudEventOnlySendsSceneAndUsesStoredEnum(t *testing.T) {
 	s := &devbuildsrvc{}
-	record := &ent.DevBuild{ID: 1, Scenario: new(entdevbuild.ScenarioHotfix), IsHotfix: false, Registry: "us-docker.pkg.dev/project/custom-hotfix", GitRef: "branch/master", GithubRepo: "pingcap/tidb"}
+	record := &ent.DevBuild{ID: 1, Scenario: new(entdevbuild.ScenarioHotfix), IsHotfix: false, GitRef: "branch/master", GithubRepo: "pingcap/tidb"}
 	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/master", SHA: allowlistTestSHA})
 	require.NoError(t, err)
 	require.Equal(t, ceTypeFakeGHPushHotfixBuild, event.Type())
 	var payload struct {
-		Tibuild struct{ Scenario, Registry string }
+		Tibuild map[string]string
 	}
 	require.NoError(t, json.Unmarshal(event.Data(), &payload))
-	require.Equal(t, "hotfix", payload.Tibuild.Scenario)
-	require.Equal(t, record.Registry, payload.Tibuild.Registry)
+	require.Equal(t, map[string]string{"scenario": "hotfix"}, payload.Tibuild)
 	require.Equal(t, "hotfix", event.Extensions()["paramscenario"])
 }
 
-func TestScenarioCreateUsesConfiguredDestination(t *testing.T) {
+func TestScenarioHTTPDefaultsAndLegacyCreateCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, want string
+		bad                bool
+	}{
+		{"default", "", "dev", false},
+		{"legacy-true", `,"isHotfix":true`, "hotfix", false},
+		{"legacy-false", `,"isHotfix":false`, "dev", false},
+		{"explicit-hotfix", `,"scenario":"hotfix"`, "hotfix", false},
+		{"matching-inputs", `,"scenario":"hotfix","isHotfix":true`, "hotfix", false},
+		{"conflict", `,"scenario":"dev","isHotfix":true`, "", true},
+		{"unknown", `,"scenario":"unknown"`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newAllowlistTestEnv(t, nil, nil)
+			mux := goahttp.NewMuxer()
+			devbuildsvr.Mount(mux, devbuildsvr.New(devbuild.NewEndpoints(env.service), mux, goahttp.RequestDecoder, goahttp.ResponseEncoder, nil, nil))
+			body := `{"request":{"product":"tidb","edition":"community","gitRef":"branch/master","platform":"linux/amd64"` + tc.fields + `}}`
+			request := httptest.NewRequestWithContext(identity.WithUser(t.Context(), identity.User{Email: "operator@pingcap.com"}), http.MethodPost, devbuildsvr.CreateDevbuildPath(), strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if tc.bad {
+				require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+				require.Zero(t, env.count(t))
+				require.Zero(t, env.events())
+				return
+			}
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			stored := env.db.DevBuild.Query().OnlyX(t.Context())
+			require.Equal(t, tc.want, recordBuildScenario(stored))
+			require.NotNil(t, stored.Scenario)
+			require.Equal(t, tc.want == "hotfix", stored.IsHotfix)
+			require.Equal(t, 1, env.events())
+		})
+	}
+}
+
+func TestLegacyScenarioReadsDoNotRewriteAndRerunsPersistEnum(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
-	registry := "europe-docker.pkg.dev/build-project/custom-dev"
-	require.NoError(t, env.service.configureProducts(&config.Service{
-		ProductRepoMap: map[string]string{"tidb": "pingcap/tidb"},
-		DevBuild:       config.DevBuild{ScenarioRegistries: map[string]string{"dev": registry}},
-	}))
-	created, err := env.service.Create(t.Context(), &devbuild.CreatePayload{
-		CreatedBy: new("operator@pingcap.com"),
-		Request:   &devbuild.DevBuildSpec{Scenario: new("dev"), Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64},
-	})
+	legacy := env.db.DevBuild.Create().SetIsHotfix(true).SetProduct("tidb").SetGithubRepo("pingcap/tidb").SetGitRef("branch/master").SetGitHash(allowlistTestSHA).SetPlatform(LinuxAmd64).SetStatus("SUCCESS").SaveX(t.Context())
+	got, err := env.service.Get(t.Context(), &devbuild.GetPayload{ID: legacy.ID})
 	require.NoError(t, err)
-	stored := env.db.DevBuild.GetX(t.Context(), created.ID)
-	require.Equal(t, registry, stored.Registry)
-	_, err = env.service.Create(t.Context(), &devbuild.CreatePayload{
-		Request: &devbuild.DevBuildSpec{Scenario: new("hotfix"), Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64},
-	})
-	require.Error(t, err, "an omitted explicit mapping must disable the scene")
-	require.Equal(t, 1, env.count(t))
+	require.Equal(t, "hotfix", *got.Spec.Scenario)
+	require.Nil(t, env.db.DevBuild.GetX(t.Context(), legacy.ID).Scenario, "read compatibility must not mutate historical rows")
+	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: legacy.ID})
+	require.NoError(t, err)
+	stored := env.db.DevBuild.GetX(t.Context(), rerun.ID)
+	require.Equal(t, new(entdevbuild.ScenarioHotfix), stored.Scenario)
+	require.Equal(t, legacy.GitHash, stored.GitHash)
 }
 
 func TestGSACommonNotificationsAreNotDelivered(t *testing.T) {

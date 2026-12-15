@@ -175,20 +175,6 @@ func (_c *DevBuildCreate) SetNillableScenario(v *devbuild.Scenario) *DevBuildCre
 	return _c
 }
 
-// SetRegistry sets the "registry" field.
-func (_c *DevBuildCreate) SetRegistry(v string) *DevBuildCreate {
-	_c.mutation.SetRegistry(v)
-	return _c
-}
-
-// SetNillableRegistry sets the "registry" field if the given value is not nil.
-func (_c *DevBuildCreate) SetNillableRegistry(v *string) *DevBuildCreate {
-	if v != nil {
-		_c.SetRegistry(*v)
-	}
-	return _c
-}
-
 // SetIsHotfix sets the "isHotfix" field.
 func (_c *DevBuildCreate) SetIsHotfix(v bool) *DevBuildCreate {
 	_c.mutation.SetIsHotfix(v)
@@ -555,11 +541,6 @@ func (_c *DevBuildCreate) check() error {
 			return &ValidationError{Name: "scenario", err: fmt.Errorf(`ent: validator failed for field "DevBuild.scenario": %w`, err)}
 		}
 	}
-	if v, ok := _c.mutation.Registry(); ok {
-		if err := devbuild.RegistryValidator(v); err != nil {
-			return &ValidationError{Name: "registry", err: fmt.Errorf(`ent: validator failed for field "DevBuild.registry": %w`, err)}
-		}
-	}
 	if _, ok := _c.mutation.IsHotfix(); !ok {
 		return &ValidationError{Name: "isHotfix", err: errors.New(`ent: missing required field "DevBuild.isHotfix"`)}
 	}
@@ -677,10 +658,6 @@ func (_c *DevBuildCreate) createSpec() (*DevBuild, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Scenario(); ok {
 		_spec.SetField(devbuild.FieldScenario, field.TypeEnum, value)
 		_node.Scenario = &value
-	}
-	if value, ok := _c.mutation.Registry(); ok {
-		_spec.SetField(devbuild.FieldRegistry, field.TypeString, value)
-		_node.Registry = value
 	}
 	if value, ok := _c.mutation.IsHotfix(); ok {
 		_spec.SetField(devbuild.FieldIsHotfix, field.TypeBool, value)

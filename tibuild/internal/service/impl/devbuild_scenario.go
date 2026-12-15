@@ -47,17 +47,6 @@ func scenarioPredicate(scenario string) predicate.DevBuild {
 	return entdevbuild.Or(explicit, entdevbuild.And(entdevbuild.ScenarioIsNil(), entdevbuild.IsHotfix(scenario == config.ScenarioHotfix)))
 }
 
-func (cfg devbuildProducts) registryForScenario(scenario string) (string, error) {
-	if !config.ValidScenario(scenario) {
-		return "", devbuildFieldError("scenario", "Unknown build scenario.")
-	}
-	base := cfg.policy.EffectiveScenarioRegistries()[scenario]
-	if base == "" {
-		return "", devbuildFieldError("scenario", "This build scenario has no configured GAR destination.")
-	}
-	return base, nil
-}
-
 // Until the registered-source adapter is connected, a new enum value must not
 // run through the public/App-token checkout path, even when its GAR exists.
 func requireConnectedScenario(scenario string) error {

@@ -104,12 +104,6 @@ lark:
 
 # DevBuild capabilities and request policy.
 devbuild:
-  # Trusted GAR bases; an explicit map disables any omitted scenario.
-  # Configuring gsa alone does not enable the private-source adapter.
-  scenario_registries:
-    dev: us-docker.pkg.dev/pingcap-testing-account/dev
-    hotfix: us-docker.pkg.dev/pingcap-testing-account/hotfix
-    gsa: us-docker.pkg.dev/pingcap-testing-account/security
   # Repository lists are default-first. An edition's repositories replace
   # its product's list. Omit editions to use pkg/config/devbuild_editions.yaml
   # with the repositories listed for the product. Hot-reloadable.

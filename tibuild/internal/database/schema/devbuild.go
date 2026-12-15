@@ -118,10 +118,6 @@ func (DevBuildSpec) Fields() []ent.Field {
 			Values("dev", "hotfix", "gsa").
 			Optional().
 			Nillable(),
-		field.String("registry").
-			Optional().
-			MaxLen(256).
-			Comment("Trusted GAR base resolved at request creation; not a client override"),
 		field.Bool("isHotfix").
 			Default(false).
 			Comment("Whether the build is a hotfix"),
