@@ -14,6 +14,7 @@ The API field is `isHotfix` (camel case), not `is_hotfix`. The optional scenario
 pointer stays unset during HTTP decoding so omitted input can still select
 hotfix via the legacy boolean; a transport default of dev would hide that
 omission and break compatibility. Normalization applies the default afterward.
+The web form continues omitting scenario and uses this server-side dev default.
 
 New records always persist the normalized scene and derived legacy boolean.
 Historical rows keep a nullable scene: reads, responses, filters and reruns
@@ -32,3 +33,7 @@ GSA create/rerun remain rejected until the registered private-source adapter is
 connected. GSA reads require login, are excluded from the default dev list and
 are skipped by shared Lark notification routing. This enum migration does not
 move registry policy into tibuild.
+
+Notification cards display every scenario uniformly in the title and Scenario
+field. Image sync shortcuts depend only on a configured valid sync URL, for all
+scenarios.

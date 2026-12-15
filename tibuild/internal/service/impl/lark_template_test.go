@@ -198,8 +198,8 @@ func TestNewLarkCardJSON(t *testing.T) {
 			if strings.Contains(titleContent, tt.info.Version) {
 				t.Errorf("title.content %q should not contain version %q", titleContent, tt.info.Version)
 			}
-			if tt.info.IsHotfix && !strings.Contains(titleContent, "HOTFIX") {
-				t.Errorf("title.content %q missing hotfix marker", titleContent)
+			if tt.info.IsHotfix && !strings.Contains(titleContent, "[hotfix]") {
+				t.Errorf("title.content %q missing hotfix scenario", titleContent)
 			}
 
 			// Verify elements exist
@@ -259,7 +259,7 @@ func TestNewLarkCardWithGoTemplate(t *testing.T) {
 		t.Fatal("missing 'title' key in header")
 	}
 
-	wantTitle := "✅ DevBuild #2001 - tidb community"
+	wantTitle := "✅ [dev] DevBuild #2001 - tidb community"
 	if got := title["content"]; got != wantTitle {
 		t.Errorf("title.content = %v, want %v", got, wantTitle)
 	}

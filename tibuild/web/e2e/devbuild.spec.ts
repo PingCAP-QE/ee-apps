@@ -368,7 +368,7 @@ test("validates dependent create inputs before submitting and opens the new buil
   await expect(page.getByText("Build request submitted.")).toBeVisible();
   await expect(page.getByText("v8.5.0-test.1", { exact: true })).toBeVisible();
   expect(submitted).toEqual([{ request: {
-    scenario: "dev", product: "tidb", edition: "enterprise", platform: "linux/amd64", gitRef: "pull/11851",
+    product: "tidb", edition: "enterprise", platform: "linux/amd64", gitRef: "pull/11851",
     githubRepo: "pingcap-qe/tidb", version: "v8.5.0-test.1", pluginGitRef: "branch/master", builderImg: approvedBuilder,
   } }]);
 });
@@ -419,7 +419,7 @@ test("offers editions by product and switches to a supported platform", async ({
   await dialog.getByRole("textbox", { name: /Git ref/ }).fill("master");
   await dialog.getByRole("button", { name: "Create build", exact: true }).click();
   await expect.poll(() => submitted).toEqual([{ request: {
-    scenario: "dev", product: "tidb", edition: "enterprise-without-plugins", platform: "linux", gitRef: "branch/master",
+    product: "tidb", edition: "enterprise-without-plugins", platform: "linux", gitRef: "branch/master",
   } }]);
 });
 

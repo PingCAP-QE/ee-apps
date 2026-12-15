@@ -97,7 +97,6 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability)
 
 export function toCreateBuildRequest(draft: BuildDraft): CreateBuildRequest {
   return {
-    scenario: "dev",
     product: draft.product as CreateBuildRequest["product"],
     edition: draft.edition as CreateBuildRequest["edition"],
     platform: draft.platform as CreateBuildRequest["platform"],

@@ -6,8 +6,7 @@ header:
   template: {{ StatusColor .Status }}
   title:
     tag: plain_text
-    {{- $hotfix := ternary " 🔥HOTFIX" "" (eq .Scenario "hotfix") }}
-    content: {{ printf "%s%s DevBuild #%d - %s %s" (StatusEmoji .Status) $hotfix .BuildID .Product .Edition | toJson }}
+    content: {{ printf "%s [%s] DevBuild #%d - %s %s" (StatusEmoji .Status) .Scenario .BuildID .Product .Edition | toJson }}
 body:
   elements:
     - tag: div
@@ -39,9 +38,6 @@ body:
     - tag: hr
     {{- $request := printf "**Request:**\n- **Product:** %s\n- **Edition:** %s\n- **Version:** %s" (Escape .Product) (Escape .Edition) (Escape .Version) }}
     {{- $request = printf "%s\n- **Scenario:** %s" $request (Escape .Scenario) }}
-    {{- if eq .Scenario "hotfix" }}
-      {{- $request = printf "%s\n- **Hotfix:** 🔥 Yes" $request }}
-    {{- end }}
     {{- $request = printf "%s\n- **Platform:** %s" $request (Escape .Platform) }}
     {{- with .GithubRepo }}
       {{- $request = printf "%s\n- **Repository:** %s" $request (Link . (printf "https://github.com/%s" .)) }}
@@ -61,7 +57,7 @@ body:
     {{- end }}
     - tag: markdown
       content: {{ $report | toJson }}
-    {{- $showSync := and (eq .Scenario "dev") (ValidHTTPURL .ImageSyncURL) }}
+    {{- $showSync := ValidHTTPURL .ImageSyncURL }}
     {{- range .ImageGroups }}
     - tag: markdown
       content: {{ printf "- %s" (Code .Repo) | toJson }}

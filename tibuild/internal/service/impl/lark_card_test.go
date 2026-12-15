@@ -146,7 +146,7 @@ func TestLarkEnglishText(t *testing.T) {
 	require.NotContains(t, card, "i18n_body")
 	walkCard(card, func(el map[string]any) { require.NotContains(t, el, "i18n_content") })
 	text := cardText(card)
-	for _, expected := range []string{"Multi-arch", "**Docker Images:**", "**Binaries:**", "sha256", "**Created By:**", "**Hotfix:**", "**Pipeline Runs:**", "**Error:**"} {
+	for _, expected := range []string{"Multi-arch", "**Docker Images:**", "**Binaries:**", "sha256", "**Created By:**", "**Scenario:** hotfix", "**Pipeline Runs:**", "**Error:**"} {
 		require.Contains(t, text, expected)
 	}
 	require.NotContains(t, text, "<at id=all>")
@@ -222,30 +222,36 @@ func TestImageSyncShortcuts(t *testing.T) {
 		{Platform: "linux/amd64", URL: "registry:5000/team/image:v1_linux_amd64"},
 		{URL: "registry/b:v3"},
 	}
-	for _, hotfix := range []bool{false, true} {
-		card := renderLarkCard(t, &NotificationInfo{Status: "SUCCESS", IsHotfix: hotfix, Images: images, ImageSyncURL: "https://sync.example.com/custom/form"})
-		report := cardText(card)
-		if hotfix {
-			require.NotContains(t, report, "[🧪 Sync]")
-			for _, table := range nativeArtifactTables(card) {
-				for _, col := range table["columns"].([]any) {
-					require.NotEqual(t, "action", col.(map[string]any)["name"])
-				}
+	for _, tc := range []struct {
+		name, scenario, effective string
+		legacyHotfix              bool
+	}{
+		{name: "dev", scenario: "dev", effective: "dev"},
+		{name: "hotfix", scenario: "hotfix", effective: "hotfix"},
+		{name: "gsa", scenario: "gsa", effective: "gsa"},
+		{name: "default", effective: "dev"},
+		{name: "legacy hotfix", effective: "hotfix", legacyHotfix: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := renderLarkCard(t, &NotificationInfo{BuildID: 42, Product: "tidb", Edition: "community", Status: "SUCCESS", Scenario: tc.scenario, IsHotfix: tc.legacyHotfix, Images: images, ImageSyncURL: "https://sync.example.com/custom/form"})
+			report := cardText(card)
+			title := card["header"].(map[string]any)["title"].(map[string]any)["content"]
+			require.Equal(t, fmt.Sprintf("✅ [%s] DevBuild #42 - tidb community", tc.effective), title)
+			require.Contains(t, report, "**Scenario:** "+tc.effective)
+			require.NotContains(t, report, "**Hotfix:**")
+			require.NotContains(t, report, "🔥HOTFIX")
+			require.Equal(t, len(images), strings.Count(report, "[🧪 Sync]("))
+			for _, image := range images {
+				link := imageSyncURL("https://sync.example.com/custom/form", image.URL)
+				u, err := url.Parse(link)
+				require.NoError(t, err)
+				require.Equal(t, "https", u.Scheme)
+				require.Equal(t, "sync.example.com", u.Host)
+				require.Equal(t, "/custom/form", u.Path)
+				require.Equal(t, image.URL, u.Query().Get("sourceImage"))
+				require.Contains(t, report, cardLink("🧪 Sync", link))
 			}
-			require.NotContains(t, report, "sync.example.com")
-			continue
-		}
-		require.Equal(t, len(images), strings.Count(report, "[🧪 Sync]("))
-		for _, image := range images {
-			link := imageSyncURL("https://sync.example.com/custom/form", image.URL)
-			u, err := url.Parse(link)
-			require.NoError(t, err)
-			require.Equal(t, "https", u.Scheme)
-			require.Equal(t, "sync.example.com", u.Host)
-			require.Equal(t, "/custom/form", u.Path)
-			require.Equal(t, image.URL, u.Query().Get("sourceImage"))
-			require.Contains(t, report, cardLink("🧪 Sync", link))
-		}
+		})
 	}
 	require.Empty(t, imageSyncURL("https://sync.example.com/form", "not an image"))
 }
