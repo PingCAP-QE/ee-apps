@@ -32,7 +32,8 @@ type Config struct {
 	// in-cluster projected token path.
 	TokenFile string
 	// FallbackToken is used when the broker is disabled, the request is not
-	// repository-scoped, or the broker denies the request. It may be empty.
+	// repository-scoped, or the App broker has a non-authorization failure.
+	// GSA delegation failures never use it. It may be empty.
 	FallbackToken string
 	// Repo pins every GitHub API request to this repository. When set, the
 	// token is minted once for Repo and Permissions, regardless of the request
@@ -66,12 +67,19 @@ type Transport struct {
 	cache map[string]cachedToken
 }
 
+// DelegationError reports a terminal GSA exchange failure. Callers may retry
+// the broker, but must not substitute another GitHub credential.
+type DelegationError struct{}
+
+func (*DelegationError) Error() string { return "GSA credential service unavailable" }
+
 type cachedToken struct {
 	value      string
 	validUntil time.Time
 }
 
 type brokerResponse struct {
+	Source    string    `json:"source"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -165,7 +173,8 @@ func (t *Transport) tokenFor(ctx context.Context, req *http.Request, repo string
 	token, expiresAt, err := t.mint(ctx, repo, perms)
 	if err != nil {
 		var denial *DenialError
-		if errors.As(err, &denial) {
+		var delegation *DelegationError
+		if errors.As(err, &denial) || errors.As(err, &delegation) {
 			return "", err
 		}
 		if t.fallbackToken != "" {
@@ -237,6 +246,9 @@ func (t *Transport) mint(ctx context.Context, repo string, perms map[string]stri
 		return "", time.Time{}, fmt.Errorf("call token broker: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.Header.Get("goa-error") == "gsa_unavailable" {
+		return "", time.Time{}, &DelegationError{}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("read broker response: %w", err)
@@ -254,6 +266,11 @@ func (t *Transport) mint(ctx context.Context, repo string, perms map[string]stri
 	}
 	if out.Token == "" {
 		return "", time.Time{}, fmt.Errorf("token broker returned an empty token")
+	}
+	if out.Source == "gsa" {
+		// GSA returns the original source PAT. Neither omitted expiry nor a
+		// future response change may turn it into a cacheable App token.
+		return out.Token, time.Time{}, nil
 	}
 	if out.ExpiresAt.IsZero() {
 		out.ExpiresAt = time.Now().Add(50 * time.Minute)

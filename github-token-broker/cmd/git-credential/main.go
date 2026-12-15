@@ -34,6 +34,12 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// Checkout probes this before requesting a GSA credential. Older images
+	// fail here, rather than receiving a PAT with legacy disk-cache behavior.
+	if len(args) == 1 && args[0] == "check-gsa-support" {
+		fmt.Fprintln(stdout, "gsa-no-cache")
+		return nil
+	}
 	if len(args) > 0 && args[0] == setupCommand {
 		return runSetup(args[1:], stdout)
 	}

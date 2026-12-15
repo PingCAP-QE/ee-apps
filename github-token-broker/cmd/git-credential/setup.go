@@ -20,7 +20,7 @@ func runSetup(args []string, stdout io.Writer) error {
 	brokerURL := flags.String("broker-url", "", "token broker base URL")
 	permissions := flags.String("permissions", "contents=read", "name=level pairs separated by semicolons")
 	hosts := flags.String("hosts", "github.com", "comma separated git hosts")
-	fallback := flags.String("fallback-credentials", "", "optional .git-credentials fallback file")
+	fallback := flags.String("fallback-credentials", "", "deprecated; only an empty value is accepted")
 	callerTokenFile := flags.String("token-file", "", "optional ServiceAccount token path override")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("parse setup flags: %w", err)
@@ -32,13 +32,16 @@ func runSetup(args []string, stdout io.Writer) error {
 		return errors.New("setup requires -broker-url")
 	}
 
+	if *fallback != "" {
+		return errors.New("setup -fallback-credentials is no longer supported; configure GSA delegation in the broker")
+	}
+
 	result, err := gitcred.Setup(gitcred.SetupOptions{
-		Home:                *home,
-		BrokerURL:           *brokerURL,
-		Permissions:         *permissions,
-		Hosts:               *hosts,
-		FallbackCredentials: *fallback,
-		CallerTokenFile:     *callerTokenFile,
+		Home:            *home,
+		BrokerURL:       *brokerURL,
+		Permissions:     *permissions,
+		Hosts:           *hosts,
+		CallerTokenFile: *callerTokenFile,
 	})
 	if err != nil {
 		return err
@@ -46,7 +49,7 @@ func runSetup(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "git-auth: helper %s\n", result.CredentialHelper)
 	fmt.Fprintf(stdout, "git-auth: config %s\n", result.ConfigFile)
 	fmt.Fprintf(stdout, "git-auth: gitconfig fragment %s\n", result.GitConfigFragment)
-	fmt.Fprintf(stdout, "git-auth: credential source file %s (app or pat)\n", result.StateFile)
+	fmt.Fprintf(stdout, "git-auth: credential source file %s (app or gsa)\n", result.StateFile)
 	fmt.Fprintf(stdout, "git-auth: hosts %v, %d permission(s)\n", result.RequestedHosts, result.RequestedPermCount)
 	return nil
 }

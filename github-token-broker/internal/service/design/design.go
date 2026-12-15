@@ -7,7 +7,7 @@ import (
 
 var _ = API("github-token-broker", func() {
 	Title("GitHub Token Broker")
-	Description("Mints least-privilege GitHub App installation tokens for CI workloads.")
+	Description("Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.")
 	Version("0.1.0")
 
 	Server("github-token-broker", func() {
@@ -32,32 +32,33 @@ var TokenPayload = Type("TokenPayload", func() {
 
 // TokenResult is the token response body.
 var TokenResult = Type("TokenResult", func() {
-	Attribute("token", String, "Installation access token.")
+	Attribute("token", String, "GitHub App installation token, or the original source bot PAT when source is gsa.")
 	Attribute("expires_at", String, "Token expiry (RFC3339).", func() {
 		Format(FormatDateTime)
 	})
 	Attribute("installation_id", Int64, "GitHub App installation ID.")
 	Attribute("source", String, "Token source.", func() {
-		Enum("app", "pat")
+		Enum("app", "gsa")
 	})
 	Required("token", "source")
 })
 
 // Token service issues installation tokens.
 var _ = Service("token", func() {
-	Description("Issues GitHub App installation tokens.")
+	Description("Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.")
 
 	Error("bad_request", func() { Description("Invalid request.") })
 	Error("unauthorized", func() { Description("Caller is not authenticated.") })
 	Error("forbidden", func() { Description("Caller is not allowed to request this token.") })
 	Error("not_found", func() { Description("The GitHub App is not installed for the repository.") })
 	Error("rate_limited", func() { Description("The caller exceeded the request limit.") })
+	Error("gsa_unavailable", func() { Description("GSA credential service is unavailable; do not use another credential source.") })
 	Error("upstream", func() { Description("The GitHub API request failed.") })
 	Error("timeout", func() { Description("The GitHub API request timed out.") })
 	Error("not_ready", func() { Description("The service is not ready to serve requests.") })
 
 	Method("issue", func() {
-		Description("Issue a GitHub App installation token.")
+		Description("Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.")
 		Payload(TokenPayload)
 		Result(TokenResult)
 
@@ -69,6 +70,7 @@ var _ = Service("token", func() {
 			Response("forbidden", StatusForbidden)
 			Response("not_found", StatusNotFound)
 			Response("rate_limited", StatusTooManyRequests)
+			Response("gsa_unavailable", StatusServiceUnavailable)
 			Response("upstream", StatusBadGateway)
 			Response("timeout", StatusGatewayTimeout)
 		})

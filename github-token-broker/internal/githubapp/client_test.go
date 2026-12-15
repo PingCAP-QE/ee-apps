@@ -189,3 +189,23 @@ func TestUnsupportedPermission(t *testing.T) {
 		t.Fatal("expected an error for an unsupported permission")
 	}
 }
+
+func TestMintFailureAfterDiscoveryDoesNotDelegate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":7}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	client, err := New(1, writeTestKey(t, false), server.URL, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Mint(context.Background(), "acme", "widget", nil, nil)
+	if err == nil || errors.Is(err, ErrNoInstallation) {
+		t.Fatal("token mint 404 was mistaken for installation discovery failure")
+	}
+}

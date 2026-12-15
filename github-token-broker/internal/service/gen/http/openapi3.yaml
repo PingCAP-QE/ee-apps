@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
     title: GitHub Token Broker
-    description: Mints least-privilege GitHub App installation tokens for CI workloads.
+    description: Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.
     version: 0.1.0
 servers:
     - url: http://localhost:8080
@@ -20,8 +20,8 @@ paths:
                         application/json:
                             schema:
                                 type: string
-                                example: Sed sint animi praesentium sit excepturi.
-                            example: Quis officiis ut.
+                                example: Explicabo quibusdam blanditiis est.
+                            example: Optio error ad.
     /readyz:
         get:
             tags:
@@ -36,8 +36,8 @@ paths:
                         application/json:
                             schema:
                                 type: string
-                                example: Provident illo delectus exercitationem fugit in.
-                            example: Veniam officia et quae aut.
+                                example: Labore consectetur eligendi voluptas sit voluptas voluptatem.
+                            example: Vitae et et ipsum cumque et.
                 "503":
                     description: 'not_ready: The service is not ready to serve requests.'
                     content:
@@ -49,7 +49,7 @@ paths:
             tags:
                 - token
             summary: issue token
-            description: Issue a GitHub App installation token.
+            description: Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.
             operationId: token#issue
             requestBody:
                 required: true
@@ -112,6 +112,12 @@ paths:
                         application/vnd.goa.error:
                             schema:
                                 $ref: '#/components/schemas/Error'
+                "503":
+                    description: 'gsa_unavailable: GSA credential service is unavailable; do not use another credential source.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
                 "504":
                     description: 'timeout: The GitHub API request timed out.'
                     content:
@@ -154,7 +160,7 @@ components:
                 message: parameter 'p' must be an integer
                 name: bad_request
                 temporary: false
-                timeout: true
+                timeout: false
             required:
                 - name
                 - id
@@ -169,12 +175,10 @@ components:
                     type: object
                     description: Optional GitHub permissions subset.
                     example:
-                        Aut et est qui voluptatem amet expedita.: Ipsa molestiae inventore provident aut veniam architecto.
-                        Dolore eaque veniam sed.: Amet voluptatibus quo commodi eos.
-                        Itaque quia.: Quasi ipsa qui aliquam fugiat.
+                        Architecto laborum dolore eaque veniam sed.: Amet voluptatibus quo commodi eos.
                     additionalProperties:
                         type: string
-                        example: Dolores maiores reprehenderit dolore perferendis et quia.
+                        example: Expedita at ipsa molestiae inventore provident.
                 repo:
                     type: string
                     description: Target repository in owner/name form.
@@ -184,24 +188,20 @@ components:
                     type: array
                     items:
                         type: string
-                        example: Repudiandae nulla dolorem adipisci.
+                        example: Fugit maxime sit voluptas illum dolores.
                     description: Optional repository names to narrow the token to.
                     example:
-                        - Aut non non ut eos omnis fugiat.
-                        - Placeat autem autem nostrum est eligendi.
-                        - Fugit officia vel et et.
-                        - Maxime sit voluptas.
+                        - Dolore perferendis et quia dicta impedit.
+                        - Et est qui voluptatem.
             description: Token request.
             example:
                 permissions:
-                    Eos dolorem ea omnis rem saepe temporibus.: Labore veritatis illo optio quisquam sed sint.
-                    Et non ex nemo dolorem qui.: Libero non eveniet quae.
-                    Sequi necessitatibus architecto omnis et architecto quo.: Quam maxime neque tempora repudiandae.
+                    Nisi excepturi.: Suscipit voluptate pariatur.
+                    Nobis soluta voluptatem ut rerum saepe.: Explicabo sequi necessitatibus architecto omnis.
                 repo: example-org/example-repo
                 repositories:
-                    - Nisi excepturi.
-                    - Suscipit voluptate pariatur.
-                    - Nobis soluta voluptatem ut rerum saepe.
+                    - Quia autem quasi ipsa.
+                    - Aliquam fugiat.
             required:
                 - repo
         TokenResult:
@@ -210,32 +210,32 @@ components:
                 expires_at:
                     type: string
                     description: Token expiry (RFC3339).
-                    example: "2015-07-10T06:25:14Z"
+                    example: "1991-04-11T18:50:07Z"
                     format: date-time
                 installation_id:
                     type: integer
                     description: GitHub App installation ID.
-                    example: 1124949687485937000
+                    example: 4583825763492164309
                     format: int64
                 source:
                     type: string
                     description: Token source.
-                    example: pat
+                    example: app
                     enum:
                         - app
-                        - pat
+                        - gsa
                 token:
                     type: string
-                    description: Installation access token.
-                    example: Autem velit.
+                    description: GitHub App installation token, or the original source bot PAT when source is gsa.
+                    example: Architecto quo nesciunt quam maxime neque.
             example:
-                expires_at: "2009-08-10T20:13:52Z"
-                installation_id: 2603343161838669580
-                source: pat
-                token: Quos harum ducimus rerum.
+                expires_at: "1979-07-25T08:20:51Z"
+                installation_id: 929023901177730133
+                source: gsa
+                token: Temporibus quod.
             required:
                 - token
                 - source
 tags:
     - name: token
-      description: Issues GitHub App installation tokens.
+      description: Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.

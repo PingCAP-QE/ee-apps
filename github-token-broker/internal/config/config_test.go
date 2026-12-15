@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,9 +72,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Auth.TokenFile == "" || cfg.Auth.CAFile == "" {
 		t.Fatalf("unexpected auth defaults: %#v", cfg.Auth)
 	}
-	if cfg.HasFallback() {
-		t.Fatal("did not expect a fallback PAT")
-	}
 }
 
 func TestLoadCacheMinRemaining(t *testing.T) {
@@ -117,30 +115,11 @@ func TestLoadTLS(t *testing.T) {
 	}
 }
 
-func TestLoadFallbackPATFile(t *testing.T) {
-	dir := t.TempDir()
-	patPath := filepath.Join(dir, "pat")
-	if err := os.WriteFile(patPath, []byte("  ghp_example\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	content := `
-github:
-  app_id: 123456
-  private_key_path: /tmp/key.pem
-  fallback_pat_file: ` + patPath + `
-policy:
-  rules:
-    - caller: {namespace: ci, service_account: checkout}
-      allow:
-        - owner: example-org
-          max_permissions: {contents: read}
-`
-	cfg, err := Load(writeConfig(t, content))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GitHub.FallbackPAT != "ghp_example" {
-		t.Fatalf("unexpected fallback PAT: %q", cfg.GitHub.FallbackPAT)
+func TestLoadRejectsLegacyFallbackPAT(t *testing.T) {
+	for _, setting := range []string{"fallback_pat: legacy-token", "fallback_pat_file: /does/not/exist"} {
+		if _, err := Load(writeConfig(t, strings.Replace(minimalConfig, "  app_id:", "  "+setting+"\n  app_id:", 1))); err == nil {
+			t.Fatal("accepted an obsolete broker PAT setting")
+		}
 	}
 }
 
@@ -202,18 +181,6 @@ github:
   private_key_path: /tmp/key.pem
 policy:
   rules: []
-`},
-		{name: "missing fallback file", content: `
-github:
-  app_id: 1
-  private_key_path: /tmp/key.pem
-  fallback_pat_file: /does/not/exist
-policy:
-  rules:
-    - caller: {namespace: ci, service_account: checkout}
-      allow:
-        - owner: example-org
-          max_permissions: {contents: read}
 `},
 	}
 	for _, tt := range tests {

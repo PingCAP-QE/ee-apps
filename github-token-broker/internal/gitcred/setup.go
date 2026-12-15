@@ -29,9 +29,6 @@ type SetupOptions struct {
 	Permissions string
 	// Hosts is a comma separated list of git hosts.
 	Hosts string
-	// FallbackCredentials, when non-empty, is a .git-credentials file used when
-	// the broker denies a request.
-	FallbackCredentials string
 	// CallerTokenFile overrides the ServiceAccount token path.
 	CallerTokenFile string
 }
@@ -95,13 +92,12 @@ func Setup(opts SetupOptions) (SetupResult, error) {
 		callerTokenFile = defaultCallerTokenFile
 	}
 	config := fileConfig{
-		BrokerURL:               opts.BrokerURL,
-		TokenFile:               callerTokenFile,
-		CacheDir:                cacheDir,
-		Permissions:             permissions,
-		Hosts:                   hosts,
-		FallbackCredentialsFile: opts.FallbackCredentials,
-		StateFile:               result.StateFile,
+		BrokerURL:   opts.BrokerURL,
+		TokenFile:   callerTokenFile,
+		CacheDir:    cacheDir,
+		Permissions: permissions,
+		Hosts:       hosts,
+		StateFile:   result.StateFile,
 	}
 	encoded, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -220,81 +221,35 @@ func TestGetReportsBrokerFailure(t *testing.T) {
 	}
 }
 
-// A broker that is unavailable falls back: that is availability, not an
-// authorization answer.
-func TestGetFallsBackToCredentialsFile(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "upstream unavailable", http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	dir := t.TempDir()
-	fallback := filepath.Join(dir, ".git-credentials")
-	if err := os.WriteFile(fallback, []byte("https://pat-user:pat-secret@github.com\n"), 0o600); err != nil {
-		t.Fatalf("write fallback: %v", err)
-	}
-	helper := newTestHelper(t, server.URL, func(cfg *Config) { cfg.FallbackCredentialsFile = fallback })
-
-	got, err := helper.Get(context.Background(), Request{Protocol: "https", Host: "github.com", Path: "pingcap/tidb.git"})
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.Username != "pat-user" || got.Password != "pat-secret" {
-		t.Errorf("credentials = %+v, want the PAT fallback", got)
-	}
-	if mode := helper.AuthMode(); mode != ModePAT {
-		t.Errorf("auth mode = %q, want %q", mode, ModePAT)
+// Neither transient failures nor authorization failures may use local credentials.
+func TestGetFailsClosedOnBrokerErrors(t *testing.T) {
+	for _, status := range []int{401, 403, 404, 429, 500, 502} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "broker error", status)
+			}))
+			defer server.Close()
+			helper := newTestHelper(t, server.URL, nil)
+			got, err := helper.Get(context.Background(), Request{Protocol: "https", Host: "github.com", Path: "example-org/example-repo.git"})
+			if err == nil || got != (Response{}) || helper.AuthMode() != "" {
+				t.Fatal("broker error returned credentials or recorded a successful source")
+			}
+		})
 	}
 }
 
-// A denial must never be answered with the fallback credentials, even when the
-// host matches a line in that file.
-func TestGetDoesNotFallBackWhenBrokerDenies(t *testing.T) {
-	for _, status := range []int{http.StatusForbidden, http.StatusUnauthorized} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "repository is not allowed", status)
-		}))
-
-		dir := t.TempDir()
-		fallback := filepath.Join(dir, ".git-credentials")
-		if err := os.WriteFile(fallback, []byte("https://pat-user:pat-secret@github.com\n"), 0o600); err != nil {
-			t.Fatalf("write fallback: %v", err)
-		}
-		helper := newTestHelper(t, server.URL, func(cfg *Config) { cfg.FallbackCredentialsFile = fallback })
-
-		_, err := helper.Get(context.Background(), Request{Protocol: "https", Host: "github.com", Path: "pingcap/tidb.git"})
-		if err == nil {
-			t.Fatalf("status %d: Get returned credentials after a denial", status)
-		}
-		if mode := helper.AuthMode(); mode == ModePAT {
-			t.Fatalf("status %d: auth mode = %q, want no PAT fallback", status, mode)
-		}
-		server.Close()
-	}
-}
-
-func TestGetIgnoresFallbackForOtherHosts(t *testing.T) {
+func TestGetRejectsLegacyPATSourceAndCache(t *testing.T) {
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "upstream unavailable", http.StatusInternalServerError)
+		requests.Add(1)
+		_, _ = io.WriteString(w, `{"token":"legacy-pat","source":"pat","expires_at":"2099-01-01T00:00:00Z"}`)
 	}))
 	defer server.Close()
-
-	dir := t.TempDir()
-	fallback := filepath.Join(dir, ".git-credentials")
-	if err := os.WriteFile(fallback, []byte("https://pat-user:pat-secret@gitlab.com\n"), 0o600); err != nil {
-		t.Fatalf("write fallback: %v", err)
-	}
-	helper := newTestHelper(t, server.URL, func(cfg *Config) { cfg.FallbackCredentialsFile = fallback })
-
-	got, err := helper.Get(context.Background(), Request{Protocol: "https", Host: "github.com", Path: "pingcap/tidb.git"})
-	if err == nil {
-		t.Fatal("Get succeeded, want the broker error: the fallback hosts another git server")
-	}
-	if got != (Response{}) {
-		t.Errorf("credentials = %+v, want none", got)
-	}
-	if strings.Contains(err.Error(), "pat-secret") {
-		t.Errorf("error leaks the fallback credential: %v", err)
+	helper := newTestHelper(t, server.URL, nil)
+	helper.storeCached("example-org/example-repo", cachedToken{Token: "legacy-cached-pat", Source: "pat", ExpiresAt: time.Now().Add(time.Hour)})
+	got, err := helper.Get(context.Background(), Request{Protocol: "https", Host: "github.com", Path: "example-org/example-repo.git"})
+	if err == nil || got != (Response{}) || helper.AuthMode() != "" || requests.Load() != 1 {
+		t.Fatal("legacy PAT cache or broker response was accepted")
 	}
 }
 

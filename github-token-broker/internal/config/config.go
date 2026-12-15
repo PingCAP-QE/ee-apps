@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 type Config struct {
 	Server    Server       `yaml:"server"`
 	GitHub    GitHub       `yaml:"github"`
+	GSA       GSA          `yaml:"gsa"`
 	Cache     Cache        `yaml:"cache"`
 	Auth      Auth         `yaml:"auth"`
 	RateLimit RateLimit    `yaml:"rate_limit"`
@@ -29,6 +31,13 @@ type Config struct {
 	Policy    PolicyConfig `yaml:"policy"`
 
 	policy *authz.Policy
+}
+
+// GSA optionally delegates repositories without an App installation. No PAT is
+// loaded by this provider. Empty URL preserves the original App-only behavior.
+type GSA struct {
+	URL    string `yaml:"url"`
+	CAFile string `yaml:"ca_file"`
 }
 
 // Server configures the HTTP listener and optional additional HTTPS listener.
@@ -49,14 +58,12 @@ type TLS struct {
 	KeyFile  string `yaml:"key_file"`
 }
 
-// GitHub configures the GitHub App and the optional fallback PAT.
+// GitHub configures the GitHub App.
 type GitHub struct {
-	AppID           int64         `yaml:"app_id"`
-	PrivateKeyPath  string        `yaml:"private_key_path"`
-	APIURL          string        `yaml:"api_url"`
-	RequestTimeout  time.Duration `yaml:"request_timeout"`
-	FallbackPAT     string        `yaml:"fallback_pat"`
-	FallbackPATFile string        `yaml:"fallback_pat_file"`
+	AppID          int64         `yaml:"app_id"`
+	PrivateKeyPath string        `yaml:"private_key_path"`
+	APIURL         string        `yaml:"api_url"`
+	RequestTimeout time.Duration `yaml:"request_timeout"`
 }
 
 // Cache configures the in-memory installation token cache.
@@ -171,6 +178,12 @@ func (c *Config) applyDefaults() {
 
 // Validate checks required fields. The policy is validated by preparePolicy.
 func (c *Config) Validate() error {
+	if c.GSA.URL != "" {
+		u, err := url.Parse(c.GSA.URL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return fmt.Errorf("gsa.url must be an HTTPS origin without credentials, query or fragment")
+		}
+	}
 	if strings.TrimSpace(c.Server.Address) == "" {
 		return fmt.Errorf("server.address is required")
 	}
@@ -205,13 +218,6 @@ func (c *Config) Validate() error {
 	}
 	if !c.Reload.Disabled && c.Reload.Interval <= 0 {
 		return fmt.Errorf("reload.interval must be positive")
-	}
-	if c.GitHub.FallbackPAT == "" && c.GitHub.FallbackPATFile != "" {
-		data, err := os.ReadFile(c.GitHub.FallbackPATFile)
-		if err != nil {
-			return fmt.Errorf("read github.fallback_pat_file: %w", err)
-		}
-		c.GitHub.FallbackPAT = strings.TrimSpace(string(data))
 	}
 	return nil
 }
@@ -248,11 +254,6 @@ func (c *Config) preparePolicy(configPath string) error {
 // EffectivePolicy returns the resolved policy.
 func (c *Config) EffectivePolicy() *authz.Policy {
 	return c.policy
-}
-
-// HasFallback reports whether a fallback PAT is configured.
-func (c *Config) HasFallback() bool {
-	return c.GitHub.FallbackPAT != ""
 }
 
 // Provider supplies the current configuration.

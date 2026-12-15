@@ -20,14 +20,13 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 
 func TestConfigFromEnvOverrides(t *testing.T) {
 	env := map[string]string{
-		EnvBrokerURL:           " http://broker.example ",
-		EnvCallerTokenFile:     "/tmp/sa.token",
-		EnvCacheDir:            "/tmp/cache",
-		EnvPermissions:         "contents=read; pull_requests=read",
-		EnvHosts:               "github.com, github.example.com ",
-		EnvFallbackCredentials: "/tmp/.git-credentials",
-		EnvStateFile:           "/tmp/state",
-		EnvTimeout:             "3s",
+		EnvBrokerURL:       " http://broker.example ",
+		EnvCallerTokenFile: "/tmp/sa.token",
+		EnvCacheDir:        "/tmp/cache",
+		EnvPermissions:     "contents=read; pull_requests=read",
+		EnvHosts:           "github.com, github.example.com ",
+		EnvStateFile:       "/tmp/state",
+		EnvTimeout:         "3s",
 	}
 	cfg, err := ConfigFromEnv(func(key string) string { return env[key] })
 	if err != nil {
@@ -45,8 +44,8 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	if len(cfg.Hosts) != 2 || cfg.Hosts[0] != "github.com" || cfg.Hosts[1] != "github.example.com" {
 		t.Errorf("hosts = %v", cfg.Hosts)
 	}
-	if cfg.FallbackCredentialsFile != "/tmp/.git-credentials" || cfg.StateFile != "/tmp/state" {
-		t.Errorf("fallback/state = %q, %q", cfg.FallbackCredentialsFile, cfg.StateFile)
+	if cfg.StateFile != "/tmp/state" {
+		t.Errorf("state = %q", cfg.StateFile)
 	}
 	if cfg.Timeout.String() != "3s" {
 		t.Errorf("timeout = %v", cfg.Timeout)
@@ -61,6 +60,7 @@ func TestConfigFromEnvRejectsBadValues(t *testing.T) {
 		{name: "invalid permission pair", env: map[string]string{EnvPermissions: "contents"}},
 		{name: "invalid permission level", env: map[string]string{EnvPermissions: "contents=admin"}},
 		{name: "empty permission list", env: map[string]string{EnvPermissions: " ; "}},
+		{name: "removed PAT fallback", env: map[string]string{EnvFallbackCredentials: "/tmp/.git-credentials"}},
 		{name: "invalid timeout", env: map[string]string{EnvTimeout: "soon"}},
 	}
 	for _, tc := range tests {

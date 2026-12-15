@@ -15,9 +15,11 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
-// Issues GitHub App installation tokens.
+// Issues App tokens, optionally delegating App-uncovered repositories to GSA
+// broker.
 type Service interface {
-	// Issue a GitHub App installation token.
+	// Issue an App installation token or a registered GSA source credential. GSA
+	// PATs are not narrowed and have no claimed token expiry.
 	Issue(context.Context, *TokenPayload) (res *TokenResult, err error)
 	// Liveness check.
 	Healthz(context.Context) (res string, err error)
@@ -53,7 +55,8 @@ type TokenPayload struct {
 
 // TokenResult is the result type of the token service issue method.
 type TokenResult struct {
-	// Installation access token.
+	// GitHub App installation token, or the original source bot PAT when source is
+	// gsa.
 	Token string
 	// Token expiry (RFC3339).
 	ExpiresAt *string
@@ -86,6 +89,11 @@ func MakeNotFound(err error) *goa.ServiceError {
 // MakeRateLimited builds a goa.ServiceError from an error.
 func MakeRateLimited(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "rate_limited", false, false, false)
+}
+
+// MakeGsaUnavailable builds a goa.ServiceError from an error.
+func MakeGsaUnavailable(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "gsa_unavailable", false, false, false)
 }
 
 // MakeUpstream builds a goa.ServiceError from an error.

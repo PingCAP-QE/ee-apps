@@ -104,11 +104,14 @@ func TestResolvePinsApprovedPrivatePullWithoutMutations(t *testing.T) {
 	for _, v := range run.Spec.Params {
 		params[v.Name] = v.Value
 	}
-	if params["scenario"] != "gsa" || params["expected-tree"] != p.Tree || params["git-revision"] != req.ExpectedSHA || params["git-ref"] != req.ExpectedSHA || params["publisher-url"] != "" || params["image-publisher-url"] != "" || params["git-auth-app"] != "false" {
+	if params["scenario"] != "gsa" || params["expected-tree"] != p.Tree || params["git-revision"] != req.ExpectedSHA || params["git-ref"] != req.ExpectedSHA || params["publisher-url"] != "" || params["image-publisher-url"] != "" || params["git-auth-app"] != "true" {
 		t.Fatal("unsafe build inputs")
 	}
 	if _, exists := params["registry"]; exists {
 		t.Fatal("registry must be resolved by CI, never supplied by the source plan")
+	}
+	if strings.Contains(string(data), "gsa-source-token") {
+		t.Fatal("build plan must not mount the source PAT; checkout uses the token broker")
 	}
 	if strings.Contains(string(data), `"/management"`) || strings.Contains(string(data), `"/invitation"`) || strings.Contains(string(data), `"/source"`) {
 		t.Fatal("credential paths leaked into build plan")

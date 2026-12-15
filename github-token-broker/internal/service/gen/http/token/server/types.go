@@ -28,7 +28,8 @@ type IssueRequestBody struct {
 // IssueResponseBody is the type of the "token" service "issue" endpoint HTTP
 // response body.
 type IssueResponseBody struct {
-	// Installation access token.
+	// GitHub App installation token, or the original source bot PAT when source is
+	// gsa.
 	Token string `form:"token" json:"token" xml:"token"`
 	// Token expiry (RFC3339).
 	ExpiresAt *string `form:"expires_at,omitempty" json:"expires_at,omitempty" xml:"expires_at,omitempty"`
@@ -113,6 +114,24 @@ type IssueNotFoundResponseBody struct {
 // IssueRateLimitedResponseBody is the type of the "token" service "issue"
 // endpoint HTTP response body for the "rate_limited" error.
 type IssueRateLimitedResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
+// IssueGsaUnavailableResponseBody is the type of the "token" service "issue"
+// endpoint HTTP response body for the "gsa_unavailable" error.
+type IssueGsaUnavailableResponseBody struct {
 	// Name is the name of this class of errors.
 	Name string `form:"name" json:"name" xml:"name"`
 	// ID is a unique identifier for this particular occurrence of the problem.
@@ -254,6 +273,20 @@ func NewIssueNotFoundResponseBody(res *goa.ServiceError) *IssueNotFoundResponseB
 // result of the "issue" endpoint of the "token" service.
 func NewIssueRateLimitedResponseBody(res *goa.ServiceError) *IssueRateLimitedResponseBody {
 	body := &IssueRateLimitedResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewIssueGsaUnavailableResponseBody builds the HTTP response body from the
+// result of the "issue" endpoint of the "token" service.
+func NewIssueGsaUnavailableResponseBody(res *goa.ServiceError) *IssueGsaUnavailableResponseBody {
+	body := &IssueGsaUnavailableResponseBody{
 		Name:      res.Name,
 		ID:        res.ID,
 		Message:   res.Message,

@@ -187,15 +187,23 @@ type Event struct {
 }
 
 type Record struct {
-	Registration   Registration `json:"registration"`
-	Fingerprint    string       `json:"fingerprint"`
-	BotID          int64        `json:"bot_user_id"`
-	State          State        `json:"state"`
-	Reason         string       `json:"reason,omitempty"`
-	GrantAttemptAt time.Time    `json:"grant_attempt_at,omitempty"`
-	ManagedGrant   bool         `json:"managed_grant"`
-	InvitationID   int64        `json:"invitation_id,omitempty"`
-	RetryAt        time.Time    `json:"retry_at,omitempty"`
-	VerifiedAt     time.Time    `json:"verified_at,omitempty"`
-	Events         []Event      `json:"events"`
+	Registration                Registration `json:"registration"`
+	Fingerprint                 string       `json:"fingerprint"`
+	BotID                       int64        `json:"bot_user_id"`
+	State                       State        `json:"state"`
+	Reason                      string       `json:"reason,omitempty"`
+	GrantAttemptAt              time.Time    `json:"grant_attempt_at,omitempty"`
+	ManagedGrant                bool         `json:"managed_grant"`
+	InvitationID                int64        `json:"invitation_id,omitempty"`
+	RetryAt                     time.Time    `json:"retry_at,omitempty"`
+	VerifiedAt                  time.Time    `json:"verified_at,omitempty"`
+	SourceCredentialFingerprint string       `json:"source_credential_fingerprint,omitempty"`
+	Events                      []Event      `json:"events"`
+}
+
+// CredentialFingerprint binds readiness to a high-entropy credential without
+// persisting the credential itself. It must never be used as an API credential.
+func CredentialFingerprint(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

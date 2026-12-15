@@ -14,6 +14,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/cache"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/config"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/githubapp"
+	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/gsadelegate"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/metrics"
 	tokenapi "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/token"
 )
@@ -27,6 +28,7 @@ type Token struct {
 	logger    *slog.Logger
 	readiness func(context.Context) error
 	now       func() time.Time
+	delegate  gsadelegate.Delegator
 }
 
 // TokenOptions are the dependencies of the token service.
@@ -38,10 +40,14 @@ type TokenOptions struct {
 	Logger    *slog.Logger
 	Readiness func(context.Context) error
 	Now       func() time.Time
+	Delegate  gsadelegate.Delegator
 }
 
 // NewToken creates the token service implementation.
 func NewToken(opts TokenOptions) *Token {
+	if opts.Delegate == nil {
+		opts.Delegate = gsadelegate.Client{}
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -58,6 +64,7 @@ func NewToken(opts TokenOptions) *Token {
 		logger:    logger,
 		readiness: opts.Readiness,
 		now:       now,
+		delegate:  opts.Delegate,
 	}
 }
 
@@ -116,6 +123,24 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
+		// Only installation discovery can produce ErrNoInstallation. Never
+		// delegate policy denials, mint failures, rate limits or transport errors.
+		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" {
+			if len(permissions) != 1 || permissions["contents"] != "read" || (len(repositories) != 0 && (len(repositories) != 1 || !strings.EqualFold(repositories[0], repository))) {
+				return nil, tokenapi.MakeNotFound(err)
+			}
+			value, delegateErr := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), owner+"/"+repository)
+			if errors.Is(delegateErr, gsadelegate.ErrDenied) {
+				return nil, tokenapi.MakeForbidden(gsadelegate.ErrDenied)
+			}
+			if delegateErr != nil {
+				return nil, tokenapi.MakeGsaUnavailable(gsadelegate.ErrUnavailable)
+			}
+			s.metrics.Request("gsa", true)
+			s.auditIssue(caller, owner, repository, repositories, permissions, "gsa")
+			// No expiry is claimed for a static PAT; never put it in App cache.
+			return &tokenapi.TokenResult{Token: value, Source: "gsa"}, nil
+		}
 		switch {
 		case errors.Is(err, githubapp.ErrNoInstallation):
 			return nil, tokenapi.MakeNotFound(err)
@@ -127,15 +152,7 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 	}
 
 	s.metrics.Request(token.Source, true)
-	s.logger.Info("issued github token",
-		"namespace", caller.Namespace,
-		"service_account", caller.ServiceAccount,
-		"owner", owner,
-		"repository", repository,
-		"repositories", repositories,
-		"permissions", permissions,
-		"source", token.Source,
-	)
+	s.auditIssue(caller, owner, repository, repositories, permissions, token.Source)
 
 	result := &tokenapi.TokenResult{
 		Token:  token.Value,
@@ -150,6 +167,18 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		result.InstallationID = &installationID
 	}
 	return result, nil
+}
+
+func (s *Token) auditIssue(caller authz.Caller, owner, repository string, repositories []string, permissions map[string]string, source string) {
+	s.logger.Info("issued github token",
+		"namespace", caller.Namespace,
+		"service_account", caller.ServiceAccount,
+		"owner", owner,
+		"repository", repository,
+		"repositories", repositories,
+		"permissions", permissions,
+		"source", source,
+	)
 }
 
 // Healthz implements the liveness check.

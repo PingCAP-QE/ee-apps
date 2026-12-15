@@ -28,7 +28,8 @@ type IssueRequestBody struct {
 // IssueResponseBody is the type of the "token" service "issue" endpoint HTTP
 // response body.
 type IssueResponseBody struct {
-	// Installation access token.
+	// GitHub App installation token, or the original source bot PAT when source is
+	// gsa.
 	Token *string `form:"token,omitempty" json:"token,omitempty" xml:"token,omitempty"`
 	// Token expiry (RFC3339).
 	ExpiresAt *string `form:"expires_at,omitempty" json:"expires_at,omitempty" xml:"expires_at,omitempty"`
@@ -113,6 +114,24 @@ type IssueNotFoundResponseBody struct {
 // IssueRateLimitedResponseBody is the type of the "token" service "issue"
 // endpoint HTTP response body for the "rate_limited" error.
 type IssueRateLimitedResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// IssueGsaUnavailableResponseBody is the type of the "token" service "issue"
+// endpoint HTTP response body for the "gsa_unavailable" error.
+type IssueGsaUnavailableResponseBody struct {
 	// Name is the name of this class of errors.
 	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
 	// ID is a unique identifier for this particular occurrence of the problem.
@@ -289,6 +308,21 @@ func NewIssueRateLimited(body *IssueRateLimitedResponseBody) *goa.ServiceError {
 	return v
 }
 
+// NewIssueGsaUnavailable builds a token service issue endpoint gsa_unavailable
+// error.
+func NewIssueGsaUnavailable(body *IssueGsaUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
 // NewIssueUpstream builds a token service issue endpoint upstream error.
 func NewIssueUpstream(body *IssueUpstreamResponseBody) *goa.ServiceError {
 	v := &goa.ServiceError{
@@ -343,8 +377,8 @@ func ValidateIssueResponseBody(body *IssueResponseBody) (err error) {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.expires_at", *body.ExpiresAt, goa.FormatDateTime))
 	}
 	if body.Source != nil {
-		if !(*body.Source == "app" || *body.Source == "pat") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "pat"}))
+		if !(*body.Source == "app" || *body.Source == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "gsa"}))
 		}
 	}
 	return
@@ -449,6 +483,30 @@ func ValidateIssueNotFoundResponseBody(body *IssueNotFoundResponseBody) (err err
 // ValidateIssueRateLimitedResponseBody runs the validations defined on
 // issue_rate_limited_response_body
 func ValidateIssueRateLimitedResponseBody(body *IssueRateLimitedResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateIssueGsaUnavailableResponseBody runs the validations defined on
+// issue_gsa_unavailable_response_body
+func ValidateIssueGsaUnavailableResponseBody(body *IssueGsaUnavailableResponseBody) (err error) {
 	if body.Name == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
 	}

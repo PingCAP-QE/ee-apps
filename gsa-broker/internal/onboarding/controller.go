@@ -18,10 +18,11 @@ type GitHub interface {
 }
 
 type Controller struct {
-	Config                 Config
-	Store                  *Store
-	Admin, Inviter, Source GitHub
-	Now                    func() time.Time
+	Config                      Config
+	Store                       *Store
+	Admin, Inviter, Source      GitHub
+	Now                         func() time.Time
+	sourceCredentialFingerprint string
 }
 
 func NewController(cfg Config, store *Store) (*Controller, error) {
@@ -42,7 +43,7 @@ func NewController(cfg Config, store *Store) (*Controller, error) {
 		tokens = append(tokens, token)
 	}
 	return &Controller{Config: cfg, Store: store, Admin: NewClient(tokens[0]),
-		Inviter: NewClient(tokens[1]), Source: NewClient(tokens[2]), Now: time.Now}, nil
+		Inviter: NewClient(tokens[1]), Source: NewClient(tokens[2]), Now: time.Now, sourceCredentialFingerprint: CredentialFingerprint(tokens[2])}, nil
 }
 
 // ReconcileAll processes withdrawals before new operations. Missing/disabled
@@ -85,6 +86,7 @@ func (c *Controller) change(record *Record, state State, reason string) error {
 	record.State, record.Reason = state, reason
 	if state != AccessReady || reason != "" {
 		record.VerifiedAt = time.Time{}
+		record.SourceCredentialFingerprint = ""
 	}
 	return c.Store.Save()
 }
@@ -92,6 +94,7 @@ func (c *Controller) change(record *Record, state State, reason string) error {
 func (c *Controller) failure(record *Record, err error) error {
 	record.Reason = err.Error() // Adapter errors are fixed codes, never response bodies/tokens.
 	record.VerifiedAt = time.Time{}
+	record.SourceCredentialFingerprint = ""
 	var api *APIError
 	if errors.As(err, &api) && !api.RetryAt.IsZero() {
 		record.RetryAt = api.RetryAt
@@ -284,6 +287,7 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 	// Readiness depends on the source credential, never the invitation or admin token.
 	if err := c.probe(ctx, r); err == nil {
 		record.VerifiedAt = c.Now().UTC()
+		record.SourceCredentialFingerprint = c.sourceCredentialFingerprint
 		return c.change(record, AccessReady, "")
 	} else {
 		var api *APIError

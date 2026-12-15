@@ -2,11 +2,14 @@ package onboarding
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -370,6 +373,46 @@ func TestInvitationBinding(t *testing.T) {
 		mutate(&i)
 		if MatchesInvitation(i, r, 2, testNow) {
 			t.Fatal("invalid invitation matched")
+		}
+	}
+}
+
+func TestReadinessBindsValidatedSourceCredential(t *testing.T) {
+	original, _ := fixture(t)
+	cfg := original.Config
+	dir := t.TempDir()
+	cfg.AdminTokenFile = filepath.Join(dir, "admin")
+	cfg.InvitationTokenFile = filepath.Join(dir, "invite")
+	cfg.SourceTokenFile = filepath.Join(dir, "source")
+	for path, token := range map[string]string{cfg.AdminTokenFile: "admin-token", cfg.InvitationTokenFile: "invite-token", cfg.SourceTokenFile: "source-token-A"} {
+		if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range []string{"source-token-A", "source-token-B"} {
+		if err := os.WriteFile(cfg.SourceTokenFile, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := NewController(cfg, original.Store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Admin, c.Inviter, c.Source, c.Now = original.Admin, original.Inviter, original.Source, original.Now
+		ready(t, c)
+		encoded, err := json.Marshal(c.Store.Records["op-1"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		if err := json.Unmarshal(encoded, &record); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+		if record["source_credential_fingerprint"] != want {
+			t.Fatal("readiness is not bound to the credential actually checked")
+		}
+		if strings.Contains(string(encoded), token) {
+			t.Fatal("ledger persisted plaintext credential")
 		}
 	}
 }

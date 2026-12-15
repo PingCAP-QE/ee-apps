@@ -503,3 +503,56 @@ func TestPermissionsForRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestGSACredentialIsNeverCached(t *testing.T) {
+	for _, expiry := range []string{"", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)} {
+		calls := 0
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			body := map[string]string{"token": "source-test-credential", "source": "gsa"}
+			if expiry != "" {
+				body["expires_at"] = expiry
+			}
+			json.NewEncoder(w).Encode(body)
+		}))
+		base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(http.NoBody), Request: req}, nil
+		})
+		client := &http.Client{Transport: testTransport(t, broker.URL, "", base)}
+		for range 2 {
+			resp, err := client.Get("https://api.github.com/repos/org/private/contents")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		broker.Close()
+		if calls != 2 {
+			t.Fatal("GSA credential entered the HTTP transport cache")
+		}
+	}
+}
+
+func TestGSAUnavailableNeverUsesStaticFallback(t *testing.T) {
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("goa-error", "gsa_unavailable")
+		http.Error(w, `{"name":"gsa_unavailable","message":"credential service unavailable"}`, http.StatusServiceUnavailable)
+	}))
+	defer broker.Close()
+	calls := 0
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(http.NoBody), Request: req}, nil
+	})
+	transport := testTransport(t, broker.URL, "static-fallback", base)
+	fallbacks := 0
+	transport.onFallback = func(string, error) { fallbacks++ }
+	client := &http.Client{Transport: transport}
+	if resp, err := client.Get("https://api.github.com/repos/example-org/example-repo/git/ref/heads/main"); err == nil {
+		resp.Body.Close()
+		t.Fatal("GSA failure used a static token")
+	}
+	if calls != 0 || fallbacks != 0 {
+		t.Fatal("terminal delegation failure reached static fallback or GitHub")
+	}
+}

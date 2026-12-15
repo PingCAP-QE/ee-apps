@@ -14,11 +14,46 @@ where user credentials are blocked but GitHub App installation tokens are not.
 4. The broker resolves the GitHub App installation for the target repository
    and mints an installation token. Tokens can be narrowed to specific
    repositories and permissions.
-5. If the App is not installed for an owner, the broker can fall back to a
-   configured PAT (`source: "pat"` in the response).
+5. If repository installation discovery returns not found and `gsa.url` is
+   configured, delegate to GSA broker. It independently authenticates both the
+   relay and original caller, and validates registration and current access.
+   If `gsa.url` is empty, preserve the original not-found response immediately.
+   Policy denials, mint failures, rate limits, timeouts and upstream errors never
+   trigger delegation. The broker has no local PAT fallback.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
+
+GSA credentials have `source: "gsa"` and no `expires_at`: they are the source
+bot's original PAT, not a narrowed or short-lived installation token. Neither
+broker nor the updated git helper caches them. The helper reports the actual
+source and supports `check-gsa-support` so checkout can reject older helper
+images before requesting a PAT. HTTP responses prohibit caching. GSA failure
+is terminal; it does not fall back to a locally stored PAT. A delegation outage
+returns HTTP 503 with `goa-error: gsa_unavailable`; the HTTP client preserves
+that error and suppresses its static-token fallback. Actual GSA denials remain
+403. Unsupported GSA scopes keep the original App not-found result without
+calling GSA. Successful App and GSA issuance both emit token-free caller,
+repository, permission and source audit events.
+
+Upgrade every HTTP client consumer (including tibuild and chatops) and the git
+helper before enabling `gsa.url`. Older HTTP clients do not recognize the new
+terminal error and may cache GSA credentials.
+
+Optional configuration (disabled by default):
+
+```yaml
+gsa:
+  url: https://gsa-onboarding.tibuild.svc:8443
+  ca_file: /etc/github-token-broker/gsa-ca/ca.crt
+```
+
+The relay uses `auth.token_file` for its own service identity and forwards the
+original caller's verified bearer proof for independent TokenReview. GSA broker
+owns the allowed caller list and all advisory registrations. Existing broker
+policy still authorizes the caller/repository/permissions before App discovery.
+Only a single repository with `contents: read` can be delegated; no additional
+client scenario or credential-selection parameter is introduced.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
@@ -138,8 +173,6 @@ Error responses never include token material.
 See [config.example.yaml](./config.example.yaml). Notable settings:
 
 - `github.app_id`, `github.private_key_path`: GitHub App credentials.
-- `github.fallback_pat_file`: optional PAT for owners where the App is not
-  installed (prefer a mounted Secret over inline values).
 - `cache.ttl_margin`: stop using a cached token this long before expiry.
 - `cache.min_remaining`: least lifetime a caller may be handed (default `15m`).
   Entries are keyed by the requested repository set and permissions, not by the
@@ -183,7 +216,7 @@ The broker polls the configuration file (and `policy.file`, when configured)
 every `reload.interval` and swaps valid configurations atomically. Invalid
 files are rejected and the previous configuration is kept.
 
-Hot-reloadable settings: policy rules, fallback PAT, rate limit, cache TTL
+Hot-reloadable settings: policy rules, rate limit, cache TTL
 margin, and the policy file path. Server listener settings and GitHub App
 credentials/Auth settings require a restart (a warning is logged when they
 change).
@@ -321,7 +354,7 @@ git-credential erase    # drops the cached token after a rejected credential
 
 It authenticates to the broker with the pod ServiceAccount token, requests
 `contents: read` (configurable) for the repository in the git request and caches
-each token on disk until 5 minutes before expiry, so a build longer than one
+App tokens on disk until 5 minutes before expiry, so a build longer than one
 hour keeps working without minting on every git operation.
 
 | Variable | Default | Purpose |
@@ -331,11 +364,14 @@ hour keeps working without minting on every git operation.
 | `GIT_AUTH_PERMISSIONS` | `contents=read` | `name=level` pairs separated by `;` |
 | `GIT_AUTH_HOSTS` | `github.com` | comma-separated hosts allowed to receive a token |
 | `GIT_AUTH_CACHE_DIR` | user cache dir | minted token cache |
-| `GIT_AUTH_FALLBACK_CREDENTIALS` | unset | optional `.git-credentials` file used when the broker denies the request |
-| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app` or `pat`) for auditing |
+| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app` or `gsa`) for auditing |
 | `GIT_AUTH_TIMEOUT` | `10s` | per-request timeout |
 
 The helper never receives the App private key and never logs token material.
+GSA credentials are never cached. Broker failures return an error without reading
+local `.git-credentials`. The legacy `-fallback-credentials` setup flag accepts
+only an empty value for compatibility with existing Tekton setup steps; nonempty
+legacy flag, environment or JSON fallback settings are rejected.
 
 ## Security notes
 

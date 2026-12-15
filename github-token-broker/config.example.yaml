@@ -16,9 +16,6 @@ github:
   private_key_path: /etc/github-token-broker/private-key.pem
   api_url: https://api.github.com
   request_timeout: 30s
-  # Optional: used when the App is not installed for a repository.
-  # Prefer mounting the token from a Secret at fallback_pat_file over inlining it.
-  # fallback_pat_file: /etc/github-token-broker/fallback-pat
 
 cache:
   ttl_margin: 5m
@@ -110,3 +107,8 @@ policy:
           repositories: ["example-repo"]
           max_permissions:
             contents: read
+
+# Optional GSA delegation. Empty URL preserves App-only behavior.
+gsa:
+  url: ""
+  ca_file: ""

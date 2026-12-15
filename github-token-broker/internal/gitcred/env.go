@@ -27,12 +27,14 @@ const (
 // ConfigFromEnv builds a Config from the process environment. It is separated
 // from main so the parsing rules stay testable.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
+	if strings.TrimSpace(getenv(EnvFallbackCredentials)) != "" {
+		return Config{}, fmt.Errorf("gitcred: %s is no longer supported; configure GSA delegation in the broker", EnvFallbackCredentials)
+	}
 	cfg := Config{
-		BrokerURL:               strings.TrimSpace(getenv(EnvBrokerURL)),
-		TokenFile:               strings.TrimSpace(getenv(EnvCallerTokenFile)),
-		CacheDir:                strings.TrimSpace(getenv(EnvCacheDir)),
-		FallbackCredentialsFile: strings.TrimSpace(getenv(EnvFallbackCredentials)),
-		StateFile:               strings.TrimSpace(getenv(EnvStateFile)),
+		BrokerURL: strings.TrimSpace(getenv(EnvBrokerURL)),
+		TokenFile: strings.TrimSpace(getenv(EnvCallerTokenFile)),
+		CacheDir:  strings.TrimSpace(getenv(EnvCacheDir)),
+		StateFile: strings.TrimSpace(getenv(EnvStateFile)),
 	}
 	if cfg.BrokerURL == "" {
 		cfg.BrokerURL = defaultBrokerServiceURL

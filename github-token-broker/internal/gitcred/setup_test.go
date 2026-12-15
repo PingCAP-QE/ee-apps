@@ -11,11 +11,10 @@ import (
 func TestSetupWritesConfigAndFragment(t *testing.T) {
 	home := t.TempDir()
 	result, err := Setup(SetupOptions{
-		Home:                home,
-		BrokerURL:           "http://broker.example",
-		Permissions:         "contents=read;pull_requests=read",
-		Hosts:               "github.com, github.example.com",
-		FallbackCredentials: "/tekton/home/.git-credentials",
+		Home:        home,
+		BrokerURL:   "http://broker.example",
+		Permissions: "contents=read;pull_requests=read",
+		Hosts:       "github.com, github.example.com",
 	})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)

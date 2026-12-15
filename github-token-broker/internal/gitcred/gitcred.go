@@ -16,7 +16,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,10 +29,10 @@ const (
 	// installation token in HTTP basic auth.
 	defaultUsername = "x-access-token"
 
-	// ModeApp and ModePAT are the values recorded in the state file so callers
+	// Credential sources are recorded in the state file so callers
 	// can report which credential source was used for auditing.
 	ModeApp = "app"
-	ModePAT = "pat"
+	ModeGSA = "gsa"
 
 	defaultTimeout = 10 * time.Second
 	defaultMargin  = 5 * time.Minute
@@ -60,11 +59,7 @@ type Config struct {
 	// Hosts lists the git hosts that may receive a token. Empty means
 	// github.com only.
 	Hosts []string
-	// FallbackCredentialsFile is an optional .git-credentials file used when the
-	// broker denies the request, so a repository outside the App installation
-	// can still fall back to a PAT. Empty disables the fallback.
-	FallbackCredentialsFile string
-	// StateFile records the last successful credential source (app or pat).
+	// StateFile records the last successful credential source (app or gsa).
 	StateFile string
 	// Timeout bounds a single broker request.
 	Timeout time.Duration
@@ -74,7 +69,7 @@ type Config struct {
 	Now func() time.Time
 	// Client is the HTTP client used for broker requests, overridable in tests.
 	Client *http.Client
-	// Logger receives warnings about the fallback path. Defaults to a logger
+	// Logger receives warnings about state file writes. Defaults to a logger
 	// writing to os.Stderr.
 	Logger *slog.Logger
 }
@@ -161,18 +156,14 @@ func (h *Helper) Get(ctx context.Context, req Request) (Response, error) {
 	}
 	token, err := h.token(ctx, repo)
 	if err != nil {
-		var be *brokerError
-		if !(errors.As(err, &be) && be.denied) {
-			if resp, ok := h.fallback(req.Host); ok {
-				h.logger.Warn("token broker unavailable, using fallback PAT", "repo", repo, "error", err)
-				h.setState(ModePAT)
-				return resp, nil
-			}
-		}
 		return Response{}, err
 	}
-	h.setState(ModeApp)
-	return Response{Username: defaultUsername, Password: token}, nil
+	mode := token.Source
+	if mode == "" {
+		mode = ModeApp
+	}
+	h.setState(mode)
+	return Response{Username: defaultUsername, Password: token.Token}, nil
 }
 
 // Erase drops any cached token for the request, so a rejected credential is
@@ -201,20 +192,23 @@ func (h *Helper) inScope(req Request) bool {
 	return false
 }
 
-func (h *Helper) token(ctx context.Context, repo string) (string, error) {
+func (h *Helper) token(ctx context.Context, repo string) (cachedToken, error) {
 	now := h.cfg.Now()
-	if cached, ok := h.loadCached(repo); ok && cached.ExpiresAt.After(now.Add(h.cfg.Margin)) {
-		return cached.Token, nil
+	if cached, ok := h.loadCached(repo); ok && (cached.Source == "" || cached.Source == ModeApp) && cached.ExpiresAt.After(now.Add(h.cfg.Margin)) {
+		return cached, nil
 	}
 	minted, err := h.mint(ctx, repo)
 	if err != nil {
-		return "", err
+		return cachedToken{}, err
 	}
-	h.storeCached(repo, minted)
-	return minted.Token, nil
+	if minted.Source == "" || minted.Source == ModeApp {
+		h.storeCached(repo, minted)
+	}
+	return minted, nil
 }
 
 type cachedToken struct {
+	Source    string    `json:"source,omitempty"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -267,6 +261,7 @@ type tokenPayload struct {
 }
 
 type tokenResponse struct {
+	Source    string    `json:"source"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -326,9 +321,8 @@ func (h *Helper) mintOnce(ctx context.Context, callerToken string, body []byte) 
 	}
 	if resp.StatusCode != http.StatusOK {
 		return cachedToken{}, fmt.Errorf("gitcred: %w", &brokerError{
-			err:    fmt.Errorf("token broker returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(payload))),
-			retry:  resp.StatusCode >= 500,
-			denied: resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden,
+			err:   fmt.Errorf("token broker returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(payload))),
+			retry: resp.StatusCode >= 500,
 		})
 	}
 	var out tokenResponse
@@ -338,17 +332,19 @@ func (h *Helper) mintOnce(ctx context.Context, callerToken string, body []byte) 
 	if strings.TrimSpace(out.Token) == "" {
 		return cachedToken{}, errEmptyToken
 	}
-	return cachedToken{Token: out.Token, ExpiresAt: out.ExpiresAt}, nil
+	if out.Source != "" && out.Source != ModeApp && out.Source != ModeGSA {
+		return cachedToken{}, errors.New("gitcred: unsupported credential source")
+	}
+	if out.Source == ModeGSA && !out.ExpiresAt.IsZero() {
+		return cachedToken{}, errors.New("gitcred: GSA credential must not claim token expiry")
+	}
+	return cachedToken{Token: out.Token, ExpiresAt: out.ExpiresAt, Source: out.Source}, nil
 }
 
 // brokerError carries the retry decision without exposing token material.
 type brokerError struct {
 	err   error
 	retry bool
-	// denied marks an authorization answer (401/403) as opposed to a transient
-	// failure. A denial must not be downgraded to the fallback credentials:
-	// that would turn "the broker said no" into a full-scope PAT.
-	denied bool
 }
 
 func (e *brokerError) Error() string { return e.err.Error() }
@@ -357,38 +353,6 @@ func (e *brokerError) Unwrap() error { return e.err }
 func retryable(err error) bool {
 	var be *brokerError
 	return errors.As(err, &be) && be.retry
-}
-
-func (h *Helper) fallback(host string) (Response, bool) {
-	if h.cfg.FallbackCredentialsFile == "" {
-		return Response{}, false
-	}
-	file, err := os.Open(h.cfg.FallbackCredentialsFile)
-	if err != nil {
-		return Response{}, false
-	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		parsed, err := url.Parse(line)
-		if err != nil || !strings.EqualFold(parsed.Hostname(), host) {
-			continue
-		}
-		if parsed.User == nil {
-			continue
-		}
-		password, _ := parsed.User.Password()
-		if password == "" {
-			continue
-		}
-		return Response{Username: parsed.User.Username(), Password: password}, true
-	}
-	return Response{}, false
 }
 
 func (h *Helper) setState(mode string) {
