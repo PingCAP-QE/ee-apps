@@ -125,14 +125,6 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 	})
 	if err != nil {
 		if decision.RestrictToRepository {
-			reason := "upstream"
-			switch {
-			case errors.Is(err, githubapp.ErrNoInstallation):
-				reason = "not_installed"
-			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-				reason = "timeout"
-			}
-			s.metrics.RestrictedMintFailure(reason)
 			// Existing clients treat 403 as terminal; 404/5xx may use a PAT.
 			return nil, tokenapi.MakeForbidden(errors.New("repository-restricted App authorization is unavailable"))
 		}

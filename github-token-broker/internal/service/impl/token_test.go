@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +20,9 @@ import (
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/cache"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/config"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/githubapp"
+	tokenserver "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/http/token/server"
 	tokenapi "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/token"
+	goahttp "goa.design/goa/v3/http"
 )
 
 type fakeMinter struct {
@@ -228,5 +234,158 @@ func TestNormalizeRepositories(t *testing.T) {
 	got := normalizeRepositories([]string{" b ", "a", "B", "a", ""})
 	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
 		t.Fatalf("unexpected repositories: %#v", got)
+	}
+}
+
+func TestIssueRestrictedRepositoryScope(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`
+github: {app_id: 1, private_key_path: /not-opened/key.pem}
+gsa: {url: https://gsa.example.com}
+policy:
+  rules:
+    - caller: {namespace: ci, service_account: checkout}
+      allow:
+        - owner: example-org
+          repositories: [example-repo, another-repo]
+          max_permissions: {contents: write}
+          restrict_to_repository: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, level string
+		repos       []string
+	}{
+		{name: "default read"},
+		{name: "empty list", repos: []string{}},
+		{name: "normalized write", level: "WRITE"},
+		{name: "explicit target", repos: []string{"example-repo"}},
+		{name: "case insensitive duplicates", repos: []string{"EXAMPLE-REPO", "example-repo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			minter := &fakeMinter{token: githubapp.Token{Value: "synthetic-app"}}
+			svc := newService(cfg, minter, nil)
+			delegate := &fakeDelegate{}
+			svc.delegate = delegate
+			payload := &tokenapi.TokenPayload{Repo: "example-org/example-repo", Repositories: tc.repos}
+			level := "read"
+			if tc.level != "" {
+				payload.Permissions = map[string]string{" Contents ": tc.level}
+				level = strings.ToLower(tc.level)
+			}
+			result, err := svc.Issue(callerContext(), payload)
+			if err != nil || result.Source != "app" || minter.calls != 1 || delegate.calls != 0 ||
+				!slices.Equal(minter.repos, []string{"example-repo"}) || !maps.Equal(minter.perms, map[string]string{"contents": level}) {
+				t.Fatalf("Issue=%#v, %v; mint=%d repos=%v perms=%v delegate=%d", result, err, minter.calls, minter.repos, minter.perms, delegate.calls)
+			}
+		})
+	}
+}
+
+func TestIssueRestrictedMintFailures(t *testing.T) {
+	for _, mintErr := range []error{
+		githubapp.ErrNoInstallation,
+		fmt.Errorf("discovery: %w", githubapp.ErrNoInstallation),
+		errors.New("synthetic-sensitive-upstream-detail"),
+		context.DeadlineExceeded,
+		context.Canceled,
+	} {
+		t.Run(mintErr.Error(), func(t *testing.T) {
+			cfg := testConfig(t, "read")
+			cfg.EffectivePolicy().Rules[0].Allow[0].RestrictToRepository = true
+			cfg.GSA.URL = "https://gsa.example.com"
+			minter := &fakeMinter{err: mintErr}
+			svc := newService(cfg, minter, nil)
+			delegate := &fakeDelegate{}
+			svc.delegate = delegate
+			_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
+			gerr := serviceError(t, err)
+			if gerr.Name != "forbidden" || gerr.Message != "repository-restricted App authorization is unavailable" {
+				t.Fatalf("restricted error = %#v", gerr)
+			}
+			response := httptest.NewRecorder()
+			if err := tokenserver.EncodeIssueError(goahttp.ResponseEncoder, nil)(context.Background(), response, err); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 403 || response.Header().Get("goa-error") != "forbidden" || minter.calls != 1 || delegate.calls != 0 {
+				t.Fatalf("wire denial = %d %s; mint=%d delegate=%d", response.Code, response.Body.String(), minter.calls, delegate.calls)
+			}
+		})
+	}
+}
+
+func TestIssueRepositoryRestrictionReloadCache(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(`
+github: {app_id: 1, private_key_path: /not-opened/key.pem}
+policy: {file: policy.yaml}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	update := func(setting string) {
+		t.Helper()
+		policy := fmt.Sprintf(`
+rules:
+  - caller: {namespace: ci, service_account: checkout}
+    allow:
+      - owner: example-org
+        repositories: [example-repo, another-repo]
+        max_permissions: {contents: read}
+        restrict_to_repository: %s
+`, setting)
+		if err := os.WriteFile(filepath.Join(dir, "policy.yaml"), []byte(policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update("false")
+	store, err := config.NewStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minter := &fakeMinter{token: githubapp.Token{Value: "synthetic-wide", ExpiresAt: time.Now().Add(time.Hour)}}
+	svc := newService(store.Current(), minter, nil)
+	svc.config = store
+	issue := func(repos []string, want string) {
+		t.Helper()
+		result, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo", Repositories: repos})
+		if err != nil || result.Token != want {
+			t.Fatalf("Issue = %#v, %v, want %s", result, err, want)
+		}
+	}
+	issue(nil, "synthetic-wide")
+	if len(minter.repos) != 0 {
+		t.Fatalf("false narrowed read scope: %v", minter.repos)
+	}
+	issue([]string{"example-repo", "another-repo"}, "synthetic-wide")
+	if minter.calls != 2 || !slices.Equal(minter.repos, []string{"another-repo", "example-repo"}) {
+		t.Fatalf("wide mint=%d repos=%v", minter.calls, minter.repos)
+	}
+	update("true")
+	if err := store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	minter.token.Value = "synthetic-narrow"
+	issue(nil, "synthetic-narrow")
+	issue([]string{"example-repo"}, "synthetic-narrow")
+	if minter.calls != 3 || !slices.Equal(minter.repos, []string{"example-repo"}) {
+		t.Fatalf("narrow mint=%d repos=%v", minter.calls, minter.repos)
+	}
+	_, err = svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo", Repositories: []string{"example-repo", "another-repo"}})
+	if serviceError(t, err).Name != "forbidden" {
+		t.Fatalf("expanded cached request = %v", err)
+	}
+	update("false")
+	if err := store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	issue(nil, "synthetic-wide")
+	if minter.calls != 3 {
+		t.Fatalf("unexpected mint after reload: %d", minter.calls)
 	}
 }
