@@ -23,7 +23,7 @@ const gsaTestFork = "pingcap/tidb-ghsa-aaaa-bbbb-cccc"
 
 func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 	s := &devbuildsrvc{}
-	for _, ref := range []string{"branch/release-8.5", "pull/1", "commit/" + allowlistTestSHA} {
+	for _, ref := range []string{"branch/release-8.5", "pull/1", "commit/" + allowlistTestSHA, "tag/v8.5.6"} {
 		record := &ent.DevBuild{ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa), GithubRepo: gsaTestFork, GitRef: ref, GitHash: allowlistTestSHA}
 		event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/release-8.5", BaseRef: "release-8.5", SHA: allowlistTestSHA})
 		require.NoError(t, err)
@@ -31,87 +31,136 @@ func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 		if ref == "pull/1" {
 			kind = "pull_request"
 		}
+		if ref == "tag/v8.5.6" {
+			kind = "create"
+		}
 		require.Equal(t, "net.pingcap.tibuild.gsa."+kind, event.Type())
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(event.Data(), &body))
 		require.Equal(t, map[string]any{"scenario": "gsa"}, body["tibuild"])
 		require.Equal(t, gsaTestFork, body["repository"].(map[string]any)["full_name"])
 		require.Equal(t, allowlistTestSHA, event.Extensions()["paramgitrevision"])
+		if kind == "create" {
+			require.Equal(t, allowlistTestSHA, body["after"])
+		}
 	}
 }
 
 func TestGSAPrivateForkTargetPreservesProductPolicy(t *testing.T) {
-	env := newAllowlistTestEnv(t, nil, nil)
+	env := newAllowlistTestEnv(t, []string{"pingcap/*", "tikv/*", "example/*"}, map[string]string{
+		"tidb": "pingcap/tidb", "br": "pingcap/tidb", "pd": "tikv/pd", "tikv": "tikv/tikv", "custom": "example/custom-engine",
+	})
+	for _, tc := range []struct{ product, repo, edition, platform, ref string }{
+		{"tidb", gsaTestFork, "community", LinuxAmd64, "pull/1"},
+		{"pd", "tikv/pd-ghsa-aaaa-bbbb-cccc", "enterprise", LinuxArm64, "branch/release-8.5"},
+		{"tikv", "tikv/tikv-ghsa-aaaa-bbbb-cccc", "fips", "linux", "commit/" + allowlistTestSHA},
+		{"br", gsaTestFork, "enterprise", DarwinArm64, "tag/v8.5.6"},
+		{"custom", "example/custom-engine-ghsa-aaaa-bbbb-cccc", "community", "linux", "pull/2"},
+	} {
+		t.Run(tc.product, func(t *testing.T) {
+			r := &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: tc.product, GithubRepo: new(tc.repo), Edition: tc.edition, Platform: tc.platform, GitRef: tc.ref}
+			repo, edition, err := env.service.currentProducts().resolveBuildTarget(r)
+			require.NoError(t, err)
+			require.Equal(t, tc.repo, repo)
+			require.Equal(t, tc.edition, edition)
+		})
+	}
 	valid := devbuild.DevBuildSpec{Scenario: new("gsa"), Product: "tidb", GithubRepo: new(gsaTestFork), Edition: "community", Platform: LinuxAmd64, GitRef: "pull/1"}
-	repo, edition, err := env.service.currentProducts().resolveBuildTarget(&valid)
-	require.NoError(t, err)
-	require.Equal(t, gsaTestFork, repo)
-	require.Equal(t, "community", edition)
 	for _, mutate := range []func(*devbuild.DevBuildSpec){
 		func(r *devbuild.DevBuildSpec) { r.GithubRepo = new("attacker/tidb-ghsa-aaaa-bbbb-cccc") },
 		func(r *devbuild.DevBuildSpec) { r.GithubRepo = new("pingcap/tidb") },
-		func(r *devbuild.DevBuildSpec) { r.Product = "pd" },
-		func(r *devbuild.DevBuildSpec) { r.Platform = DarwinArm64 },
-		func(r *devbuild.DevBuildSpec) { r.GitRef = "tag/v8.5.6" },
-		func(r *devbuild.DevBuildSpec) { r.Edition = "enterprise" },
+
+		func(r *devbuild.DevBuildSpec) { r.Edition = "unknown" },
 	} {
 		r := valid
 		mutate(&r)
 		_, _, err := env.service.currentProducts().resolveBuildTarget(&r)
 		require.Error(t, err)
 	}
-	// A fork-shaped name does not widen ordinary dev/hotfix repository access.
+	// Ordinary scenarios still apply their unchanged repository policy.
+	require.NoError(t, env.service.configureProducts(&config.Service{DevBuild: config.DevBuild{Products: map[string]config.DevBuildProduct{"tidb": {Repositories: []string{"pingcap/tidb"}}, "pd": {Repositories: []string{"tikv/pd"}}}}}))
+	mismatch := valid
+	mismatch.Product = "pd"
+	_, _, mismatchErr := env.service.currentProducts().resolveBuildTarget(&mismatch)
+	require.Error(t, mismatchErr)
 	normal := valid
 	normal.Scenario = new("dev")
-	_, _, err = env.service.currentProducts().resolveBuildTarget(&normal)
+	_, _, err := env.service.currentProducts().resolveBuildTarget(&normal)
+	require.Error(t, err)
+}
+
+func TestGSATargetUsesConfiguredEditionRepositoryAndPluginPolicy(t *testing.T) {
+	env := newAllowlistTestEnv(t, nil, nil)
+	require.NoError(t, env.service.configureProducts(&config.Service{DevBuild: config.DevBuild{Products: map[string]config.DevBuildProduct{
+		"tikv": {Repositories: []string{"tikv/tikv", "pingcap/ticse"}},
+		"tidb": {Repositories: []string{"pingcap/tidb"}},
+	}}}))
+	request := &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: "tikv", GithubRepo: new("pingcap/ticse-ghsa-aaaa-bbbb-cccc"), Edition: "nextgen", Platform: LinuxArm64, GitRef: "pull/1"}
+	repo, edition, err := env.service.currentProducts().resolveBuildTarget(request)
+	require.NoError(t, err)
+	require.Equal(t, *request.GithubRepo, repo)
+	require.Equal(t, "nextgen", edition)
+	request.GithubRepo = new("tikv/tikv-ghsa-aaaa-bbbb-cccc")
+	_, _, err = env.service.currentProducts().resolveBuildTarget(request)
+	require.Error(t, err)
+	request = &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: "tidb", GithubRepo: new(gsaTestFork), Edition: "enterprise", Platform: LinuxArm64, GitRef: "pull/1", PluginGitRef: new("branch/release-8.5")}
+	_, _, err = env.service.currentProducts().resolveBuildTarget(request)
+	require.NoError(t, err)
+	request.Edition = "community"
+	_, _, err = env.service.currentProducts().resolveBuildTarget(request)
 	require.Error(t, err)
 }
 
 func TestGSACreateAndRerunUseBrokerSourceAndKeepRecordedSHA(t *testing.T) {
-	env := newAllowlistTestEnv(t, nil, nil)
-	var paths []string
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.Contains(r.URL.Path, "/pulls/"):
-			fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"release-8.5"}}`, allowlistTestSHA)
-		case strings.HasSuffix(r.URL.Path, "/commits/"+allowlistTestSHA):
-			fmt.Fprintf(w, `{"sha":%q}`, allowlistTestSHA)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer api.Close()
-	client, err := github.NewClient(github.WithHTTPClient(api.Client()), github.WithURLs(new(api.URL+"/"), nil))
-	require.NoError(t, err)
-	sourceCalls := 0
-	env.service.gsaSourceClient = func(repo string) (*github.Client, error) {
-		require.Equal(t, gsaTestFork, repo)
-		sourceCalls++
-		return client, nil
+	for _, tc := range []struct{ product, upstream string }{{"tidb", "pingcap/tidb"}, {"pd", "tikv/pd"}, {"tikv", "tikv/tikv"}} {
+		t.Run(tc.product, func(t *testing.T) {
+			fork := tc.upstream + "-ghsa-aaaa-bbbb-cccc"
+			env := newAllowlistTestEnv(t, nil, map[string]string{tc.product: tc.upstream})
+			var paths []string
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.Contains(r.URL.Path, "/pulls/"):
+					fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"release-8.5"}}`, allowlistTestSHA)
+				case strings.HasSuffix(r.URL.Path, "/commits/"+allowlistTestSHA):
+					fmt.Fprintf(w, `{"sha":%q}`, allowlistTestSHA)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer api.Close()
+			client, err := github.NewClient(github.WithHTTPClient(api.Client()), github.WithURLs(new(api.URL+"/"), nil))
+			require.NoError(t, err)
+			sourceCalls := 0
+			env.service.gsaSourceClient = func(repo string) (*github.Client, error) {
+				require.Equal(t, fork, repo)
+				sourceCalls++
+				return client, nil
+			}
+			created, err := env.service.Create(t.Context(), &devbuild.CreatePayload{CreatedBy: new("operator@pingcap.com"), Request: &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: tc.product, GithubRepo: new(fork), Edition: "community", Platform: LinuxAmd64, GitRef: "pull/1"}})
+			require.NoError(t, err)
+			stored := env.db.DevBuild.GetX(t.Context(), created.ID)
+			require.Equal(t, allowlistTestSHA, stored.GitHash)
+			require.Equal(t, fork, stored.GithubRepo)
+			require.Equal(t, 1, env.events())
+			env.db.DevBuild.UpdateOne(stored).SetStatus("SUCCESS").SaveX(t.Context())
+			rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
+			require.NoError(t, err)
+			copied := env.db.DevBuild.GetX(t.Context(), rerun.ID)
+			require.Equal(t, stored.GitHash, copied.GitHash)
+			require.Equal(t, stored.GitRef, copied.GitRef)
+			require.Equal(t, 2, sourceCalls)
+			require.Equal(t, 2, env.events())
+			require.Equal(t, []string{"/repos/" + fork + "/pulls/1", "/repos/" + fork + "/commits/" + allowlistTestSHA}, paths)
+			// Revoked source authorization prevents a further rerun before recording it.
+			env.service.gsaSourceClient = func(string) (*github.Client, error) { return nil, fmt.Errorf("source authorization denied") }
+			_, err = env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
+			require.Error(t, err)
+			require.Equal(t, 2, env.count(t))
+			require.Equal(t, 2, env.events())
+		})
 	}
-	created, err := env.service.Create(t.Context(), &devbuild.CreatePayload{CreatedBy: new("operator@pingcap.com"), Request: &devbuild.DevBuildSpec{Scenario: new("gsa"), Product: "tidb", GithubRepo: new(gsaTestFork), Edition: "community", Platform: LinuxAmd64, GitRef: "pull/1"}})
-	require.NoError(t, err)
-	stored := env.db.DevBuild.GetX(t.Context(), created.ID)
-	require.Equal(t, allowlistTestSHA, stored.GitHash)
-	require.Equal(t, gsaTestFork, stored.GithubRepo)
-	require.Equal(t, 1, env.events())
-	env.db.DevBuild.UpdateOne(stored).SetStatus("SUCCESS").SaveX(t.Context())
-	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
-	require.NoError(t, err)
-	copied := env.db.DevBuild.GetX(t.Context(), rerun.ID)
-	require.Equal(t, stored.GitHash, copied.GitHash)
-	require.Equal(t, stored.GitRef, copied.GitRef)
-	require.Equal(t, 2, sourceCalls)
-	require.Equal(t, 2, env.events())
-	require.Equal(t, []string{"/repos/" + gsaTestFork + "/pulls/1", "/repos/" + gsaTestFork + "/commits/" + allowlistTestSHA}, paths)
-	// Revoked source authorization prevents a further rerun before recording it.
-	env.service.gsaSourceClient = func(string) (*github.Client, error) { return nil, fmt.Errorf("source authorization denied") }
-	_, err = env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
-	require.Error(t, err)
-	require.Equal(t, 2, env.count(t))
-	require.Equal(t, 2, env.events())
 }
 
 // Keep all test traffic local even if a regression tries to use the ordinary

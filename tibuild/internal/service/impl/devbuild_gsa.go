@@ -3,7 +3,6 @@ package impl
 import (
 	"net/http"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/client/githubauth"
@@ -12,32 +11,28 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
-var gsaTiDBFork = regexp.MustCompile(`^pingcap/tidb-ghsa(-[a-z0-9]{4}){3}$`)
+var gsaFork = regexp.MustCompile(`(?i)^([a-z0-9_.-]+/[a-z0-9_.-]+)-ghsa(-[a-z0-9]{4}){3}$`)
 
-// The name identifies the initial supported product; it is not authorization.
-// Broker registration, live fork/advisory access and expiry authorize each read.
+// Resolve the upstream through the same configured product/edition/platform
+// policy as dev and hotfix. The fork name is only a routing convention;
+// broker registration and live advisory/fork checks authorize actual access.
 func (cfg devbuildProducts) resolveGSABuildTarget(request *devbuild.DevBuildSpec) (string, string, error) {
 	repo := derefString(request.GithubRepo)
-	if request.Product != "tidb" || !gsaTiDBFork.MatchString(repo) {
+	match := gsaFork.FindStringSubmatch(repo)
+	if match == nil {
 		return "", "", repositoryDenied(repo)
 	}
-	if request.Platform != LinuxAmd64 || (request.Edition != "" && normalizeEdition(request.Edition) != "community") ||
-		derefString(request.PluginGitRef) != "" || derefString(request.BuilderImg) != "" {
-		return "", "", devbuildFieldError("scenario", "GSA currently supports TiDB community on linux/amd64 with the default builder.")
-	}
-	if !(strings.HasPrefix(request.GitRef, "branch/") || strings.HasPrefix(request.GitRef, "pull/") || strings.HasPrefix(request.GitRef, "commit/") || isHex(request.GitRef)) {
-		return "", "", devbuildFieldError("gitRef", "Choose a branch, pull request or commit for GSA.")
-	}
-	// Keep current product/edition/platform validation against the upstream entry.
 	upstream := *request
 	upstream.Scenario = nil
-	upstream.GithubRepo = nil
-	base, edition, err := cfg.resolveBuildTarget(&upstream)
+	upstream.GithubRepo = &match[1]
+	// Legacy deployments authorize their configured implicit default even when
+	// they do not configure an explicit-repository allowlist.
+	if product, ok := cfg.policy.Products[request.Product]; ok && product.Repositories == nil && match[1] == product.Repo {
+		upstream.GithubRepo = nil
+	}
+	_, edition, err := cfg.resolveBuildTarget(&upstream)
 	if err != nil {
 		return "", "", err
-	}
-	if base != "pingcap/tidb" || edition != "community" {
-		return "", "", repositoryDenied(repo)
 	}
 	return repo, edition, nil
 }

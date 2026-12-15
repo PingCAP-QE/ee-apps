@@ -131,6 +131,14 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
+	// Unlike a real tag-create webhook, this simulated event already resolved
+	// its commit. Keep that SHA in the signed body for the GSA receiver.
+	if scenario == "gsa" && strings.HasPrefix(record.GitRef, "tag/") {
+		payload["after"], err = json.Marshal(refInfo.SHA)
+		if err != nil {
+			return nil, err
+		}
+	}
 	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario})
 	if err != nil {
 		return nil, err
