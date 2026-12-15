@@ -43,9 +43,8 @@ be regenerated and revalidated, rather than reusing approval metadata.
 
 The existing GCP Linux pipeline contract must be deployed first. It checks plan
 expiry, configured destination, full commit/tree and supported build inputs,
-binds `gsa-source-token` only to checkout, bypasses the App credential path, and
-skips publisher/TiUP delivery. Later compilation Tasks have no source PAT
-workspace. This is step credential scoping within the existing shared runtime,
+authenticates checkout through GitHub token broker (which delegates App-uncovered repositories to GSA broker), and
+skips publisher/TiUP delivery. Neither checkout nor later compilation Tasks mount a source PAT Secret. Checkout alone uses its projected Kubernetes identity. This is step credential scoping within the existing shared runtime,
 not namespace or candidate-code isolation.
 
 Run output includes actual commit/tree, candidate version, binary OCI references,

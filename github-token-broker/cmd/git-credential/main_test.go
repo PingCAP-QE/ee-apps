@@ -167,3 +167,13 @@ func TestRunSetupRejectsUnknownFlag(t *testing.T) {
 		t.Fatalf("run setup error = %v, want a flag parsing error", err)
 	}
 }
+
+func TestCheckGSASupportWithoutLoadingCredentials(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"check-gsa-support"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != "gsa-no-cache\n" {
+		t.Fatal("missing GSA capability acknowledgement")
+	}
+}

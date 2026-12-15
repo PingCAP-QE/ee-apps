@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
     title: GitHub Token Broker
-    description: Mints least-privilege GitHub App installation tokens for CI workloads.
+    description: Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.
     version: 0.1.0
 servers:
     - url: http://localhost:8080
@@ -49,7 +49,7 @@ paths:
             tags:
                 - token
             summary: issue token
-            description: Issue a GitHub App installation token.
+            description: Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.
             operationId: token#issue
             requestBody:
                 required: true
@@ -74,7 +74,7 @@ paths:
                             example:
                                 expires_at: "2007-04-15T21:24:04Z"
                                 installation_id: 7625086961475705147
-                                source: app
+                                source: gsa
                                 token: Fuga id.
                 "400":
                     description: 'bad_request: Invalid request.'
@@ -224,18 +224,19 @@ components:
                     enum:
                         - app
                         - pat
+                        - gsa
                 token:
                     type: string
-                    description: Installation access token.
+                    description: GitHub App installation token, or the original source bot PAT when source is gsa.
                     example: Autem velit.
             example:
                 expires_at: "2009-08-10T20:13:52Z"
                 installation_id: 2603343161838669580
-                source: pat
+                source: gsa
                 token: Quos harum ducimus rerum.
             required:
                 - token
                 - source
 tags:
     - name: token
-      description: Issues GitHub App installation tokens.
+      description: Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.

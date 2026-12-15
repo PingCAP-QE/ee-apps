@@ -305,3 +305,30 @@ func TestInvalidTLSValues(t *testing.T) {
 		})
 	}
 }
+
+func TestGSADelegationOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		var flags []string
+		if enabled {
+			flags = []string{"gsa.url=https://gsa-onboarding.tibuild.svc:8443", "gsa.caConfigMap=github-token-broker-ca"}
+		}
+		objects, err := render(t, flags...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := object(t, objects, "ConfigMap")["data"].(map[string]any)["config.yaml"].(string)
+		if strings.Contains(cfg, "gsa:") != enabled {
+			t.Fatal("delegation config is not opt-in")
+		}
+		pod := mapping(object(t, objects, "Deployment"), "spec", "template", "spec")
+		found := false
+		for _, v := range pod["volumes"].([]any) {
+			if v.(map[string]any)["name"] == "gsa-ca" {
+				found = true
+			}
+		}
+		if found != enabled {
+			t.Fatal("delegation trust mount is not opt-in")
+		}
+	}
+}

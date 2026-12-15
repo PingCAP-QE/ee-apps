@@ -1,7 +1,7 @@
 swagger: "2.0"
 info:
     title: GitHub Token Broker
-    description: Mints least-privilege GitHub App installation tokens for CI workloads.
+    description: Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.
     version: 0.1.0
 host: localhost:8080
 consumes:
@@ -50,7 +50,7 @@ paths:
             tags:
                 - token
             summary: issue token
-            description: Issue a GitHub App installation token.
+            description: Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.
             operationId: token#issue
             parameters:
                 - name: IssueRequestBody
@@ -498,18 +498,19 @@ definitions:
             source:
                 type: string
                 description: Token source.
-                example: app
+                example: pat
                 enum:
                     - app
                     - pat
+                    - gsa
             token:
                 type: string
-                description: Installation access token.
+                description: GitHub App installation token, or the original source bot PAT when source is gsa.
                 example: Praesentium magni corporis consectetur est rerum.
         example:
             expires_at: "1982-07-27T07:23:50Z"
             installation_id: 9043225374409243838
-            source: pat
+            source: app
             token: In rerum molestiae dolorem.
         required:
             - token

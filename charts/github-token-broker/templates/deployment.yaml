@@ -90,6 +90,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if and .Values.gsa.url .Values.gsa.caConfigMap }}
+            - name: gsa-ca
+              mountPath: /etc/github-token-broker/gsa-ca
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/github-token-broker
               readOnly: true
@@ -112,6 +117,14 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if and .Values.gsa.url .Values.gsa.caConfigMap }}
+        - name: gsa-ca
+          configMap:
+            name: {{ .Values.gsa.caConfigMap | quote }}
+            items:
+              - key: {{ .Values.gsa.caKey | quote }}
+                path: ca.crt
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "github-token-broker.fullname" . }}

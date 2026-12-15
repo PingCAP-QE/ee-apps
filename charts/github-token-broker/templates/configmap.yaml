@@ -26,6 +26,13 @@ data:
       {{- if .Values.github.fallback.enabled }}
       fallback_pat_file: /etc/github-token-broker/fallback/{{ .Values.github.fallback.key }}
       {{- end }}
+    {{- if .Values.gsa.url }}
+    gsa:
+      url: {{ .Values.gsa.url | quote }}
+      {{- if .Values.gsa.caConfigMap }}
+      ca_file: /etc/github-token-broker/gsa-ca/ca.crt
+      {{- end }}
+    {{- end }}
     cache:
       ttl_margin: {{ .Values.cache.ttlMargin | quote }}
       max_entries: {{ .Values.cache.maxEntries }}

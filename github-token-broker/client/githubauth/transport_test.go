@@ -503,3 +503,32 @@ func TestPermissionsForRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestGSACredentialIsNeverCached(t *testing.T) {
+	for _, expiry := range []string{"", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)} {
+		calls := 0
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			body := map[string]string{"token": "source-test-credential", "source": "gsa"}
+			if expiry != "" {
+				body["expires_at"] = expiry
+			}
+			json.NewEncoder(w).Encode(body)
+		}))
+		base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(http.NoBody), Request: req}, nil
+		})
+		client := &http.Client{Transport: testTransport(t, broker.URL, "", base)}
+		for range 2 {
+			resp, err := client.Get("https://api.github.com/repos/org/private/contents")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		broker.Close()
+		if calls != 2 {
+			t.Fatal("GSA credential entered the HTTP transport cache")
+		}
+	}
+}

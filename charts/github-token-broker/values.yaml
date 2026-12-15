@@ -75,6 +75,13 @@ github:
     secretName: github-token-broker-fallback-pat
     key: pat
 
+# Optional delegation after repository installation discovery returns not found.
+# Empty url keeps the existing App-only behavior and mounts no additional trust.
+gsa:
+  url: ""
+  caConfigMap: ""
+  caKey: ca.crt
+
 cache:
   ttlMargin: 5m
   maxEntries: 1000

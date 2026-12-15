@@ -118,3 +118,44 @@ this is not a claim of candidate-code or cross-run sandbox isolation.
 
 Protocol references: [advisory updates](https://docs.github.com/en/rest/security-advisories/repository-advisories#update-a-repository-security-advisory),
 [repository invitations](https://docs.github.com/en/rest/collaborators/invitations).
+
+## Internal source credential endpoint
+
+The controller can optionally serve `POST /v1/source-credential` over internal
+HTTPS using `-credential-listen`, `-credential-policy`, `-credential-tls-cert`
+and `-credential-tls-key`. With no listener configured it remains the original
+worker. Certificate files are re-read at TLS handshake time for renewal.
+
+The endpoint accepts `{"repo":"example-org/private-fork"}` only from the
+configured GitHub token broker ServiceAccount. `Authorization` carries the
+relay's Kubernetes proof and `X-GSA-Caller-Token` carries the original workload
+proof; both are independently validated with TokenReview. A separate policy
+file holds relay/caller identities, not repository registrations:
+
+```json
+{"relay":{"namespace":"github-token-broker","service_account":"github-token-broker"},"callers":[{"namespace":"ee-cd","service_account":"gsa-checkout"}]}
+```
+
+Source credentials are released only for exactly one matching enabled,
+unexpired registration, matching bot/fingerprint and fresh access-ready ledger
+(no older than three minutes). Each request rechecks source identity,
+upstream/fork IDs, draft advisory and bot collaborator membership through GitHub.
+It rechecks registration/ledger and token rotation after these live calls.
+Registration failures are denied; no collaborator mutation is performed by this
+endpoint. Responses/logs never expose upstream bodies or registration details
+on errors. The controller remains the only ledger writer; API requests read
+atomic on-disk snapshots, so they do not race on the mutable controller map.
+
+The response is `{"token":"...","source":"gsa"}` with no fake expiry and
+`Cache-Control: no-store`. This is the existing source PAT, with its original
+GitHub permissions and lifetime. Management/invitation tokens are never read by
+the endpoint. Request concurrency, body/header sizes and upstream timeouts are
+bounded. No API/GitHub credential is placed in the candidate source workspace.
+
+Deploy the service, TokenReview RBAC, TLS and caller policy first. Then enable
+the optional GSA URL in GitHub token broker. Its App path is unchanged and only
+installation-discovery not-found errors can reach this endpoint. Pipeline
+checkout uses a short-lived projected Kubernetes identity instead of a source
+PAT Secret. The operator build-plan CLI still runs in the trusted GSA/operator
+context to validate source pins; generated PipelineRuns contain no source PAT
+workspace. Publishing this service does not enable common tibuild GSA creation.

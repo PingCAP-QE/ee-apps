@@ -72,6 +72,7 @@ type cachedToken struct {
 }
 
 type brokerResponse struct {
+	Source    string    `json:"source"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -254,6 +255,11 @@ func (t *Transport) mint(ctx context.Context, repo string, perms map[string]stri
 	}
 	if out.Token == "" {
 		return "", time.Time{}, fmt.Errorf("token broker returned an empty token")
+	}
+	if out.Source == "gsa" {
+		// GSA returns the original source PAT. Neither omitted expiry nor a
+		// future response change may turn it into a cacheable App token.
+		return out.Token, time.Time{}, nil
 	}
 	if out.ExpiresAt.IsZero() {
 		out.ExpiresAt = time.Now().Add(50 * time.Minute)

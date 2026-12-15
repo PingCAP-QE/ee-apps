@@ -7,7 +7,7 @@ import (
 
 var _ = API("github-token-broker", func() {
 	Title("GitHub Token Broker")
-	Description("Mints least-privilege GitHub App installation tokens for CI workloads.")
+	Description("Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.")
 	Version("0.1.0")
 
 	Server("github-token-broker", func() {
@@ -32,20 +32,20 @@ var TokenPayload = Type("TokenPayload", func() {
 
 // TokenResult is the token response body.
 var TokenResult = Type("TokenResult", func() {
-	Attribute("token", String, "Installation access token.")
+	Attribute("token", String, "GitHub App installation token, or the original source bot PAT when source is gsa.")
 	Attribute("expires_at", String, "Token expiry (RFC3339).", func() {
 		Format(FormatDateTime)
 	})
 	Attribute("installation_id", Int64, "GitHub App installation ID.")
 	Attribute("source", String, "Token source.", func() {
-		Enum("app", "pat")
+		Enum("app", "pat", "gsa")
 	})
 	Required("token", "source")
 })
 
 // Token service issues installation tokens.
 var _ = Service("token", func() {
-	Description("Issues GitHub App installation tokens.")
+	Description("Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.")
 
 	Error("bad_request", func() { Description("Invalid request.") })
 	Error("unauthorized", func() { Description("Caller is not authenticated.") })
@@ -57,7 +57,7 @@ var _ = Service("token", func() {
 	Error("not_ready", func() { Description("The service is not ready to serve requests.") })
 
 	Method("issue", func() {
-		Description("Issue a GitHub App installation token.")
+		Description("Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.")
 		Payload(TokenPayload)
 		Result(TokenResult)
 

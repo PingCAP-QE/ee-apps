@@ -14,11 +14,37 @@ where user credentials are blocked but GitHub App installation tokens are not.
 4. The broker resolves the GitHub App installation for the target repository
    and mints an installation token. Tokens can be narrowed to specific
    repositories and permissions.
-5. If the App is not installed for an owner, the broker can fall back to a
-   configured PAT (`source: "pat"` in the response).
+5. If repository installation discovery returns not found and `gsa.url` is
+   configured, delegate to GSA broker. It independently authenticates both the
+   relay and original caller, and validates registration and current access.
+   If `gsa.url` is empty, preserve the original not-found response immediately.
+   Policy denials, mint failures, rate limits, timeouts and upstream errors never
+   trigger delegation. A configured legacy fallback PAT is not returned.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
+
+GSA credentials have `source: "gsa"` and no `expires_at`: they are the source
+bot's original PAT, not a narrowed or short-lived installation token. Neither
+broker nor the updated git helper caches them. The helper reports the actual
+source and supports `check-gsa-support` so checkout can reject older helper
+images before requesting a PAT. HTTP responses prohibit caching. GSA failure
+is terminal; it does not fall back to a locally stored PAT.
+
+Optional configuration (disabled by default):
+
+```yaml
+gsa:
+  url: https://gsa-onboarding.tibuild.svc:8443
+  ca_file: /etc/github-token-broker/gsa-ca/ca.crt
+```
+
+The relay uses `auth.token_file` for its own service identity and forwards the
+original caller's verified bearer proof for independent TokenReview. GSA broker
+owns the allowed caller list and all advisory registrations. Existing broker
+policy still authorizes the caller/repository/permissions before App discovery.
+Only a single repository with `contents: read` can be delegated; no additional
+client scenario or credential-selection parameter is introduced.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
@@ -332,7 +358,7 @@ hour keeps working without minting on every git operation.
 | `GIT_AUTH_HOSTS` | `github.com` | comma-separated hosts allowed to receive a token |
 | `GIT_AUTH_CACHE_DIR` | user cache dir | minted token cache |
 | `GIT_AUTH_FALLBACK_CREDENTIALS` | unset | optional `.git-credentials` file used when the broker denies the request |
-| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app` or `pat`) for auditing |
+| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app`, `gsa` or local `pat`) for auditing |
 | `GIT_AUTH_TIMEOUT` | `10s` | per-request timeout |
 
 The helper never receives the App private key and never logs token material.

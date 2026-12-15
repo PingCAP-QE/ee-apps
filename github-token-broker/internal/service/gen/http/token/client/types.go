@@ -28,7 +28,8 @@ type IssueRequestBody struct {
 // IssueResponseBody is the type of the "token" service "issue" endpoint HTTP
 // response body.
 type IssueResponseBody struct {
-	// Installation access token.
+	// GitHub App installation token, or the original source bot PAT when source is
+	// gsa.
 	Token *string `form:"token,omitempty" json:"token,omitempty" xml:"token,omitempty"`
 	// Token expiry (RFC3339).
 	ExpiresAt *string `form:"expires_at,omitempty" json:"expires_at,omitempty" xml:"expires_at,omitempty"`
@@ -343,8 +344,8 @@ func ValidateIssueResponseBody(body *IssueResponseBody) (err error) {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.expires_at", *body.ExpiresAt, goa.FormatDateTime))
 	}
 	if body.Source != nil {
-		if !(*body.Source == "app" || *body.Source == "pat") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "pat"}))
+		if !(*body.Source == "app" || *body.Source == "pat" || *body.Source == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "pat", "gsa"}))
 		}
 	}
 	return

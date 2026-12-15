@@ -30,10 +30,11 @@ const (
 	// installation token in HTTP basic auth.
 	defaultUsername = "x-access-token"
 
-	// ModeApp and ModePAT are the values recorded in the state file so callers
+	// Credential sources are recorded in the state file so callers
 	// can report which credential source was used for auditing.
 	ModeApp = "app"
 	ModePAT = "pat"
+	ModeGSA = "gsa"
 
 	defaultTimeout = 10 * time.Second
 	defaultMargin  = 5 * time.Minute
@@ -171,8 +172,12 @@ func (h *Helper) Get(ctx context.Context, req Request) (Response, error) {
 		}
 		return Response{}, err
 	}
-	h.setState(ModeApp)
-	return Response{Username: defaultUsername, Password: token}, nil
+	mode := token.Source
+	if mode == "" {
+		mode = ModeApp
+	}
+	h.setState(mode)
+	return Response{Username: defaultUsername, Password: token.Token}, nil
 }
 
 // Erase drops any cached token for the request, so a rejected credential is
@@ -201,20 +206,23 @@ func (h *Helper) inScope(req Request) bool {
 	return false
 }
 
-func (h *Helper) token(ctx context.Context, repo string) (string, error) {
+func (h *Helper) token(ctx context.Context, repo string) (cachedToken, error) {
 	now := h.cfg.Now()
-	if cached, ok := h.loadCached(repo); ok && cached.ExpiresAt.After(now.Add(h.cfg.Margin)) {
-		return cached.Token, nil
+	if cached, ok := h.loadCached(repo); ok && cached.Source != ModeGSA && cached.Source != ModePAT && cached.ExpiresAt.After(now.Add(h.cfg.Margin)) {
+		return cached, nil
 	}
 	minted, err := h.mint(ctx, repo)
 	if err != nil {
-		return "", err
+		return cachedToken{}, err
 	}
-	h.storeCached(repo, minted)
-	return minted.Token, nil
+	if minted.Source != ModeGSA && minted.Source != ModePAT {
+		h.storeCached(repo, minted)
+	}
+	return minted, nil
 }
 
 type cachedToken struct {
+	Source    string    `json:"source,omitempty"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -267,6 +275,7 @@ type tokenPayload struct {
 }
 
 type tokenResponse struct {
+	Source    string    `json:"source"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -338,7 +347,13 @@ func (h *Helper) mintOnce(ctx context.Context, callerToken string, body []byte) 
 	if strings.TrimSpace(out.Token) == "" {
 		return cachedToken{}, errEmptyToken
 	}
-	return cachedToken{Token: out.Token, ExpiresAt: out.ExpiresAt}, nil
+	if out.Source != "" && out.Source != ModeApp && out.Source != ModeGSA && out.Source != ModePAT {
+		return cachedToken{}, errors.New("gitcred: unsupported credential source")
+	}
+	if out.Source == ModeGSA && !out.ExpiresAt.IsZero() {
+		return cachedToken{}, errors.New("gitcred: GSA credential must not claim token expiry")
+	}
+	return cachedToken{Token: out.Token, ExpiresAt: out.ExpiresAt, Source: out.Source}, nil
 }
 
 // brokerError carries the retry decision without exposing token material.

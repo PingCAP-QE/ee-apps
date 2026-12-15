@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 type Config struct {
 	Server    Server       `yaml:"server"`
 	GitHub    GitHub       `yaml:"github"`
+	GSA       GSA          `yaml:"gsa"`
 	Cache     Cache        `yaml:"cache"`
 	Auth      Auth         `yaml:"auth"`
 	RateLimit RateLimit    `yaml:"rate_limit"`
@@ -29,6 +31,13 @@ type Config struct {
 	Policy    PolicyConfig `yaml:"policy"`
 
 	policy *authz.Policy
+}
+
+// GSA optionally delegates repositories without an App installation. No PAT is
+// loaded by this provider. Empty URL preserves the original App-only behavior.
+type GSA struct {
+	URL    string `yaml:"url"`
+	CAFile string `yaml:"ca_file"`
 }
 
 // Server configures the HTTP listener and optional additional HTTPS listener.
@@ -171,6 +180,12 @@ func (c *Config) applyDefaults() {
 
 // Validate checks required fields. The policy is validated by preparePolicy.
 func (c *Config) Validate() error {
+	if c.GSA.URL != "" {
+		u, err := url.Parse(c.GSA.URL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return fmt.Errorf("gsa.url must be an HTTPS origin without credentials, query or fragment")
+		}
+	}
 	if strings.TrimSpace(c.Server.Address) == "" {
 		return fmt.Errorf("server.address is required")
 	}

@@ -17,7 +17,7 @@ func (p Plan) GCPPipelineRun() map[string]any {
 		{"component", "tidb"}, {"os", "linux"}, {"arch", "amd64"}, {"profile", "release"},
 
 		{"publisher-url", ""}, {"image-publisher-url", ""}, {"fetch-external", "false"},
-		{"git-auth-app", "false"}, {"git-auth-broker-url", "https://github-token-broker-gcp.pingcap.net"},
+		{"git-auth-app", "true"}, {"git-auth-broker-url", "https://github-token-broker-gcp.pingcap.net"},
 	} {
 		params = append(params, map[string]string{"name": pair[0], "value": pair[1]})
 	}
@@ -39,7 +39,6 @@ func (p Plan) GCPPipelineRun() map[string]any {
 				{"pipelineTaskName": "build-images", "serviceAccountName": "image-releaser"},
 			},
 			"workspaces": []map[string]any{
-				{"name": "gsa-source-token", "secret": map[string]string{"secretName": "gsa-source-token"}},
 				{"name": "source", "volumeClaimTemplate": map[string]any{"spec": map[string]any{"storageClassName": "hyperdisk-rwo", "accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": "20Gi"}}}}},
 			},
 		},

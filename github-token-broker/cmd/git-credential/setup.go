@@ -46,7 +46,7 @@ func runSetup(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "git-auth: helper %s\n", result.CredentialHelper)
 	fmt.Fprintf(stdout, "git-auth: config %s\n", result.ConfigFile)
 	fmt.Fprintf(stdout, "git-auth: gitconfig fragment %s\n", result.GitConfigFragment)
-	fmt.Fprintf(stdout, "git-auth: credential source file %s (app or pat)\n", result.StateFile)
+	fmt.Fprintf(stdout, "git-auth: credential source file %s (app, gsa or local pat)\n", result.StateFile)
 	fmt.Fprintf(stdout, "git-auth: hosts %v, %d permission(s)\n", result.RequestedHosts, result.RequestedPermCount)
 	return nil
 }

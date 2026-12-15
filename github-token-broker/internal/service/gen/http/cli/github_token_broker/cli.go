@@ -146,10 +146,10 @@ func ParseEndpoint(
 
 // tokenUsage displays the usage of the token command and its subcommands.
 func tokenUsage() {
-	fmt.Fprintln(os.Stderr, `Issues GitHub App installation tokens.`)
+	fmt.Fprintln(os.Stderr, `Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] token COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
-	fmt.Fprintln(os.Stderr, `    issue: Issue a GitHub App installation token.`)
+	fmt.Fprintln(os.Stderr, `    issue: Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.`)
 	fmt.Fprintln(os.Stderr, `    healthz: Liveness check.`)
 	fmt.Fprintln(os.Stderr, `    readyz: Readiness check.`)
 	fmt.Fprintln(os.Stderr)
@@ -164,7 +164,7 @@ func tokenIssueUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Issue a GitHub App installation token.`)
+	fmt.Fprintln(os.Stderr, `Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)

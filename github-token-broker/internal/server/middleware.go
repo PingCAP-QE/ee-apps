@@ -46,6 +46,8 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
 
 		caller, err := m.authenticate(r)
 		if err != nil {
@@ -75,7 +77,9 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		}
 
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(recorder, r.WithContext(authn.WithCaller(r.Context(), caller)))
+		ctx := authn.WithCaller(r.Context(), caller)
+		ctx = authn.WithCallerToken(ctx, strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
+		next.ServeHTTP(recorder, r.WithContext(ctx))
 		if recorder.status >= http.StatusBadRequest {
 			m.metrics.Request("", false)
 			m.metrics.Error(errorReason(recorder.status))

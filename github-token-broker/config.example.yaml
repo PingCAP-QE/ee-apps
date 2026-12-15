@@ -110,3 +110,8 @@ policy:
           repositories: ["example-repo"]
           max_permissions:
             contents: read
+
+# Optional GSA delegation. Empty URL preserves App-only behavior.
+gsa:
+  url: ""
+  ca_file: ""
