@@ -29,11 +29,31 @@ registry event field. CI resolves destinations using its own trusted deployment
 configuration; reruns retain source/scene while destination selection remains
 CI-owned as before. Do not accept request-supplied registry overrides.
 
-GSA create/rerun remain rejected until the registered private-source adapter is
-connected. GSA reads require login, are excluded from the default dev list and
-are skipped by shared Lark notification routing. This enum migration does not
-move registry policy into tibuild.
+GSA create/rerun require a registered private fork and `pull/<positive PR number>`;
+reruns retain the PR and recorded SHA. GSA reads require login, are excluded from
+the default dev list and are skipped by shared Lark notification routing.
 
 Notification cards display every scenario uniformly in the title and Scenario
 field. Image sync shortcuts depend only on a configured valid sync URL, for all
 scenarios.
+
+## Unified event types
+
+All scenarios now use the existing `net.pingcap.tibuild.devbuild` prefix:
+
+- `.push` for branch/commit inputs;
+- `.pull_request` for PR inputs (the only allowed GSA input);
+- `.create` for tag inputs.
+
+The body remains the simulated GitHub payload plus top-level
+`"tibuild":{"scenario":"dev|hotfix|gsa"}`. Event type identifies the source
+action; the signed body identifies the scene. Existing scenario/legacy boolean
+headers remain compatibility metadata, and CI does not use them to select GAR.
+
+Deploy compatible CI receivers before this sender. Receivers accept the old
+hotfix/GSA type aliases during rollout; only old events entirely lacking a
+tibuild object infer dev/hotfix from the old type. Present but invalid body
+metadata is rejected. The current EventListener already admits the unified
+three types and selects the ordinary/GSA PR receivers. Remove its old aliases
+only after upgraded senders are deployed and observed healthy. No database,
+web, build Pipeline or GAR ownership change is needed for this migration.

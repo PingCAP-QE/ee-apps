@@ -26,7 +26,7 @@ func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 	record := &ent.DevBuild{ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa), GithubRepo: gsaTestFork, GitRef: "pull/1", GitHash: allowlistTestSHA}
 	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{BaseRef: "release-8.5", SHA: allowlistTestSHA})
 	require.NoError(t, err)
-	require.Equal(t, "net.pingcap.tibuild.gsa.pull_request", event.Type())
+	require.Equal(t, ceTypeFakeGHPrDevBuild, event.Type())
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(event.Data(), &body))
 	require.Equal(t, map[string]any{"scenario": "gsa"}, body["tibuild"])

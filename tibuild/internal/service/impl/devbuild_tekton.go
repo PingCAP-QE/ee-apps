@@ -11,15 +11,13 @@ import (
 	"github.com/cloudevents/sdk-go/v2/protocol"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
-	ceTypeFakeGHPushDevBuild      = "net.pingcap.tibuild.devbuild.push"
-	ceTypeFakeGHPrDevBuild        = "net.pingcap.tibuild.devbuild.pull_request"
-	ceTypeFakeGHCreateDevBuild    = "net.pingcap.tibuild.devbuild.create"
-	ceTypeFakeGHPushHotfixBuild   = "net.pingcap.tibuild.hotfix.push"
-	ceTypeFakeGHPrHotfixBuild     = "net.pingcap.tibuild.hotfix.pull_request"
-	ceTypeFakeGHCreateHotfixBuild = "net.pingcap.tibuild.hotfix.create"
+	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
+	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
+	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
 
 	// Platforms
 	MultiArch   = "multi-arch"
@@ -93,23 +91,22 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if scenario == "gsa" && (!strings.HasPrefix(record.GitRef, "pull/") || !validGitRef(record.GitRef)) {
 		return nil, fmt.Errorf("GSA builds require a pull request")
 	}
-	prefix := map[string]string{"dev": "devbuild", "hotfix": "hotfix", "gsa": "gsa"}[scenario]
-	if prefix == "" {
+	if !config.ValidScenario(scenario) {
 		return nil, fmt.Errorf("invalid stored build scenario")
 	}
 	event := cloudevents.NewEvent()
 	var eventData any
 	switch {
 	case strings.HasPrefix(record.GitRef, "branch/"):
-		event.SetType("net.pingcap.tibuild." + prefix + ".push")
+		event.SetType(ceTypeFakeGHPushDevBuild)
 
 		eventData = newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
 	case strings.HasPrefix(record.GitRef, "tag/"):
-		event.SetType("net.pingcap.tibuild." + prefix + ".create")
+		event.SetType(ceTypeFakeGHCreateDevBuild)
 
 		eventData = newFakeGitHubTagCreateEventPayload(record.GithubRepo, refInfo.Ref)
 	case strings.HasPrefix(record.GitRef, "pull/"):
-		event.SetType("net.pingcap.tibuild." + prefix + ".pull_request")
+		event.SetType(ceTypeFakeGHPrDevBuild)
 		prNumberStr := strings.TrimPrefix(record.GitRef, "pull/")
 		prNumber, err := strconv.Atoi(prNumberStr)
 		if err != nil {
@@ -118,7 +115,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 
 		eventData = newFakeGitHubPullRequestPayload(record.GithubRepo, refInfo.BaseRef, refInfo.SHA, prNumber)
 	case strings.HasPrefix(record.GitRef, "commit/"):
-		event.SetType("net.pingcap.tibuild." + prefix + ".push")
+		event.SetType(ceTypeFakeGHPushDevBuild)
 		eventData = newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
 	default:
 		return nil, fmt.Errorf("unknown git ref format")
