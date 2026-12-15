@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-// GCPPipelineRun uses the existing GCP ee-cd runtime and configured GSA registry. The
+// GCPPipelineRun uses the existing GCP ee-cd runtime; CI resolves the GSA registry. The
 // operator must establish authenticated task/log/artifact reads before creating
 // this resource with their existing Kubernetes write identity.
 func (p Plan) GCPPipelineRun() map[string]any {
@@ -15,7 +15,7 @@ func (p Plan) GCPPipelineRun() map[string]any {
 		{"git-url", "https://github.com/" + p.Registration.Fork + ".git"},
 		{"expected-tree", p.Tree}, {"build-request-expires", strconv.FormatInt(p.ExpiresAt.Unix(), 10)}, {"git-revision", p.HeadSHA}, {"git-ref", p.HeadSHA}, {"git-refspec", ""},
 		{"component", "tidb"}, {"os", "linux"}, {"arch", "amd64"}, {"profile", "release"},
-		{"registry", p.Registry},
+
 		{"publisher-url", ""}, {"image-publisher-url", ""}, {"fetch-external", "false"},
 		{"git-auth-app", "false"}, {"git-auth-broker-url", "https://github-token-broker-gcp.pingcap.net"},
 	} {

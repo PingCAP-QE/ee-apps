@@ -63,20 +63,16 @@ func fixture() (onboarding.Config, map[string]*onboarding.Record, *fakeSource, R
 	return cfg, map[string]*onboarding.Record{r.OperationID: record}, f, Request{OperationID: r.OperationID, PR: 1, ExpectedSHA: f.pull.Head.SHA, RequestedBy: "operator"}, now
 }
 
-func testPolicy() Policy {
-	return Policy{ScenarioRegistries: map[string]string{"dev": "us-docker.pkg.dev/build-project/dev", "hotfix": "us-docker.pkg.dev/build-project/hotfix", "gsa": "us-docker.pkg.dev/build-project/security"}}
-}
-
 func TestResolvePinsApprovedPrivatePullWithoutMutations(t *testing.T) {
 	cfg, records, f, req, now := fixture()
-	p, err := Resolve(context.Background(), cfg, testPolicy(), records, f, req, now)
+	p, err := Resolve(context.Background(), cfg, records, f, req, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.HeadSHA != req.ExpectedSHA || p.Tree != f.commit.Tree.SHA || p.Tests != "not_run" || p.Intent != "build" || p.ExpiresAt != now.Add(15*time.Minute) {
 		t.Fatalf("unexpected plan: %+v", p)
 	}
-	second, err := Resolve(context.Background(), cfg, testPolicy(), records, f, req, now)
+	second, err := Resolve(context.Background(), cfg, records, f, req, now)
 	if err != nil || p.ID == second.ID {
 		t.Fatal("attempts need distinct opaque candidate IDs")
 	}
@@ -108,8 +104,11 @@ func TestResolvePinsApprovedPrivatePullWithoutMutations(t *testing.T) {
 	for _, v := range run.Spec.Params {
 		params[v.Name] = v.Value
 	}
-	if params["scenario"] != "gsa" || params["expected-tree"] != p.Tree || params["git-revision"] != req.ExpectedSHA || params["git-ref"] != req.ExpectedSHA || params["registry"] != p.Registry || params["publisher-url"] != "" || params["image-publisher-url"] != "" || params["git-auth-app"] != "false" {
+	if params["scenario"] != "gsa" || params["expected-tree"] != p.Tree || params["git-revision"] != req.ExpectedSHA || params["git-ref"] != req.ExpectedSHA || params["publisher-url"] != "" || params["image-publisher-url"] != "" || params["git-auth-app"] != "false" {
 		t.Fatal("unsafe build inputs")
+	}
+	if _, exists := params["registry"]; exists {
+		t.Fatal("registry must be resolved by CI, never supplied by the source plan")
 	}
 	if strings.Contains(string(data), `"/management"`) || strings.Contains(string(data), `"/invitation"`) || strings.Contains(string(data), `"/source"`) {
 		t.Fatal("credential paths leaked into build plan")
@@ -149,7 +148,7 @@ func TestResolveRejectsInactiveOrUnreadyOperationsBeforeGitHub(t *testing.T) {
 			case "bad-pr":
 				req.PR = 0
 			}
-			if _, err := Resolve(context.Background(), cfg, testPolicy(), records, f, req, now); err == nil {
+			if _, err := Resolve(context.Background(), cfg, records, f, req, now); err == nil {
 				t.Fatal("expected rejection")
 			}
 			if f.calls != 0 {
@@ -187,27 +186,9 @@ func TestResolveFailsClosedOnGitHubScopeAndHeadChanges(t *testing.T) {
 			case "bad-tree":
 				f.commit.Tree.SHA = "invalid"
 			}
-			if _, err := Resolve(context.Background(), cfg, testPolicy(), records, f, req, now); err == nil {
+			if _, err := Resolve(context.Background(), cfg, records, f, req, now); err == nil {
 				t.Fatal("expected rejection")
 			}
 		})
-	}
-}
-
-func TestResolveRequiresDistinctConfiguredGSARegistry(t *testing.T) {
-	for _, policy := range []Policy{
-		{},
-		{ScenarioRegistries: map[string]string{"dev": "us-docker.pkg.dev/project/dev"}},
-		{ScenarioRegistries: map[string]string{"gsa": "https://us-docker.pkg.dev/project/security"}},
-		{ScenarioRegistries: map[string]string{"gsa": "us-docker.pkg.dev/project/security/nested"}},
-		{ScenarioRegistries: map[string]string{"gsa": "us-docker.pkg.dev/project/hotfix", "hotfix": "us-docker.pkg.dev/project/hotfix"}},
-	} {
-		cfg, records, source, req, now := fixture()
-		if _, err := Resolve(t.Context(), cfg, policy, records, source, req, now); err == nil {
-			t.Fatal("invalid or missing GSA policy must not use a default destination")
-		}
-		if source.calls != 0 {
-			t.Fatal("invalid policy contacted GitHub")
-		}
 	}
 }

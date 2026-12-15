@@ -47,7 +47,6 @@ type Plan struct {
 	Component           string                  `json:"component"`
 	Platform            string                  `json:"platform"`
 	Profile             string                  `json:"profile"`
-	Registry            string                  `json:"registry"`
 	Tests               string                  `json:"tests"`
 }
 
@@ -56,11 +55,8 @@ var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // Resolve requires fresh controller readiness and independently verifies the
 // bot, advisory membership, fork identity and exact PR head. Metadata checks do
 // not execute candidate code. A plan does not itself authorize CI submission.
-func Resolve(ctx context.Context, cfg onboarding.Config, policy Policy, records map[string]*onboarding.Record, source Source, req Request, now time.Time) (Plan, error) {
+func Resolve(ctx context.Context, cfg onboarding.Config, records map[string]*onboarding.Record, source Source, req Request, now time.Time) (Plan, error) {
 	fail := func(code string) (Plan, error) { return Plan{}, errors.New(code) }
-	if err := policy.Validate(); err != nil {
-		return Plan{}, err
-	}
 	if err := cfg.Validate(); err != nil {
 		return fail("invalid_registration_config")
 	}
@@ -151,5 +147,5 @@ func Resolve(ctx context.Context, cfg onboarding.Config, policy Policy, records 
 	if r.ExpiresAt.Before(expires) {
 		expires = r.ExpiresAt
 	}
-	return Plan{ID: "g" + hex.EncodeToString(id), Intent: "build", Scenario: "gsa", RequestedBy: req.RequestedBy, CreatedAt: now.UTC(), ExpiresAt: expires.UTC(), Registration: r, ApprovalFingerprint: r.Fingerprint(), BotID: cfg.BotID, PR: req.PR, HeadRef: p.Head.Ref, HeadSHA: req.ExpectedSHA, Tree: commit.Tree.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA, Component: "tidb", Platform: "linux/amd64", Profile: "release", Registry: policy.ScenarioRegistries["gsa"], Tests: "not_run"}, nil
+	return Plan{ID: "g" + hex.EncodeToString(id), Intent: "build", Scenario: "gsa", RequestedBy: req.RequestedBy, CreatedAt: now.UTC(), ExpiresAt: expires.UTC(), Registration: r, ApprovalFingerprint: r.Fingerprint(), BotID: cfg.BotID, PR: req.PR, HeadRef: p.Head.Ref, HeadSHA: req.ExpectedSHA, Tree: commit.Tree.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA, Component: "tidb", Platform: "linux/amd64", Profile: "release", Tests: "not_run"}, nil
 }

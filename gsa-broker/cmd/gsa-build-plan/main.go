@@ -18,7 +18,6 @@ import (
 
 func run() error {
 	config := flag.String("config", "config.json", "approved registration configuration")
-	policyPath := flag.String("build-policy", "", "trusted scenario GAR mapping JSON; no default GSA destination")
 	ledger := flag.String("ledger-file", "/var/lib/gsa-broker/ledger/ledger.json", "read-only snapshot of the controller ledger")
 	operation := flag.String("operation", "", "approved operation ID")
 	pr := flag.Int("pr", 0, "open private PR number")
@@ -30,10 +29,6 @@ func run() error {
 		return errors.New("invalid_arguments")
 	}
 	cfg, err := onboarding.LoadConfig(*config)
-	if err != nil {
-		return err
-	}
-	policy, err := buildplan.LoadPolicy(*policyPath)
 	if err != nil {
 		return err
 	}
@@ -55,7 +50,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	plan, err := buildplan.Resolve(ctx, cfg, policy, records, onboarding.NewClient(token), buildplan.Request{OperationID: *operation, PR: *pr, ExpectedSHA: *sha, RequestedBy: *by}, time.Now())
+	plan, err := buildplan.Resolve(ctx, cfg, records, onboarding.NewClient(token), buildplan.Request{OperationID: *operation, PR: *pr, ExpectedSHA: *sha, RequestedBy: *by}, time.Now())
 	if err != nil {
 		return err
 	}

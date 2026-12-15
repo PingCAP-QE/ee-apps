@@ -2,7 +2,7 @@
 
 `gsa-build-plan` is an operator CLI, also published as a separate Ko image. It
 reads the approved registration, a private read-only controller ledger snapshot,
-the source bot PAT, and trusted scene-to-GAR configuration. It independently
+and the source bot PAT. It independently
 verifies the source bot identity, advisory membership, private-fork ID, open PR
 head, and Git commit/tree. It performs no collaborator mutations and executes
 no source code. Initial scope is TiDB, Linux amd64, release profile, build only.
@@ -13,23 +13,10 @@ GitHub access. A moved head requires an explicit new SHA request. Each plan gets
 a random opaque attempt ID and expires after at most 15 minutes or when its
 registration expires, whichever comes first.
 
-The trusted policy has the same mapping shape as tibuild configuration:
-
-```json
-{
-  "scenario_registries": {
-    "dev": "us-docker.pkg.dev/pingcap-testing-account/dev",
-    "hotfix": "us-docker.pkg.dev/pingcap-testing-account/hotfix",
-    "gsa": "us-docker.pkg.dev/pingcap-testing-account/security"
-  }
-}
-```
-
-There is no default GSA destination or request-level registry override. The
-mapping must match the cluster's `ee-cd/tibuild-build-scenarios` ConfigMap. CI
-checks its own mounted `gsa` mapping before checkout. Provision the destination
-as a private GAR repository before using it; a matching address alone does not
-prove its IAM. Keep dev/hotfix distinct from GSA.
+The resolver supplies only `scenario=gsa`; it does not load GAR configuration,
+resolve a destination, or put a registry field in the plan/PipelineRun. CI owns
+its scene-to-GAR mapping through `ee-cd/tibuild-build-scenarios`. Missing mapping
+fails closed at the CI preflight. Provision/verify private GAR IAM before use.
 
 With private inputs mounted or copied through approved operator access:
 
@@ -37,7 +24,6 @@ With private inputs mounted or copied through approved operator access:
 go run ./cmd/gsa-build-plan \
   --config /private/onboarding.json \
   --ledger-file /private/ledger.json \
-  --build-policy /private/build-policy.json \
   --operation "$OPERATION" --pr "$PR" --sha "$FULL_SHA" \
   --requested-by "$OPERATOR" --out /private/build-plan.json
 ```
