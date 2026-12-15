@@ -223,8 +223,8 @@ helm template github-token-broker ../charts/github-token-broker --namespace ci
 Before enabling TLS, pin `image.tag` to a build containing native HTTPS support.
 The default `appVersion` image (`0.1.0`) predates `server.tls` and rejects that
 configuration at startup. HTTP-only chart renders omit `server.tls` and are
-unaffected. The chart requires `server.address: ":8080"` to match its fixed
-HTTP container port and probes.
+unaffected. The chart accepts `server.address: ":8080"` for HTTP access and
+`server.address: "127.0.0.1:8080"` for loopback-only HTTP with HTTPS Pod access.
 
 To enable the additional HTTPS Service port using an existing TLS Secret:
 
@@ -239,6 +239,26 @@ server:
 service:
   httpsPort: 443
 ```
+
+For a deployment that exposes only HTTPS, Chart 0.2.4 also supports:
+
+```yaml
+server:
+  address: "127.0.0.1:8080"
+  tls:
+    enabled: true
+    existingSecret: github-token-broker-tls
+```
+
+This uses the existing application's bind-address setting; it does not change
+application routing or require a new image beyond native HTTPS support. HTTP is
+reachable only inside the Pod's network namespace. The chart publishes only the
+HTTPS Service/container port, uses HTTPS for kubelet health/readiness probes, and
+omits HTTP NetworkPolicy ingress rules. No NetworkPolicy enforcement is needed
+to prevent another Pod from connecting to the HTTP listener. TLS must be enabled,
+and the chart's HTTP-only ServiceMonitor must be disabled in this mode. Kubelet
+HTTPS probes skip certificate verification and carry no bearer credentials;
+API clients and gateways must continue verifying CA trust and server identity.
 
 The chart does not create certificates or Secrets. It mounts selected Secret
 keys at `/etc/github-token-broker/tls/tls.crt` and `tls.key`, exposes the named
