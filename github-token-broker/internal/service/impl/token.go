@@ -86,7 +86,7 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		return nil, tokenapi.MakeBadRequest(err)
 	}
 
-	permissions, err := cfg.EffectivePolicy().Authorize(caller, owner, repository, payload.Repositories, payload.Permissions)
+	decision, err := cfg.EffectivePolicy().Authorize(caller, owner, repository, payload.Repositories, payload.Permissions)
 	if err != nil {
 		if errors.Is(err, authz.ErrCallerNotAllowed) ||
 			errors.Is(err, authz.ErrRepositoryNotAllowed) ||
@@ -96,10 +96,11 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		return nil, tokenapi.MakeBadRequest(err)
 	}
 
+	permissions := decision.Permissions
 	s.cache.SetTTLMargin(cfg.Cache.TTLMargin)
 	repositories := normalizeRepositories(payload.Repositories)
-	if len(repositories) == 0 && hasWrite(permissions) {
-		// Never hand out an installation-wide write token by default.
+	if decision.RestrictToRepository || (len(repositories) == 0 && hasWrite(permissions)) {
+		// Enforce policy scope before cache lookup; also narrow writes by default.
 		repositories = []string{repository}
 	}
 
@@ -123,6 +124,18 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
+		if decision.RestrictToRepository {
+			reason := "upstream"
+			switch {
+			case errors.Is(err, githubapp.ErrNoInstallation):
+				reason = "not_installed"
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+				reason = "timeout"
+			}
+			s.metrics.RestrictedMintFailure(reason)
+			// Existing clients treat 403 as terminal; 404/5xx may use a PAT.
+			return nil, tokenapi.MakeForbidden(errors.New("repository-restricted App authorization is unavailable"))
+		}
 		// Only installation discovery can produce ErrNoInstallation. Never
 		// delegate policy denials, mint failures, rate limits or transport errors.
 		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" {

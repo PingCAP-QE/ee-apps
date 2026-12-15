@@ -22,6 +22,7 @@ type Metrics struct {
 	errors      metric.Int64Counter
 	rateLimited metric.Int64Counter
 	mintSeconds metric.Float64Histogram
+	restricted  metric.Int64Counter
 }
 
 // New creates the metrics instruments and a Prometheus registry.
@@ -44,6 +45,13 @@ func New() (*Metrics, error) {
 	errorsCounter, err := meter.Int64Counter(
 		"github_token_broker_errors",
 		metric.WithDescription("Total token request errors by reason."),
+	)
+	if err != nil {
+		return nil, err
+	}
+	restricted, err := meter.Int64Counter(
+		"github_token_broker_restricted_mint_failures",
+		metric.WithDescription("Restricted App mint failures by safe internal reason."),
 	)
 	if err != nil {
 		return nil, err
@@ -71,6 +79,7 @@ func New() (*Metrics, error) {
 		errors:      errorsCounter,
 		rateLimited: rateLimited,
 		mintSeconds: mintSeconds,
+		restricted:  restricted,
 	}, nil
 }
 
@@ -101,6 +110,14 @@ func (m *Metrics) Error(reason string) {
 		return
 	}
 	m.errors.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", reason)))
+}
+
+// RestrictedMintFailure records a safe cause independently of HTTP error counts.
+func (m *Metrics) RestrictedMintFailure(reason string) {
+	if m == nil {
+		return
+	}
+	m.restricted.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", reason)))
 }
 
 // RateLimited records a request rejected by the rate limiter.

@@ -21,12 +21,12 @@ func TestAuthorize(t *testing.T) {
 
 	t.Run("default read permission", func(t *testing.T) {
 		policy := testPolicy(map[string]string{"contents": "read"})
-		perms, err := policy.Authorize(caller, "example-org", "example-repo", nil, nil)
+		decision, err := policy.Authorize(caller, "example-org", "example-repo", nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if perms["contents"] != "read" {
-			t.Fatalf("expected contents=read, got %#v", perms)
+		if decision.Permissions["contents"] != "read" || decision.RestrictToRepository {
+			t.Fatalf("expected unrestricted contents=read, got %#v", decision)
 		}
 	})
 

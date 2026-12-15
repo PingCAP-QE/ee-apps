@@ -30,6 +30,9 @@ type Allow struct {
 	// of the owner. An empty list means all repositories.
 	Repositories   []string          `yaml:"repositories,omitempty" json:"repositories,omitempty"`
 	MaxPermissions map[string]string `yaml:"max_permissions" json:"maxPermissions"`
+	// RestrictToRepository limits matching targets to contents access on that
+	// repository, even when another grant also authorizes the request.
+	RestrictToRepository bool `yaml:"restrict_to_repository,omitempty" json:"restrictToRepository,omitempty"`
 }
 
 // Rule binds a caller to a set of grants.
@@ -88,11 +91,17 @@ func (p *Policy) Validate() error {
 	return nil
 }
 
+// Decision contains the normalized permissions and mandatory token scope.
+type Decision struct {
+	Permissions          map[string]string
+	RestrictToRepository bool
+}
+
 // Authorize evaluates the policy for a caller and a token request.
 //
 // The returned permissions are normalized and always non-empty. When the
 // request omits permissions, it defaults to read-only contents access.
-func (p *Policy) Authorize(caller Caller, owner, repository string, repositories []string, permissions map[string]string) (map[string]string, error) {
+func (p *Policy) Authorize(caller Caller, owner, repository string, repositories []string, permissions map[string]string) (*Decision, error) {
 	perms := NormalizePermissions(permissions)
 	for name, level := range perms {
 		if level != "read" && level != "write" {
@@ -106,6 +115,8 @@ func (p *Policy) Authorize(caller Caller, owner, repository string, repositories
 		repoMatched   bool
 		repoErr       error
 		permErr       error
+		granted       bool
+		restricted    bool
 	)
 	for i := range p.Rules {
 		rule := &p.Rules[i]
@@ -119,6 +130,11 @@ func (p *Policy) Authorize(caller Caller, owner, repository string, repositories
 				continue
 			}
 			ownerMatched = true
+			// A target's restriction cannot be bypassed by requesting extra
+			// repositories/permissions that only a broader grant permits.
+			if allow.RestrictToRepository && checkRepositories(allow.Repositories, repository, nil) == nil {
+				restricted = true
+			}
 			if err := checkRepositories(allow.Repositories, repository, repositories); err != nil {
 				if repoErr == nil {
 					repoErr = err
@@ -132,10 +148,26 @@ func (p *Policy) Authorize(caller Caller, owner, repository string, repositories
 				}
 				continue
 			}
-			return perms, nil
+			granted = true
 		}
 	}
 
+	if granted {
+		if restricted {
+			for _, name := range repositories {
+				if !strings.EqualFold(strings.TrimSpace(name), repository) {
+					return nil, fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, name)
+				}
+			}
+			// Only source-code access has an opt-in scope guarantee here.
+			for name := range perms {
+				if name != "contents" {
+					return nil, fmt.Errorf("%w: restrict_to_repository only supports contents", ErrPermissionNotAllowed)
+				}
+			}
+		}
+		return &Decision{Permissions: perms, RestrictToRepository: restricted}, nil
+	}
 	if !callerMatched || !ownerMatched {
 		return nil, ErrCallerNotAllowed
 	}

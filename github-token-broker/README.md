@@ -53,7 +53,8 @@ original caller's verified bearer proof for independent TokenReview. GSA broker
 owns the allowed caller list and all advisory registrations. Existing broker
 policy still authorizes the caller/repository/permissions before App discovery.
 Only a single repository with `contents: read` can be delegated; no additional
-client scenario or credential-selection parameter is introduced.
+client scenario or credential-selection parameter is introduced. Requests covered
+by `restrict_to_repository: true` never delegate, even when GSA is configured.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
@@ -84,9 +85,13 @@ Content-Type: application/json
 `repositories` and `permissions` are optional:
 
 - omitted `permissions` defaults to `{"contents": "read"}`;
-- `repositories` omitted means the token covers the whole installation (useful
-  for submodules). For requests that include any `write` permission the broker
-  narrows the token to the target repository unless `repositories` is given.
+- with existing policies, `repositories` omitted means the token covers the
+  whole installation (useful for submodules). For requests that include any
+  `write` permission the broker narrows the token to the target repository unless
+  `repositories` is given;
+- when a matching target grant enables `restrict_to_repository`, the token always
+  covers only the target repository. Explicit additional repositories are denied
+  (HTTP 403), not silently removed.
 
 Response:
 
@@ -154,9 +159,58 @@ matches when:
   of the owner);
 - `max_permissions` covers the requested permissions (`write` implies `read`).
 
-The request is allowed when **any** matching entry grants it. Entries for the
-same owner are additive, so a policy can grant `contents: write` to one
-repository and `contents: read` to another under the same owner.
+The request is allowed when **any** matching entry grants it, subject to the
+opt-in restriction below. Entries for the same owner are additive, so a policy
+can grant `contents: write` to one repository and `contents: read` to another
+under the same owner. One entry must cover all requested permissions; permissions
+from different entries are not combined.
+
+### Opt-in target repository restriction
+
+Each `allow` entry may set `restrict_to_repository: true` in either inline rules
+or a separate policy file:
+
+```yaml
+allow:
+  - owner: example-org
+    repositories: [example-repo]
+    restrict_to_repository: true
+    max_permissions: {contents: read}
+```
+
+The field defaults to `false`; omitted and explicit `false` preserve existing
+repository, permission, cache and GSA behavior. When enabled:
+
+- A restriction applies whenever the caller, owner and **target repository**
+  match the entry, regardless of that entry's permission limits or the requested
+  additional repositories. All overlapping entries/rules are checked, so a
+  broader grant cannot bypass it through rule order, extra repositories or
+  different/mixed permissions. Different targets/callers/owners are unaffected
+  unless they also match a restricted entry. Owner/repository wildcards retain
+  their usual matching behavior.
+- Only `contents` access is supported. Any other permission, alone or mixed with
+  `contents`, is denied (HTTP 403), including repository permissions such as
+  `pull_requests` and organization permissions such as `members`. The normal
+  `max_permissions` checks still apply; `contents: write` requires a grant that
+  allows write. Omitting permissions still defaults to `contents: read`.
+- Omitted/empty `repositories` becomes the target singleton **before cache
+  lookup and minting**. An explicit repository list may contain only that target
+  (case-insensitive duplicates are allowed). Additional repositories are denied,
+  even if another grant allows them. Existing malformed-request checks remain.
+- Once the broker identifies a restricted request, any App mint failure
+  (including missing installation, upstream failure or timeout) returns HTTP 403
+  with the fixed message `repository-restricted App authorization is unavailable`,
+  without upstream details or GSA delegation. Existing HTTP clients treat this as
+  terminal rather than using their configured static-token fallback. Unrestricted
+  requests retain their original errors. Requests that never reach the broker
+  are outside this guarantee; general client/network fallback is unchanged.
+
+The flag is hot-reloadable. Enabling it does not reuse an installation-wide or
+multi-repository cache entry, and cached tokens do not bypass current policy
+checks. It does not revoke tokens already issued to clients. Upgrade **all
+binaries consuming the shared policy** before adding the field (even `false`):
+older binaries reject it and, on reload, keep their previous policy. Do not treat
+a rejected reload or a mixed-version rollout as enforcement of the restriction.
 
 When no entry grants the request, the broker returns HTTP 403 with one of:
 
@@ -239,6 +293,9 @@ Both endpoints are part of the Goa design and generated transport.
 
 - `github_token_broker_requests_total{source,result}`
 - `github_token_broker_errors_total{reason}`
+- `github_token_broker_restricted_mint_failures_total{reason}`: internal causes
+  (`not_installed`, `timeout`, `upstream`) behind restricted HTTP 403 responses;
+  separate from HTTP error counts so failures are not counted twice there
 - `github_token_broker_rate_limited_total`
 - `github_token_broker_mint_seconds` (histogram)
 
