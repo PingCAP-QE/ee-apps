@@ -174,7 +174,7 @@ def test_write_commit_before_kafka_failure_can_be_redelivered(engine):
 
 def test_missing_pairs_are_na_and_retried_without_erasing_saved_pairs(engine):
     payload = native_response()
-    payload["values"][0]["value"][1]["timeseries"][0]["data"][0] = {"timeStamp": "2026-12-06T16:00:00Z"}
+    payload["values"][0]["value"][1]["timeseries"][0]["data"][0] = {"timeStamp": "2026-12-07T00:00:00Z"}
     with pytest.raises(azure_queue.MissingMetrics):
         azure_queue.handle_message(engine, message(billed_minutes=720), source(payload), now=NOW)
     with engine.connect() as connection:
@@ -275,7 +275,12 @@ def test_cli_publishes_azure_day_without_database_or_execution_registry(profile_
 
 
 def test_cli_worker_uses_complete_messages_and_only_fact_table(engine, profile_path, monkeypatch, capsys):
-    monkeypatch.setattr(azure, "datetime", SimpleNamespace(now=lambda tz: NOW))
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(azure, "datetime", Clock)
     queue = Queue([message()])
     monkeypatch.setenv("COST_INSIGHT_DB_URL", str(engine.url))
     monkeypatch.setattr(cli, "build_engine", lambda *a, **kw: engine)

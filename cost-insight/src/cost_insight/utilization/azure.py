@@ -5,12 +5,14 @@ BigQuery dataset location. Nothing in this module enables or schedules collectio
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
 import re
 from datetime import UTC, date, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from datetime import time as midnight
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
@@ -24,17 +26,12 @@ from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 from google.cloud import bigquery
 
 from cost_insight.common.bigquery import build_billing_bigquery_client
-from cost_insight.sources.azure_billing_export import (
-    azure_warehouse_tables,
-    build_azure_warehouse_relation,
-)
-from cost_insight.sources.warehouse_billing_export import AZURE_MAX_BYTES, _query_rows, _snapshot
 from cost_insight.utilization import policy
 
 LOG = logging.getLogger(__name__)
 ACCOUNT_ID = "aaa5414d-7537-4e24-99bd-a7a841221810"
 TENANT_ID = "6c865c34-8ff8-4792-bbca-8c9d15efb29d"
-CONTRACT = "azure-vm-native-daily-v1"
+CONTRACT = "azure-vm-utc-native-daily-v2"
 MAX_CANDIDATES = 5_000
 MAX_BATCH = 3  # Only a three-resource Batch has independent source validation.
 MAX_RESPONSE_BYTES = 1024**2
@@ -42,7 +39,8 @@ _READ_BUDGET_SECONDS = 120
 _MAX_READ_RETRIES = 2  # Shared across every remaining-member request in one daily read.
 _NETWORK_ERRORS = (ConnectionError, TimeoutError, ServiceRequestError, ServiceResponseError)
 MAX_SOURCE_ROWS = 50_000
-BILLING_TABLE = "warehouse-f80fbbe8e8.raw_azure_billing.azure_billing_cost_*"
+BILLING_TABLE = "warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.azure_resource_daily_cost"
+MAX_BILLING_BYTES = 1024**3
 NAMESPACES = {"azure_vm": "Microsoft.Compute/virtualMachines",
               "azure_vmss": "microsoft.compute/virtualmachinescalesets/virtualmachines"}
 REGIONS = {"US West 3": "westus3", "JA East": "japaneast"}
@@ -93,7 +91,7 @@ def validate_identity(region, machine_id, resource_class) -> None:
 def _window(day):
     if type(day) is not date:
         raise ValueError("Azure usage day must be a date")
-    start = policy.day_start(day).replace(tzinfo=UTC)
+    start = datetime.combine(day, midnight(), UTC)
     return tuple(t.isoformat().replace("+00:00", "Z") for t in (start, start + timedelta(days=1)))
 
 
@@ -110,8 +108,8 @@ def validate_profile(profile, *, enabled=False) -> dict:
         raise ValueError("Azure profile requires the verified subscription, tenant, cloud and explicit credential")
     if (type(result["replay_days"]) is not int or not 2 <= result["replay_days"] <= 90):
         raise ValueError("Azure replay_days must be 2..90; expanding D-2 requires source evidence")
-    if result.get("billing_timezone") not in (None, "UTC", "Asia/Shanghai"):
-        raise ValueError("Azure billing timezone must be null, UTC or Asia/Shanghai")
+    if result.get("billing_timezone") not in (None, "UTC"):
+        raise ValueError("Azure billing timezone must be null or UTC")
     for key in ("billing_evidence_reference", "metric_evidence_reference"):
         if not isinstance(result.get(key), str) or len(result[key]) > 2048:
             raise ValueError(f"Azure {key} must be a bounded string")
@@ -130,124 +128,152 @@ def load_profile(path) -> dict:
 def validate_day(day: date, *, now: datetime | None = None, replay_days=2) -> None:
     if type(day) is not date or type(replay_days) is not int or not 2 <= replay_days <= 90:
         raise ValueError("Azure usage day must be a date and replay_days must be 2..90")
-    age = (policy.usage_date(now or datetime.now(UTC)) - day).days
+    age = (policy.utc_naive(now or datetime.now(UTC)).date() - day).days
     if not 2 <= age <= replay_days:
-        raise ValueError(f"Azure usage day must be D-2 through D-{replay_days} (Beijing dates)")
+        raise ValueError(f"Azure usage day must be D-2 through D-{replay_days} (UTC dates)")
+
+
+def _billing_view(client):
+    table = client.get_table(BILLING_TABLE, retry=None, timeout=20)
+    if (table.location != "us-west1" or table.table_type != "VIEW"
+            or not table.etag or table.modified is None):
+        raise ValueError("Azure billing source must be the verified us-west1 view with metadata")
+    return table.etag, table.modified.isoformat()
+
+
+def _billing_read_job(job, deadline):
+    if not isinstance(job, bigquery.QueryJob):
+        return job
+    # Isolate the SDK transport hook: never mutate a caller-owned client/job.
+    # Client forbids pickle-based copy; share its resources without owning them.
+    read_client = object.__new__(type(job._client))
+    read_client.__dict__ = job._client.__dict__.copy()
+    request = job._client._call_api
+
+    def bounded_request(*args, **kwargs):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Azure billing result collection exceeded 120 seconds")
+        # Clamp after the SDK's getQueryResults minimum, for polling AND pages.
+        kwargs["timeout"] = remaining
+        return request(*args, **kwargs)
+
+    read_client._call_api = bounded_request
+    read_job = bigquery.QueryJob.from_api_repr(copy.deepcopy(job._properties), read_client)
+    read_job._query_results = copy.deepcopy(job._query_results)
+    return read_job
 
 
 def fetch_inventory(day: date, profile, *, client=None, require_source_dates=False) -> dict:
-    """Read candidates; optional date presence is a run-specific historical evidence gate.
+    """Discover complete machine IDs from the approved view on exactly UTC day D.
 
-    `source_dates` remains the legacy selected query bounds, not observed presence.
-    `selected_source_dates` makes that meaning explicit; `observed_source_dates`
-    contains only dates from rows admitted by the complete inventory validation.
+    View metadata is checked before/after the bounded read; this does not pin the
+    underlying mutable billing data or prove that the day's bill is complete.
     """
     profile = validate_profile(profile, enabled=True)
     validate_day(day, replay_days=profile["replay_days"])
-    start = day - timedelta(days=1) if profile["billing_timezone"] == "UTC" else day
-    tables = azure_warehouse_tables(BILLING_TABLE, start, day)
-    relation = build_azure_warehouse_relation(BILLING_TABLE, start, day)
-    # Preserve raw components: DISTINCT would hide billing duplicates or VMSS instances.
     sql = f"""
-SELECT CAST(SubscriptionId AS STRING) AS account_id, date, ResourceId AS resource_id,
-       quantity, unitOfMeasure, meterId, meterName, meterSubCategory,
-       COALESCE(NULLIF(location,''),NULLIF(resourceLocation,''),meterRegion) AS region,
-       chargeType, consumedService, meterCategory, additionalInfo
-FROM {relation}
-WHERE CAST(SubscriptionId AS STRING) = @account_id
-  AND LOWER(consumedService) = 'microsoft.compute' AND chargeType = 'Usage'
-  AND meterCategory = 'Virtual Machines' AND quantity > 0
+SELECT account_id, usage_date, region, resource_id, sku, sku_description, usage_type,
+       service_code, charge_type, usage_quantity, usage_unit
+FROM `{BILLING_TABLE}`
+WHERE account_id = @account_id AND usage_date = @usage_date
+  AND LOWER(service_code) = 'microsoft.compute' AND charge_type = 'Usage'
+  AND usage_unit = '1 Hour' AND usage_quantity > 0
 LIMIT {MAX_SOURCE_ROWS + 1}
 """
+    owned_client = client is None
     client = client if client is not None else build_billing_bigquery_client()
-    snapshots = _snapshot(client, tables.values())
-    rows = _query_rows(client, sql, [
-        bigquery.ScalarQueryParameter("account_id", "STRING", ACCOUNT_ID),
-        bigquery.ScalarQueryParameter("earliest_usage_date", "DATE", start),
-        bigquery.ScalarQueryParameter("usage_end_date", "DATE", day),
-    ], label=f"azure-utilization/{day}", heartbeat=lambda: None,
-        snapshots=snapshots, maximum_bytes=AZURE_MAX_BYTES)
-    if len(rows) > MAX_SOURCE_ROWS:
-        raise ValueError("Azure billing source row cap reached; refusing a partial plan")
-    instances = _inventory_rows(rows, start, day, profile["billing_timezone"])
-    selected = sorted({start.isoformat(), day.isoformat()})
-    observed = sorted({(date.fromisoformat(row["date"]) if isinstance(row["date"], str)
-                        else row["date"]).isoformat() for row in rows})
-    missing = sorted(set(selected) - set(observed))
-    if require_source_dates and missing:
-        raise ValueError("Azure billing source dates missing: " + ", ".join(missing))
-    return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat(), "instances": instances,
-            "source_snapshots": snapshots, "source_dates": selected,
-            "selected_source_dates": selected, "observed_source_dates": observed,
-            "provider_contract": CONTRACT}
+    job = None
+    try:
+        etag, modified = _billing_view(client)
+        options = {"use_query_cache": False, "maximum_bytes_billed": MAX_BILLING_BYTES,
+                   "query_parameters": [
+                       bigquery.ScalarQueryParameter("account_id", "STRING", ACCOUNT_ID),
+                       bigquery.ScalarQueryParameter("usage_date", "DATE", day)]}
+        preview = client.query(sql, job_config=bigquery.QueryJobConfig(dry_run=True, **options),
+                               location="us-west1", retry=None, job_retry=None, timeout=20)
+        estimate = preview.total_bytes_processed
+        if type(estimate) is not int or not 0 <= estimate <= MAX_BILLING_BYTES:
+            raise ValueError("Azure billing query has an unknown or over-budget estimate")
+        job = client.query(sql, job_config=bigquery.QueryJobConfig(job_timeout_ms=120_000, **options),
+                           location="us-west1", retry=None, job_retry=None, timeout=20)
+        deadline = monotonic() + 120
+        rows = []
+        read_job = _billing_read_job(job, deadline)
+        for row in read_job.result(timeout=120, page_size=1000, retry=None, job_retry=None):
+            if monotonic() >= deadline:
+                raise TimeoutError("Azure billing result collection exceeded 120 seconds")
+            rows.append(dict(row))
+            if len(rows) > MAX_SOURCE_ROWS:
+                raise ValueError("Azure billing source row cap reached; refusing a partial plan")
+        if monotonic() >= deadline:
+            raise TimeoutError("Azure billing result collection exceeded 120 seconds")
+        actual = read_job.total_bytes_processed
+        if type(actual) is not int or not 0 <= actual <= MAX_BILLING_BYTES:
+            raise ValueError("Azure billing query has unknown or over-budget actual bytes")
+        if _billing_view(client) != (etag, modified):
+            raise ValueError("Azure billing view metadata changed during read")
+        if require_source_dates and not rows:
+            raise ValueError(f"Azure billing source dates missing: {day}")
+        instances, parents, parent_rows = _inventory_rows(rows, day)
+        selected = [day.isoformat()]
+        return {"account_id": ACCOUNT_ID, "usage_date": day.isoformat(), "instances": instances,
+                "source_dates": selected, "selected_source_dates": selected,
+                "observed_source_dates": selected, "provider_contract": CONTRACT,
+                "skipped_parent_ids": len(parents), "skipped_parent_rows": parent_rows,
+                "candidate_scope": "complete-machine-ARM-ID-only; not all-account inventory",
+                "source_snapshots": {"table": BILLING_TABLE, "view_etag": etag,
+                                     "view_modified": modified, "query_job_id": job.job_id,
+                                     "query_bytes_billed": read_job.total_bytes_billed,
+                                     "source_rows": len(rows)}}
+    except BaseException:
+        if job is not None:
+            try:
+                job.cancel(retry=None, timeout=20)
+            except Exception:  # noqa: BLE001 -- cancellation must not mask the original failure
+                LOG.warning("Azure billing query cancellation failed")
+        raise
+    finally:
+        if owned_client:
+            client.close()
 
 
-def _inventory_rows(rows, start, day, timezone):
-    identities, aggregates = {}, {}
+def _inventory_rows(rows, day):
+    identities, parents, parent_rows = {}, set(), 0
     for row in rows:
-        source_day = row["date"]
-        source_day = date.fromisoformat(source_day) if isinstance(source_day, str) else source_day
-        if (type(source_day) is not date or not start <= source_day <= day
-                or row["account_id"] != ACCOUNT_ID
-                or row["consumedService"].lower() != "microsoft.compute"
-                or row["chargeType"] != "Usage" or row["meterCategory"] != "Virtual Machines"):
+        if (type(row["usage_date"]) is not date or row["usage_date"] != day
+                or row["account_id"] != ACCOUNT_ID or row["region"] not in REGIONS.values()
+                or not isinstance(row["service_code"], str)
+                or row["service_code"].lower() != "microsoft.compute"
+                or row["charge_type"] != "Usage" or row["usage_unit"] != "1 Hour"):
             raise ValueError("Azure billing returned an out-of-scope compute row")
-        subcategory, meter = row["meterSubCategory"], row["meterName"]
         try:
-            quantity = Decimal(str(row["quantity"]))
+            quantity = Decimal(str(row["usage_quantity"]))
         except InvalidOperation as exc:
             raise ValueError("Azure billing has invalid compute quantity") from exc
         if not quantity.is_finite() or quantity <= 0:
             raise ValueError("Azure billing has invalid compute quantity")
-        try:
-            region = REGIONS[row["region"]]
-            info = json.loads(row["additionalInfo"] or "{}")
-        except (KeyError, TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("Azure billing has unknown region or invalid additionalInfo") from exc
-        if not isinstance(info, dict) or not isinstance(row["resource_id"], str):
-            raise ValueError("Azure billing has invalid machine identity evidence")  # noqa: TRY004
-        service_type = info.get("ServiceType")
-        if not isinstance(service_type, str):
-            raise ValueError("Azure billing has invalid ServiceType")  # noqa: TRY004
-        if (not isinstance(row["meterId"], str)
-                or _BASE_COMPUTE_METERS.get(row["meterId"]) != (meter, subcategory, service_type)):
+        component = _BASE_COMPUTE_METERS.get(row["sku"]) if isinstance(row["sku"], str) else None
+        # The approved view exposes SKU/name/subcategory, not raw ServiceType or VMName.
+        if component is None or (row["sku_description"], row["usage_type"]) != component[:2]:
             raise ValueError("Azure billing contains an unknown or contradictory compute meter component")
+        if not isinstance(row["resource_id"], str):
+            raise ValueError("Azure billing has invalid machine identity evidence")  # noqa: TRY004
         machine_id = row["resource_id"].lower()
-        kind = "azure_vm"
         if re.fullmatch(_ID_PREFIX + r"virtualmachinescalesets/[a-z0-9_.()-]+", machine_id):
-            parent = machine_id.rsplit("/", 1)[1]
-            vmname = info.get("VMName")
-            match = re.fullmatch(re.escape(parent) + r"_(0|[1-9][0-9]*)", vmname or "")
-            if not match or info.get("VMSSName") not in (None, "", parent):
-                raise ValueError("Azure billing VMSS identity is not a verified numeric Uniform instance")
-            machine_id += "/virtualmachines/" + match[1]
-            kind = "azure_vmss"
-        elif info.get("VMName") and info["VMName"].lower() != machine_id.rsplit("/", 1)[-1]:
-            raise ValueError("Azure billing contains conflicting VM identity")
-        validate_identity(region, machine_id, kind)
-        identity = {"region": region, "machine_id": machine_id, "resource_class": kind,
+            parents.add(machine_id)
+            parent_rows += 1
+            continue  # No member evidence in this view; never infer children or minutes.
+        kind = "azure_vmss" if "/virtualmachinescalesets/" in machine_id else "azure_vm"
+        validate_identity(row["region"], machine_id, kind)
+        identity = {"region": row["region"], "machine_id": machine_id, "resource_class": kind,
                     "billed_minutes": None, "memory_supported": True}
         if machine_id in identities and identities[machine_id] != identity:
             raise ValueError("Azure billing contains conflicting regional or resource-class identity")
         identities[machine_id] = identity
-        group = aggregates.setdefault(machine_id, {"quantity": Decimal(0), "components": set(),
-                                                    "seen": set(), "ambiguous": False})
-        component = (row["meterId"], meter, subcategory, service_type)
-        fingerprint = (source_day, component, row["unitOfMeasure"], quantity)
-        if fingerprint in group["seen"] or row["unitOfMeasure"] != "1 Hour":
-            group["ambiguous"] = True
-        group["seen"].add(fingerprint)
-        group["components"].add(component)
-        group["quantity"] += quantity
     if not 1 <= len(identities) <= MAX_CANDIDATES:
         raise ValueError(f"Azure inventory must contain 1..{MAX_CANDIDATES} machines")
-    for machine_id, group in aggregates.items():
-        # UTC source-day totals cannot be divided across the Beijing 8/16-hour boundary.
-        if timezone == "Asia/Shanghai" and not group["ambiguous"] and len(group["components"]) == 1:
-            minutes = int((group["quantity"] * 60).to_integral_value(rounding=ROUND_FLOOR))
-            if minutes <= 1440:
-                identities[machine_id]["billed_minutes"] = minutes
-    return [identities[key] for key in sorted(identities)]
+    return [identities[key] for key in sorted(identities)], parents, parent_rows
 
 
 class _NoRedirect(HTTPRedirectHandler):
