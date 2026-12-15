@@ -17,6 +17,7 @@ build:
           paths:
             - "**/*.go"
             - "go.mod"
+            - "../github-token-broker/client"
             - "go.sum"
             - "../shared/go/identity"
             - "internal/service/gen/http/openapi3.yaml"
@@ -44,6 +45,7 @@ build:
           paths:
             - "**/*.go"
             - "go.mod"
+            - "../github-token-broker/client"
             - "go.sum"
             - "../shared/go/identity"
         flags:

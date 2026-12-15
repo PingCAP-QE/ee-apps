@@ -76,10 +76,14 @@ jobs:
             tibuild-v2:
               - 'tibuild/**'
               - 'shared/go/identity/**'
+              - 'github-token-broker/client/**'
+              - '.github/workflows/release.yaml'
             dl:
               - 'dl/**'
             chatops:
               - 'chatops-lark/**'
+              - 'github-token-broker/client/**'
+              - '.github/workflows/release.yaml'
             mac-builder-operator:
               - 'mac-builder-operator/**'
             ee-portal:
