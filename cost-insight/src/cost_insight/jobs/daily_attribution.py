@@ -73,7 +73,12 @@ def drain_days(
     failed = []
     for name, raw in pending:
         day = date.fromisoformat(name.removeprefix(prefix))
-        stamp = (json.loads(raw) if isinstance(raw, str) else raw)["generation"]
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+        stamp = payload["generation"]
+        if payload.get('profile') == 'pub_ci_qa_usd_v1':
+            LOG.warning('Public billing day requires its frozen-input bound resume: %s', name)
+            failed.append(day)
+            continue
         try:
             result = refresh(day)
             expected_version = result if isinstance(result, str) else None

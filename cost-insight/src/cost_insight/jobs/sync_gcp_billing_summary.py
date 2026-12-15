@@ -26,6 +26,7 @@ from cost_insight.common.row_utils import (
     nullable_text,
 )
 from cost_insight.jobs import state_store
+from cost_insight.jobs.billing_cutover import assert_legacy_delete, assert_legacy_rows
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.daily_attribution import enqueue_days
 from cost_insight.jobs.job_keys import source_job_name
@@ -345,7 +346,7 @@ def _normalize_summary_row(
     *,
     preserve_source_row_hash: bool = False,
 ) -> dict[str, Any]:
-    is_split_source = bool(row.get("source_schema_version")) or row.get(
+    is_split_source = row.get("source_schema_version") == "aws_split_cost_v1" or row.get(
         "source_allocation_scope"
     ) not in {None, "direct"}
     normalized = {
@@ -472,17 +473,28 @@ def _write_summary_rows(
     *,
     cleanup_superseded: bool = True,
     target_table: str = SUMMARY_TABLE,
+    allow_public: bool = False,
 ) -> None:
     if not rows:
         return
+    if target_table == SUMMARY_TABLE:
+        assert_legacy_rows(connection, rows, allow_public=allow_public)
     if cleanup_superseded and target_table == SUMMARY_TABLE:
         _delete_legacy_summary_rows(connection, rows)
         _delete_superseded_summary_rows(connection, rows)
         _delete_superseded_owner_override_rows(connection, rows)
-    connection.execute(
-        _build_upsert_statement(connection, target_table=target_table),
-        _bind_rows(connection, rows),
-    )
+    statement = _build_upsert_statement(connection, target_table=target_table)
+    if allow_public:
+        # Extend the established batched upsert; no UPDATE per source row.
+        sql = re.sub(r'(?m)^(\s*)source_row_hash\s*$',
+                     r'\1source_row_hash,\n\1source_payload_json', statement.text)
+        sql = re.sub(r'(?m)^(\s*):source_row_hash\s*$',
+                     r'\1:source_row_hash,\n\1:source_payload_json', sql)
+        value = 'excluded.source_payload_json' if connection.dialect.name == 'sqlite' else 'VALUES(source_payload_json)'
+        sql = sql.replace('updated_at = CURRENT_TIMESTAMP',
+                          f'source_payload_json = {value}, updated_at = CURRENT_TIMESTAMP')
+        statement = text(sql)
+    connection.execute(statement, _bind_rows(connection, rows))
 
 
 def replace_summary_partition_usage_dates(
@@ -628,6 +640,8 @@ def _replay_summary_replacement(
         def replace(connection: Connection) -> int:
             rows_written = 0
             batch: list[dict[str, Any]] = []
+            if target_table == SUMMARY_TABLE:
+                assert_legacy_delete(connection, delete_params)
             connection.execute(delete_statement, delete_params)
             for row in row_factory():
                 batch.append(row)
@@ -657,23 +671,20 @@ def _bind_rows(connection: Connection, rows: Sequence[dict[str, Any]]) -> list[d
 
 
 def _delete_legacy_summary_rows(connection: Connection, rows: Sequence[dict[str, Any]]) -> None:
-    partitions = {
-        (
-            row["vendor"],
-            row["account_id"],
-            row["export_partition_date"],
-        )
+    scopes = {
+        (row['vendor'], row['account_id'], row['export_partition_date'], row['usage_date'])
         for row in rows
     }
-    if not partitions:
+    if not scopes:
         return
-    for vendor, account_id, export_partition_date in partitions:
+    for vendor, account_id, export_partition_date, usage_date in scopes:
         connection.execute(
             _DELETE_LEGACY_SUMMARY_ROWS,
             {
                 "vendor": vendor,
                 "account_id": account_id,
                 "export_partition_date": export_partition_date,
+                "usage_date": usage_date,
             },
         )
 
@@ -1090,6 +1101,8 @@ _DELETE_LEGACY_SUMMARY_ROWS = text(
     WHERE vendor = :vendor
       AND account_id = :account_id
       AND export_partition_date = :export_partition_date
+      AND usage_date = :usage_date
+      AND COALESCE(source_schema_version, '') <> 'pub_ci_qa_usd_v1'
       AND service_name IS NULL
       AND sku_name IS NULL
     """
@@ -1100,6 +1113,7 @@ _DELETE_SUPERSEDED_OWNER_OVERRIDE_ROWS = text(
     """
     DELETE FROM cost_bq_export_summary_daily
     WHERE vendor = :vendor
+      AND COALESCE(source_schema_version, '') <> 'pub_ci_qa_usd_v1'
       AND account_id = :account_id
       AND COALESCE(billing_account_id, '') = :billing_account_id
       AND export_partition_date = :export_partition_date
@@ -1120,6 +1134,7 @@ _DELETE_SUPERSEDED_SUMMARY_ROWS = text(
     """
     DELETE FROM cost_bq_export_summary_daily
     WHERE vendor = :vendor
+      AND COALESCE(source_schema_version, '') <> 'pub_ci_qa_usd_v1'
       AND account_id = :account_id
       AND COALESCE(billing_account_id, '') = :billing_account_id
       AND export_partition_date = :export_partition_date

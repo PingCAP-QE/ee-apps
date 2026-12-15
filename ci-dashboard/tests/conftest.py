@@ -530,6 +530,7 @@ def _create_test_schema(engine: Engine) -> None:
           export_partition_date TEXT NOT NULL,
           usage_date TEXT NOT NULL,
           source_row_hash TEXT NOT NULL,
+          source_schema_version TEXT NULL,
           UNIQUE(vendor, account_id, export_partition_date, source_row_hash)
         )
         """,

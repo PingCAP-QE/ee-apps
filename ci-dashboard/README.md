@@ -65,6 +65,35 @@ authentication does not grant utilization access. Other dashboard pages retain
 the existing company-only policy. The UI checks `/api/v1/utilization/access`;
 all utilization data endpoints enforce the same allowlist independently.
 
+## Cost maintenance read isolation
+
+`CI_DASHBOARD_COST_MAINTENANCE` defaults to `false`. When explicitly enabled, all
+cost and weekly-cost page APIs return HTTP 503 with `Cache-Control: no-store`
+before business SQL. AWS utilization billing metadata returns its existing
+unavailable response with reason `maintenance`, also before SQL. Ordinary CI APIs,
+Tencent metadata and collectors are not disabled by this setting.
+
+This is a coordinated maintenance window, not an automatic cutover: isolate all
+API instances and drain in-flight readers before any separately authorized billing
+replacement. Enabling one process does not prove production read isolation.
+The public billing profile is opt-in for exactly 13 accounts (GCP 5, AWS 5
+including F04, Azure 2, Alibaba 1) and preserves unavailable net/effective/credit
+as NULL; budget algorithms and frontend behavior are unchanged. AWS `946646677266`
+retains `pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` /
+`aws_split_cost_v1`, its legacy amounts, allocation, collection, attribution,
+publication, monitoring, history and checkpoints; it does not participate in the
+December replacement/rebuild/rollback and is not waiting for a public-price contract.
+Tencent is unchanged. The Dashboard allowlist is the same exact 13 identities as
+the independently deployable Cost Insight importer; no cross-package import is needed.
+
+7266's existing freshness `accountwide_diagnostic_only` observation is retained,
+not excluded or replaced by a new split-source query. Latest integrity still checks
+its legacy amounts and publication, without imposing the public three-NULL rule.
+Ordinary warehouse and public billing Jobs cannot defer 7266 anomalies as
+`processing`. A mistaken public registry profile produces `invalid_registry`,
+not exclusion, deferred processing or an automatic registry repair. The API
+maintenance switch does not stop its legacy collector.
+
 ## Local Test Run
 
 This scaffold supports local unit tests with sqlite and does not require a remote TiDB instance.

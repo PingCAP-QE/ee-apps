@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.engine import Engine
 
+from ci_dashboard.api.cost_maintenance import require_cost_available
 from ci_dashboard.api.dependencies import get_engine
 from ci_dashboard.api.queries.base import MAX_RANKING_LIMIT, CommonFilters
 from ci_dashboard.api.queries.cost import COST_DRILLDOWN_CHILD_GROUPS, CIWeeklyCostSection
@@ -75,7 +76,7 @@ def runtime_insights_page(
     return get_runtime_insights_page(engine, filters)
 
 
-@router.get("/cost")
+@router.get("/cost", dependencies=[Depends(require_cost_available)])
 def cost_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -83,14 +84,14 @@ def cost_page(
     return get_cost_insight_page(engine, filters)
 
 
-@router.get("/cost-sources")
+@router.get("/cost-sources", dependencies=[Depends(require_cost_available)])
 def cost_sources_page(
     engine: Engine = Depends(get_engine),
 ) -> dict[str, object]:
     return get_cost_sources_page(engine)
 
 
-@router.get("/cost-filter-values")
+@router.get("/cost-filter-values", dependencies=[Depends(require_cost_available)])
 def cost_filter_values_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -98,7 +99,7 @@ def cost_filter_values_page(
     return get_cost_filter_values_page(engine, filters)
 
 
-@router.get("/cost-trend")
+@router.get("/cost-trend", dependencies=[Depends(require_cost_available)])
 def cost_trend_page(
     drilldown_group: str | None = Query(default=None, pattern="^(team|cost_driver)$"),
     drilldown_value: str | None = None,
@@ -114,7 +115,7 @@ def cost_trend_page(
     )
 
 
-@router.get("/cost-share")
+@router.get("/cost-share", dependencies=[Depends(require_cost_available)])
 def cost_share_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     dimension: str = Query(
@@ -136,7 +137,7 @@ def cost_share_page(
     )
 
 
-@router.get("/cost-budget-pace")
+@router.get("/cost-budget-pace", dependencies=[Depends(require_cost_available)])
 def cost_budget_pace_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -144,7 +145,7 @@ def cost_budget_pace_page(
     return get_cost_budget_pace_page(engine, filters)
 
 
-@router.get("/cost-weekly-account-summaries")
+@router.get("/cost-weekly-account-summaries", dependencies=[Depends(require_cost_available)])
 def cost_weekly_account_summaries_page(
     filters: CommonFilters = Depends(get_cost_filters),
     engine: Engine = Depends(get_engine),
@@ -152,7 +153,7 @@ def cost_weekly_account_summaries_page(
     return get_cost_weekly_account_summaries_page(engine, filters)
 
 
-@router.get("/ci-weekly-cost")
+@router.get("/ci-weekly-cost", dependencies=[Depends(require_cost_available)])
 def ci_weekly_cost_report_page(
     section: CIWeeklyCostSection = "all",
     engine: Engine = Depends(get_engine),
@@ -160,7 +161,7 @@ def ci_weekly_cost_report_page(
     return get_ci_weekly_cost_report_page(engine, section=section)
 
 
-@router.get("/weekly-cost")
+@router.get("/weekly-cost", dependencies=[Depends(require_cost_available)])
 def weekly_cost_report_page(
     include_trend: bool = Query(True),
     engine: Engine = Depends(get_engine),
@@ -168,14 +169,14 @@ def weekly_cost_report_page(
     return get_weekly_cost_report_page(engine, include_trend=include_trend)
 
 
-@router.get("/weekly-cost/trend")
+@router.get("/weekly-cost/trend", dependencies=[Depends(require_cost_available)])
 def weekly_cost_trend_page(
     engine: Engine = Depends(get_engine),
 ) -> dict[str, object]:
     return get_weekly_cost_trend_page(engine)
 
 
-@router.get("/weekly-cost/allocation")
+@router.get("/weekly-cost/allocation", dependencies=[Depends(require_cost_available)])
 def weekly_cost_allocation_page(
     period: str = Query("month", pattern="^(week|month|current_month)$"),
     engine: Engine = Depends(get_engine),
@@ -183,7 +184,7 @@ def weekly_cost_allocation_page(
     return get_weekly_cost_allocation_page(engine, period)
 
 
-@router.get("/cost-repo-group-stack")
+@router.get("/cost-repo-group-stack", dependencies=[Depends(require_cost_available)])
 def cost_repo_group_stack_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     group_by: str = Query(
@@ -205,7 +206,7 @@ def cost_repo_group_stack_page(
     )
 
 
-@router.get("/cost-engineering-group-share")
+@router.get("/cost-engineering-group-share", dependencies=[Depends(require_cost_available)])
 def cost_engineering_group_share_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     filters: CommonFilters = Depends(get_cost_filters),
@@ -217,7 +218,7 @@ def cost_engineering_group_share_page(
     )
 
 
-@router.get("/cost-unmatched-resources")
+@router.get("/cost-unmatched-resources", dependencies=[Depends(require_cost_available)])
 def cost_unmatched_resources_page(
     allocation_basis: str | None = Query(default=None, pattern="^current_attribution$"),
     owner: str | None = Query(default=None, max_length=255),

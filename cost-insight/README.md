@@ -21,6 +21,7 @@ Current design:
 - [BigQuery cost optimization design](docs/bigquery-cost-optimization-design.md)
 - [AWS split-cost source adaptation design](docs/aws-split-cost-schema-migration.md)
 - [F04 warehouse cutover and historical recovery](docs/f04-warehouse-recovery.md)
+- [Opt-in public billing frozen-day import and recovery](docs/pub-ci-qa-billing-operations.md)
 - [Scheduled GCP, AWS split and Azure recovery: rollout and verification](docs/scheduled-import-recovery.md)
 - [Opt-in hourly delayed recovery for ordinary AWS failures](docs/warehouse-delayed-retry.md)
 - [Alibaba billing import design](docs/alibaba-billing-import-design.md)
@@ -37,6 +38,15 @@ Current design:
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
 - [Azure UTC machine-day collection: source contract, Kafka messages and recovery limits](docs/azure-utilization-backfill.md)
+
+The default-off public billing migration covers exactly 13 accounts (GCP 5,
+AWS 5 including F04, Azure 2, Alibaba 1). AWS `946646677266` retains
+`pingcap-testing-account.multicloud_cur.ods_aws_946646677266_split_cost` /
+`aws_split_cost_v1`: its collection, amounts, allocation, attribution, publication,
+monitoring, history and checkpoints are unchanged. It is rejected by public
+scope/query/CLI/import and must not enter December replacement, rebuild or rollback.
+The public three-NULL rule does not apply to its legacy amounts. Tencent is unchanged.
+See the [exact account list and scoped operations](docs/pub-ci-qa-billing-operations.md).
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain

@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.row_utils import bind_decimal_rows, coerce_date, nullable_text
+from cost_insight.jobs.billing_cutover import assert_legacy_scope
 from cost_insight.jobs.parent_residual_allocation import (
     ParentResidualInput,
     PodSplitInput,
@@ -57,6 +58,8 @@ def run_sync_aws_parent_residual_allocations(
     if source.available_from is not None and usage_start_date < source.available_from:
         raise ValueError("usage_start_date is before the AWS source availability date")
 
+    with engine.begin() as connection:
+        assert_legacy_scope(connection, 'aws', source.account_id, usage_start_date, usage_end_date)
     rows_seen = 0
     parent_days = 0
     with tempfile.TemporaryFile("w+b") as allocation_spool:
@@ -216,6 +219,7 @@ def replace_parent_residual_allocations(
     rows_written = 0
     batch: list[dict[str, Any]] = []
     with engine.begin() as connection:
+        assert_legacy_scope(connection, vendor, account_id, usage_start_date, usage_end_date)
         connection.execute(
             _DELETE_ALLOCATIONS_FOR_USAGE_DATES,
             {

@@ -373,7 +373,57 @@ def test_materializer_excludes_gcp_flexible_cud_list_cost() -> None:
     assert serving_total == 0
 
 
+@pytest.mark.parametrize("mismatch", (None, "vendor", "account_id", "usage_date", "source_row_hash",
+                                     "source_schema_version"))
+def test_public_cud_price_requires_exact_summary_lineage(mismatch) -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    lineage = {
+        "vendor": "gcp", "account_id": "project-1", "usage_date": "2026-08-10",
+        "source_row_hash": "summary-cud", "source_schema_version": "pub_ci_qa_usd_v1",
+    }
+    if mismatch:
+        lineage[mismatch] = "other"
+    try:
+        with engine.begin() as connection:
+            for statement in _SCHEMA:
+                connection.execute(text(statement))
+            connection.execute(text("""
+                INSERT INTO cost_bq_export_summary_daily
+                    (vendor, account_id, usage_date, source_row_hash, source_schema_version)
+                VALUES (:vendor, :account_id, :usage_date, :source_row_hash, :source_schema_version)
+            """), lineage)
+            connection.execute(text("""
+                INSERT INTO cost_attribution_daily (
+                    usage_date, vendor, account_id, sku_name, list_cost, source_rows,
+                    source_summary_row_hash, dimension_hash
+                ) VALUES (
+                    '2026-08-10', 'gcp', 'project-1',
+                    'Compute Flexible Committed Use Discounts - 1 Year', 12, 1,
+                    'summary-cud', 'fact-cud'
+                )
+            """))
+        result = run_materialize_resource_serving(
+            engine, start_date=date(2026, 8, 10), end_date=date(2026, 8, 10),
+        )
+        expected = 12 if mismatch is None else 0
+        assert result.windows_published == 1
+        with engine.connect() as connection:
+            assert connection.execute(text("""
+                SELECT total_list_cost FROM cost_resource_serving_publication
+            """)).scalar_one() == expected
+            assert connection.execute(text("""
+                SELECT list_cost, effective_cost, credit_amount, net_cost
+                FROM cost_resource_serving_daily
+            """)).one() == (expected, None, None, None)
+    finally:
+        engine.dispose()
+
+
 _SCHEMA = (
+    """CREATE TABLE cost_bq_export_summary_daily (
+      vendor TEXT, account_id TEXT, usage_date TEXT, source_row_hash TEXT,
+      source_schema_version TEXT
+    )""",
     """
     CREATE TABLE cost_job_state (
       job_name TEXT PRIMARY KEY, watermark_json TEXT, last_status TEXT

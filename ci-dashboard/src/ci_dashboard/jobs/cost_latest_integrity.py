@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -12,7 +14,9 @@ from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import CostFreshnessSettings
 from ci_dashboard.jobs.cost_job_activity import active_jobs, processing_job
-from ci_dashboard.jobs.cost_source_freshness import _date, _LOCAL_USAGE_MAX_AGE_DAYS
+from ci_dashboard.jobs.cost_source_freshness import (
+    _date, _LOCAL_USAGE_MAX_AGE_DAYS, _PUB_PROFILE, _public_registry_valid,
+)
 
 _AMOUNTS = ("list_cost", "effective_cost", "credit_amount", "net_cost")
 _QUANTUM = Decimal("0.000000001")  # Same native-currency conservation tolerance as the publisher.
@@ -92,7 +96,84 @@ def _ledger(c: Connection, table: str, params: dict) -> dict[str, dict]:
     return result
 
 
+def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResult:
+    vendor, account = source['vendor'].lower(), source['account_id']
+    result = LatestCostResult(vendor, account)
+    if not _public_registry_valid(source):
+        result.status, result.detail = 'invalid_registry', 'Invalid public billing registry contract'
+        return result
+    params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, today=now.date())
+    day = result.latest_day = _latest(c, 'cost_bq_export_summary_daily', params)
+    if day is None or day < date(2026, 12, 1):
+        result.status, result.detail = 'no_data_unknown', 'observed_empty after cutover; not zero spend'
+        return result
+    params['day'] = day
+    problems = []
+    if (now.date() - day).days > _LOCAL_USAGE_MAX_AGE_DAYS:
+        problems.append('Public billing day is stale')
+    pointer = c.execute(text(f'SELECT * FROM cost_resource_serving_publication WHERE {_SCOPE} '
+        "AND usage_date=:day AND basis_key='native'"), params).mappings().one_or_none()
+    version = pointer['active_materialization_version'] if pointer else None
+    params['version'] = version
+    totals = {}
+    for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily', 'cost_resource_serving_daily'):
+        extra = " AND basis_key='native' AND materialization_version=:version" if table == 'cost_resource_serving_daily' else ''
+        row = c.execute(text(f'SELECT COUNT(*) AS n,SUM(list_cost) AS usd,'
+            'SUM(CASE WHEN effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL '
+            'THEN 1 ELSE 0 END) AS polluted, '
+            "SUM(CASE WHEN currency IS NULL OR currency<>'USD' OR list_cost IS NULL THEN 1 ELSE 0 END) AS bad_currency "
+            f'FROM {table} WHERE {_SCOPE} AND usage_date=:day'+extra), params).mappings().one()
+        totals[table] = row
+        if not row['n'] or row['polluted'] or row['bad_currency']:
+            problems.append(table + ': missing USD list or non-NULL unavailable amount')
+    summary = totals['cost_bq_export_summary_daily']
+    for row in totals.values():
+        if abs(_amount(row['usd']) - _amount(summary['usd'])) > _QUANTUM:
+            problems.append('Public USD list is not conserved')
+    mixed = c.execute(text(f'SELECT COUNT(*) FROM cost_bq_export_summary_daily WHERE {_SCOPE} '
+        "AND usage_date=:day AND (source_schema_version IS NULL OR source_schema_version<>'pub_ci_qa_usd_v1')"), params).scalar_one()
+    orphan = c.execute(text(f'SELECT COUNT(*) FROM cost_attribution_daily a WHERE {_SCOPE} '
+        'AND usage_date=:day AND NOT EXISTS (SELECT 1 FROM cost_bq_export_summary_daily s '
+        'WHERE s.vendor=a.vendor AND s.account_id=a.account_id AND s.usage_date=a.usage_date '
+        "AND s.source_row_hash=a.source_summary_row_hash AND s.source_schema_version='pub_ci_qa_usd_v1')"), params).scalar_one()
+    if mixed or orphan:
+        problems.append('Mixed public profile or broken summary lineage')
+    logical = c.execute(text(f'SELECT COUNT(DISTINCT source_summary_row_hash),SUM(source_rows) '
+        f'FROM cost_attribution_daily WHERE {_SCOPE} AND usage_date=:day'), params).one()
+    if logical[0] != summary['n'] or logical[1] != summary['n']:
+        problems.append('Public summary source-row coverage differs')
+    if (not pointer or pointer['currency'] != 'USD'
+            or int(pointer['source_row_count']) != summary['n']
+            or abs(_amount(pointer['total_list_cost']) - _amount(summary['usd'])) > _QUANTUM):
+        problems.append('Public publication count/currency/list metadata differs')
+    name = f'pub_billing:{vendor}:{account}:{day.isoformat()}'
+    raw = c.execute(text('SELECT watermark_json,last_status FROM cost_job_state WHERE job_name=:name'),
+                    {'name': name}).mappings().one_or_none()
+    wm = json.loads(raw['watermark_json']) if raw and isinstance(raw['watermark_json'], str) else (raw['watermark_json'] if raw else {})
+    if (not raw or raw['last_status'] != 'succeeded' or wm.get('profile') != _PUB_PROFILE
+            or wm.get('stage') != 'complete' or not wm.get('binding_digest') or not wm.get('input_digest')
+            or wm.get('materialization_version') != version):
+        problems.append('Public import/run/digest/publication binding is incomplete')
+    queued = c.execute(text('SELECT 1 FROM cost_job_state WHERE job_name=:name'),
+        {'name': f'daily_attribution:{vendor}:{account}:{day.isoformat()}'}).first()
+    if queued:
+        problems.append('Public attribution remains pending')
+    if account == '380838443567':
+        for raw_tags, in c.execute(text(f'SELECT vendor_tags_json FROM cost_bq_export_summary_daily '
+                                       f'WHERE {_SCOPE} AND usage_date=:day'), params):
+            tags = json.loads(raw_tags) if isinstance(raw_tags, str) else raw_tags
+            values = [tags.get(k) for k in ('usedby','user_usedby','used_by','user:usedby','user_used_by')]
+            if 'prod-us-west-2-f04' not in values or any(v not in (None,'','prod-us-west-2-f04') for v in values):
+                problems.append('Mixed F04 account/tag scope')
+                break
+    result.status = 'inconsistent' if problems else 'ok'
+    result.detail = '; '.join(problems) if problems else 'Public USD list, strict NULLs, lineage and run publication agree'
+    return result
+
+
 def _check(c: Connection, source: dict, now: datetime) -> LatestCostResult:
+    if source.get('source_schema_version') == _PUB_PROFILE:
+        return _check_public(c, source, now)
     vendor, account = source["vendor"].lower(), source["account_id"]
     result = LatestCostResult(vendor, account)
     params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, today=now.date())
@@ -195,7 +276,7 @@ def run_latest_cost_checks(
                 dict(row)
                 for row in c.execute(
                     text("""
-                SELECT vendor,account_id,source_available_from FROM cost_sources
+                SELECT * FROM cost_sources
                 WHERE is_active=1 ORDER BY vendor,account_id
             """)
                 ).mappings()
@@ -208,6 +289,10 @@ def run_latest_cost_checks(
     results = []
     for source in sources:
         vendor, account = source["vendor"].lower(), source["account_id"]
+        if source.get('source_schema_version') == _PUB_PROFILE and not _public_registry_valid(source):
+            results.append(LatestCostResult(vendor, account, status='invalid_registry',
+                                           detail='Invalid public billing registry contract'))
+            continue
         if f"{vendor}/{account}" in settings.excluded_sources:
             results.append(
                 LatestCostResult(vendor, account, status="excluded", detail="Explicit exclusion")
@@ -216,14 +301,15 @@ def run_latest_cost_checks(
         try:
             with engine.connect() as c:
                 result = _check(c, source, now)
-            if result.passed is False:
+            if result.passed is False and result.status not in {'invalid_registry', 'no_data_unknown'}:
                 if jobs is None and activity_error is None:
                     try:
                         jobs = (jobs_reader or active_jobs)()
                     except Exception as exc:
                         activity_error = str(exc)
                 observed_at = now if fixed_clock else datetime.now(UTC)
-                writer = processing_job(jobs or [], vendor, account, observed_at)
+                writer = processing_job(jobs or [], vendor, account, observed_at,
+                    **({'usage_date': result.latest_day} if source.get('source_schema_version') == _PUB_PROFILE else {}))
                 if writer:
                     result.status = "processing"
                     result.detail += f"；暂缓：任务 {writer} 仍在其运行时限内"

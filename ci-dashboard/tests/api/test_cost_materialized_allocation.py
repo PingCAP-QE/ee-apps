@@ -5,6 +5,12 @@ from sqlalchemy import create_engine, event, text
 from ci_dashboard.api.queries.base import CommonFilters
 from ci_dashboard.api.queries.cost import get_cost_trend
 
+
+def _lineage_schema(connection):
+    connection.exec_driver_sql('ALTER TABLE cost_attribution_daily ADD COLUMN source_summary_row_hash TEXT')
+    connection.exec_driver_sql('CREATE TABLE cost_bq_export_summary_daily '
+        '(vendor TEXT, account_id TEXT, usage_date TEXT, source_row_hash TEXT, source_schema_version TEXT)')
+
 def test_cost_trend_reads_native_attribution_only() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
     with engine.begin() as connection:
@@ -19,6 +25,7 @@ def test_cost_trend_reads_native_attribution_only() -> None:
             INSERT INTO cost_attribution_daily VALUES
               ('2026-08-10', 'gcp', 'project-1', NULL, 'sku', 10, 10, 10, 'USD', 'matched')
         """))
+        _lineage_schema(connection)
 
     result = get_cost_trend(engine, CommonFilters(
         start_date=date(2026, 8, 10), end_date=date(2026, 8, 10),
@@ -44,6 +51,7 @@ def test_cost_trend_converts_cny_to_usd_before_aggregation() -> None:
               ('2026-08-10', 'gcp', 'project-1', NULL, 'sku', 10, 10, 10, 'USD', 'matched'),
               ('2026-08-10', 'tencent', 'account-1', NULL, 'sku', 65, 65, 65, 'CNY', 'matched')
         """))
+        _lineage_schema(connection)
 
     result = get_cost_trend(engine, CommonFilters(
         start_date=date(2026, 8, 10), end_date=date(2026, 8, 10), granularity="week"
@@ -110,6 +118,8 @@ def test_cost_trend_aggregates_resource_coverage_with_trend_rows() -> None:
                 },
             ],
         )
+
+        _lineage_schema(connection)
 
     attribution_reads: list[str] = []
 

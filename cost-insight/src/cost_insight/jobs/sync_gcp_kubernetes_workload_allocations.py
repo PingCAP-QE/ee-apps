@@ -18,6 +18,7 @@ from cost_insight.common.config import GcpBillingSettings
 from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.common.row_utils import bind_decimal_rows, coerce_date, hash_value, nullable_text
 from cost_insight.jobs import state_store
+from cost_insight.jobs.billing_cutover import assert_legacy_scope
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.sources.gcp_billing_export import decimal_or_none
@@ -78,6 +79,7 @@ def run_sync_gcp_kubernetes_workload_allocations(
     }
 
     with engine.begin() as connection:
+        assert_legacy_scope(connection, 'gcp', settings.account_id, usage_start_date, usage_end_date)
         ensure_cost_source_enabled(
             connection,
             vendor="gcp",
@@ -289,6 +291,7 @@ def replace_gke_workload_allocations(
         # Freeze the day inputs before retry. Both the allocations and source
         # lineage must be replaced together, including after a lost COMMIT ACK.
         def replace(connection, day=usage_date, scope=params):
+            assert_legacy_scope(connection, 'gcp', account_id, day, day)
             if run_id is not None:
                 _require_owner(connection, source_job_name(JOB_NAME, vendor="gcp", account_id=account_id), run_id)
             connection.execute(_DELETE_ALLOCATIONS_FOR_USAGE_DATES, scope)

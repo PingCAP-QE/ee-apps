@@ -725,7 +725,7 @@ _SCHEMA = (
       vendor_tags_json TEXT, source_allocation_scope TEXT, namespace TEXT, workload_name TEXT,
       workload_type TEXT, author TEXT, owner TEXT, service TEXT, project TEXT, service_exec_id TEXT,
       list_cost NUMERIC, effective_cost NUMERIC, credit_amount NUMERIC, net_cost NUMERIC, currency TEXT,
-      source_row_hash TEXT
+      source_row_hash TEXT, source_schema_version TEXT
     )
     """,
     """

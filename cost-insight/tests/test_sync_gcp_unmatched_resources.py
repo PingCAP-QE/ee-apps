@@ -369,6 +369,55 @@ def test_resource_replacement_remains_atomic_by_default(
         engine.dispose()
 
 
+@pytest.mark.parametrize('target_table', ['cost_unmatched_resource_daily', 'isolated_details'])
+def test_bounded_legacy_detail_delete_cannot_remove_published_public_day(target_table):
+    from cost_insight.jobs.sync_pub_ci_qa_billing import (
+        ReplacementAuthority,
+        reference_digest,
+        sync_billing_day,
+    )
+    from cost_insight.sources.pub_ci_qa_billing_export import freeze_billing_day
+    from test_pub_billing_sync import pub_engine
+    from test_pub_ci_qa_billing import scope, source_row
+
+    fixture = pub_engine.__wrapped__()
+    engine = next(fixture)
+    try:
+        frozen = freeze_billing_day(scope(), [source_row()])
+        with engine.connect() as c:
+            lookup = reference_digest(c, frozen.scope)
+        sync_billing_day(engine, frozen, owner='fixture', run_id='bounded-delete-fence',
+            lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(frozen, 'approved'))
+        def snapshot():
+            with engine.connect() as c:
+                return {table: c.execute(text(f'SELECT * FROM {table}')).all() for table in (
+                    'cost_unmatched_resource_daily', 'cost_resource_serving_publication')}
+        before = snapshot()
+        if target_table == 'isolated_details':
+            with engine.begin() as c:
+                c.exec_driver_sql('CREATE TABLE isolated_details AS SELECT * FROM cost_unmatched_resource_daily')
+                c.exec_driver_sql('CREATE UNIQUE INDEX isolated_details_identity ON isolated_details '
+                    '(vendor,account_id,export_partition_date,source_row_hash)')
+        legacy = _normalize_resource_row({**_resource_row(), 'usage_date': frozen.scope.usage_date,
+            'export_partition_date': frozen.scope.billing_periods[0]})
+        deletes = []
+        event.listen(engine, 'before_cursor_execute', lambda c, cur, sql, *unused:
+            deletes.append(sql) if sql.lstrip().upper().startswith('DELETE') else None)
+        args = {'row_count': 1, 'vendor': 'gcp', 'account_id': frozen.scope.account_id,
+            'usage_start_date': frozen.scope.usage_date, 'usage_end_date': frozen.scope.usage_date,
+            'dry_run': False, 'batch_size': 1, 'transaction_row_limit': 1, 'target_table': target_table}
+        if target_table == 'cost_unmatched_resource_daily':
+            with pytest.raises(ValueError, match='cutover'):
+                replace_unmatched_resource_usage_dates(engine, [legacy], **args)
+            assert deletes == []
+        else:
+            assert replace_unmatched_resource_usage_dates(engine, [legacy], **args) == 1
+            assert all('isolated_details' in sql for sql in deletes)
+        assert snapshot() == before
+    finally:
+        next(fixture, None)
+
+
 def test_gcp_resource_lineage_matches_the_summary_identity() -> None:
     resource = _normalize_resource_row(
         {**_resource_row(), "vendor_tags_json": {"cluster": "prow"}}
@@ -383,6 +432,26 @@ def test_gcp_resource_lineage_matches_the_summary_identity() -> None:
     )
 
     assert resource["source_summary_row_hash"] == summary["source_row_hash"]
+
+
+@pytest.mark.parametrize('allocation_scope', ['gke_direct', 'gke_residual'])
+def test_legacy_gke_resource_lineage_retains_extended_summary_identity(allocation_scope) -> None:
+    raw = {**_resource_row(), 'source_schema_version': 'gke_cost_allocation_v1',
+           'source_allocation_scope': allocation_scope, 'namespace': 'legacy-ns',
+           'workload_name': 'legacy-workload'}
+    resource = _normalize_resource_row(raw)
+    summary = _normalize_summary_row({**raw, 'resource_name': resource['summary_resource_name'],
+                                      'vendor_tags_json': None})
+    assert resource['is_split_source'] is True
+    assert resource['source_summary_row_hash'] == summary['source_row_hash']
+    changed = _normalize_resource_row({**raw, 'namespace': 'other-namespace'})
+    assert changed['source_summary_row_hash'] != resource['source_summary_row_hash']
+    assert changed['source_row_hash'] != resource['source_row_hash']
+
+
+def test_public_profile_is_not_a_legacy_split_hash():
+    resource = _normalize_resource_row({**_resource_row(), 'source_schema_version': 'pub_ci_qa_usd_v1'})
+    assert resource['is_split_source'] is False
 
 
 def test_aws_resource_lineage_uses_compact_tags_when_full_labels_exist() -> None:

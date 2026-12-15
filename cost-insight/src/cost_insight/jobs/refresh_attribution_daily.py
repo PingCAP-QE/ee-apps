@@ -19,6 +19,7 @@ from sqlalchemy.exc import StatementError
 from cost_insight.common.config import TENCENT_CI_SOURCE
 from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.jobs import state_store
+from cost_insight.jobs.billing_cutover import assert_legacy_scope
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
 from cost_insight.jobs.sync_aws_billing_summary import AWS_SPLIT_COST_SCHEMA_VERSION
@@ -64,6 +65,10 @@ def run_refresh_cost_attribution_from_summary(
     end_date: date,
     dry_run: bool = False,
     tcms_allocation_table: str | None = None,
+    transaction_guard=None,
+    publication_complete=None,
+    publication_guard=None,
+    materialization_version: str | None = None,
 ) -> RefreshAttributionSummary:
     if start_date > end_date:
         raise ValueError("start_date must be before or equal to end_date")
@@ -106,6 +111,10 @@ def run_refresh_cost_attribution_from_summary(
     attribution_committed = False
     try:
         with engine.begin() as connection:
+            if transaction_guard:
+                transaction_guard(connection)
+            else:
+                assert_legacy_scope(connection, source.vendor, source.account_id, start_date, end_date)
             state_store.mark_job_started(connection, job_name, watermark)
 
         if split_day:
@@ -117,6 +126,10 @@ def run_refresh_cost_attribution_from_summary(
                 )
         else:
             def refresh(connection):
+                if transaction_guard:
+                    transaction_guard(connection)
+                else:
+                    assert_legacy_scope(connection, source.vendor, source.account_id, start_date, end_date)
                 delete_result = connection.execute(_DELETE_ATTRIBUTION_DAILY, params)
                 rows_inserted = sum(
                     _positive_rowcount(connection.execute(statement, params).rowcount)
@@ -139,6 +152,10 @@ def run_refresh_cost_attribution_from_summary(
             end_date=end_date,
             vendor=source.vendor,
             account_id=source.account_id,
+            **({"transaction_guard": transaction_guard,
+                "publication_complete": publication_complete,
+                "publication_guard": publication_guard,
+                "materialization_version": materialization_version} if transaction_guard else {}),
         )
         return RefreshAttributionSummary(
             vendor=source.vendor,
@@ -150,12 +167,14 @@ def run_refresh_cost_attribution_from_summary(
             dry_run=False,
         )
     except Exception as exc:
-        if split_day and isinstance(exc, StatementError):
+        if (split_day or transaction_guard) and isinstance(exc, StatementError):
             # Staged INSERT parameters can include employee identities and billing details.
             exc.hide_parameters = True
         LOG.exception("refresh_cost_attribution_from_summary failed")
         try:
             with engine.begin() as connection:
+                if transaction_guard:
+                    transaction_guard(connection)  # Do not poison a successor/completed binding.
                 if split_day:
                     state = _owned_split_state(connection, job_name, watermark["run_id"])
                     mark_failure = state and (state.last_status == "running" or
@@ -397,6 +416,8 @@ def _stage_split_day(engine, params, quoted_table, spool):
 def _publish_split_day(engine, params, quoted_table, inputs, spool, count, job_name, watermark):
     def publish(connection):
         _consistent_reads(connection)
+        assert_legacy_scope(connection, params['vendor'], params['account_id'],
+                            params['start_date'], params['end_date'])
         state = _owned_split_state(connection, job_name, watermark["run_id"])
         if state and state.last_status == "succeeded":  # The preceding COMMIT's ACK was lost.
             return state.watermark["rows_deleted"], count
@@ -606,7 +627,7 @@ END
 
 _SUMMARY_SHARED_POOL = _json_tag_value_sql("summary.vendor_tags_json", "shared_pool")
 _SUMMARY_CLUSTER = _json_tag_value_sql("summary.vendor_tags_json", "cluster")
-_SUMMARY_IS_SPLIT_SOURCE = "summary.source_schema_version = 'aws_split_cost_v1'"
+_SUMMARY_IS_SPLIT_SOURCE = "summary.source_schema_version IN ('aws_split_cost_v1', 'pub_ci_qa_usd_v1')"
 
 
 def _summary_tags_for_match_sql(
@@ -619,7 +640,7 @@ def _summary_tags_for_match_sql(
     return f"""
 CASE
   WHEN {author} IS NULL
-    OR ({schema_expression} = 'aws_split_cost_v1' AND {owner_expression} IS NOT NULL)
+    OR ({schema_expression} IN ('aws_split_cost_v1', 'pub_ci_qa_usd_v1') AND {owner_expression} IS NOT NULL)
     OR JSON_EXTRACT({tags_expression}, '$.usedby') IS NOT NULL
     THEN {tags_expression}
   ELSE JSON_SET(COALESCE({tags_expression}, JSON_OBJECT()), '$.usedby', {author})
@@ -1227,7 +1248,8 @@ def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
               summary.workload_name,
               summary.workload_type,
               CASE
-                WHEN allocation.id IS NOT NULL OR summary.author IS NULL
+                WHEN summary.source_schema_version = 'pub_ci_qa_usd_v1'
+                  OR allocation.id IS NOT NULL OR summary.author IS NULL
                   THEN summary.vendor_tags_json
                 ELSE NULL
               END AS vendor_tags_json,

@@ -1,0 +1,529 @@
+"""Explicit, frozen-input public billing replacement and native publication.
+
+No scheduled discovery or automatic cutover. A day cannot be destructive merely
+because a SELECT finished: complete scope/revision and predecessor authority are
+separate operator inputs. The local-fixture authority cannot target production.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from functools import partial
+from itertools import islice
+
+from sqlalchemy import text
+from sqlalchemy.exc import StatementError
+
+from cost_insight.common.db_retry import replay_safe_transaction
+from cost_insight.jobs import state_store
+from cost_insight.jobs.cost_sources import get_cost_source
+from cost_insight.jobs.daily_attribution import enqueue_days
+from cost_insight.jobs.refresh_attribution_daily import (
+    _TCMS_ALLOCATION_VENDORS,
+    CostAttributionSource,
+    _quote_table_identifier,
+    run_refresh_cost_attribution_from_summary,
+)
+from cost_insight.jobs.sync_gcp_billing_summary import _write_summary_rows
+from cost_insight.jobs.sync_gcp_unmatched_resources import _write_unmatched_resource_rows
+from cost_insight.sources.pub_ci_qa_billing_export import (
+    CUTOVER,
+    F04,
+    F04_TAG,
+    PROFILE,
+    USEDBY_KEYS,
+    FrozenBillingDay,
+    canonical_json,
+    freeze_billing_day,
+    parse_labels,
+    validate_billing_account,
+)
+
+SUMMARY = 'cost_bq_export_summary_daily'
+DETAIL = 'cost_unmatched_resource_daily'
+PUBLICATION = 'cost_resource_serving_publication'
+SERVING = 'cost_resource_serving_daily'
+ATTRIBUTION = 'cost_attribution_daily'
+
+
+@dataclass(frozen=True)
+class ReplacementAuthority:
+    input_digest: str
+    billing_periods: tuple[date, ...]
+    revision: str
+    authorization_id: str
+    predecessor: str | None = None
+    complete_day: bool = False
+    local_test: bool = False
+    legacy_snapshot: dict | None = None
+
+    def __post_init__(self):
+        if type(self.complete_day) is not bool or type(self.local_test) is not bool:
+            raise ValueError('Replacement authority flags must be explicit booleans')
+        if (not isinstance(self.revision, str) or not self.revision.strip()
+                or self.revision.strip().lower() in {'unknown', 'none', 'null', 'no_data_unknown', 'observed_empty'}
+                or (not self.local_test and self.revision == 'local-fixture')):
+            raise ValueError('Replacement authority requires a known revision')
+
+    @classmethod
+    def local_fixture(cls, frozen, authorization_id, *, predecessor=None, legacy_snapshot=None):
+        return cls(frozen.input_digest, frozen.scope.billing_periods, 'local-fixture',
+                   authorization_id, predecessor, True, True, legacy_snapshot)
+
+
+def _params(frozen):
+    s = frozen.scope
+    return {'vendor': s.vendor, 'account_id': s.account_id, 'usage_date': s.usage_date}
+
+
+SCOPE = 'vendor=:vendor AND account_id=:account_id AND usage_date=:usage_date'
+
+
+def _state_name(frozen):
+    s = frozen.scope
+    return f'pub_billing:{s.vendor}:{s.account_id}:{s.usage_date.isoformat()}'
+
+
+def _queue_name(frozen):
+    s = frozen.scope
+    return f'daily_attribution:{s.vendor}:{s.account_id}:{s.usage_date.isoformat()}'
+
+
+def _assert_target(engine, authority):
+    if authority.local_test and not (
+        engine.dialect.name == 'sqlite' or (
+            engine.url.host == '127.0.0.1' and engine.url.port == 24085
+            and str(engine.url.database).startswith('pubci_impl_')
+        )
+    ):
+        raise ValueError('Local fixture authority requires the explicit isolated local test target')
+
+
+def _validate(frozen, authority):
+    validate_billing_account(frozen.scope.vendor, frozen.scope.account_id)
+    if (authority is None or not authority.complete_day or not authority.authorization_id
+            or authority.input_digest != frozen.input_digest
+            or set(authority.billing_periods) != set(frozen.scope.billing_periods)
+            or frozen.complete_result is not True or not frozen.summaries
+            or (not authority.local_test and (
+                not frozen.revision or frozen.revision != authority.revision))):
+        raise ValueError('Complete nonempty day/revision replacement authority is required')
+    if frozen.scope.usage_date < CUTOVER:
+        raise ValueError('Public billing write is before the cutover usage date')
+    # Rebuild from original payload to catch mutation of an ostensibly frozen object.
+    checked = freeze_billing_day(frozen.scope, (
+        json.loads(row['source_payload_json'])['source'] for row in frozen.summaries
+    ), complete_result=frozen.complete_result, revision=frozen.revision)
+    if checked != frozen:
+        raise ValueError('Frozen public billing input or projection changed')
+
+
+def reference_digest(connection, scope, tcms_allocation_table=None):
+    """Freeze the actual roster/PVC/TCMS inputs used by attribution, not a label."""
+    queries = {
+        'roster_employees': 'SELECT id,email,github_id,en_name,group_id,manager_id FROM roster_employees',
+        'roster_groups': 'SELECT id,is_active,manager_id FROM roster_groups',
+        'pvc': 'SELECT vendor,account_id,persistent_volume_name,pod_uid,author,org,repo '
+               'FROM cost_kubernetes_pvc_pod_mapping WHERE vendor=:vendor AND account_id=:account_id',
+    }
+    if tcms_allocation_table and scope.vendor in ('aws', 'azure'):
+        table = _quote_table_identifier(tcms_allocation_table)
+        queries[tcms_allocation_table] = (
+            'SELECT id,vendor,account_id,vendor_tags_json,icost_owner_email,icost_service,'
+            'icost_project,icost_service_exec_id,valid_from,valid_to '
+            f'FROM {table} WHERE vendor=:vendor AND (account_id IS NULL OR account_id=:account_id)'
+        )
+    digest = hashlib.sha256()
+    for name, query in sorted(queries.items()):
+        rows = connection.execute(text(query), {'vendor': scope.vendor, 'account_id': scope.account_id}).mappings()
+        digest.update(canonical_json([name, sorted(canonical_json(dict(row)) for row in rows)]).encode())
+    return digest.hexdigest()
+
+
+def _binding(frozen, owner, run_id, lookup_digest, authority, tcms_allocation_table):
+    if any(not isinstance(v, str) or not v or v.strip() != v or len(v) > 128 for v in (owner, run_id, lookup_digest)):
+        raise ValueError('Explicit owner/run/lookup binding is required')
+    result = {
+        'profile': PROFILE, **{k: str(v) for k, v in _params(frozen).items()},
+        'billing_periods': sorted(p.isoformat() for p in frozen.scope.billing_periods),
+        'input_digest': frozen.input_digest, 'owner': owner, 'run_id': run_id,
+        'lookup_digest': lookup_digest, 'tcms_allocation_table': tcms_allocation_table,
+        'revision': authority.revision,
+        'authorization_id': authority.authorization_id, 'predecessor': authority.predecessor,
+        'legacy_snapshot': json.loads(canonical_json(authority.legacy_snapshot)),
+    }
+    result['binding_digest'] = hashlib.sha256(canonical_json(result).encode()).hexdigest()
+    result['materialization_version'] = 'pub_' + result['binding_digest'][:60]
+    return result
+
+
+def _assert_registry(connection, frozen):
+    s = frozen.scope
+    registered = get_cost_source(connection, vendor=s.vendor, account_id=s.account_id, for_update=True)
+    if (not registered or not registered.is_active or registered.source_schema_version != PROFILE
+            or registered.source_table != s.table or registered.billing_cutover_usage_date != CUTOVER):
+        raise ValueError('Public source requires an explicitly activated exact registry profile/cutover')
+
+
+def _locked_state(connection, frozen):
+    return state_store.get_job_state(connection, _state_name(frozen), for_update=True)
+
+
+def _guard(connection, frozen, binding, *, allow_complete=False):
+    _assert_registry(connection, frozen)
+    current = _locked_state(connection, frozen)
+    if reference_digest(connection, frozen.scope, binding['tcms_allocation_table']) != binding['lookup_digest']:
+        raise ValueError('Public billing attribution lookup input changed')
+    if not current or current.watermark.get('binding_digest') != binding['binding_digest']:
+        raise ValueError('Public billing run is superseded')
+    if any(current.watermark.get(k) != v for k, v in binding.items()):
+        raise ValueError('Public billing binding changed')
+    if current.watermark.get('stage') == 'complete' and not allow_complete:
+        raise ValueError('Public binding is already complete; refusing another write phase')
+    queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
+    active = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} "
+        f"WHERE {SCOPE} AND basis_key='native'"), _params(frozen)).scalar_one_or_none()
+    if active is not None and active != binding['materialization_version']:
+        raise ValueError('Public billing publication is superseded')
+    if current.watermark.get('stage') == 'complete' and (queue or active != binding['materialization_version']):
+        raise ValueError('Completed public binding has a new queue stamp or changed publication')
+    if current.watermark.get('stage') != 'complete' and (
+        not queue or queue.last_status != 'pending'
+        or queue.watermark.get('generation') != current.watermark.get('queue_stamp')
+    ):
+        raise ValueError('Public billing queue stamp changed')
+    return current
+
+
+def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
+    params = {'vendor': scope.vendor, 'account_id': scope.account_id, 'usage_date': scope.usage_date}
+    lock = ' FOR UPDATE' if for_update and connection.dialect.name != 'sqlite' else ''
+    stored = {}
+    for table in (SUMMARY, DETAIL):
+        # Corrections need only predecessor period/profile/lineage, not large L4 payloads.
+        columns = '*' if legacy else ('export_partition_date,source_row_hash,source_schema_version'
+            if table == SUMMARY else 'export_partition_date,source_summary_row_hash')
+        stored[table] = [dict(row) for row in connection.execute(text(
+            f'SELECT {columns} FROM {table} WHERE {SCOPE}' + lock), params).mappings()]
+    if not any(stored.values()):
+        for table in (ATTRIBUTION, SERVING, PUBLICATION):
+            if connection.execute(text(f'SELECT 1 FROM {table} WHERE {SCOPE} LIMIT 1' + lock), params).first():
+                raise ValueError('Orphan billing output is not an empty legacy day')
+    return stored
+
+
+def _legacy_snapshot(scope, stored):
+    allowed = {None, 'gke_cost_allocation_v1'} if scope.vendor == 'gcp' else {None}
+    summaries = {(str(row['export_partition_date']), row['source_row_hash']): row
+                 for row in stored[SUMMARY]}
+    tables = {}
+    for table, rows in stored.items():
+        for row in rows:
+            if (not row.get('export_partition_date') or not row.get('source_row_hash')
+                    or (table == SUMMARY and (
+                        row.get('source_schema_version') not in allowed
+                        or row.get('source_payload_json') is not None))):
+                raise ValueError('Unknown or mixed legacy billing source; cannot prove old ownership')
+            # The real detail schema has no profile column; ownership is summary lineage.
+            if table == DETAIL and (str(row['export_partition_date']), row.get('source_summary_row_hash')) not in summaries:
+                raise ValueError('Unprovable legacy billing detail lineage')
+        tables[table] = {
+            'partitions': sorted({str(row['export_partition_date']) for row in rows}),
+            'row_count': len(rows),
+            'row_digest': hashlib.sha256(canonical_json(sorted(
+                hashlib.sha256(canonical_json(row).encode()).hexdigest() for row in rows)).encode()).hexdigest(),
+        }
+    return {'vendor': scope.vendor, 'account_id': scope.account_id,
+            'usage_date': scope.usage_date.isoformat(), 'tables': tables}
+
+
+def inspect_legacy_billing_day(connection, scope):
+    """SELECT-only evidence, NOT replacement approval. Freeze and approve separately.
+
+    Hash every persisted column (including old amounts, keys and timestamps) in
+    each exact account/day table. Capture in one approved consistent snapshot;
+    no source query, registry activation or authority is created here.
+    """
+    validate_billing_account(scope.vendor, scope.account_id)
+    if scope.usage_date < CUTOVER:
+        raise ValueError('Legacy replacement evidence is before the cutover usage date')
+    return _legacy_snapshot(scope, _stored_billing_rows(connection, scope))
+
+
+def _assert_replacement_snapshot(connection, frozen, binding, previous):
+    stored = _stored_billing_rows(connection, frozen.scope, for_update=True, legacy=not previous)
+    if previous:
+        if binding['legacy_snapshot'] is not None:
+            raise ValueError('L4 correction requires its predecessor, not legacy snapshot authority')
+        periods = set(frozen.scope.billing_periods)
+        parents = {(str(row['export_partition_date']), row['source_row_hash']) for row in stored[SUMMARY]}
+        for table, rows in stored.items():
+            for row in rows:
+                if ((table == SUMMARY and row.get('source_schema_version') != PROFILE)
+                        or (table == DETAIL and (
+                            str(row['export_partition_date']), row.get('source_summary_row_hash')) not in parents)):
+                    raise ValueError('Unknown or mixed L4 billing source/lineage')
+                if date.fromisoformat(str(row['export_partition_date'])) not in periods:
+                    raise ValueError('Replacement authority omits an existing billing period')
+    else:
+        actual = _legacy_snapshot(frozen.scope, stored)
+        if binding['legacy_snapshot'] is None:
+            if any(stored.values()):
+                raise ValueError('Approved legacy snapshot authority is required')
+        elif binding['legacy_snapshot'] != actual:
+            raise ValueError('Approved legacy snapshot changed or omits old partitions/rows/scope')
+
+
+def _assert_old_scope(connection, frozen, binding, previous):
+    params = _params(frozen)
+    _assert_replacement_snapshot(connection, frozen, binding, previous)
+    old = (list(connection.execute(text(
+        f'SELECT source_row_hash,vendor_tags_json FROM {SUMMARY} WHERE {SCOPE}'
+    ), params).mappings()) if frozen.scope.account_id == F04 else [])
+    if connection.execute(text(f"SELECT 1 FROM {PUBLICATION} WHERE {SCOPE} AND basis_key<>'native' LIMIT 1"), params).first():
+        raise ValueError('Non-native publication dependency requires a separate replacement plan')
+    # F04 has no whole-account deletion authority when any old lineage is mixed.
+    if frozen.scope.account_id == F04:
+        hashes = {r['source_row_hash'] for r in old}
+        for row in old:
+            labels = parse_labels(row.get('vendor_tags_json'))
+            if F04_TAG not in [labels.get(k) for k in USEDBY_KEYS] or any(
+                labels.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
+            ):
+                raise ValueError('Mixed or unprovable old F04 scope')
+        for table in (DETAIL, ATTRIBUTION):
+            rows = connection.execute(text(
+                f'SELECT source_summary_row_hash,vendor_tags_json FROM {table} WHERE {SCOPE}'), params).mappings()
+            for row in rows:
+                tags = parse_labels(row['vendor_tags_json'])
+                if row['source_summary_row_hash'] not in hashes or any(
+                    tags.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
+                ):
+                    raise ValueError('Mixed or unprovable old F04 lineage/tags')
+        for labels in connection.execute(text(
+            f"SELECT representative_labels_json FROM {SERVING} WHERE {SCOPE} AND basis_key='native'"
+        ), params).scalars():
+            tags = parse_labels(labels)
+            if F04_TAG not in [tags.get(k) for k in USEDBY_KEYS] or any(
+                tags.get(k) not in (None, '', F04_TAG) for k in USEDBY_KEYS
+            ):
+                raise ValueError('Mixed old F04 publication/version scope')
+        pointer = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params).scalar_one_or_none()
+        serving = connection.execute(text(f"SELECT 1 FROM {SERVING} WHERE {SCOPE} AND basis_key='native' "
+            'AND materialization_version=:version LIMIT 1'), {**params, 'version': pointer}).first()
+        if pointer and (not serving or not old):
+            raise ValueError('Unprovable old F04 publication')
+    # Do not bypass failed/running legacy ownership by inventing a new job key.
+    for row in connection.execute(text(
+        "SELECT job_name,watermark_json FROM cost_job_state WHERE last_status IN ('running','failed')"
+    )).mappings():
+        if row['job_name'] == _state_name(frozen):
+            continue
+        base = row['job_name'].split(':', 1)[0]
+        billing_writers = {
+            'pub_billing', 'refresh_cost_attribution_from_summary',
+            'sync_gcp_billing_summary', 'sync_gcp_unmatched_resources',
+            'sync_aws_billing_summary', 'sync_aws_unmatched_resources',
+            'sync_azure_billing_summary', 'sync_alibaba_billing_summary',
+            'sync_aws_warehouse_daily', 'sync_aws_f04_warehouse_daily', 'sync_azure_warehouse_daily',
+            'sync_gcp_kubernetes_workload_allocations', 'sync_aws_kubernetes_workload_allocations',
+        }
+        if base not in billing_writers:
+            continue  # Utilization/GCS state does not own billing facts.
+        wm = row['watermark_json']
+        wm = json.loads(wm) if isinstance(wm, str) else wm
+        vendor, account = frozen.scope.vendor, frozen.scope.account_id
+        raw_accounts = wm.get('accounts') or []
+        if isinstance(raw_accounts, str):
+            raw_accounts = [raw_accounts]
+        all_windows = wm.get('windows') or []
+        accounts = {wm.get('account_id'), *raw_accounts,
+                    *(w.get('account_id') for w in all_windows)}
+        scoped_name = row['job_name'].endswith(f':{vendor}:{account}')
+        if account not in accounts and not scoped_name:
+            continue
+        if wm.get('vendor') not in (None, vendor) and not scoped_name:
+            continue
+        day = frozen.scope.usage_date.isoformat()
+        if wm.get('profile') == PROFILE and wm.get('usage_date') != day:
+            continue  # A separately locked pending sibling day is not this day's legacy owner.
+        windows = [w for w in all_windows if w.get('account_id') == account]
+        bounds = windows or [wm]
+        for window in bounds:
+            start = window.get('start') or window.get('start_date') or window.get('usage_start_date') or window.get('usage_date')
+            end = window.get('end') or window.get('end_date') or window.get('usage_end_date') or window.get('usage_date')
+            if not start or not end or start <= day <= end:
+                raise ValueError('Overlapping failed/running legacy owner requires reconciliation')
+
+
+def _write_day(connection, frozen, binding):
+    _assert_registry(connection, frozen)
+    if frozen.scope.vendor in _TCMS_ALLOCATION_VENDORS and not binding['tcms_allocation_table']:
+        raise ValueError(f'tcms_allocation_table is required for {frozen.scope.vendor} attribution refresh')
+    if reference_digest(connection, frozen.scope, binding['tcms_allocation_table']) != binding['lookup_digest']:
+        raise ValueError('Public billing attribution lookup input changed')
+    name = _state_name(frozen)
+    conflict = ('ON CONFLICT(job_name) DO NOTHING' if connection.dialect.name == 'sqlite'
+                else 'ON DUPLICATE KEY UPDATE job_name=VALUES(job_name)')
+    connection.execute(text("INSERT INTO cost_job_state(job_name,watermark_json,last_status) "
+                            "VALUES(:name,'{}','never') " + conflict), {'name': name})
+    state = _locked_state(connection, frozen)
+    previous = state.watermark
+    if previous:
+        keys = binding.keys() - {'binding_digest', 'materialization_version'}
+        if not keys <= previous.keys():
+            raise ValueError('Public billing predecessor binding is incomplete')
+        digest = hashlib.sha256(canonical_json({k: previous[k] for k in keys}).encode()).hexdigest()
+        if (previous.get('binding_digest') != digest
+                or previous.get('materialization_version') != 'pub_' + digest[:60]
+                or any(previous[k] != binding[k] for k in ('profile', 'vendor', 'account_id', 'usage_date'))):
+            raise ValueError('Public billing predecessor binding is damaged')
+        if previous.get('stage') == 'complete':
+            # A correction must still own the old publication, but may authorize new lookups.
+            queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
+            lock = ' FOR UPDATE' if connection.dialect.name != 'sqlite' else ''
+            active = connection.execute(text(f'SELECT active_materialization_version FROM {PUBLICATION} '
+                f"WHERE {SCOPE} AND basis_key='native'" + lock), _params(frozen)).scalar_one_or_none()
+            if state.last_status != 'succeeded' or queue or active != previous['materialization_version']:
+                raise ValueError('Public billing predecessor publication/status is superseded')
+    if previous.get('binding_digest') == binding['binding_digest']:
+        _guard(connection, frozen, binding, allow_complete=True)
+        return previous
+    if previous and (previous.get('stage') != 'complete' or not binding['predecessor']
+                     or binding['predecessor'] != previous.get('binding_digest')):
+        raise ValueError('Public billing predecessor is pending or superseded')
+    if not previous and binding['predecessor'] is not None:
+        raise ValueError('Public billing predecessor does not exist')
+    _assert_old_scope(connection, frozen, binding, previous)
+    params = _params(frozen)
+    connection.execute(text(f'DELETE FROM {DETAIL} WHERE {SCOPE}'), params)
+    connection.execute(text(f'DELETE FROM {SUMMARY} WHERE {SCOPE}'), params)
+    for rows, write in (
+        (frozen.summaries, lambda c, batch: _write_summary_rows(c, batch, cleanup_superseded=False, allow_public=True)),
+        (frozen.details, partial(_write_unmatched_resource_rows, target_table=DETAIL, allow_public=True)),
+    ):
+        iterator = iter(rows)
+        while batch := list(islice(iterator, 500)):
+            write(connection, batch)
+    previous_version = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} "
+        f"WHERE {SCOPE} AND basis_key='native'"), params).scalar_one_or_none()
+    connection.execute(text(f"DELETE FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params)
+    enqueue_days(connection, frozen.scope.vendor, frozen.scope.account_id, [frozen.scope.usage_date])
+    queue = state_store.get_job_state(connection, _queue_name(frozen))
+    watermark = {**binding, 'queue_stamp': queue.watermark['generation'], 'stage': 'pending',
+                 'previous_publication_version': previous_version}
+    state_store.mark_job_started(connection, name, watermark)
+    # A generic legacy queue drain must not claim this bound publication.
+    connection.execute(text('UPDATE cost_job_state SET watermark_json=:wm WHERE job_name=:name'),
+        {'wm': canonical_json({**queue.watermark, 'profile': PROFILE,
+                               'binding_digest': binding['binding_digest']}), 'name': _queue_name(frozen)})
+    return watermark
+
+
+def _complete(connection, frozen, binding):
+    state = _guard(connection, frozen, binding, allow_complete=True)
+    params = _params(frozen)
+    for table in (SUMMARY, ATTRIBUTION, SERVING):
+        clause = " AND basis_key='native' AND materialization_version=:version" if table == SERVING else ''
+        row = connection.execute(text(f'SELECT COUNT(*) AS n,SUM(list_cost) AS total,'
+            'SUM(CASE WHEN effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL '
+            f'THEN 1 ELSE 0 END) AS polluted FROM {table} WHERE {SCOPE}' + clause),
+            {**params, 'version': binding['materialization_version']}).mappings().one()
+        expected = sum((r['list_cost'] for r in frozen.summaries), Decimal())
+        if not row['n'] or row['polluted'] or abs(Decimal(str(row['total'])) - expected) > Decimal('0.000000001'):
+            raise ValueError('Public billing output does not conserve USD list/NULL contract')
+        if table == SUMMARY and row['n'] != len(frozen.summaries):
+            raise ValueError('Public billing summary row coverage changed')
+    coverage = connection.execute(text(f'SELECT COUNT(DISTINCT source_summary_row_hash),SUM(source_rows) '
+        f'FROM {ATTRIBUTION} WHERE {SCOPE}'), params).one()
+    if coverage[0] != len(frozen.summaries) or coverage[1] != len(frozen.summaries):
+        raise ValueError('Public billing attribution lineage coverage changed')
+    detail_count = connection.execute(text(f'SELECT COUNT(*) FROM {DETAIL} WHERE {SCOPE}'), params).scalar_one()
+    if detail_count != len(frozen.details):
+        raise ValueError('Public billing detail row coverage changed')
+    pointer = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params).scalar_one()
+    if pointer != binding['materialization_version']:
+        raise ValueError('Public billing publication binding changed')
+    if state.watermark.get('stage') != 'complete':
+        queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
+        if queue.watermark['generation'] != state.watermark['queue_stamp']:
+            raise ValueError('Public billing queue changed before acknowledgement')
+        connection.execute(text('DELETE FROM cost_job_state WHERE job_name=:name'), {'name': _queue_name(frozen)})
+        state_store.mark_job_succeeded(connection, _state_name(frozen), {**state.watermark, 'stage': 'complete'})
+        # Old net remains only in the separately required backup, not inactive online versions.
+        connection.execute(text(f"DELETE FROM {SERVING} WHERE {SCOPE} AND basis_key='native' "
+                                'AND materialization_version<>:version'), {**params, 'version': pointer})
+
+
+def sync_billing_day(engine, frozen: FrozenBillingDay, *, owner: str, run_id: str,
+                     lookup_digest: str, authority: ReplacementAuthority | None = None,
+                     enabled: bool = False, tcms_allocation_table: str | None = None) -> dict:
+    if not enabled:
+        raise ValueError('Public billing requires explicit opt-in')
+    _validate(frozen, authority)
+    _assert_target(engine, authority)
+    binding = _binding(frozen, owner, run_id, lookup_digest, authority, tcms_allocation_table)
+    try:
+        state = replay_safe_transaction(engine, lambda c: _write_day(c, frozen, binding))
+    except StatementError as exc:
+        exc.hide_parameters = True  # Frozen rows include resource and person labels.
+        raise
+    if state['stage'] != 'complete':
+        run_refresh_cost_attribution_from_summary(
+            engine, source=CostAttributionSource(frozen.scope.vendor, frozen.scope.account_id, PROFILE),
+            start_date=frozen.scope.usage_date, end_date=frozen.scope.usage_date,
+            tcms_allocation_table=tcms_allocation_table,
+            transaction_guard=partial(_guard, frozen=frozen, binding=binding),
+            publication_complete=partial(_complete, frozen=frozen, binding=binding),
+            publication_guard=partial(_guard, frozen=frozen, binding=binding, allow_complete=True),
+            materialization_version=binding['materialization_version'],
+        )
+    with engine.begin() as connection:
+        return dict(_guard(connection, frozen, binding, allow_complete=True).watermark)
+
+
+def sync_frozen_manifest(engine, manifest_path, *, enabled=False, expected_identity=None):
+    """An operator-selected immutable input and explicit day authority; no discovery."""
+    from pathlib import Path
+
+    from cost_insight.sources.pub_ci_qa_billing_export import BillingScope
+
+    if not enabled:
+        raise ValueError('Public billing requires explicit opt-in')
+    manifest = json.loads(Path(manifest_path).read_text())
+    if expected_identity is not None and expected_identity != (
+        manifest['vendor'], manifest['account_id'], manifest['usage_date'],
+    ):
+        raise ValueError('CLI scope differs from frozen public billing manifest')
+    scope = BillingScope(manifest['vendor'], manifest['account_id'],
+                         date.fromisoformat(manifest['usage_date']),
+                         tuple(date.fromisoformat(p) for p in manifest['billing_periods']))
+    path = Path(manifest['input_path'])
+    if not 0 < path.stat().st_size <= 256 * 1024**2:
+        raise ValueError('Frozen public billing file exceeds the input bound')
+    digest = hashlib.sha256()
+    def frozen_rows():
+        size = 0
+        with path.open('rb') as handle:
+            while line := handle.readline(256 * 1024**2 - size + 1):
+                size += len(line)
+                if size > 256 * 1024**2:
+                    raise ValueError('Frozen public billing file exceeds the input bound')
+                digest.update(line)
+                yield json.loads(line)
+    frozen = freeze_billing_day(scope, frozen_rows(), complete_result=manifest['complete_result'],
+                                revision=manifest.get('revision'))
+    if digest.hexdigest() != manifest['input_sha256']:
+        raise ValueError('Frozen public billing file digest changed')
+    raw = manifest['authority']
+    authority = ReplacementAuthority(
+        raw['input_digest'], tuple(date.fromisoformat(p) for p in raw['billing_periods']),
+        raw['revision'], raw['authorization_id'], raw.get('predecessor'),
+        raw.get('complete_day', False), raw.get('local_test', False), raw.get('legacy_snapshot'),
+    )
+    return sync_billing_day(engine, frozen, enabled=True, authority=authority,
+        owner=manifest['owner'], run_id=manifest['run_id'], lookup_digest=manifest['lookup_digest'],
+        tcms_allocation_table=manifest.get('tcms_allocation_table'))

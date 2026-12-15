@@ -18,36 +18,19 @@ class CostSource:
     source_table: str | None = None
     source_schema_version: str | None = None
     source_available_from: date | None = None
+    billing_cutover_usage_date: date | None = None
 
 
 _SELECT_COST_SOURCE = text(
     """
-    SELECT
-      vendor,
-      account_id,
-      billing_account_id,
-      display_name,
-      is_active,
-      source_table,
-      source_schema_version,
-      source_available_from
-    FROM cost_sources
+    SELECT * FROM cost_sources
     WHERE vendor = :vendor AND account_id = :account_id
     """
 )
 
 _SELECT_ACTIVE_COST_SOURCES = text(
     """
-    SELECT
-      vendor,
-      account_id,
-      billing_account_id,
-      display_name,
-      is_active,
-      source_table,
-      source_schema_version,
-      source_available_from
-    FROM cost_sources
+    SELECT * FROM cost_sources
     WHERE is_active = 1
       AND (:vendor IS NULL OR vendor = :vendor)
     ORDER BY vendor, account_id
@@ -60,10 +43,14 @@ def get_cost_source(
     *,
     vendor: str,
     account_id: str,
+    for_update: bool = False,
 ) -> CostSource | None:
+    statement = _SELECT_COST_SOURCE
+    if for_update and connection.dialect.name != 'sqlite':
+        statement = text(statement.text + ' FOR UPDATE')
     row = (
         connection.execute(
-            _SELECT_COST_SOURCE,
+            statement,
             {"vendor": vendor, "account_id": account_id},
         )
         .mappings()
@@ -78,7 +65,7 @@ def list_active_cost_sources(
     vendor: str | None = None,
 ) -> tuple[CostSource, ...]:
     rows = connection.execute(_SELECT_ACTIVE_COST_SOURCES, {"vendor": vendor}).mappings()
-    return tuple(_coerce_cost_source(row) for row in rows)
+    return tuple(_coerce_cost_source(row, strict_cutover=False) for row in rows)
 
 
 def ensure_cost_source_enabled(
@@ -122,7 +109,14 @@ def upsert_cost_source(
     )
 
 
-def _coerce_cost_source(row: Any) -> CostSource:
+def _coerce_cost_source(row: Any, *, strict_cutover: bool = True) -> CostSource:
+    try:
+        cutover = _coerce_date(row.get("billing_cutover_usage_date"))
+    except (TypeError, ValueError):
+        if strict_cutover:
+            raise
+        # Discovery must not block peers; single-source reads and write fences stay strict.
+        cutover = None
     return CostSource(
         vendor=str(row["vendor"]),
         account_id=str(row["account_id"]),
@@ -132,6 +126,7 @@ def _coerce_cost_source(row: Any) -> CostSource:
         source_table=row.get("source_table"),
         source_schema_version=row.get("source_schema_version"),
         source_available_from=_coerce_date(row.get("source_available_from")),
+        billing_cutover_usage_date=cutover,
     )
 
 
