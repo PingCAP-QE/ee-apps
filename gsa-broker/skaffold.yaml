@@ -16,3 +16,14 @@ build:
           org.opencontainers.image.description: Trusted GSA collaborator onboarding controller
           org.opencontainers.image.licenses: MIT
           org.opencontainers.image.source: https://github.com/PingCAP-QE/ee-apps
+    - image: gsa-build-plan
+      ko:
+        fromImage: gcr.io/distroless/static:nonroot
+        main: ./cmd/gsa-build-plan
+        dependencies:
+          paths: ["**/*.go", go.mod]
+        flags: [-trimpath]
+        labels:
+          org.opencontainers.image.description: Read-only registered GSA build plan resolver
+          org.opencontainers.image.licenses: MIT
+          org.opencontainers.image.source: https://github.com/PingCAP-QE/ee-apps
