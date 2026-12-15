@@ -101,6 +101,99 @@ explicit day; repeated deliveries are safe, no progress cursor is required.
   (which may include confirmed retry publications). Logs must be collected by the
   existing runtime; Kafka lag alone does not prove complete successful coverage.
 
+## GKE recovery single-message worker (separately authorised campaign)
+
+`scripts/azure_backfill_worker.py` is mounted at
+`/run/config/azure_backfill_worker.py`, beside the campaign's `ops.py`. It imports
+`azure_queue.validate_message`, `handle_message` and the common disconnect
+classifier from the **unchanged released image**. Do not replace installed
+packages or change the shared CLI. This helper alone does not launch a Job,
+consume a whole day, publish inventory, reset offsets or authorise production
+execution. The caller still owns queue/account/day/inventory checks and final
+exact SQL identity-set verification.
+
+The caller supplies the existing `ops.ObservedReader`, native single-partition
+consumer, released `transport.Producer` and a synchronous durable callback:
+
+```python
+result = process_one(
+    engine, observed, consumer, producer,
+    day=day, replay_days=profile["replay_days"],
+    record_bypass=record_bypass,
+    consecutive_db_errors=consecutive_db_errors,
+)
+if result is not None:
+    consecutive_db_errors = result["consecutive_db_errors"]
+```
+
+- Empty poll returns `None`; otherwise the result includes `status`
+  (`done`/`retry`/`bypass`), `region`, `machine_id`, `resource_class`, the **input**
+  `retry`, `inserted` and `consecutive_db_errors`. Only `done` means the handler
+  and independent post-write SQL/raw-value checks both succeeded. `inserted`
+  means that successful call observed no pre-existing row; it is not an exact
+  count of physical inserts across unknown commits or crash redelivery.
+- Pre-read, released transaction/commit, and post-read transient database
+  failures share one queue-attempt budget. The local recovery whitelist includes
+  common classified disconnects plus PyMySQL 2003/2006/2013 (including explicit
+  network read/write timeouts), 1205 lock wait and 1213 deadlock. This does not
+  broaden the common retry helper or retry arbitrary SQL/permission failures.
+  Explicit `MissingMetrics` and the released source-transient classifier also
+  have bounded queue retries. Identity/contract/oracle/SQL mismatches,
+  unauthorised HTTP responses, malformed messages and unknown program errors
+  stop without ACK or silent bypass.
+- Attempts are **0, 1, 2, 3**: initial plus three queue-tail retries. Unlike the
+  shared CLI's terminal-control delivery, this helper never emits retry4.
+  For the interrupted 11/18 campaign, the remaining 414 deliveries are 413
+  untouched originals plus the failed 147th machine's existing retry1. That
+  machine has already spent retry0 and has only **three actual attempts left**
+  (1/2/3), not four new attempts. Continue the owned queue; do not republish it.
+- A retry is broker-confirmed before ACK. An unknown database commit is not
+  declared successful: queue replay uses the same ordinary fill-missing handler,
+  then rechecks SQL. Previously valid pairs are never replaced; newly filled
+  pairs must equal `ObservedReader.last`, and all four SQL values must be valid.
+  Metrics remain UTC native daily values and duration remains unknown/zero
+  sample-minutes, not fabricated billing duration.
+- On retry3 failure there is no fifth processing attempt or additional queue
+  retry. `record_bypass(entry)` must persist before ACK. Entries identify
+  `day/account_id/region/machine_id/resource_class`, `reason`, `attempts`
+  (input retry + 1, including pre-resume attempts), last `phase`, database code,
+  source HTTP status, safe error category, elapsed milliseconds and consecutive
+  database-error count. A post-read disconnect is
+  `reason=verification_unavailable`, **not a missing row or successful write**;
+  its fact may already be complete. Original-value or SQL mismatches always
+  stop instead. Partial/missing facts stay as-is, never filled with fake zeros.
+- The callback must be idempotent on account/day/region/machine, bounded by its
+  storage capacity, and return only after durable readback confirmation. Compare
+  stable outcome fields when reconciling duplicates; elapsed time and the
+  process-local consecutive-error counter are diagnostics, not identity or a
+  reason to overwrite an existing entry. Persistence failures escape before
+  ACK. A crash after persistence but before ACK can redeliver the same bypass.
+- Carry the returned database-error count across messages. Success or a
+  non-database recoverable outcome resets it; empty poll does not change it.
+  The fifth consecutive database failure stops **before** publish, bypass or
+  ACK, so a database outage cannot drain the campaign as successful work.
+  A supplied count already at five refuses to poll. Do not automatically reset
+  this guard in a loop or auto-restart to bypass it.
+- Retry/persistence/offset-commit failures propagate. Publish confirmation loss
+  can cause duplicate delivery; there is no exactly-once guarantee. All new
+  diagnostics use fixed categories, numeric codes and phase/elapsed fields,
+  never SQL text/parameters, credentials or raw SDK exception messages.
+
+A durable bypass is **incomplete**, even if its SQL row is complete. Queue drain
+alone is not completion. The coordinating campaign must reconcile the exact
+frozen inventory with SQL and durable bypass identities, report unique success
+and incomplete counts separately, and retain its independently reviewed final
+verification. The helper does not relax the shared CLI or the original
+all-success completion gate.
+
+Local fault-injection tests are in `tests/test_azure_backfill_worker.py` and use
+the actual Azure parser, handler, SQLite transactions and released producer
+confirmation method. Setting `AZURE_BACKFILL_OPS_PATH` to the frozen campaign
+`ops.py` also executes its real Decimal oracle; without it the repository suite
+uses a small reader-protocol stand-in around the same native parser. These are
+offline tests, not live TiDB/Kafka or GKE recovery acceptance. The script needs
+its own coverage report: the default package coverage excludes `scripts/`.
+
 ## Cutover and limits
 
 **The UTC code fix is not production recovery authorization.** Existing Beijing-day
