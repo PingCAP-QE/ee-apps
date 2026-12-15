@@ -65,6 +65,11 @@ func (n *LarkNotifier) Disable() {
 
 // Notify delivers or updates cards for all channels and returns the updated state.
 func (n *LarkNotifier) Notify(ctx context.Context, build *ent.DevBuild) (*schema.NotificationState, error) {
+	// Existing shared channels are not a GSA disclosure destination. Private
+	// build notification routing is enabled only with its source integration.
+	if recordBuildScenario(build) == "gsa" {
+		return nil, nil
+	}
 	client := n.client.Load().(*larksdk.Client)
 	if client == nil {
 		n.logger.Debug().Msg("lark client not configured, skipping notification")

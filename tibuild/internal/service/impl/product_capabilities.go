@@ -20,6 +20,10 @@ type devbuildProducts struct {
 
 func (s *devbuildsrvc) configureProducts(cfg *config.Service) error {
 	policy := cfg.EffectiveDevBuild()
+	if err := policy.ValidateScenarioRegistries(); err != nil {
+		return err
+	}
+	policy.ScenarioRegistries = policy.EffectiveScenarioRegistries()
 	allowlist, err := config.NewRepoAllowlist(policy.GithubRepoAllowlist)
 	if err != nil {
 		return err

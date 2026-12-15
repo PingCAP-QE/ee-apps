@@ -39,6 +39,10 @@ type DevBuild struct {
 	GitHash string `json:"gitHash,omitempty"`
 	// Git reference of the plugin
 	PluginGitRef string `json:"pluginGitRef,omitempty"`
+	// Scenario holds the value of the "scenario" field.
+	Scenario *devbuild.Scenario `json:"scenario,omitempty"`
+	// Trusted GAR base resolved at request creation; not a client override
+	Registry string `json:"registry,omitempty"`
 	// Whether the build is a hotfix
 	IsHotfix bool `json:"isHotfix,omitempty"`
 	// Whether to push to GCR
@@ -89,7 +93,7 @@ func (*DevBuild) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case devbuild.FieldID, devbuild.FieldPipelineBuildID:
 			values[i] = new(sql.NullInt64)
-		case devbuild.FieldCreatedBy, devbuild.FieldProduct, devbuild.FieldEdition, devbuild.FieldVersion, devbuild.FieldGithubRepo, devbuild.FieldGitRef, devbuild.FieldGitHash, devbuild.FieldPluginGitRef, devbuild.FieldTargetImg, devbuild.FieldPipelineEngine, devbuild.FieldPlatform, devbuild.FieldBuilderImg, devbuild.FieldBuildEnv, devbuild.FieldFeatures, devbuild.FieldProductBaseImg, devbuild.FieldProductDockerfile, devbuild.FieldStatus, devbuild.FieldErrMsg:
+		case devbuild.FieldCreatedBy, devbuild.FieldProduct, devbuild.FieldEdition, devbuild.FieldVersion, devbuild.FieldGithubRepo, devbuild.FieldGitRef, devbuild.FieldGitHash, devbuild.FieldPluginGitRef, devbuild.FieldScenario, devbuild.FieldRegistry, devbuild.FieldTargetImg, devbuild.FieldPipelineEngine, devbuild.FieldPlatform, devbuild.FieldBuilderImg, devbuild.FieldBuildEnv, devbuild.FieldFeatures, devbuild.FieldProductBaseImg, devbuild.FieldProductDockerfile, devbuild.FieldStatus, devbuild.FieldErrMsg:
 			values[i] = new(sql.NullString)
 		case devbuild.FieldCreatedAt, devbuild.FieldUpdatedAt, devbuild.FieldPipelineStartAt, devbuild.FieldPipelineEndAt:
 			values[i] = new(sql.NullTime)
@@ -173,6 +177,19 @@ func (_m *DevBuild) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field pluginGitRef", values[i])
 			} else if value.Valid {
 				_m.PluginGitRef = value.String
+			}
+		case devbuild.FieldScenario:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field scenario", values[i])
+			} else if value.Valid {
+				_m.Scenario = new(devbuild.Scenario)
+				*_m.Scenario = devbuild.Scenario(value.String)
+			}
+		case devbuild.FieldRegistry:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field registry", values[i])
+			} else if value.Valid {
+				_m.Registry = value.String
 			}
 		case devbuild.FieldIsHotfix:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -353,6 +370,14 @@ func (_m *DevBuild) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("pluginGitRef=")
 	builder.WriteString(_m.PluginGitRef)
+	builder.WriteString(", ")
+	if v := _m.Scenario; v != nil {
+		builder.WriteString("scenario=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("registry=")
+	builder.WriteString(_m.Registry)
 	builder.WriteString(", ")
 	builder.WriteString("isHotfix=")
 	builder.WriteString(fmt.Sprintf("%v", _m.IsHotfix))

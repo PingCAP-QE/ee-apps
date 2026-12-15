@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
+	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 )
 
@@ -32,6 +33,17 @@ func validatePipelineEngine(engine *string) error {
 }
 
 func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePayload, products devbuildProducts) (*ent.DevBuild, gitRefInfo, error) {
+	scenario, err := normalizeBuildScenario(p.Request.Scenario, p.Request.IsHotfix)
+	if err != nil {
+		return nil, gitRefInfo{}, err
+	}
+	registry, err := products.registryForScenario(scenario)
+	if err != nil {
+		return nil, gitRefInfo{}, err
+	}
+	if err := requireConnectedScenario(scenario); err != nil {
+		return nil, gitRefInfo{}, err
+	}
 	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
 		return nil, gitRefInfo{}, err
 	}
@@ -79,7 +91,9 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 		SetGithubRepo(githubFullRepo).
 		SetGitRef(gitRef).
 		SetGitHash(refInfo.SHA).
-		SetNillableIsHotfix(p.Request.IsHotfix).
+		SetScenario(entdevbuild.Scenario(scenario)).
+		SetRegistry(registry).
+		SetIsHotfix(scenario == "hotfix").
 		SetCreatedAt(time.Now()).
 		SetCreatedBy(derefString(p.CreatedBy)).
 		SetNillablePluginGitRef(p.Request.PluginGitRef).

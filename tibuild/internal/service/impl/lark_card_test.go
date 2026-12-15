@@ -171,7 +171,7 @@ func TestCompactCardKeepsOriginalSections(t *testing.T) {
 		require.Equal(t, expected[i], field["text"].(map[string]any)["content"])
 	}
 	require.Equal(t, "hr", elements[1].(map[string]any)["tag"])
-	require.Equal(t, "**Request:**\n- **Product:** tiflash\n- **Edition:** nextgen\n- **Version:** v1\n- **Platform:** linux\n- **Repository:** [pingcap/tiflash](https://github.com/pingcap/tiflash)\n- **Git Ref:** [tag/v1](https://github.com/pingcap/tiflash/tree/v1)", elements[2].(map[string]any)["content"])
+	require.Equal(t, "**Request:**\n- **Product:** tiflash\n- **Edition:** nextgen\n- **Version:** v1\n- **Scenario:** dev\n- **Platform:** linux\n- **Repository:** [pingcap/tiflash](https://github.com/pingcap/tiflash)\n- **Git Ref:** [tag/v1](https://github.com/pingcap/tiflash/tree/v1)", elements[2].(map[string]any)["content"])
 	require.Equal(t, "hr", elements[3].(map[string]any)["tag"])
 	report := elements[4].(map[string]any)["content"].(string)
 	require.Contains(t, report, "**Build Report**\n- **Git SHA:** [abcdef](https://github.com/pingcap/tiflash/commit/abcdef)\n- **Docker Images:**")

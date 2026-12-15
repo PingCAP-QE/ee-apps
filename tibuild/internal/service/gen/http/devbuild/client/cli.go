@@ -19,7 +19,7 @@ import (
 
 // BuildListPayload builds the payload for the devbuild list endpoint from CLI
 // flags.
-func BuildListPayload(devbuildListPage string, devbuildListPageSize string, devbuildListHotfix string, devbuildListSort string, devbuildListDirection string, devbuildListCreatedBy string, devbuildListScope string, devbuildListStatus string, devbuildListProduct string, devbuildListQ string) (*devbuild.ListPayload, error) {
+func BuildListPayload(devbuildListPage string, devbuildListPageSize string, devbuildListHotfix string, devbuildListScenario string, devbuildListSort string, devbuildListDirection string, devbuildListCreatedBy string, devbuildListScope string, devbuildListStatus string, devbuildListProduct string, devbuildListQ string) (*devbuild.ListPayload, error) {
 	var err error
 	var page int
 	{
@@ -49,6 +49,18 @@ func BuildListPayload(devbuildListPage string, devbuildListPageSize string, devb
 			hotfix, err = strconv.ParseBool(devbuildListHotfix)
 			if err != nil {
 				return nil, fmt.Errorf("invalid value for hotfix, must be BOOL")
+			}
+		}
+	}
+	var scenario *string
+	{
+		if devbuildListScenario != "" {
+			scenario = &devbuildListScenario
+			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa"}))
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -122,6 +134,7 @@ func BuildListPayload(devbuildListPage string, devbuildListPageSize string, devb
 	v.Page = page
 	v.PageSize = pageSize
 	v.Hotfix = hotfix
+	v.Scenario = scenario
 	v.Sort = sort
 	v.Direction = direction
 	v.CreatedBy = createdBy
@@ -144,7 +157,7 @@ func BuildCreatePayload(devbuildCreateBody string, devbuildCreateDryrun string) 
 	{
 		err = json.Unmarshal([]byte(devbuildCreateBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"amelia@rath.com\",\n      \"request\": {\n         \"buildEnv\": \"Inventore fugiat accusantium qui quis.\",\n         \"builderImg\": \"Nihil nobis veritatis ad.\",\n         \"edition\": \"failpoint\",\n         \"features\": \"Voluptatibus eveniet ut aut error quam necessitatibus.\",\n         \"gitHash\": \"Amet error.\",\n         \"gitRef\": \"Porro iure molestias molestiae inventore.\",\n         \"githubRepo\": \"Voluptatum aut quia ut.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"darwin/amd64\",\n         \"pluginGitRef\": \"Necessitatibus incidunt.\",\n         \"product\": \"tidb-lightning\",\n         \"productBaseImg\": \"Rerum aliquid molestiae ratione ut quas necessitatibus.\",\n         \"productDockerfile\": \"Delectus reprehenderit veritatis similique autem deserunt et.\",\n         \"targetImg\": \"Debitis voluptas.\",\n         \"version\": \"Sed sunt.\"\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"keara@kertzmann.name\",\n      \"request\": {\n         \"buildEnv\": \"Qui rem atque autem ipsa voluptas.\",\n         \"builderImg\": \"Ducimus et dolorem.\",\n         \"edition\": \"failpoint\",\n         \"features\": \"Quas voluptas itaque veniam.\",\n         \"gitHash\": \"Voluptatibus consequatur eius quo.\",\n         \"gitRef\": \"Quis eligendi fuga quod voluptas.\",\n         \"githubRepo\": \"Excepturi non minima rem sint.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": false,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Fugit non ut impedit veniam qui.\",\n         \"product\": \"enterprise-plugin\",\n         \"productBaseImg\": \"Tempora aut delectus adipisci quos.\",\n         \"productDockerfile\": \"Id laudantium ut qui est nobis aliquid.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Itaque repellendus veniam error qui repudiandae earum.\",\n         \"version\": \"Aperiam vel est.\"\n      }\n   }'")
 		}
 		if body.Request == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))

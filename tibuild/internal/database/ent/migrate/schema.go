@@ -50,6 +50,8 @@ var (
 		{Name: "git_ref", Type: field.TypeString, Nullable: true, Size: 128},
 		{Name: "git_hash", Type: field.TypeString, Nullable: true, Size: 40},
 		{Name: "plugin_git_ref", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "scenario", Type: field.TypeEnum, Nullable: true, Enums: []string{"dev", "hotfix", "gsa"}},
+		{Name: "registry", Type: field.TypeString, Nullable: true, Size: 256},
 		{Name: "is_hotfix", Type: field.TypeBool, Default: false},
 		{Name: "is_push_gcr", Type: field.TypeBool, Nullable: true},
 		{Name: "target_img", Type: field.TypeString, Nullable: true, Size: 128},

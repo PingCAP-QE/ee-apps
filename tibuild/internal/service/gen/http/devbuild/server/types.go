@@ -131,6 +131,13 @@ type GetNotFoundResponseBody struct {
 	Message string `form:"message" json:"message" xml:"message"`
 }
 
+// GetUnauthorizedResponseBody is the type of the "devbuild" service "get"
+// endpoint HTTP response body for the "Unauthorized" error.
+type GetUnauthorizedResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
 // RerunBadRequestResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "BadRequest" error.
 type RerunBadRequestResponseBody struct {
@@ -191,10 +198,13 @@ type DevBuildSpecResponse struct {
 	Edition    string  `form:"edition" json:"edition" xml:"edition"`
 	Platform   string  `form:"platform" json:"platform" xml:"platform"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -331,10 +341,13 @@ type DevBuildSpecResponseBody struct {
 	Edition    string  `form:"edition" json:"edition" xml:"edition"`
 	Platform   string  `form:"platform" json:"platform" xml:"platform"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     string  `form:"gitRef" json:"gitRef" xml:"gitRef"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -435,10 +448,13 @@ type DevBuildSpecRequestBody struct {
 	Edition    *string `form:"edition,omitempty" json:"edition,omitempty" xml:"edition,omitempty"`
 	Platform   *string `form:"platform,omitempty" json:"platform,omitempty" xml:"platform,omitempty"`
 	// [Deprecated] use buildEnv for custom features
-	Features          *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
-	GitRef            *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
-	GitHash           *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
-	GithubRepo        *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	Features   *string `form:"features,omitempty" json:"features,omitempty" xml:"features,omitempty"`
+	GitRef     *string `form:"gitRef,omitempty" json:"gitRef,omitempty" xml:"gitRef,omitempty"`
+	GitHash    *string `form:"gitHash,omitempty" json:"gitHash,omitempty" xml:"gitHash,omitempty"`
+	GithubRepo *string `form:"githubRepo,omitempty" json:"githubRepo,omitempty" xml:"githubRepo,omitempty"`
+	// Build scenario
+	Scenario *string `form:"scenario,omitempty" json:"scenario,omitempty" xml:"scenario,omitempty"`
+	// Deprecated compatibility input; use scenario instead
 	IsHotfix          *bool   `form:"isHotfix,omitempty" json:"isHotfix,omitempty" xml:"isHotfix,omitempty"`
 	IsPushGCR         *bool   `form:"isPushGCR,omitempty" json:"isPushGCR,omitempty" xml:"isPushGCR,omitempty"`
 	PipelineEngine    *string `form:"pipelineEngine,omitempty" json:"pipelineEngine,omitempty" xml:"pipelineEngine,omitempty"`
@@ -648,6 +664,16 @@ func NewGetNotFoundResponseBody(res *devbuild.DevBuildNotFoundError) *GetNotFoun
 	return body
 }
 
+// NewGetUnauthorizedResponseBody builds the HTTP response body from the result
+// of the "get" endpoint of the "devbuild" service.
+func NewGetUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *GetUnauthorizedResponseBody {
+	body := &GetUnauthorizedResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
 // NewRerunBadRequestResponseBody builds the HTTP response body from the result
 // of the "rerun" endpoint of the "devbuild" service.
 func NewRerunBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *RerunBadRequestResponseBody {
@@ -700,11 +726,12 @@ func NewRerunUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *
 }
 
 // NewListPayload builds a devbuild service list endpoint payload.
-func NewListPayload(page int, pageSize int, hotfix bool, sort string, direction string, createdBy *string, scope string, status *string, product *string, q *string) *devbuild.ListPayload {
+func NewListPayload(page int, pageSize int, hotfix bool, scenario *string, sort string, direction string, createdBy *string, scope string, status *string, product *string, q *string) *devbuild.ListPayload {
 	v := &devbuild.ListPayload{}
 	v.Page = page
 	v.PageSize = pageSize
 	v.Hotfix = hotfix
+	v.Scenario = scenario
 	v.Sort = sort
 	v.Direction = direction
 	v.CreatedBy = createdBy
@@ -783,6 +810,11 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 	if body.Platform != nil {
 		if !(*body.Platform == "all" || *body.Platform == "linux" || *body.Platform == "darwin" || *body.Platform == "linux/amd64" || *body.Platform == "linux/arm64" || *body.Platform == "darwin/amd64" || *body.Platform == "darwin/arm64") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", *body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
+		}
+	}
+	if body.Scenario != nil {
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
 		}
 	}
 	if body.PipelineEngine != nil {

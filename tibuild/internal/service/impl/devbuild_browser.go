@@ -13,6 +13,9 @@ import (
 
 func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos bool) error {
 	spec := p.Request
+	if spec.Scenario != nil && *spec.Scenario != "dev" {
+		return devbuildFieldError("scenario", "This browser form currently supports development builds only.")
+	}
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
 		spec.BuildEnv != nil || spec.Features != nil || spec.TargetImg != nil ||
 		spec.ProductBaseImg != nil || spec.ProductDockerfile != nil ||

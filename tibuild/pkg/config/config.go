@@ -150,6 +150,9 @@ func (a Authorization) Validate() error {
 
 // DevBuild configures the devbuild request policy.
 type DevBuild struct {
+	// ScenarioRegistries maps build scenarios to trusted GAR repository bases.
+	// GSA has no default and stays disabled until explicitly configured.
+	ScenarioRegistries map[string]string `yaml:"scenario_registries,omitempty" json:"scenario_registries,omitempty"`
 	// Products declares repositories and edition support for builds. Hot-reloadable.
 	Products map[string]DevBuildProduct `yaml:"products,omitempty" json:"products,omitempty"`
 	// ImageMirrorURLMap maps image URL prefixes to internal mirror prefixes.

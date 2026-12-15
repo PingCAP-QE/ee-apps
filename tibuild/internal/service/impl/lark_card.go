@@ -163,6 +163,7 @@ func notificationDownloadURL(base, reference string) string {
 // notificationCardData contains artifact data and links for the card template.
 type notificationCardData struct {
 	*NotificationInfo
+	Scenario     string
 	ImageGroups  []imageRepository
 	BinaryGroups []notificationBinaryGroup
 }
@@ -179,6 +180,13 @@ type notificationBinary struct {
 
 func prepareNotificationCard(info *NotificationInfo) notificationCardData {
 	data := notificationCardData{NotificationInfo: info, ImageGroups: groupNotificationImages(info.Images)}
+	data.Scenario = info.Scenario
+	if data.Scenario == "" {
+		data.Scenario = "dev"
+		if info.IsHotfix {
+			data.Scenario = "hotfix"
+		}
+	}
 	bins := append([]BinaryInfo(nil), info.Binaries...)
 	sort.SliceStable(bins, func(i, j int) bool {
 		a, b := artifactPlatform(bins[i].Platform, bins[i].OciReference), artifactPlatform(bins[j].Platform, bins[j].OciReference)

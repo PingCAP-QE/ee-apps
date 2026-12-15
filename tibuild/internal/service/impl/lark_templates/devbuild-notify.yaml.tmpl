@@ -6,7 +6,7 @@ header:
   template: {{ StatusColor .Status }}
   title:
     tag: plain_text
-    {{- $hotfix := ternary " 🔥HOTFIX" "" .IsHotfix }}
+    {{- $hotfix := ternary " 🔥HOTFIX" "" (eq .Scenario "hotfix") }}
     content: {{ printf "%s%s DevBuild #%d - %s %s" (StatusEmoji .Status) $hotfix .BuildID .Product .Edition | toJson }}
 body:
   elements:
@@ -38,7 +38,8 @@ body:
         {{- end }}
     - tag: hr
     {{- $request := printf "**Request:**\n- **Product:** %s\n- **Edition:** %s\n- **Version:** %s" (Escape .Product) (Escape .Edition) (Escape .Version) }}
-    {{- if .IsHotfix }}
+    {{- $request = printf "%s\n- **Scenario:** %s" $request (Escape .Scenario) }}
+    {{- if eq .Scenario "hotfix" }}
       {{- $request = printf "%s\n- **Hotfix:** 🔥 Yes" $request }}
     {{- end }}
     {{- $request = printf "%s\n- **Platform:** %s" $request (Escape .Platform) }}
@@ -60,7 +61,7 @@ body:
     {{- end }}
     - tag: markdown
       content: {{ $report | toJson }}
-    {{- $showSync := and (not .IsHotfix) (ValidHTTPURL .ImageSyncURL) }}
+    {{- $showSync := and (eq .Scenario "dev") (ValidHTTPURL .ImageSyncURL) }}
     {{- range .ImageGroups }}
     - tag: markdown
       content: {{ printf "- %s" (Code .Repo) | toJson }}

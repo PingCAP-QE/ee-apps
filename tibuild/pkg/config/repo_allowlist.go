@@ -86,6 +86,9 @@ func (a RepoAllowlist) Allows(repo string) bool {
 // that check, because implicit use of the defaults is then the only thing the
 // request path accepts.
 func (d DevBuild) Validate() error {
+	if err := d.ValidateScenarioRegistries(); err != nil {
+		return err
+	}
 	allow, err := NewRepoAllowlist(d.GithubRepoAllowlist)
 	if err != nil {
 		return fmt.Errorf("devbuild.github_repo_allowlist: %w", err)

@@ -41,6 +41,7 @@ func DecodeListRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.De
 			page      int
 			pageSize  int
 			hotfix    bool
+			scenario  *string
 			sort      string
 			direction string
 			createdBy *string
@@ -83,6 +84,15 @@ func DecodeListRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.De
 					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("hotfix", hotfixRaw, "boolean"))
 				}
 				hotfix = v
+			}
+		}
+		scenarioRaw := qp.Get("scenario")
+		if scenarioRaw != "" {
+			scenario = &scenarioRaw
+		}
+		if scenario != nil {
+			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa"}))
 			}
 		}
 		sortRaw := qp.Get("sort")
@@ -136,7 +146,7 @@ func DecodeListRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.De
 		if err != nil {
 			return payload, err
 		}
-		payload = NewListPayload(page, pageSize, hotfix, sort, direction, createdBy, scope, status, product, q)
+		payload = NewListPayload(page, pageSize, hotfix, scenario, sort, direction, createdBy, scope, status, product, q)
 
 		return payload, nil
 	}
@@ -412,6 +422,19 @@ func EncodeGetError(encoder func(context.Context, http.ResponseWriter) goahttp.E
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusNotFound)
 			return enc.Encode(body)
+		case "Unauthorized":
+			var res *devbuild.DevBuildUnauthorizedError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewGetUnauthorizedResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusUnauthorized)
+			return enc.Encode(body)
 		default:
 			return encodeError(ctx, w, v)
 		}
@@ -596,6 +619,7 @@ func marshalDevbuildDevBuildSpecToDevBuildSpecResponse(v *devbuild.DevBuildSpec)
 		GitRef:            v.GitRef,
 		GitHash:           v.GitHash,
 		GithubRepo:        v.GithubRepo,
+		Scenario:          v.Scenario,
 		IsHotfix:          v.IsHotfix,
 		IsPushGCR:         v.IsPushGCR,
 		PipelineEngine:    v.PipelineEngine,
@@ -949,6 +973,7 @@ func unmarshalDevBuildSpecRequestBodyToDevbuildDevBuildSpec(v *DevBuildSpecReque
 		GitRef:            *v.GitRef,
 		GitHash:           v.GitHash,
 		GithubRepo:        v.GithubRepo,
+		Scenario:          v.Scenario,
 		IsHotfix:          v.IsHotfix,
 		IsPushGCR:         v.IsPushGCR,
 		PipelineEngine:    v.PipelineEngine,
@@ -993,6 +1018,7 @@ func marshalDevbuildDevBuildSpecToDevBuildSpecResponseBody(v *devbuild.DevBuildS
 		GitRef:            v.GitRef,
 		GitHash:           v.GitHash,
 		GithubRepo:        v.GithubRepo,
+		Scenario:          v.Scenario,
 		IsHotfix:          v.IsHotfix,
 		IsPushGCR:         v.IsPushGCR,
 		PipelineEngine:    v.PipelineEngine,

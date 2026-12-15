@@ -25,7 +25,7 @@ func BuildPublishImagesPayload(publishPublishImagesBody string) (*publish.Publis
 	{
 		err = json.Unmarshal([]byte(publishPublishImagesBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifactUrl\": \"Ipsa necessitatibus.\",\n      \"image\": \"Dignissimos aut sed sed consequatur.\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifactUrl\": \"Est consectetur.\",\n      \"image\": \"Repudiandae ea quasi impedit adipisci fugit.\"\n   }'")
 		}
 	}
 	v := &publish.PublishImagesPayload{
@@ -111,7 +111,7 @@ func BuildDeliveryByRulesPayload(publishDeliveryByRulesBody string) (*publish.De
 	{
 		err = json.Unmarshal([]byte(publishDeliveryByRulesBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifact_url\": \"Distinctio est ut laudantium ea voluptas corporis.\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifact_url\": \"Cupiditate molestias et.\"\n   }'")
 		}
 	}
 	v := &publish.DeliveryByRulesPayload{
@@ -129,7 +129,7 @@ func BuildRequestToPublishPayload(publishRequestToPublishBody string) (*publish.
 	{
 		err = json.Unmarshal([]byte(publishRequestToPublishBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifact_url\": \"Libero natus dolores beatae.\",\n      \"tiup_mirror\": \"prod\",\n      \"version\": \"Distinctio consequatur quisquam dolorem vitae rerum nam.\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"artifact_url\": \"Nisi hic voluptas asperiores vitae.\",\n      \"tiup_mirror\": \"prod\",\n      \"version\": \"Maxime beatae.\"\n   }'")
 		}
 		if !(body.TiupMirror == "staging" || body.TiupMirror == "prod") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.tiup_mirror", body.TiupMirror, []any{"staging", "prod"}))
@@ -155,7 +155,7 @@ func BuildRequestToPublishSinglePayload(publishRequestToPublishSingleBody string
 	{
 		err = json.Unmarshal([]byte(publishRequestToPublishSingleBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"from\": {\n         \"http\": {\n            \"url\": \"Laboriosam voluptatem facilis sit tempora quia exercitationem.\"\n         },\n         \"oci\": {\n            \"file\": \"Voluptas sapiente et a consectetur.\",\n            \"repo\": \"Est et beatae tempora modi consequatur.\",\n            \"tag\": \"Nemo qui.\"\n         },\n         \"type\": \"oci\"\n      },\n      \"publish\": {\n         \"arch\": \"Ut architecto.\",\n         \"description\": \"Et ea qui voluptatem.\",\n         \"entry_point\": \"Veritatis harum sit ut voluptatem.\",\n         \"name\": \"Ut officia qui beatae qui beatae quisquam.\",\n         \"os\": \"Sint quaerat eveniet.\",\n         \"standalone\": false,\n         \"version\": \"Laboriosam odit quas tenetur accusantium et unde.\"\n      },\n      \"tiup_mirror\": \"staging\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"from\": {\n         \"http\": {\n            \"url\": \"Optio debitis voluptas vel nulla autem.\"\n         },\n         \"oci\": {\n            \"file\": \"Odit voluptate autem non odit libero nobis.\",\n            \"repo\": \"Eum aspernatur.\",\n            \"tag\": \"Est voluptatum occaecati laborum aut consequatur.\"\n         },\n         \"type\": \"oci\"\n      },\n      \"publish\": {\n         \"arch\": \"Blanditiis mollitia sint.\",\n         \"description\": \"Qui est rerum.\",\n         \"entry_point\": \"Vel qui itaque eaque.\",\n         \"name\": \"In ea rerum minima nesciunt.\",\n         \"os\": \"Delectus qui quia vitae cupiditate nihil.\",\n         \"standalone\": false,\n         \"version\": \"Fugit ut nihil nostrum.\"\n      },\n      \"tiup_mirror\": \"prod\"\n   }'")
 		}
 		if body.From == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("from", "body"))
