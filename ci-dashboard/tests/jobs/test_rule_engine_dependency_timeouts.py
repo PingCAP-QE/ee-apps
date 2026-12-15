@@ -32,6 +32,7 @@ def test_rule_engine_classifies_terminal_pypi_download_timeout() -> None:
 
     assert classification is not None
     assert (classification.l1_category, classification.l2_subcategory) == ("INFRA", "EXTERNAL_DEP")
+    assert classification.source == "rule:infra_pypi_download_timeout"
 
 
 @pytest.mark.parametrize(
@@ -90,6 +91,7 @@ def test_rule_engine_classifies_known_jdbc_job_timeout(job_name: str, newline: s
 
     assert classification is not None
     assert (classification.l1_category, classification.l2_subcategory) == ("IT", "TIMEOUT")
+    assert classification.source == "rule:merged_common_jdbc_timeout"
 
 
 @pytest.mark.parametrize(
@@ -146,6 +148,56 @@ def test_rule_engine_preserves_stronger_causes_over_new_timeouts(
 
     assert classification is not None
     assert (classification.l1_category, classification.l2_subcategory) == (expected_l1, expected_l2)
+
+
+@pytest.mark.parametrize(
+    "dependency_error",
+    [
+        "go: updates to go.mod needed; to update it:",
+        "missing go.sum entry for module providing package",
+        "no required module provides package example.com/project/pkg",
+        "invalid version: unknown revision deadbeef",
+        "cannot find module example.com/project/pkg",
+        "compilepkg: missing strict dependencies:",
+        "No dependencies were provided.",
+        "Check that imports in Go sources match importpath attributes in deps.",
+        "No matching distribution found for example-package",
+        "Could not resolve dependencies for project example",
+        "failed to download module example.com/project",
+    ],
+)
+@pytest.mark.parametrize("failure_log", [PIP_DOWNLOAD_TIMEOUT, JDBC_JOB_TIMEOUT], ids=["pip", "jdbc"])
+def test_rule_engine_preserves_dependency_errors_over_new_timeouts(
+    dependency_error: str, failure_log: str,
+) -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text=dependency_error + "\n" + failure_log,
+        build={"job_name": "pingcap/tidb/merged_common_test"},
+    )
+
+    assert classification is not None
+    assert (classification.l1_category, classification.l2_subcategory) == ("BUILD", "DEPENDENCY")
+
+
+@pytest.mark.parametrize("build_error", ["FAILED TO BUILD", "Target //pkg/foo fails to build"])
+def test_rule_engine_preserves_bazel_compile_errors_over_pip_timeout(build_error: str) -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text=build_error + "\n" + PIP_DOWNLOAD_TIMEOUT,
+        build={"job_name": "pingcap/tidb/ghpr_unit_test"},
+    )
+
+    assert classification is not None
+    assert (classification.l1_category, classification.l2_subcategory) == ("BUILD", "COMPILE")
+
+
+@pytest.mark.parametrize("failure_log", [PIP_DOWNLOAD_TIMEOUT, JDBC_JOB_TIMEOUT], ids=["pip", "jdbc"])
+def test_rule_engine_abstains_on_bazel_test_failure_with_new_timeout(failure_log: str) -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text="FAIL: //pkg/foo:foo_test\n" + failure_log,
+        build={"job_name": "pingcap/tidb/merged_common_test"},
+    )
+
+    assert classification is None
 
 
 @pytest.mark.parametrize(
