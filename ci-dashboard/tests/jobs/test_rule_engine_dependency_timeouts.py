@@ -108,11 +108,14 @@ def test_rule_engine_classifies_known_jdbc_job_timeout(job_name: str, newline: s
         ("merged_common_test", "Tests run: 4, Failures: 1, Errors: 0\n" + JDBC_JOB_TIMEOUT),
         ("merged_common_test", "--- FAIL: TestEarlierFailure\n" + JDBC_JOB_TIMEOUT),
         ("merged_common_test", JDBC_JOB_TIMEOUT + "Finished: SUCCESS\n"),
+        ("merged_common_test", JDBC_JOB_TIMEOUT + "Finished: FAILURE\n"),
+        ("merged_common_test", JDBC_JOB_TIMEOUT + "Finished: UNSTABLE\n"),
+        ("merged_common_test", JDBC_JOB_TIMEOUT + "Finished: NOT_BUILT\n"),
     ],
     ids=[
         "other-job", "job-suffix", "not-jdbc", "no-timeout", "successful-build",
         "other-command", "earlier-assertion", "earlier-test-summary", "earlier-go-test-failure",
-        "recovered-build",
+        "recovered-build", "conflicting-failure", "conflicting-unstable", "conflicting-not-built",
     ],
 )
 def test_rule_engine_requires_unambiguous_jdbc_timeout(job_name: str, log_text: str) -> None:
@@ -198,6 +201,80 @@ def test_rule_engine_abstains_on_bazel_test_failure_with_new_timeout(failure_log
     )
 
     assert classification is None
+
+
+@pytest.mark.parametrize(
+    ("build_error", "subcategory"),
+    [
+        ("failed to solve with frontend dockerfile", "PACKAGING"),
+        ("error building image", "PACKAGING"),
+        ("archive/tar", "PACKAGING"),
+        ("failed to push image", "PACKAGING"),
+        ("buildx failed", "PACKAGING"),
+        ("Jenkinsfile validation failed", "PIPELINE_CONFIG"),
+        ("Declarative Pipeline: syntax error", "COMPILE"),
+        ("WorkflowScript:12: unexpected token:", "PIPELINE_CONFIG"),
+        ("MultipleCompilationErrorsException", "PIPELINE_CONFIG"),
+        (
+            "computeBranchFromPR component: tidb-test,\ntidb-test=" + "a" * 40
+            + "\nCouldn't find any revision to build. Verify the repository and branch configuration for this job.",
+            "PIPELINE_CONFIG",
+        ),
+        (
+            "tidb-test.git\nCouldn't find any revision to build. "
+            "Verify the repository and branch configuration for this job.",
+            "PIPELINE_CONFIG",
+        ),
+        (
+            "computeBranchFromPR component: tidb-test,\n"
+            "base branch of tidb-test pr must be the same as the base branch of tidb pr.\n"
+            "fatal: couldn't find remote ref refs/heads/release-test",
+            "PIPELINE_CONFIG",
+        ),
+    ],
+)
+@pytest.mark.parametrize("failure_log", [PIP_DOWNLOAD_TIMEOUT, JDBC_JOB_TIMEOUT], ids=["pip", "jdbc"])
+def test_rule_engine_preserves_packaging_and_pipeline_errors_over_new_timeouts(
+    build_error: str, subcategory: str, failure_log: str,
+) -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text=build_error + "\n" + failure_log,
+        build={"job_name": "pingcap/tidb/merged_common_test"},
+    )
+
+    assert classification is not None
+    assert (classification.l1_category, classification.l2_subcategory) == ("BUILD", subcategory)
+
+
+@pytest.mark.parametrize(
+    "test_error",
+    [
+        "java.lang.AssertionError\n\tat org.junit.Assert.fail(Assert.java:89)",
+        "org.opentest4j.AssertionFailedError\n\tat test.run(Test.java:42)",
+        "org.junit.ComparisonFailure\n\tat test.run(Test.java:42)",
+        "=== FAIL: engine/servermaster TestCollectMetric",
+        "//pkg/foo:foo_test FAILED in 1 out of 1 in 0.2s",
+        "FAILED: Build did NOT complete successfully",
+    ],
+)
+@pytest.mark.parametrize("failure_log", [PIP_DOWNLOAD_TIMEOUT, JDBC_JOB_TIMEOUT], ids=["pip", "jdbc"])
+def test_rule_engine_abstains_on_additional_mixed_failures(test_error: str, failure_log: str) -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text=test_error + "\n" + failure_log,
+        build={"job_name": "pingcap/tidb/merged_common_test"},
+    )
+
+    assert classification is None
+
+
+def test_rule_engine_preserves_existing_unit_test_failure_over_pip_timeout() -> None:
+    classification = RuleEngine.from_file().classify(
+        log_text="//pkg/foo:foo_test FAILED in 1 out of 1 in 0.2s\n" + PIP_DOWNLOAD_TIMEOUT,
+        build={"job_name": "pingcap/tidb/ghpr_unit_test"},
+    )
+
+    assert classification is not None
+    assert (classification.l1_category, classification.l2_subcategory) == ("UT", "TEST_FAILURE")
 
 
 @pytest.mark.parametrize(
