@@ -752,6 +752,25 @@
       ]
     },
     {
+      "name": "merged_common_jdbc_timeout",
+      "l1": "IT",
+      "l2": "TIMEOUT",
+      "job_name_patterns": [
+        "(^|/)merged_common_test$"
+      ],
+      "text_patterns": [
+        "\\A(?![\\s\\S]*(?:--- FAIL:|^FAIL(?:\\s|$)|\\bTEST FAILED\\b|(?:AssertionError|AssertionFailedError|ComparisonFailure):|Tests run:[^\\r\\n]*(?:Failures|Errors):[ \\t]*[1-9]|fatal error:|syntax error|compilation failed|undefined reference|error: (?:could not compile|expected)))(?![\\s\\S]*^Finished: SUCCESS\\r?$)(?=[\\s\\S]*^Timeout has been exceeded\\r?$)(?=[\\s\\S]*^Finished: ABORTED\\r?$)[\\s\\S]*^Failed in branch Matrix - TEST_DIR = 'jdbc_test', TEST_CMD = '\\./test_(?:fast|slow)\\.sh'\\r?$"
+      ]
+    },
+    {
+      "name": "infra_pypi_download_timeout",
+      "l1": "INFRA",
+      "l2": "EXTERNAL_DEP",
+      "text_patterns": [
+        "\\A(?![\\s\\S]*(?:--- FAIL:|^FAIL(?:\\s|$)|\\bTEST FAILED\\b|(?:AssertionError|AssertionFailedError|ComparisonFailure):|Tests run:[^\\r\\n]*(?:Failures|Errors):[ \\t]*[1-9]|fatal error:|syntax error|compilation failed|undefined reference|error: (?:could not compile|expected)))(?![\\s\\S]*^Finished: SUCCESS\\r?$)[\\s\\S]*?^ERROR: Exception:\\r?\\n(?:(?!^(?:===== Jenkins failed pipeline node log =====|ERROR: Exception:))[\\s\\S])*?^pip\\._vendor\\.urllib3\\.exceptions\\.ReadTimeoutError: HTTPSConnectionPool\\(host=['\"]files\\.pythonhosted\\.org['\"], port=443\\): Read timed out\\.\\r?$(?![\\s\\S]*^(?:Successfully installed\\b|Requirement already satisfied:))(?:\\n(?:WARNING: You are using pip[^\\r\\n]*|You should consider upgrading[^\\r\\n]*|[ \\t]*)\\r?)*\\n?(?=^===== Jenkins failed pipeline node log =====|\\Z)"
+      ]
+    },
+    {
       "name": "infra_jenkins_agent_offline",
       "l1": "INFRA",
       "l2": "JENKINS_AGENT_OFFLINE",
