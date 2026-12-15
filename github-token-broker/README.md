@@ -19,7 +19,7 @@ where user credentials are blocked but GitHub App installation tokens are not.
    relay and original caller, and validates registration and current access.
    If `gsa.url` is empty, preserve the original not-found response immediately.
    Policy denials, mint failures, rate limits, timeouts and upstream errors never
-   trigger delegation. A configured legacy fallback PAT is not returned.
+   trigger delegation. The broker has no local PAT fallback.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
@@ -164,8 +164,6 @@ Error responses never include token material.
 See [config.example.yaml](./config.example.yaml). Notable settings:
 
 - `github.app_id`, `github.private_key_path`: GitHub App credentials.
-- `github.fallback_pat_file`: optional PAT for owners where the App is not
-  installed (prefer a mounted Secret over inline values).
 - `cache.ttl_margin`: stop using a cached token this long before expiry.
 - `cache.min_remaining`: least lifetime a caller may be handed (default `15m`).
   Entries are keyed by the requested repository set and permissions, not by the
@@ -209,7 +207,7 @@ The broker polls the configuration file (and `policy.file`, when configured)
 every `reload.interval` and swaps valid configurations atomically. Invalid
 files are rejected and the previous configuration is kept.
 
-Hot-reloadable settings: policy rules, fallback PAT, rate limit, cache TTL
+Hot-reloadable settings: policy rules, rate limit, cache TTL
 margin, and the policy file path. Server listener settings and GitHub App
 credentials/Auth settings require a restart (a warning is logged when they
 change).
@@ -347,7 +345,7 @@ git-credential erase    # drops the cached token after a rejected credential
 
 It authenticates to the broker with the pod ServiceAccount token, requests
 `contents: read` (configurable) for the repository in the git request and caches
-each token on disk until 5 minutes before expiry, so a build longer than one
+App tokens on disk until 5 minutes before expiry, so a build longer than one
 hour keeps working without minting on every git operation.
 
 | Variable | Default | Purpose |
@@ -357,11 +355,14 @@ hour keeps working without minting on every git operation.
 | `GIT_AUTH_PERMISSIONS` | `contents=read` | `name=level` pairs separated by `;` |
 | `GIT_AUTH_HOSTS` | `github.com` | comma-separated hosts allowed to receive a token |
 | `GIT_AUTH_CACHE_DIR` | user cache dir | minted token cache |
-| `GIT_AUTH_FALLBACK_CREDENTIALS` | unset | optional `.git-credentials` file used when the broker denies the request |
-| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app`, `gsa` or local `pat`) for auditing |
+| `GIT_AUTH_STATE_FILE` | unset | records the credential source (`app` or `gsa`) for auditing |
 | `GIT_AUTH_TIMEOUT` | `10s` | per-request timeout |
 
 The helper never receives the App private key and never logs token material.
+GSA credentials are never cached. Broker failures return an error without reading
+local `.git-credentials`. The legacy `-fallback-credentials` setup flag accepts
+only an empty value for compatibility with existing Tekton setup steps; nonempty
+legacy flag, environment or JSON fallback settings are rejected.
 
 ## Security notes
 

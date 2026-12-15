@@ -137,6 +137,7 @@ func TestRunSetupWritesFiles(t *testing.T) {
 		"-broker-url", "http://broker.example",
 		"-permissions", "contents=read",
 		"-hosts", "github.com",
+		"-fallback-credentials", "",
 	}
 	if err := run(context.Background(), args, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("run setup: %v", err)
@@ -175,5 +176,17 @@ func TestCheckGSASupportWithoutLoadingCredentials(t *testing.T) {
 	}
 	if stdout.String() != "gsa-no-cache\n" {
 		t.Fatal("missing GSA capability acknowledgement")
+	}
+}
+
+func TestRunSetupRejectsLocalPATFallback(t *testing.T) {
+	home := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), []string{"setup", "-home", home, "-broker-url", "http://broker.example", "-fallback-credentials", "/tmp/.git-credentials"}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "no longer supported") {
+		t.Fatal("accepted a removed local PAT fallback")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".git-auth")); !os.IsNotExist(err) {
+		t.Fatal("setup wrote files before rejecting the fallback")
 	}
 }

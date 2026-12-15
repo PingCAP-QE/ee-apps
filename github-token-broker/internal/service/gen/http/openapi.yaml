@@ -498,10 +498,9 @@ definitions:
             source:
                 type: string
                 description: Token source.
-                example: pat
+                example: app
                 enum:
                     - app
-                    - pat
                     - gsa
             token:
                 type: string
@@ -510,7 +509,7 @@ definitions:
         example:
             expires_at: "1982-07-27T07:23:50Z"
             installation_id: 9043225374409243838
-            source: app
+            source: gsa
             token: In rerum molestiae dolorem.
         required:
             - token

@@ -14,7 +14,6 @@ func TestConfigFromFile(t *testing.T) {
   "cache_dir": "/tmp/cache",
   "permissions": {"contents": "read"},
   "hosts": ["github.com"],
-  "fallback_credentials_file": "/tekton/home/.git-credentials",
   "state_file": "/tmp/state",
   "timeout": "7s"
 }`
@@ -40,9 +39,7 @@ func TestConfigFromFile(t *testing.T) {
 	if len(cfg.Hosts) != 1 || cfg.Hosts[0] != "github.com" {
 		t.Errorf("hosts = %v", cfg.Hosts)
 	}
-	if cfg.FallbackCredentialsFile != "/tekton/home/.git-credentials" {
-		t.Errorf("fallback = %q", cfg.FallbackCredentialsFile)
-	}
+
 	if cfg.Timeout.String() != "7s" {
 		t.Errorf("timeout = %v", cfg.Timeout)
 	}
@@ -73,5 +70,15 @@ func TestConfigFromFileRejectsBadTimeout(t *testing.T) {
 func TestConfigFromFileMissingFile(t *testing.T) {
 	if _, err := ConfigFromFile(filepath.Join(t.TempDir(), "absent.json")); err == nil {
 		t.Fatal("ConfigFromFile succeeded for a missing file, want error")
+	}
+}
+
+func TestConfigFromFileRejectsLegacyFallback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"broker_url":"http://broker.example","fallback_credentials_file":"/tmp/.git-credentials"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigFromFile(path); err == nil {
+		t.Fatal("accepted a removed local PAT fallback")
 	}
 }

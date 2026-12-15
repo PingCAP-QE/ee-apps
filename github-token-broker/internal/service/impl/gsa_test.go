@@ -40,7 +40,7 @@ func TestGSADelegationOnlyOnNoInstallation(t *testing.T) {
 		{name: "policy denial", url: "https://gsa.example.com", mintErr: githubapp.ErrNoInstallation, denied: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t, "read", "")
+			cfg := testConfig(t, "read")
 			cfg.GSA.URL = tc.url
 			svc := newService(cfg, &fakeMinter{err: tc.mintErr, token: githubapp.Token{Value: "app-test-credential"}}, nil)
 			delegate := &fakeDelegate{}
@@ -67,7 +67,7 @@ func TestGSADelegationOnlyOnNoInstallation(t *testing.T) {
 	}
 }
 func TestGSAIsNotCachedAndCannotExpandScope(t *testing.T) {
-	cfg := testConfig(t, "write", "")
+	cfg := testConfig(t, "write")
 	cfg.GSA.URL = "https://gsa.example.com"
 	svc := newService(cfg, &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
 	delegate := &fakeDelegate{}

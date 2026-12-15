@@ -58,14 +58,12 @@ type TLS struct {
 	KeyFile  string `yaml:"key_file"`
 }
 
-// GitHub configures the GitHub App and the optional fallback PAT.
+// GitHub configures the GitHub App.
 type GitHub struct {
-	AppID           int64         `yaml:"app_id"`
-	PrivateKeyPath  string        `yaml:"private_key_path"`
-	APIURL          string        `yaml:"api_url"`
-	RequestTimeout  time.Duration `yaml:"request_timeout"`
-	FallbackPAT     string        `yaml:"fallback_pat"`
-	FallbackPATFile string        `yaml:"fallback_pat_file"`
+	AppID          int64         `yaml:"app_id"`
+	PrivateKeyPath string        `yaml:"private_key_path"`
+	APIURL         string        `yaml:"api_url"`
+	RequestTimeout time.Duration `yaml:"request_timeout"`
 }
 
 // Cache configures the in-memory installation token cache.
@@ -221,13 +219,6 @@ func (c *Config) Validate() error {
 	if !c.Reload.Disabled && c.Reload.Interval <= 0 {
 		return fmt.Errorf("reload.interval must be positive")
 	}
-	if c.GitHub.FallbackPAT == "" && c.GitHub.FallbackPATFile != "" {
-		data, err := os.ReadFile(c.GitHub.FallbackPATFile)
-		if err != nil {
-			return fmt.Errorf("read github.fallback_pat_file: %w", err)
-		}
-		c.GitHub.FallbackPAT = strings.TrimSpace(string(data))
-	}
 	return nil
 }
 
@@ -263,11 +254,6 @@ func (c *Config) preparePolicy(configPath string) error {
 // EffectivePolicy returns the resolved policy.
 func (c *Config) EffectivePolicy() *authz.Policy {
 	return c.policy
-}
-
-// HasFallback reports whether a fallback PAT is configured.
-func (c *Config) HasFallback() bool {
-	return c.GitHub.FallbackPAT != ""
 }
 
 // Provider supplies the current configuration.

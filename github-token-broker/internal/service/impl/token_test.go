@@ -34,19 +34,14 @@ func (f *fakeMinter) Mint(_ context.Context, _, _ string, repositories []string,
 	return f.token, f.err
 }
 
-func testConfig(t *testing.T, contentsLevel, fallbackPAT string) *config.Config {
+func testConfig(t *testing.T, contentsLevel string) *config.Config {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	fallback := ""
-	if fallbackPAT != "" {
-		fallback = fmt.Sprintf("  fallback_pat: %s\n", fallbackPAT)
-	}
 	content := fmt.Sprintf(`
 github:
   app_id: 1
   private_key_path: /tmp/key.pem
-%s
 cache:
   ttl_margin: 1m
   max_entries: 10
@@ -57,7 +52,7 @@ policy:
         - owner: example-org
           repositories: ["example-repo", "another-repo"]
           max_permissions: {contents: %s}
-`, fallback, contentsLevel)
+`, contentsLevel)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +92,7 @@ func TestIssueApp(t *testing.T) {
 		ExpiresAt:      time.Unix(2000, 0),
 		InstallationID: 42,
 	}}
-	svc := newService(testConfig(t, "read", ""), minter, nil)
+	svc := newService(testConfig(t, "read"), minter, nil)
 
 	result, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
 	if err != nil {
@@ -122,7 +117,7 @@ func TestIssueApp(t *testing.T) {
 
 func TestIssueWriteNarrowsRepository(t *testing.T) {
 	minter := &fakeMinter{token: githubapp.Token{Value: "ghs_write", ExpiresAt: time.Unix(2000, 0), InstallationID: 42}}
-	svc := newService(testConfig(t, "write", ""), minter, nil)
+	svc := newService(testConfig(t, "write"), minter, nil)
 
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{
 		Repo:        "example-org/example-repo",
@@ -137,7 +132,7 @@ func TestIssueWriteNarrowsRepository(t *testing.T) {
 }
 
 func TestIssueForbidden(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/not-allowed"})
 	if gerr := serviceError(t, err); gerr.Name != "forbidden" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
@@ -145,7 +140,7 @@ func TestIssueForbidden(t *testing.T) {
 }
 
 func TestIssueBadRequest(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "invalid"})
 	if gerr := serviceError(t, err); gerr.Name != "bad_request" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
@@ -153,32 +148,15 @@ func TestIssueBadRequest(t *testing.T) {
 }
 
 func TestIssueUnauthorized(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, nil)
 	_, err := svc.Issue(context.Background(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
 	if gerr := serviceError(t, err); gerr.Name != "unauthorized" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
 	}
 }
 
-// A configured fallback_pat must not answer a narrowed request. The payload
-// asks for one repository and one permission level; a static PAT is neither
-// narrowed nor scoped, so returning it would be a privilege escalation dressed
-// up as availability.
-func TestIssueIgnoresFallbackPAT(t *testing.T) {
-	minter := &fakeMinter{err: githubapp.ErrNoInstallation}
-	svc := newService(testConfig(t, "read", "pat-token"), minter, nil)
-
-	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
-	if err == nil {
-		t.Fatal("want an error, got a fallback token")
-	}
-	if gerr := serviceError(t, err); gerr.Name != "not_found" {
-		t.Fatalf("error name = %q, want not_found", gerr.Name)
-	}
-}
-
 func TestIssueNoInstallation(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{err: githubapp.ErrNoInstallation}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
 	if gerr := serviceError(t, err); gerr.Name != "not_found" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
@@ -186,7 +164,7 @@ func TestIssueNoInstallation(t *testing.T) {
 }
 
 func TestIssueUpstream(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{err: errors.New("boom")}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{err: errors.New("boom")}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
 	if gerr := serviceError(t, err); gerr.Name != "upstream" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
@@ -194,7 +172,7 @@ func TestIssueUpstream(t *testing.T) {
 }
 
 func TestIssueBadNarrowing(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{
 		Repo:         "example-org/example-repo",
 		Repositories: []string{"another-repo"},
@@ -205,7 +183,7 @@ func TestIssueBadNarrowing(t *testing.T) {
 }
 
 func TestIssueTimeout(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{err: context.DeadlineExceeded}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{err: context.DeadlineExceeded}, nil)
 	_, err := svc.Issue(callerContext(), &tokenapi.TokenPayload{Repo: "example-org/example-repo"})
 	if gerr := serviceError(t, err); gerr.Name != "timeout" {
 		t.Fatalf("unexpected error name: %s", gerr.Name)
@@ -214,7 +192,7 @@ func TestIssueTimeout(t *testing.T) {
 
 func TestIssueCacheHit(t *testing.T) {
 	minter := &fakeMinter{token: githubapp.Token{Value: "ghs_cached", ExpiresAt: time.Now().Add(time.Hour), InstallationID: 42}}
-	svc := newService(testConfig(t, "read", ""), minter, nil)
+	svc := newService(testConfig(t, "read"), minter, nil)
 	payload := &tokenapi.TokenPayload{Repo: "example-org/example-repo"}
 	for i := 0; i < 2; i++ {
 		if _, err := svc.Issue(callerContext(), payload); err != nil {
@@ -227,7 +205,7 @@ func TestIssueCacheHit(t *testing.T) {
 }
 
 func TestHealth(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, nil)
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, nil)
 	if value, err := svc.Healthz(context.Background()); err != nil || value != "ok" {
 		t.Fatalf("unexpected healthz result: %q %v", value, err)
 	}
@@ -237,7 +215,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestReadyzFailure(t *testing.T) {
-	svc := newService(testConfig(t, "read", ""), &fakeMinter{}, func(context.Context) error {
+	svc := newService(testConfig(t, "read"), &fakeMinter{}, func(context.Context) error {
 		return errors.New("kubernetes unavailable")
 	})
 	_, err := svc.Readyz(context.Background())

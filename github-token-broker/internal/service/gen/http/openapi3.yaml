@@ -74,7 +74,7 @@ paths:
                             example:
                                 expires_at: "2007-04-15T21:24:04Z"
                                 installation_id: 7625086961475705147
-                                source: gsa
+                                source: app
                                 token: Fuga id.
                 "400":
                     description: 'bad_request: Invalid request.'
@@ -220,10 +220,9 @@ components:
                 source:
                     type: string
                     description: Token source.
-                    example: pat
+                    example: gsa
                     enum:
                         - app
-                        - pat
                         - gsa
                 token:
                     type: string

@@ -69,11 +69,6 @@ github:
     # Secret containing the App private key. Create it with External Secrets.
     name: github-app-credentials
     key: privateKey.pem
-  fallback:
-    # Optional PAT used when the App is not installed for an owner.
-    enabled: false
-    secretName: github-token-broker-fallback-pat
-    key: pat
 
 # Optional delegation after repository installation discovery returns not found.
 # Empty url keeps the existing App-only behavior and mounts no additional trust.

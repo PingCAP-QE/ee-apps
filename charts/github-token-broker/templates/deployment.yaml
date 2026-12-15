@@ -106,11 +106,6 @@ spec:
               mountPath: /etc/github-token-broker/tls
               readOnly: true
             {{- end }}
-            {{- if .Values.github.fallback.enabled }}
-            - name: github-fallback-pat
-              mountPath: /etc/github-token-broker/fallback
-              readOnly: true
-            {{- end }}
             {{- if or .Values.policy.existingSecret .Values.policy.existingConfigMap }}
             - name: policy
               mountPath: /etc/github-token-broker/policy
@@ -140,11 +135,6 @@ spec:
                 path: tls.crt
               - key: {{ required "server.tls.keyKey is required when TLS is enabled" .Values.server.tls.keyKey | quote }}
                 path: tls.key
-        {{- end }}
-        {{- if .Values.github.fallback.enabled }}
-        - name: github-fallback-pat
-          secret:
-            secretName: {{ .Values.github.fallback.secretName }}
         {{- end }}
         {{- if .Values.policy.existingSecret }}
         - name: policy

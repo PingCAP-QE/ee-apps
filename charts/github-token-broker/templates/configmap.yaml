@@ -23,9 +23,6 @@ data:
       private_key_path: /etc/github-token-broker/credentials/{{ .Values.github.credentialsSecret.key }}
       api_url: {{ .Values.github.apiUrl | quote }}
       request_timeout: {{ .Values.github.requestTimeout | quote }}
-      {{- if .Values.github.fallback.enabled }}
-      fallback_pat_file: /etc/github-token-broker/fallback/{{ .Values.github.fallback.key }}
-      {{- end }}
     {{- if .Values.gsa.url }}
     gsa:
       url: {{ .Values.gsa.url | quote }}

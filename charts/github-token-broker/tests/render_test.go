@@ -317,12 +317,18 @@ func TestGSADelegationOptIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := object(t, objects, "ConfigMap")["data"].(map[string]any)["config.yaml"].(string)
+		if strings.Contains(cfg, "fallback_pat") {
+			t.Fatal("broker configuration still accepts a local PAT")
+		}
 		if strings.Contains(cfg, "gsa:") != enabled {
 			t.Fatal("delegation config is not opt-in")
 		}
 		pod := mapping(object(t, objects, "Deployment"), "spec", "template", "spec")
 		found := false
 		for _, v := range pod["volumes"].([]any) {
+			if v.(map[string]any)["name"] == "github-fallback-pat" {
+				t.Fatal("broker still mounts a local PAT")
+			}
 			if v.(map[string]any)["name"] == "gsa-ca" {
 				found = true
 			}

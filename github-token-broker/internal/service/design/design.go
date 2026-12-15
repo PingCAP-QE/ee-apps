@@ -38,7 +38,7 @@ var TokenResult = Type("TokenResult", func() {
 	})
 	Attribute("installation_id", Int64, "GitHub App installation ID.")
 	Attribute("source", String, "Token source.", func() {
-		Enum("app", "pat", "gsa")
+		Enum("app", "gsa")
 	})
 	Required("token", "source")
 })

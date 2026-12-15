@@ -344,8 +344,8 @@ func ValidateIssueResponseBody(body *IssueResponseBody) (err error) {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.expires_at", *body.ExpiresAt, goa.FormatDateTime))
 	}
 	if body.Source != nil {
-		if !(*body.Source == "app" || *body.Source == "pat" || *body.Source == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "pat", "gsa"}))
+		if !(*body.Source == "app" || *body.Source == "gsa") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.source", *body.Source, []any{"app", "gsa"}))
 		}
 	}
 	return
