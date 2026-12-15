@@ -65,6 +65,21 @@ authentication does not grant utilization access. Other dashboard pages retain
 the existing company-only policy. The UI checks `/api/v1/utilization/access`;
 all utilization data endpoints enforce the same allowlist independently.
 
+## Cost maintenance read isolation
+
+`CI_DASHBOARD_COST_MAINTENANCE` defaults to `false`. When explicitly enabled, all
+cost and weekly-cost page APIs return HTTP 503 with `Cache-Control: no-store`
+before business SQL. AWS utilization billing metadata returns its existing
+unavailable response with reason `maintenance`, also before SQL. Ordinary CI APIs,
+Tencent metadata and collectors are not disabled by this setting.
+
+This is a coordinated maintenance window, not an automatic cutover: isolate all
+API instances and drain in-flight readers before any separately authorized billing
+replacement. Enabling one process does not prove production read isolation.
+The switch does not stop writers or collectors. For the opt-in public billing
+contract, exact 13-account scope, unchanged 7266/Tencent paths and monitoring rules,
+see [the billing operations guide](../cost-insight/docs/pub-ci-qa-billing-operations.md).
+
 ## Local Test Run
 
 This scaffold supports local unit tests with sqlite and does not require a remote TiDB instance.

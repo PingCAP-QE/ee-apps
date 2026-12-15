@@ -256,6 +256,129 @@ def test_uncertain_publication_commit_never_cleans_the_now_active_candidate(serv
     _assert_candidate(engine, publication[0])
 
 
+@pytest.mark.parametrize("switch_at", ("after_load", "after_first_chunk", "lost_chunk_ack"))
+def test_private_legacy_chunks_recheck_cutover_before_writing(
+    serving_engine, monkeypatch, switch_at,
+):
+    engine = serving_engine
+    monkeypatch.setattr(db_retry.time, "sleep", lambda _: None)
+    run_materialize_resource_serving(engine, materialization_version="old", **OPTIONS)
+    before = _publication(engine)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE cost_sources (
+                vendor TEXT, account_id TEXT, source_schema_version TEXT,
+                billing_cutover_usage_date TEXT
+            )
+        """))
+        connection.execute(text("""
+            INSERT INTO cost_sources VALUES ('gcp', 'recovery-test', 'legacy', NULL)
+        """))
+        old_rows = connection.execute(text("""
+            SELECT * FROM cost_resource_serving_daily ORDER BY id
+        """)).all()
+    loaded = False
+    writes = 0
+    switched = False
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def observe(connection, cursor, statement, parameters, context, many):
+        nonlocal loaded, writes
+        if "dimension_hash AS source_fact_hash" in statement:
+            loaded = True
+        if statement.lstrip().startswith("INSERT INTO cost_resource_serving_daily"):
+            writes += 1
+
+    class CutoverEngine:
+        connect = engine.connect
+
+        @contextmanager
+        def begin(self):
+            nonlocal switched
+            with engine.begin() as connection:
+                yield connection
+            if not switched and (
+                (switch_at == "after_load" and loaded)
+                or (switch_at != "after_load" and writes)
+            ):
+                switched = True
+                with engine.begin() as connection:
+                    connection.execute(text("""
+                        UPDATE cost_sources SET source_schema_version='pub_ci_qa_usd_v1',
+                            billing_cutover_usage_date='2026-12-01'
+                    """))
+                if switch_at == "lost_chunk_ack":
+                    raise OperationalError(2013, "lost chunk acknowledgement after cutover")
+
+    with pytest.raises(ValueError, match="cutover"):
+        run_materialize_resource_serving(
+            CutoverEngine(), now=datetime(2026, 12, 8, tzinfo=UTC), **OPTIONS,
+        )
+
+    assert switched
+    assert writes == (0 if switch_at == "after_load" else 1)
+    assert _publication(engine) == before
+    with engine.connect() as connection:
+        assert connection.execute(text("""
+            SELECT * FROM cost_resource_serving_daily ORDER BY id
+        """)).all() == old_rows
+
+
+@pytest.mark.parametrize("lost_ack", (False, True))
+def test_private_binding_guard_runs_in_every_insert_transaction_and_publication(
+    serving_engine, monkeypatch, lost_ack,
+):
+    engine = serving_engine
+    monkeypatch.setattr(db_retry.time, "sleep", lambda _: None)
+    guarded = []
+    completed = []
+    inserts = []
+
+    @event.listens_for(engine, "begin")
+    def begin(connection):
+        connection.info["binding_checked"] = False
+
+    def guard(connection):
+        assert connection.in_transaction()
+        connection.execute(text("SELECT 1"))
+        connection.info["binding_checked"] = True
+        guarded.append(connection)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def insert(connection, cursor, statement, parameters, context, many):
+        if statement.lstrip().startswith("INSERT INTO cost_resource_serving_daily"):
+            assert connection.info["binding_checked"], "chunk INSERT lacks same-transaction binding guard"
+            inserts.append(connection)
+
+    def complete(connection):
+        assert connection.info["binding_checked"]
+        completed.append(connection)
+
+    class LostChunkAck:
+        connect = engine.connect
+        injected = False
+
+        @contextmanager
+        def begin(self):
+            before = len(inserts)
+            with engine.begin() as connection:
+                yield connection
+            if lost_ack and len(inserts) > before and not self.injected:
+                self.injected = True
+                raise OperationalError(2013, "lost guarded chunk acknowledgement")
+
+    result = run_materialize_resource_serving(
+        LostChunkAck(), now=datetime(2026, 12, 8, tzinfo=UTC), transaction_guard=guard,
+        publication_complete=complete, **OPTIONS,
+    )
+    # Source read, two bounded chunks, publication, and any ACK readback retry.
+    assert len(guarded) == 4 + int(lost_ack)
+    assert len(inserts) == 2 and len(completed) == 1
+    assert all(connection in guarded for connection in (*inserts, *completed))
+    assert _publication(engine) == (result.materialization_version, "CNY", 1001, 2002)
+    _assert_candidate(engine, result.materialization_version)
+
+
 def test_private_candidate_checks_stored_money_before_switching_pointer(serving_engine):
     engine = serving_engine
     run_materialize_resource_serving(engine, materialization_version="old", **OPTIONS)

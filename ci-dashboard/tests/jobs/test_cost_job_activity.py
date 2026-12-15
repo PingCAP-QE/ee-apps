@@ -1,6 +1,6 @@
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import pytest
 
 from ci_dashboard.jobs import cost_job_activity as activity
@@ -26,6 +26,44 @@ def writer(name="cost-insight-sync-gcp-billing-summary", args=None):
         },
         "status": {"active": 1, "startTime": "2026-12-07T01:00:00Z"},
     }
+
+
+@pytest.mark.parametrize('style,expected', [('separate', True), ('equals', True),
+    ('wrong_day', False), ('wrong_account', False), ('no_enable', False), ('false_enable', False)])
+def test_public_writer_requires_exact_account_day_and_enable(style, expected):
+    args=['sync-pub-ci-qa-billing','--vendor','gcp','--account-id','pingcap-testing-account',
+          '--usage-date','2026-12-03','--manifest','frozen.json','--enable-pub-billing']
+    if style=='equals':
+        args=['sync-pub-ci-qa-billing','--vendor=gcp','--account-id=pingcap-testing-account',
+              '--usage-date=2026-12-03','--enable-pub-billing']
+    elif style=='wrong_day':
+        args[6]='2026-12-04'
+    elif style=='wrong_account':
+        args[4]='foreign'
+    elif style=='no_enable':
+        args.pop()
+    elif style=='false_enable':
+        args[-1]='--enable-pub-billing=false'
+    result=activity.processing_job([writer(name='cost-insight-sync-pub-ci-qa-billing',args=args)],
+                                   'gcp','pingcap-testing-account',NOW,usage_date=date(2026,12,3))
+    assert bool(result)==expected
+
+
+@pytest.mark.parametrize('operation,expected', [
+    ('sync-warehouse-billing-summary', False), ('sync-pub-ci-qa-billing', False),
+    ('sync-aws-billing-summary', True), ('sync-aws-unmatched-resources', True),
+    ('refresh-cost-attribution-from-summary', True), ('materialize-resource-serving', True),
+])
+def test_7266_only_legacy_split_writers_can_defer(operation, expected):
+    args = [operation, '--account-id', '946646677266']
+    if operation in ('sync-warehouse-billing-summary', 'sync-pub-ci-qa-billing',
+                     'refresh-cost-attribution-from-summary', 'materialize-resource-serving'):
+        args += ['--vendor', 'aws']
+    if operation == 'sync-pub-ci-qa-billing':
+        args += ['--usage-date', '2026-12-03', '--manifest', 'frozen.json', '--enable-pub-billing']
+    result = activity.processing_job([writer(name='cost-insight-sync-aws', args=args)],
+        'aws', '946646677266', NOW, usage_date=date(2026, 12, 3))
+    assert bool(result) == expected
 
 
 def test_registry_wide_importer_is_not_restricted_to_fallback_env_account():

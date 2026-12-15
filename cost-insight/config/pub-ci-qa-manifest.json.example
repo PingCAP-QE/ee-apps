@@ -1,0 +1,40 @@
+{
+  "input_path": "/approved/frozen/source.jsonl",
+  "input_sha256": "replace-with-the-frozen-file-sha256",
+  "vendor": "gcp",
+  "account_id": "pingcap-testing-account",
+  "usage_date": "2026-12-11",
+  "billing_periods": ["2026-12-01"],
+  "complete_result": false,
+  "revision": null,
+  "owner": "replace-with-approved-owner",
+  "run_id": "replace-with-fixed-run-id",
+  "lookup_digest": "replace-with-actual-existing-reference-input-digest",
+  "tcms_allocation_table": null,
+  "authority": {
+    "input_digest": "replace-with-adapter-frozen-input-digest",
+    "billing_periods": ["2026-12-01"],
+    "revision": "replace-with-proven-source-revision",
+    "authorization_id": "replace-with-explicit-full-day-approval-reference",
+    "predecessor": null,
+    "legacy_snapshot": {
+      "vendor": "gcp",
+      "account_id": "pingcap-testing-account",
+      "usage_date": "2026-12-11",
+      "tables": {
+        "cost_bq_export_summary_daily": {
+          "partitions": ["2026-12-11", "2026-12-13"],
+          "row_count": 2,
+          "row_digest": "replace-with-approved-old-summary-rowset-sha256"
+        },
+        "cost_unmatched_resource_daily": {
+          "partitions": ["2026-12-11"],
+          "row_count": 1,
+          "row_digest": "replace-with-approved-old-detail-rowset-sha256"
+        }
+      }
+    },
+    "complete_day": false,
+    "local_test": false
+  }
+}

@@ -385,6 +385,26 @@ def test_gcp_resource_lineage_matches_the_summary_identity() -> None:
     assert resource["source_summary_row_hash"] == summary["source_row_hash"]
 
 
+@pytest.mark.parametrize('allocation_scope', ['gke_direct', 'gke_residual'])
+def test_legacy_gke_resource_lineage_retains_extended_summary_identity(allocation_scope) -> None:
+    raw = {**_resource_row(), 'source_schema_version': 'gke_cost_allocation_v1',
+           'source_allocation_scope': allocation_scope, 'namespace': 'legacy-ns',
+           'workload_name': 'legacy-workload'}
+    resource = _normalize_resource_row(raw)
+    summary = _normalize_summary_row({**raw, 'resource_name': resource['summary_resource_name'],
+                                      'vendor_tags_json': None})
+    assert resource['is_split_source'] is True
+    assert resource['source_summary_row_hash'] == summary['source_row_hash']
+    changed = _normalize_resource_row({**raw, 'namespace': 'other-namespace'})
+    assert changed['source_summary_row_hash'] != resource['source_summary_row_hash']
+    assert changed['source_row_hash'] != resource['source_row_hash']
+
+
+def test_public_profile_is_not_a_legacy_split_hash():
+    resource = _normalize_resource_row({**_resource_row(), 'source_schema_version': 'pub_ci_qa_usd_v1'})
+    assert resource['is_split_source'] is False
+
+
 def test_aws_resource_lineage_uses_compact_tags_when_full_labels_exist() -> None:
     resource = _normalize_resource_row(
         {

@@ -195,6 +195,7 @@ class Settings:
     aws_ebs: AwsEbsSettings = AwsEbsSettings()
     gcp_block_volumes: GcpBlockVolumeSettings = GcpBlockVolumeSettings()
     cost_freshness: CostFreshnessSettings = CostFreshnessSettings()
+    cost_maintenance: bool = False
     log_level: str = "INFO"
 
 
@@ -347,6 +348,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
                 GcpBlockVolumeSettings.owner_label_keys,
             ),
         ),
+        cost_maintenance=_read_bool(env, "CI_DASHBOARD_COST_MAINTENANCE", False),
         log_level=(env.get("CI_DASHBOARD_LOG_LEVEL") or "INFO").upper(),
     )
 

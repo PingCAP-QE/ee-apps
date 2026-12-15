@@ -14,6 +14,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.row_utils import bind_decimal_rows, coerce_date, hash_value, nullable_text
 from cost_insight.jobs import state_store
+from cost_insight.jobs.billing_cutover import assert_legacy_scope
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.sync_aws_billing_summary import AWS_SPLIT_COST_SCHEMA_VERSION, AwsBillingSource
@@ -63,6 +64,7 @@ def run_sync_aws_kubernetes_workload_allocations(
         "allocation_version": ALLOCATION_VERSION,
     }
     with engine.begin() as connection:
+        assert_legacy_scope(connection, 'aws', source.account_id, usage_start_date, usage_end_date)
         ensure_cost_source_enabled(
             connection,
             vendor="aws",
@@ -256,6 +258,7 @@ def replace_aws_kubernetes_workload_allocations(
     rows_written = 0
     batch: list[dict[str, Any]] = []
     with engine.begin() as connection:
+        assert_legacy_scope(connection, 'aws', account_id, usage_start_date, usage_end_date)
         connection.execute(
             _DELETE_ALLOCATIONS_FOR_USAGE_DATES,
             {

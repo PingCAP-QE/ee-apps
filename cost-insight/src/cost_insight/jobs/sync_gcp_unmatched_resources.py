@@ -29,6 +29,7 @@ from cost_insight.common.row_utils import (
     nullable_text,
 )
 from cost_insight.jobs import state_store
+from cost_insight.jobs.billing_cutover import assert_legacy_delete, assert_legacy_rows
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
@@ -220,7 +221,9 @@ def _watermark(
 
 
 def _normalize_resource_row(row: dict[str, Any]) -> dict[str, Any]:
-    is_split_source = bool(row.get("source_schema_version"))
+    is_split_source = row.get("source_schema_version") in {
+        "aws_split_cost_v1", "gke_cost_allocation_v1",
+    }
     normalized = {
         "vendor": nullable_text(row.get("vendor")) or "gcp",
         "account_id": nullable_text(row.get("account_id")),
@@ -347,6 +350,7 @@ def write_unmatched_resource_rows(
         return 0
     with engine.begin() as connection:
         if target_table == UNMATCHED_RESOURCE_TABLE:
+            assert_legacy_rows(connection, rows)
             _delete_superseded_resource_rows(connection, rows)
         for start in range(0, len(rows), RESOURCE_WRITE_BATCH_SIZE):
             _write_unmatched_resource_rows(
@@ -360,6 +364,8 @@ def write_unmatched_resource_rows(
 
 
 def _replace_resource_scope(connection, rows, params, batch_size, target_table=UNMATCHED_RESOURCE_TABLE):
+    if target_table == UNMATCHED_RESOURCE_TABLE:
+        assert_legacy_delete(connection, params)
     connection.execute(_delete_unmatched_resource_usage_dates_statement(target_table), params)
     if target_table == UNMATCHED_RESOURCE_TABLE:
         _invalidate_resource_serving_publication_range(connection, params)
@@ -437,6 +443,8 @@ def replace_unmatched_resource_usage_dates(
     # first, so a failed reimport cannot publish partial raw rows; a retry
     # deletes and rebuilds the whole requested range.
     with engine.begin() as connection:
+        if target_table == UNMATCHED_RESOURCE_TABLE:
+            assert_legacy_delete(connection, replacement_params)
         connection.execute(
             _delete_unmatched_resource_usage_dates_statement(target_table),
             replacement_params,
@@ -488,7 +496,10 @@ def _write_unmatched_resource_rows(
     rows: Sequence[dict[str, Any]],
     *,
     target_table: str,
+    allow_public: bool = False,
 ) -> None:
+    if target_table == UNMATCHED_RESOURCE_TABLE:
+        assert_legacy_rows(connection, rows, allow_public=allow_public)
     connection.execute(
         _build_upsert_statement(connection, target_table=target_table),
         _bind_rows(connection, rows),

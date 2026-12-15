@@ -21,6 +21,7 @@ Current design:
 - [BigQuery cost optimization design](docs/bigquery-cost-optimization-design.md)
 - [AWS split-cost source adaptation design](docs/aws-split-cost-schema-migration.md)
 - [F04 warehouse cutover and historical recovery](docs/f04-warehouse-recovery.md)
+- [Opt-in public billing frozen-day import and recovery](docs/pub-ci-qa-billing-operations.md)
 - [Scheduled GCP, AWS split and Azure recovery: rollout and verification](docs/scheduled-import-recovery.md)
 - [Opt-in hourly delayed recovery for ordinary AWS failures](docs/warehouse-delayed-retry.md)
 - [Alibaba billing import design](docs/alibaba-billing-import-design.md)
@@ -37,6 +38,11 @@ Current design:
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
 - [Azure UTC machine-day collection: source contract, Kafka messages and recovery limits](docs/azure-utilization-backfill.md)
+
+The default-off public billing importer covers 13 accounts (GCP 5, AWS 5 including
+F04, Azure 2, Alibaba 1). AWS `946646677266` retains its original split-source chain
+and amounts; Tencent is unchanged. See the [source contract, exact scope and
+replacement/recovery safeguards](docs/pub-ci-qa-billing-operations.md).
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain

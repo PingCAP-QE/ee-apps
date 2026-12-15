@@ -14,6 +14,8 @@ from sqlalchemy import DateTime, bindparam, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from ci_dashboard.common.config import get_settings
+
 VENDOR = "tencent"
 ACCOUNT_ID = "100050658403"
 STATE_KEY = f"utilization:{VENDOR}:{ACCOUNT_ID}"
@@ -593,6 +595,8 @@ def get_machine_metadata(
 ) -> dict:
     vendor = _account(account_id)["vendor"]
     date_range(usage_date, usage_date, now=now)
+    if vendor == "aws" and get_settings().cost_maintenance:
+        return unavailable("maintenance", account_id)
     if not is_enabled():
         return unavailable("disabled", account_id)
     if engine is None:

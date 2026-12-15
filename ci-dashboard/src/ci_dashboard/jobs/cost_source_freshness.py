@@ -13,6 +13,16 @@ from sqlalchemy.engine import Engine
 from ci_dashboard.common.config import CostFreshnessSettings
 
 _LOCAL_USAGE_MAX_AGE_DAYS = 7
+_PUB_PROFILE = 'pub_ci_qa_usd_v1'
+_PUB_DATASET = 'warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost'
+_PUB_ACCOUNTS = {
+    'gcp': {'pingcap-testing-account', 'qa-infra-dev', 'gcp-qa-system-testing-dev',
+            'qa-kernel-test', 'gcp-qa-dbaas-dev'},
+    'aws': {'131464424160', '296171618728', '380838443567', '676546228356',
+            '986330900858'},
+    'azure': {'aaa5414d-7537-4e24-99bd-a7a841221810', 'abd27163-b965-4217-8cba-2a4c799579fe'},
+    'alibaba': {'5028760335873601'},
+}
 
 
 @dataclass
@@ -79,6 +89,7 @@ class CostSourceResult:
             "source_empty": "观察窗口内无源数据，差值未知（需确认是否无消费/停用）",
             "missing_summary": f"缺少导入数据，源最新 {self.source_latest}",
             "missing_attribution": f"缺少归因数据，汇总最新 {summary}",
+            "invalid_registry": "公开账单源配置无效，需检查账号、表和切换日",
             "registry_empty": "没有启用的成本数据源，需检查配置",
             "registry_error": "成本数据源配置读取失败，详见任务日志",
             "local_query_error": "本地水位检查失败，详见任务日志",
@@ -109,6 +120,17 @@ def _date(value: object) -> date | None:
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
+def _public_registry_valid(source) -> bool:
+    vendor = str(source['vendor']).lower()
+    try:
+        cutover = _date(source.get('billing_cutover_usage_date'))
+    except (TypeError, ValueError):
+        return False
+    return (source['account_id'] in _PUB_ACCOUNTS.get(vendor, set())
+            and source.get('source_table') == f'{_PUB_DATASET}.{vendor}_resource_daily_cost'
+            and cutover == date(2026, 12, 1))
+
+
 # Constant SQL only: account identifiers are bound, never table identifiers.
 _SUMMARY = text("""
     SELECT account_id, MAX(usage_date) AS latest
@@ -126,7 +148,19 @@ _ATTRIBUTION = text("""
 """).bindparams(bindparam("accounts", expanding=True))
 
 
-def _source_sql(vendor: str, project: str) -> str:
+def _source_sql(vendor: str, project: str, *, public: bool = False) -> str:
+    if public:
+        if vendor not in _PUB_ACCOUNTS:
+            raise ValueError('Unsupported public billing vendor')
+        f04 = (" AND (account_id != '380838443567' OR tag_used_by = 'prod-us-west-2-f04')"
+               if vendor == 'aws' else '')
+        return f"""SELECT account_id,MAX(usage_date) AS source_latest,
+            MAX(usage_date) AS eligible_latest FROM `{_PUB_DATASET}.{vendor}_resource_daily_cost`
+            WHERE account_id IN UNNEST(@accounts)
+              AND usage_date BETWEEN @usage_start AND @usage_end
+              AND usage_date >= DATE '2026-12-01'
+              AND billing_period BETWEEN @month_start AND @month_end {f04}
+            GROUP BY account_id"""
     if vendor == "aws":
         return f"""
             SELECT account_id, MAX(usage_date) AS source_latest,
@@ -176,7 +210,7 @@ def _source_sql(vendor: str, project: str) -> str:
     raise ValueError(f"Unknown BigQuery vendor: {vendor}")
 
 
-def _query_source(client, vendor, accounts, settings, start, today):
+def _query_source(client, vendor, accounts, settings, start, today, *, public=False):
     from google.cloud import bigquery
 
     month_start, month_end = start.replace(day=1), today.replace(day=1)
@@ -204,7 +238,9 @@ def _query_source(client, vendor, accounts, settings, start, today):
         "export_start_suffix": export_start.strftime("%Y%m%d"),
         "export_end_suffix": today.strftime("%Y%m%d"),
     }
-    sql = _source_sql(vendor, settings.project)
+    if public and (settings.location != 'us-west1' or not set(accounts) <= _PUB_ACCOUNTS.get(vendor, set())):
+        raise ValueError('Public freshness location/account scope is invalid')
+    sql = _source_sql(vendor, settings.project, public=public)
     used = set(re.findall(r"@([A-Za-z0-9_]+)", sql))
     parameters = [bigquery.ArrayQueryParameter("accounts", "STRING", accounts)]
     parameters.extend(
@@ -316,8 +352,7 @@ def run_cost_source_checks(
             sources = (
                 conn.execute(
                     text("""
-                SELECT vendor, account_id, display_name, source_schema_version, source_available_from
-                FROM cost_sources WHERE is_active = 1 ORDER BY vendor, account_id
+                SELECT * FROM cost_sources WHERE is_active = 1 ORDER BY vendor, account_id
             """)
                 )
                 .mappings()
@@ -335,6 +370,9 @@ def run_cost_source_checks(
                     f"usage window={start}..{today}; "
                     "MAX watermarks only, not continuity/completeness"
                 )
+                if profile == _PUB_PROFILE and not _public_registry_valid(row):
+                    result.status, result.detail = 'invalid_registry', 'Invalid public billing registry contract'
+                    continue
                 if f"{vendor}/{account}" in settings.excluded_sources:
                     result.status, result.detail = (
                         "excluded",
@@ -348,11 +386,12 @@ def run_cost_source_checks(
                 elif vendor not in {"aws", "gcp", "azure", "alibaba"}:
                     result.status, result.scope = "scope_unverified", "unknown_vendor"
                 else:
-                    if profile and not (vendor == "aws" and profile == "aws_cur_legacy_v1"):
+                    public = profile == _PUB_PROFILE
+                    if not public and profile and not (vendor == "aws" and profile == "aws_cur_legacy_v1"):
                         result.scope = "accountwide_diagnostic_only"
                         result.detail += "; account-wide dates do not verify this profile's scope"
-                    groups[vendor].append(result)
-            for vendor, group in groups.items():
+                    groups[(vendor, public)].append(result)
+            for (vendor, public), group in groups.items():
                 params = {
                     "vendor": vendor,
                     "upper_vendor": vendor.upper(),
@@ -417,16 +456,20 @@ def run_cost_source_checks(
             for result in group:
                 result.status, result.detail = "client_error", f"BigQuery setup failed: {exc}"
         return results
-    for vendor, group in pending.items():
+    for (vendor, public), group in pending.items():
         try:
             latest = _query_source(
-                client, vendor, [r.account_id for r in group], settings, start, today
+                client, vendor, [r.account_id for r in group], settings, start, today,
+                **({'public': True} if public else {}),
             )
             for result in group:
                 result.source_latest, result.eligible_latest = latest.get(
                     result.account_id, (None, None)
                 )
                 _classify(result, today)
+                if public and result.status == 'source_empty':
+                    result.status = 'no_data_unknown'
+                    result.detail += '; observed_empty, not proof of zero spend or retirement'
         except Exception as exc:  # noqa: BLE001 - one vendor must not hide other results
             for result in group:
                 result.status, result.detail = "query_error", f"BigQuery {vendor} failed: {exc}"

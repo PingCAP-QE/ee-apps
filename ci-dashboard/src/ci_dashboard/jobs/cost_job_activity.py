@@ -30,7 +30,7 @@ def active_jobs() -> list[dict]:
         return json.load(response)["items"]
 
 
-def processing_job(jobs: list[dict], vendor: str, account: str, now: datetime) -> str | None:
+def processing_job(jobs: list[dict], vendor: str, account: str, now: datetime, *, usage_date=None) -> str | None:
     """Only a matching, nonterminal writer inside its actual deadline can defer."""
     for job in jobs:
         meta, spec, status = job["metadata"], job["spec"], job.get("status", {})
@@ -56,6 +56,21 @@ def processing_job(jobs: list[dict], vendor: str, account: str, now: datetime) -
             )
         ):
             continue
+        if (vendor, account) == ('aws', '946646677266') and any(
+            op in command for op in ('sync-pub-ci-qa-billing', 'sync-warehouse-billing-summary')
+        ):
+            continue  # This account retains the legacy split writer, not ordinary AWS or L4.
+        if 'sync-pub-ci-qa-billing' in command:
+            # Manifest-only or wrong-day activity is not evidence for this account-day.
+            required = {
+                'vendor': vendor, 'account-id': account,
+                'usage-date': str(usage_date) if usage_date is not None else None,
+            }
+            if not re.search(r'(?:^|\s)--enable-pub-billing(?=\s|$)', command) or any(
+                expected is None or re.findall(rf'--{flag}(?:=|\s+)([^\s]+)', command) != [expected]
+                for flag, expected in required.items()
+            ):
+                continue
         owned = labels.get("managed-by") == "gke-batched-data-rebuild"
         writer = owned or (
             "cost-insight" in name

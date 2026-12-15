@@ -29,6 +29,7 @@ from cost_insight.common.db_batch import (
 )
 from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.common.row_utils import bind_decimal_rows, tencent_ci_pool_key
+from cost_insight.jobs.billing_cutover import assert_legacy_scope, public_summary_lineage_sql
 
 _AMOUNT_QUANTUM = Decimal("0.000000001")
 _AMOUNTS = ("list_cost", "effective_cost", "credit_amount", "net_cost")
@@ -60,6 +61,9 @@ def run_materialize_resource_serving(
     dry_run: bool = False,
     batch_size: int = 1_000,
     now: datetime | None = None,
+    transaction_guard=None,
+    publication_complete=None,
+    publication_guard=None,
 ) -> MaterializeResourceServingSummary:
     """Stage and publish each daily source window independently.
 
@@ -108,6 +112,17 @@ def run_materialize_resource_serving(
             params = dict(window)
             is_tencent_ci = (params["vendor"], params["account_id"]) == TENCENT_CI_SOURCE
             with engine.begin() as connection:
+                if transaction_guard:
+                    transaction_guard(connection)
+                elif not dry_run:
+                    try:
+                        assert_legacy_scope(connection, params['vendor'], params['account_id'],
+                                            _as_date(params['usage_date']), _as_date(params['usage_date']))
+                    except ValueError:
+                        if vendor is not None:
+                            raise
+                        LOG.warning('Skipping public billing scope in legacy materializer')
+                        continue
                 previous_version = None if dry_run else connection.execute(
                     _SELECT_PUBLICATION, {**params, "basis_key": basis_key},
                 ).scalar_one_or_none()
@@ -145,6 +160,7 @@ def run_materialize_resource_serving(
                     basis_key=basis_key,
                     batch_size=batch_size,
                     private_version=materialization_version is None,
+                    **({"transaction_guard": transaction_guard} if transaction_guard else {}),
                     **params,
                 )
                 if materialization_version is None:
@@ -167,6 +183,8 @@ def run_materialize_resource_serving(
                     rows=tuple(totals.values()),
                     source_rows=source_rows,
                     previous_version=previous_version,
+                    **({"transaction_guard": publication_guard or transaction_guard,
+                        "publication_complete": publication_complete} if transaction_guard else {}),
                     **params,
                 )
             windows_published += 0 if dry_run else 1
@@ -773,6 +791,7 @@ def _replace_staged_window(
     account_id: str,
     batch_size: int,
     private_version: bool,
+    transaction_guard=None,
 ) -> int:
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -788,7 +807,10 @@ def _replace_staged_window(
             if connection.execute(_COUNT_STAGED, params).scalar_one():
                 raise ValueError("Generated resource serving candidate already exists")
         try:
-            return _stage_private_window(engine, rows, params=params, batch_size=batch_size)
+            return _stage_private_window(
+                engine, rows, params=params, batch_size=batch_size,
+                transaction_guard=transaction_guard,
+            )
         except Exception:
             _discard_private_window(engine, params)
             raise
@@ -798,6 +820,10 @@ def _replace_staged_window(
 
     def replace(connection: Connection) -> int:
         nonlocal completed_rows, previous_rows
+        if transaction_guard:
+            transaction_guard(connection)
+        else:
+            assert_legacy_scope(connection, vendor, account_id, usage_date, usage_date)
         if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
             raise ValueError("Cannot stage over the active resource serving version")
         if completed_rows is not None:
@@ -828,6 +854,7 @@ def _stage_private_window(
     *,
     params: dict[str, Any],
     batch_size: int,
+    transaction_guard=None,
 ) -> int:
     row_count = 0
     iterator = rows()
@@ -842,6 +869,14 @@ def _stage_private_window(
             batch: list[dict[str, Any]] = batch,
         ) -> None:
             nonlocal completed_count
+            # Fence every chunk and ACK retry in the transaction that could write it.
+            if transaction_guard:
+                transaction_guard(connection)
+            else:
+                assert_legacy_scope(
+                    connection, params["vendor"], params["account_id"],
+                    params["usage_date"], params["usage_date"],
+                )
             if connection.execute(_SELECT_ACTIVE_CANDIDATE, params).scalar_one_or_none():
                 raise ValueError("Cannot stage over the active resource serving version")
             if completed_count:
@@ -928,6 +963,8 @@ def _publish_window(
     usage_date: date,
     vendor: str,
     account_id: str,
+    transaction_guard=None,
+    publication_complete=None,
 ) -> None:
     if previous_version == materialization_version:
         raise ValueError("Resource serving publication requires a new version")
@@ -946,6 +983,10 @@ def _publish_window(
 
     def publish(connection: Connection) -> None:
         nonlocal write_acknowledged
+        if transaction_guard:
+            transaction_guard(connection)
+        else:
+            assert_legacy_scope(connection, vendor, account_id, usage_date, usage_date)
         bound = bind_decimal_rows([params])[0] if connection.dialect.name == "sqlite" else params
         current = connection.execute(_SELECT_PUBLICATION, params).mappings().one_or_none()
         active = current["active_materialization_version"] if current else None
@@ -959,6 +1000,8 @@ def _publish_window(
                     for key in ("detail_list_cost", "total_list_cost")
                 )
             ):
+                if publication_complete:
+                    publication_complete(connection)
                 return
             raise RuntimeError("Resource serving commit readback does not match staged totals")
         if active != previous_version:
@@ -970,6 +1013,8 @@ def _publish_window(
         if connection.execute(statement, bound).rowcount != 1:
             raise RuntimeError("Resource serving publication changed; rebuild from current inputs")
         write_acknowledged = True
+        if publication_complete:
+            publication_complete(connection)
 
     replay_safe_transaction(engine, publish)
 
@@ -1043,11 +1088,12 @@ _NATIVE_SOURCES = text(f"""
 SELECT {_SOURCE_COLUMNS},
   CASE
     WHEN vendor = 'gcp' AND sku_name LIKE 'Compute Flexible Committed Use Discounts%'
+      AND NOT {public_summary_lineage_sql('attribution')}
       THEN 0
     ELSE list_cost
   END AS list_cost,
   dimension_hash AS source_fact_hash
-FROM cost_attribution_daily
+FROM cost_attribution_daily attribution
 WHERE usage_date = :usage_date AND vendor = :vendor AND account_id = :account_id
 ORDER BY dimension_hash
 """)

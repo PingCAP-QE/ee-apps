@@ -79,6 +79,7 @@ from cost_insight.jobs.validate_aws_reconciliation import (
     resolve_reconciliation_source,
     run_aws_reconciliation,
 )
+from cost_insight.sources.pub_ci_qa_billing_export import PROFILE
 
 
 class _ConnectionBoundEngine:
@@ -108,6 +109,15 @@ def _atomic_cutover_engine(engine, *, dry_run: bool):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Cost job runner")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    public = subparsers.add_parser(
+        'sync-pub-ci-qa-billing', help='Explicit frozen account-day replacement and native publication',
+    )
+    public.add_argument('--manifest', required=True)
+    public.add_argument('--vendor', choices=('gcp', 'aws', 'azure', 'alibaba'), required=True)
+    public.add_argument('--account-id', required=True)
+    public.add_argument('--usage-date', type=_parse_date, required=True)
+    public.add_argument('--enable-pub-billing', action='store_true', default=False)
 
     warehouse = subparsers.add_parser(
         "sync-warehouse-billing-summary",
@@ -503,6 +513,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         or getattr(args, "replace_existing_partitions", False)
     ):
         raise ValueError("--limit cannot be used with destructive replacement")
+    if args.command == 'sync-pub-ci-qa-billing':
+        from cost_insight.sources.pub_ci_qa_billing_export import validate_billing_account
+
+        if not args.enable_pub_billing:
+            raise ValueError('Public billing requires explicit opt-in --enable-pub-billing')
+        validate_billing_account(args.vendor, args.account_id)
     require_database = getattr(args, "require_database", True)
     if args.command == "sync-gcs-cache-last-seen" and not args.dry_run:
         require_database = True
@@ -546,6 +562,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     settings = get_settings(require_database=require_database)
     configure_logging(settings.log_level)
+
+    if args.command == 'sync-pub-ci-qa-billing':
+        from cost_insight.jobs.sync_pub_ci_qa_billing import sync_frozen_manifest
+        engine = build_engine(settings)
+        try:
+            result = sync_frozen_manifest(engine, args.manifest, enabled=args.enable_pub_billing,
+                expected_identity=(args.vendor, args.account_id, args.usage_date.isoformat()))
+        finally:
+            engine.dispose()
+        print(json.dumps({k: result[k] for k in ('profile', 'binding_digest', 'stage')}, sort_keys=True))
+        return 0 if result['stage'] == 'complete' else 2
 
     if args.command == "plan-aws-ec2-utilization":
         from cost_insight.utilization import aws, store
@@ -1535,7 +1562,9 @@ def _resolve_gcp_sources(
     settings: GcpBillingSettings,
     account_id: str | None = None,
 ) -> tuple[GcpBillingSettings, ...]:
-    sources = _list_sources(engine, vendor="gcp")
+    registered, sources = _list_legacy_sources(engine, vendor="gcp", account_id=account_id)
+    if registered and not sources:
+        return ()
     if account_id:
         if not any(source.account_id == account_id for source in sources):
             raise ValueError(f"GCP cost source is not active: {account_id}")
@@ -1551,7 +1580,9 @@ def _resolve_aws_sources(
     settings: AwsBillingSettings,
     account_id: str | None = None,
 ) -> tuple[AwsBillingSource, ...]:
-    sources = _list_sources(engine, vendor="aws")
+    registered, sources = _list_legacy_sources(engine, vendor="aws", account_id=account_id)
+    if registered and not sources:
+        return ()
     if account_id and sources:
         sources = tuple(source for source in sources if source.account_id == account_id)
         if not sources:
@@ -1622,8 +1653,8 @@ def _resolve_attribution_sources(
     gcp_settings: GcpBillingSettings,
     aws_settings: AwsBillingSettings,
 ) -> tuple[CostAttributionSource, ...]:
-    sources = _list_sources(engine, vendor=None)
-    if sources:
+    registered, sources = _list_legacy_sources(engine, vendor=None)
+    if registered:
         return tuple(
             CostAttributionSource(
                 vendor=source.vendor,
@@ -1639,6 +1670,15 @@ def _resolve_attribution_sources(
             CostAttributionSource(vendor="aws", account_id=aws_settings.account_id)
         )
     return tuple(fallback_sources)
+
+
+def _list_legacy_sources(engine, *, vendor: str | None, account_id: str | None = None):
+    sources = _list_sources(engine, vendor=vendor)
+    public_accounts = {s.account_id for s in sources if getattr(s, 'source_schema_version', None) == PROFILE}
+    if account_id in public_accounts:
+        raise ValueError('Public source requires sync-pub-ci-qa-billing with a frozen input')
+    # Empty registry permits legacy settings fallback; an all-public registry does not.
+    return bool(sources), tuple(s for s in sources if getattr(s, 'source_schema_version', None) != PROFILE)
 
 
 def _list_sources(engine, *, vendor: str | None):
