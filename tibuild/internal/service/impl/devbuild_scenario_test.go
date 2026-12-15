@@ -108,6 +108,27 @@ func TestScenarioCloudEventUsesSignedBodyMappingAndStoredEnum(t *testing.T) {
 	require.Equal(t, "hotfix", event.Extensions()["paramscenario"])
 }
 
+func TestScenarioCreateUsesConfiguredDestination(t *testing.T) {
+	env := newAllowlistTestEnv(t, nil, nil)
+	registry := "europe-docker.pkg.dev/build-project/custom-dev"
+	require.NoError(t, env.service.configureProducts(&config.Service{
+		ProductRepoMap: map[string]string{"tidb": "pingcap/tidb"},
+		DevBuild:       config.DevBuild{ScenarioRegistries: map[string]string{"dev": registry}},
+	}))
+	created, err := env.service.Create(t.Context(), &devbuild.CreatePayload{
+		CreatedBy: new("operator@pingcap.com"),
+		Request:   &devbuild.DevBuildSpec{Scenario: new("dev"), Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64},
+	})
+	require.NoError(t, err)
+	stored := env.db.DevBuild.GetX(t.Context(), created.ID)
+	require.Equal(t, registry, stored.Registry)
+	_, err = env.service.Create(t.Context(), &devbuild.CreatePayload{
+		Request: &devbuild.DevBuildSpec{Scenario: new("hotfix"), Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64},
+	})
+	require.Error(t, err, "an omitted explicit mapping must disable the scene")
+	require.Equal(t, 1, env.count(t))
+}
+
 func TestGSACommonNotificationsAreNotDelivered(t *testing.T) {
 	// The nil notifier has no client; the GSA guard must precede client access.
 	var notifier LarkNotifier
