@@ -88,6 +88,65 @@ def test_day_entrypoint_uses_real_attribution_and_serving_then_fences_old_run(pu
     assert corrected['input_digest'] != first['input_digest']
 
 
+def test_public_input_stays_in_memory_not_sql_facts_state_or_logs(pub_engine, caplog):
+    from cost_insight.sources.pub_ci_qa_billing_export import canonical_json
+
+    marker = 'sensitive-source-only-marker'
+    raw = source_row(source_ledger=marker, resource_daily_cost_key=marker * 200,
+        original_note=marker, list_price='7.12345678901234567890123456789')
+    frozen = freeze_billing_day(scope(), [raw])
+    with pub_engine.connect() as c:
+        for table in ('cost_bq_export_summary_daily', 'cost_unmatched_resource_daily'):
+            assert 'source_payload_json' not in tuple(c.execute(text(f'SELECT * FROM {table}')).keys())
+        lookup = reference_digest(c, frozen.scope)
+    statements = []
+    def observe(c, cur, sql, parameters, *unused):
+        statements.append((sql, parameters))
+    event.listen(pub_engine, 'before_cursor_execute', observe)
+    try:
+        args = {'owner': 'fixture', 'run_id': 'no-raw-input', 'lookup_digest': lookup,
+            'enabled': True, 'authority': ReplacementAuthority.local_fixture(frozen, 'approved')}
+        result = sync_billing_day(pub_engine, frozen, **args)
+        # A retry must rebuild from the same caller-provided input, not stored raw rows.
+        reloaded = freeze_billing_day(scope(), [raw])
+        assert sync_billing_day(pub_engine, reloaded, **args) == result
+        with pub_engine.connect() as c:
+            stored = {table: [dict(row) for row in c.execute(text(f'SELECT * FROM {table}')).mappings()]
+                for table in ('cost_bq_export_summary_daily', 'cost_unmatched_resource_daily',
+                    'cost_attribution_daily', 'cost_resource_serving_daily',
+                    'cost_resource_serving_publication', 'cost_job_state')}
+    finally:
+        event.remove(pub_engine, 'before_cursor_execute', observe)
+    assert result['stage'] == 'complete'
+    assert marker not in repr(statements) + canonical_json(stored) + repr(frozen) + caplog.text
+    assert '7.12345678901234567890123456789' not in repr(statements) + canonical_json(stored)
+    assert 'source_payload_json' not in repr(statements)
+    assert stored['cost_bq_export_summary_daily'][0]['source_row_hash'] == frozen.summaries[0]['source_row_hash']
+    assert stored['cost_attribution_daily'][0]['list_cost'] == pytest.approx(1.000000001)
+
+
+@pytest.mark.parametrize('projection,field', [
+    ('summaries', 'list_cost'), ('summaries', 'vendor_tags_json'),
+    ('summaries', 'source_row_hash'), ('details', 'list_cost'), ('details', 'resource_id'),
+])
+def test_mutable_projection_is_rebuilt_before_any_database_access(projection, field):
+    frozen = freeze_billing_day(scope(), [source_row()])
+    getattr(frozen, projection)[0][field] *= 2
+    with pytest.raises(ValueError, match='input or projection changed'):
+        sync_billing_day(None, frozen, owner='fixture', run_id='tampered', lookup_digest='unused',
+            enabled=True, authority=ReplacementAuthority.local_fixture(frozen, 'approved-input'))
+
+
+def test_self_reported_digest_cannot_replace_this_attempts_input():
+    from dataclasses import replace
+
+    frozen = freeze_billing_day(scope(), [source_row()])
+    for forged in (replace(frozen, input_digest='f' * 64), replace(frozen, _source_rows_json=())):
+        with pytest.raises(ValueError, match='input or projection changed'):
+            sync_billing_day(None, forged, owner='fixture', run_id='forged', lookup_digest='unused',
+                enabled=True, authority=ReplacementAuthority.local_fixture(forged, 'self-reported'))
+
+
 def test_stale_or_forged_split_frozen_day_fails_before_database():
     frozen = freeze_billing_day(scope('aws', '296171618728'), [
         source_row(provider='aws', account_id='296171618728', billing_account_id='')])
@@ -127,7 +186,7 @@ def test_pre_cutover_fails_before_database():
 
 @pytest.mark.parametrize('legacy,phase', [
     pytest.param(False, phase, id=f'new-{phase}')
-    for phase in ('summary', 'detail', 'payload', 'queue', 'attribution', 'serving', 'publication')
+    for phase in ('summary', 'detail', 'queue', 'attribution', 'serving', 'publication')
 ] + [
     pytest.param(True, phase, id=f'legacy-{phase}')
     for phase in ('summary', 'detail', 'attribution', 'publication')
@@ -145,7 +204,7 @@ def test_actual_transaction_failure_is_atomic_and_same_frozen_input_recovers(pub
         'authority': ReplacementAuthority.local_fixture(
             frozen, 'approved' if legacy else 'fault-fixture', legacy_snapshot=evidence)}
     marker = {'summary': 'cost_bq_export_summary_daily', 'detail': 'cost_unmatched_resource_daily',
-        'payload': 'source_payload_json', 'queue': "'pending'", 'attribution': 'cost_attribution_daily',
+        'queue': "'pending'", 'attribution': 'cost_attribution_daily',
         'serving': 'cost_resource_serving_daily', 'publication': 'cost_resource_serving_publication'}[phase]
     message = 'synthetic legacy replacement failure' if legacy else 'synthetic database fault'
     triggered = []
@@ -166,7 +225,7 @@ def test_actual_transaction_failure_is_atomic_and_same_frozen_input_recovers(pub
     with pub_engine.connect() as c:
         count = c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily')).scalar_one()
         expected = evidence['tables']['cost_bq_export_summary_daily']['row_count'] if legacy else 0
-        assert count == (expected if phase in ('summary', 'detail', 'payload', 'queue') else 1)
+        assert count == (expected if phase in ('summary', 'detail', 'queue') else 1)
         assert c.execute(text('SELECT COUNT(*) FROM cost_resource_serving_publication')).scalar_one() == 0
     result = sync_billing_day(pub_engine, frozen, **args)
     assert result['stage'] == 'complete'
@@ -785,7 +844,7 @@ def test_legacy_inspection_is_select_only_and_binds_tables_separately(pub_engine
     'summary-digest', 'detail-digest', 'summary-count', 'detail-count',
     'wrong-account', 'wrong-day', 'wrong-vendor', 'new-partition',
     'summary-amount', 'summary-timestamp', 'detail-amount', 'detail-resource',
-    'unknown-source', 'mixed-public', 'unknown-lineage', 'legacy-payload',
+    'unknown-source', 'mixed-public', 'unknown-lineage', 'summary-labels',
 ])
 def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pub_engine, watch_deletes, change):
     _seed_legacy_day(pub_engine)
@@ -822,7 +881,7 @@ def test_legacy_snapshot_omission_drift_and_unknown_ownership_do_zero_deletes(pu
             'unknown-source': "UPDATE cost_bq_export_summary_daily SET source_schema_version='unknown-v1'",
             'mixed-public': "UPDATE cost_bq_export_summary_daily SET source_schema_version='pub_ci_qa_usd_v1' WHERE id=1",
             'unknown-lineage': "UPDATE cost_unmatched_resource_daily SET source_summary_row_hash='unowned'",
-            'legacy-payload': "UPDATE cost_bq_export_summary_daily SET source_payload_json='{}'",
+            'summary-labels': "UPDATE cost_bq_export_summary_daily SET vendor_tags_json='{\"old\":\"changed\"}'",
         }[change]
         with pub_engine.begin() as c:
             c.exec_driver_sql(sql)
@@ -1196,6 +1255,8 @@ def pub_engine():
         _register_mysqlish_sqlite_functions(c)
         for name, columns in [('cost_bq_export_summary_daily', frozen.summaries[0]),
                               ('cost_unmatched_resource_daily', frozen.details[0])]:
+            # The deployed schema never had the cancelled raw-input column.
+            columns = {k: v for k, v in columns.items() if k != 'source_payload_json'}
             if name == 'cost_unmatched_resource_daily':
                 # Match actual 003/010/018/020/024 DDL, not adapter-only metadata.
                 columns = {k: v for k, v in columns.items() if k not in {

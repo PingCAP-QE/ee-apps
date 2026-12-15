@@ -20,9 +20,11 @@ Only the four `{vendor}_resource_daily_cost` views in
   conflicting raw usedby aliases are rejected, not overridden.
 - Source `list_price_usd` becomes USD `list_cost`, rounded once to nine decimal
   places with `ROUND_HALF_UP`. Effective cost, credits and net cost stay NULL.
-  Original Decimal strings, payer metadata, full key/ledger, period/date, labels,
-  charge/SKU and resource identities remain in `source_payload_json`. Empty payer
-  metadata stays NULL online. Zero/negative and unidentified-resource charges remain.
+  Original input is used only in temporary memory for validation and the input
+  digest, never persisted in facts, labels, state, logs or a replacement snapshot.
+  Online rows retain the existing business dimensions/labels and source identity
+  hashes, not a recoverable original bill or unrounded amounts. Empty payer metadata
+  stays NULL online. Zero/negative and unidentified-resource charges remain.
 - `billing_cutover_usage_date=2026-12-01` does not replace historical
   `source_available_from`; this importer refuses earlier usage days. GCP reuses
   existing raw-label GKE classification, including non-NULL empty workloads,
@@ -52,9 +54,14 @@ active with the exact public view/profile/cutover. There is no automatic discove
 or registry update. `config/pub-ci-qa-manifest.json.example` is incomplete and
 **does not grant authority**.
 
-The manifest binds an immutable input file and its SHA-256, known revision,
-complete expected billing-period set, input digest, `owner`, `run_id`,
-`lookup_digest`, and explicit `authority.authorization_id` / `complete_day`.
+The manifest binds the caller-provided read-only input file for this attempt and
+its SHA-256, known revision, complete expected billing-period set, input digest,
+`owner`, `run_id`, `lookup_digest`, and explicit `authority.authorization_id` /
+`complete_day`. The importer does not archive original bills or require a permanent
+raw archive. The order-independent input digest remains sensitive to every original
+field and its full precision; private in-memory input rebuilds the mutable summary
+and detail projections before database access, rather than trusting a self-reported
+hash. Original input is excluded from frozen-object repr and SQL bindings.
 A completed SELECT alone grants no DELETE authority: empty, truncated,
 missing-period or unknown-revision input cannot replace a day. Azure no-row
 observations remain `observed_empty`/`no_data_unknown`, not zero-cost evidence.
@@ -104,16 +111,17 @@ and detail, actual partitions, count and row-set SHA-256. Each persisted row is
 canonical JSON (sorted keys, compact separators, UTF-8, Decimal/date strings),
 hashed separately; the sorted list of row hashes is canonical-JSON encoded and
 hashed. Multiplicity and **all columns**, including IDs, timestamps, old amounts,
-NULLs, labels and payload, count. Migration `032` adds `source_payload_json`, so
-pre-migration evidence will not match. Record the driver/tool version and final
-recovery point, approve the result as `authority.legacy_snapshot`, then store the
+NULLs and labels, count. Use all columns actually present in the old schema;
+`032` adds only the cutover date and lineage index, not a raw-input column.
+Record the driver/tool version and final recovery point, approve the result as
+`authority.legacy_snapshot`, then store the
 whole immutable manifest and its SHA-256 in the approved change record. Inspection
 does not authorize itself, write a manifest, activate a source or prove bill completeness.
 
 Immediately before DELETE, the transaction locks/re-reads both fact tables and
 compares the approved scope/partitions/count/content. Known GCP NULL or
 `gke_cost_allocation_v1` summaries and other migration vendors' NULL legacy
-profiles are accepted; unknown/L4/mixed profiles or L4 payloads are not. Detail
+profiles are accepted; unknown/L4/mixed profiles are not. Detail
 has no profile column: `(export_partition_date, source_summary_row_hash)` must
 resolve to a summary in this exact account/day. Drift, omitted partitions or
 unknown lineage cause zero DELETEs. An approved empty snapshot rejects later
@@ -137,7 +145,9 @@ generic discovery skips public sources and the legacy queue drain leaves their
 work pending. These guards do **not** stop old binaries that lack them.
 
 - **Resume / unknown COMMIT ACK:** retain read isolation and reconcile the same
-  manifest, owner/run/input, state, queue and pointer. Reuse the original binding
+  manifest, owner/run/input, state, queue and pointer. Re-provide the same input
+  matching both file SHA-256 and input digest; stop if it is unavailable or changed.
+  TiDB cannot reconstruct the unrounded original bill. Reuse the original binding
   and legacy snapshot, without comparing that snapshot to already committed L4
   rows. An exception is not proof of rollback. Never clear failed state, replace
   a pending binding or invent a new run/job key to bypass ownership. Overlapping
@@ -151,6 +161,8 @@ work pending. These guards do **not** stop old binaries that lack them.
   lookups; a same-input resume must retain the original ones.
 - **Production window:** separately approve dated scope, source completeness,
   backup/restore rehearsal, all writers/old-binary drain, maintenance and rollback.
+  Old-partition approval digests and recoverable old-fact backups remain mandatory;
+  these protect replacement/restore and are separate from original source bills.
   `032` is forward-only: after partial DDL failure inspect actual columns/indexes
   and resume only unapplied statements; never blindly rerun or assume DDL/data
   transaction atomicity. Restore all affected facts/versions/pointers/state/config

@@ -483,8 +483,10 @@ def _write_summary_rows(
         _delete_legacy_summary_rows(connection, rows)
         _delete_superseded_summary_rows(connection, rows)
         _delete_superseded_owner_override_rows(connection, rows)
-    statement = _build_upsert_statement(connection, target_table=target_table, include_payload=allow_public)
-    connection.execute(statement, _bind_rows(connection, rows))
+    connection.execute(
+        _build_upsert_statement(connection, target_table=target_table),
+        _bind_rows(connection, rows),
+    )
 
 
 def replace_summary_partition_usage_dates(
@@ -786,14 +788,8 @@ def _get_touched_usage_dates(
     return tuple(usage_dates)
 
 
-def _build_upsert_statement(
-    connection: Connection, *, target_table: str = SUMMARY_TABLE, include_payload: bool = False,
-):
+def _build_upsert_statement(connection: Connection, *, target_table: str = SUMMARY_TABLE):
     table = _quote_sql_table(target_table)
-    payload_column = ', source_payload_json' if include_payload else ''
-    payload_bind = ', :source_payload_json' if include_payload else ''
-    payload_value = 'excluded.source_payload_json' if connection.dialect.name == 'sqlite' else 'VALUES(source_payload_json)'
-    payload_update = f'source_payload_json = {payload_value}, ' if include_payload else ''
     if connection.dialect.name == "sqlite":
         return text(
             f"""
@@ -834,7 +830,7 @@ def _build_upsert_statement(
               net_cost,
               currency,
               source_export_time,
-              source_row_hash{payload_column}
+              source_row_hash
             ) VALUES (
               :vendor,
               :account_id,
@@ -872,7 +868,7 @@ def _build_upsert_statement(
               :net_cost,
               :currency,
               :source_export_time,
-              :source_row_hash{payload_bind}
+              :source_row_hash
             )
             ON CONFLICT(vendor, account_id, export_partition_date, source_row_hash)
             DO UPDATE SET
@@ -908,7 +904,7 @@ def _build_upsert_statement(
           service_exec_id = excluded.service_exec_id,
           currency = excluded.currency,
           source_export_time = excluded.source_export_time,
-          {payload_update}updated_at = CURRENT_TIMESTAMP
+          updated_at = CURRENT_TIMESTAMP
         """
         )
     return text(
@@ -950,7 +946,7 @@ def _build_upsert_statement(
           net_cost,
           currency,
           source_export_time,
-          source_row_hash{payload_column}
+          source_row_hash
         ) VALUES (
           :vendor,
           :account_id,
@@ -988,7 +984,7 @@ def _build_upsert_statement(
           :net_cost,
           :currency,
           :source_export_time,
-          :source_row_hash{payload_bind}
+          :source_row_hash
         )
         ON DUPLICATE KEY UPDATE
           -- usage_type and cost_driver_key are derived display fields refreshed in place.
@@ -1024,7 +1020,7 @@ def _build_upsert_statement(
           service_exec_id = VALUES(service_exec_id),
           currency = VALUES(currency),
           source_export_time = VALUES(source_export_time),
-          {payload_update}updated_at = CURRENT_TIMESTAMP
+          updated_at = CURRENT_TIMESTAMP
         """
     )
 

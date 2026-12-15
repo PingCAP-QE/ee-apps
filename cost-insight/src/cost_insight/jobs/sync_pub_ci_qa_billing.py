@@ -114,9 +114,9 @@ def _validate(frozen, authority):
         raise ValueError('Complete nonempty day/revision replacement authority is required')
     if frozen.scope.usage_date < CUTOVER:
         raise ValueError('Public billing write is before the cutover usage date')
-    # Rebuild from original payload to catch mutation of an ostensibly frozen object.
+    # Rebuild from this call's private in-memory input, never from persisted facts.
     checked = freeze_billing_day(frozen.scope, (
-        json.loads(row['source_payload_json'])['source'] for row in frozen.summaries
+        json.loads(row)['source'] for row in frozen._source_rows_json
     ), complete_result=frozen.complete_result, revision=frozen.revision)
     if checked != frozen:
         raise ValueError('Frozen public billing input or projection changed')
@@ -210,7 +210,7 @@ def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
     lock = ' FOR UPDATE' if for_update and connection.dialect.name != 'sqlite' else ''
     stored = {}
     for table in (SUMMARY, DETAIL):
-        # Corrections need only predecessor period/profile/lineage, not large L4 payloads.
+        # Corrections need only predecessor period/profile/lineage.
         columns = '*' if legacy else ('export_partition_date,source_row_hash,source_schema_version'
             if table == SUMMARY else 'export_partition_date,source_summary_row_hash')
         if not legacy and scope.account_id == F04:
@@ -232,9 +232,7 @@ def _legacy_snapshot(scope, stored):
     for table, rows in stored.items():
         for row in rows:
             if (not row.get('export_partition_date') or not row.get('source_row_hash')
-                    or (table == SUMMARY and (
-                        row.get('source_schema_version') not in allowed
-                        or row.get('source_payload_json') is not None))):
+                    or (table == SUMMARY and row.get('source_schema_version') not in allowed)):
                 raise ValueError('Unknown or mixed legacy billing source; cannot prove old ownership')
             # The real detail schema has no profile column; ownership is summary lineage.
             if table == DETAIL and (str(row['export_partition_date']), row.get('source_summary_row_hash')) not in summaries:

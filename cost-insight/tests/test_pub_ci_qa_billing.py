@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import date
 from decimal import Decimal
@@ -54,7 +55,8 @@ def test_aws_original_resource_label_aliases_and_priority(standard):
         'service_exec_id':'execution','org':'tenant'}
     tags=json.loads(row['vendor_tags_json'])
     assert tags['shared_pool']=='pool' and tags['cluster']=='logical-cluster'
-    assert json.loads(row['source_payload_json'])['source']['labels_json']==encoded
+    assert tags.items() >= labels.items()
+    assert 'source_payload_json' not in row
 
 
 def test_aws_user_aliases_are_not_used_for_other_vendors_or_governance():
@@ -79,16 +81,22 @@ def test_gcp_legacy_refs_branch_priority_before_additional_fallbacks(labels,expe
     assert freeze_billing_day(scope(),[raw]).summaries[0]['target_branch']==expected
 
 
-def test_source_usd_projects_once_without_fake_net_or_losing_full_precision():
+def test_source_usd_projects_once_with_original_precision_bound_only_by_digest():
     frozen = freeze_billing_day(scope(), [source_row()])
     row = frozen.summaries[0]
     assert row['list_cost'] == Decimal('1.000000001')
     assert row['currency'] == 'USD'
     assert [row[k] for k in ('effective_cost', 'credit_amount', 'net_cost')] == [None]*3
-    payload = json.loads(row['source_payload_json'])
-    assert payload['source']['list_price'] == '7.12345678901234567890123456789'
-    assert payload['source']['usage_quantity'] == '0.123456789012345678901'
-    assert payload['source']['resource_daily_cost_key'] == 'full/source/key'
+    assert 'source_payload_json' not in row
+    for field, changed in (
+        ('list_price', '7.12345678901234567890123456788'),
+        ('usage_quantity', '0.123456789012345678902'),
+        ('list_price_usd', '1.0000000006'),
+    ):
+        other = freeze_billing_day(scope(), [source_row(**{field: changed})])
+        assert other.summaries == frozen.summaries  # No original-precision copy in facts.
+        assert other.details == frozen.details
+        assert other.input_digest != frozen.input_digest
     assert row['author'] == 'synthetic-user'
     assert frozen.details[0]['resource_id'] == 'synthetic-id'
     assert frozen.details[0]['resource_name'] == 'synthetic-name'
@@ -214,7 +222,15 @@ def test_full_key_and_cross_period_are_distinct_but_order_is_stable():
     first=freeze_billing_day(s,rows)
     assert first.input_digest==freeze_billing_day(s,reversed(rows)).input_digest
     assert len({r['source_row_hash'] for r in first.summaries})==2
-    assert json.loads(first.summaries[0]['source_payload_json'])['source']['resource_daily_cost_key']==long
+    expected = hashlib.sha256(canonical_json([
+        'pub_ci_qa_usd_v1', 'gcp', 'pingcap-testing-account', 'synthetic-ledger',
+        '2026-12-01', '2026-12-11', long,
+    ]).encode()).hexdigest()
+    assert first.summaries[0]['source_row_hash'] == expected
+    changed = freeze_billing_day(s, [source_row(resource_daily_cost_key=long[:-1]+'雨'), rows[1]])
+    assert changed.input_digest != first.input_digest
+    assert changed.summaries[0]['source_row_hash'] != expected
+    assert long not in repr(first)
     with pytest.raises(ValueError, match='Duplicate'):
         freeze_billing_day(scope(),[source_row(),source_row()])
     with pytest.raises(ValueError, match='aggregate'):

@@ -12,6 +12,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Any
@@ -82,6 +83,8 @@ class FrozenBillingDay:
     input_digest: str
     complete_result: bool
     revision: str | None
+    # Rebuild projections before DML; original input never belongs in facts or repr.
+    _source_rows_json: tuple[str, ...] = dataclass_field(repr=False)
 
 
 def _json_default(value):
@@ -301,7 +304,6 @@ def adapt_billing_row(scope: BillingScope, raw: Mapping[str, Any]):
     if resource_id and len(resource_id) > 1024:
         raise ValueError("Public resource_id exceeds existing column length")
     summary = _normalize_summary_row(projected, preserve_source_row_hash=True)
-    summary["source_payload_json"] = canonical_json({"profile": PROFILE, "source": dict(raw)})
     detail = None
     if resource_name or resource_id:
         detail = _normalize_resource_row({
@@ -440,7 +442,7 @@ def freeze_billing_day(scope: BillingScope, rows: Iterable[Mapping[str, Any]], *
                        complete_result: bool = True, revision: str | None = None,
                        max_rows: int = 100_000) -> FrozenBillingDay:
     validate_billing_account(scope.vendor, scope.account_id)
-    summaries, details, seen = [], [], set()
+    summaries, details, source_rows = [], [], {}
     with localcontext() as ctx:
         ctx.prec = 128
         total = positive = negative = Decimal()
@@ -449,9 +451,9 @@ def freeze_billing_day(scope: BillingScope, rows: Iterable[Mapping[str, Any]], *
                 raise ValueError("Public billing row limit exceeded")
             summary, detail = adapt_billing_row(scope, raw)
             identity = summary["source_row_hash"]
-            if identity in seen:
+            if identity in source_rows:
                 raise ValueError("Duplicate public billing source key")
-            seen.add(identity)
+            source_rows[identity] = canonical_json({"profile": PROFILE, "source": dict(raw)})
             summaries.append(summary)
             if detail:
                 details.append(detail)
@@ -464,8 +466,8 @@ def freeze_billing_day(scope: BillingScope, rows: Iterable[Mapping[str, Any]], *
     digest = hashlib.sha256()
     digest.update(canonical_json([PROFILE, scope.vendor, scope.account_id,
                                  scope.usage_date, sorted(scope.billing_periods)]).encode())
-    for summary in sorted(summaries, key=lambda row: row["source_row_hash"]):
-        digest.update(summary["source_payload_json"].encode())
+    for identity in sorted(source_rows):
+        digest.update(source_rows[identity].encode())
         digest.update(b"\n")
     return FrozenBillingDay(scope, tuple(summaries), tuple(details), digest.hexdigest(),
-                            complete_result, revision)
+                            complete_result, revision, tuple(source_rows.values()))
