@@ -45,6 +45,41 @@ type Receipt struct {
 	Status    int
 	RequestID string
 }
+
+type Pull struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Head   struct {
+		SHA  string      `json:"sha"`
+		Ref  string      `json:"ref"`
+		Repo *Repository `json:"repo"`
+	} `json:"head"`
+	Base struct {
+		SHA  string      `json:"sha"`
+		Ref  string      `json:"ref"`
+		Repo *Repository `json:"repo"`
+	} `json:"base"`
+}
+
+type Commit struct {
+	SHA  string `json:"sha"`
+	Tree struct {
+		SHA string `json:"sha"`
+	} `json:"tree"`
+}
+
+func (c *Client) Pull(ctx context.Context, fork string, number int) (Pull, error) {
+	var p Pull
+	_, err := c.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d", fork, number), nil, &p)
+	return p, err
+}
+
+func (c *Client) Commit(ctx context.Context, fork, sha string) (Commit, error) {
+	var commit Commit
+	_, err := c.call(ctx, "GET", "/repos/"+fork+"/git/commits/"+sha, nil, &commit)
+	return commit, err
+}
+
 type APIError struct {
 	Status  int
 	RetryAt time.Time
