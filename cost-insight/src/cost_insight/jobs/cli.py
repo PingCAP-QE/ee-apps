@@ -451,7 +451,7 @@ def build_parser() -> argparse.ArgumentParser:
     ec2_plan.add_argument("--dry-run", action="store_true", help="Count CUR candidates without connecting to TiDB")
 
     azure_plan = subparsers.add_parser("plan-azure-utilization", help="Publish one Azure machine-day message per billed candidate")
-    azure_plan.add_argument("--usage-day", required=True, type=_parse_date)
+    azure_plan.add_argument("--usage-day", required=True, type=_parse_date, help="Explicit UTC billing and metric day")
     azure_plan.add_argument("--profile", required=True)
     azure_plan.add_argument("--dry-run", action="store_true")
     azure_plan.add_argument("--recompute", action="store_true", help="Explicitly replace existing measured daily values")
@@ -578,7 +578,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     snapshot = azure.fetch_inventory(args.usage_day, profile,
                                                      require_source_dates=args.require_source_dates)
                     result = {"account_id": azure.ACCOUNT_ID, "usage_date": str(args.usage_day),
-                              "candidates": len(snapshot["instances"]), "dry_run": args.dry_run, "sent": 0}
+                              "candidates": len(snapshot["instances"]), "dry_run": args.dry_run, "sent": 0,
+                              "skipped_parent_ids": snapshot.get("skipped_parent_ids", 0),
+                              "skipped_parent_rows": snapshot.get("skipped_parent_rows", 0)}
                     if not args.dry_run:
                         azure_queue.require_kafka_scope()
                         producer = transport.Producer()

@@ -1,13 +1,20 @@
-"""Public Azure billing/reader seams; all external access is injected and offline."""
+"""Public Azure billing/reader seams; all external access is injected and offline.
+
+Metric values are synthetic offline fixtures, not measured UTC-day observations.
+"""
 import copy
 import io
 import json
+import socket
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import bigquery
+from google.cloud.bigquery.query import _QueryResults
 
 from cost_insight.utilization import azure
 
@@ -34,15 +41,27 @@ def test_unverified_billing_contract_refuses_before_external_access(require_sour
                               require_source_dates=require_source_dates)
 
 
-def test_beijing_replay_day_defaults_to_only_d2():
-    now = datetime(2026, 12, 8, 16, tzinfo=UTC)  # Beijing Dec 9
-    azure.validate_day(date(2026, 12, 7), now=now)
-    for day in (date(2026, 12, 8), date(2026, 12, 6)):
+@pytest.fixture(autouse=True)
+def controlled_utc_clock(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 10, 1, tzinfo=UTC)
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    # Preserve datetime.combine used by the real reader's UTC window calculation.
+    monkeypatch.setattr(azure, "datetime", Clock)
+
+
+def test_utc_replay_day_defaults_to_only_d2():
+    now = datetime(2026, 12, 8, 16, tzinfo=UTC)  # Still UTC Dec 8, despite Beijing Dec 9.
+    azure.validate_day(date(2026, 12, 6), now=now)
+    for day in (date(2026, 12, 7), date(2026, 12, 5)):
         with pytest.raises(ValueError):
             azure.validate_day(day, now=now)
-    azure.validate_day(date(2026, 9, 10), now=now, replay_days=90)
+    azure.validate_day(date(2026, 9, 9), now=now, replay_days=90)
     with pytest.raises(ValueError):
-        azure.validate_day(date(2026, 9, 9), now=now, replay_days=90)
+        azure.validate_day(date(2026, 9, 8), now=now, replay_days=90)
 
 
 VMSS = ("/subscriptions/aaa5414d-7537-4e24-99bd-a7a841221810/resourcegroups/"
@@ -51,11 +70,11 @@ VMSS = ("/subscriptions/aaa5414d-7537-4e24-99bd-a7a841221810/resourcegroups/"
 VM = ("/subscriptions/aaa5414d-7537-4e24-99bd-a7a841221810/resourcegroups/"
       "test-infra-westus3-r2-node-rg/providers/microsoft.compute/virtualmachines/aks-d2ls-zone3-7l2jc")
 NAMESPACE = "microsoft.compute/virtualmachinescalesets/virtualmachines"
-START, END = "2026-12-06T16:00:00Z", "2026-12-07T16:00:00Z"
+START, END = "2026-12-07T00:00:00Z", "2026-12-08T00:00:00Z"
 
 
 def native_response():
-    # Independent Batch + ARM FULL values from design §10, not produced by our reader.
+    # Retained numbers are now synthetic UTC transport fixtures, not real UTC measurements.
     def metric(name, point):
         return {"id": f"{VMSS}/providers/Microsoft.Insights/metrics/{name}",
                 "name": {"value": name}, "type": "Microsoft.Insights/metrics", "unit": "Percent",
@@ -232,7 +251,7 @@ def test_http_error_body_also_obeys_the_response_byte_budget():
             date(2026, 12, 7), "westus3", "azure_vmss", [VMSS])
 
 
-def test_native_vmss_full_day_matches_independent_arm_values():
+def test_native_vmss_full_day_matches_synthetic_offline_values():
     http = HTTP(native_response())
     result = azure.AzureReader(profile(), credential=Credential(), opener=http).daily(
         date(2026, 12, 7), "westus3", "azure_vmss", [VMSS])
@@ -322,7 +341,7 @@ def test_http200_does_not_accept_incomplete_or_invalid_daily_evidence(damage):
     elif damage == "resource_status": resource["errorCode"] = "Forbidden"
     elif damage == "namespace": resource["namespace"] = "wrong"
     elif damage == "region": resource["resourceregion"] = "eastus"
-    elif damage in ("starttime", "endtime"): resource[damage] = "2026-12-07T00:00:00Z"
+    elif damage in ("starttime", "endtime"): resource[damage] = "2026-12-07T16:00:00Z"
     elif damage == "interval": resource["interval"] = "PT1M"
     elif damage == "metric_missing": resource["value"].pop()
     elif damage == "metric_duplicate": resource["value"].append(copy.deepcopy(metric))
@@ -409,305 +428,479 @@ def test_invalid_batch_identity_is_rejected_without_http(region, kind, ids):
     assert http.requests == []
 
 
+BILLING_VIEW = "warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.azure_resource_daily_cost"
+SOURCE_BYTES = 6654502
+
+
 class Billing:
-    """BigQuery boundary returning already projected rows, never executing fake SQL."""
+    """Offline public-view IO; records query contracts without interpreting SQL."""
     def __init__(self, rows):
         self.rows = rows
         self.queries = []
+        self.query_options = []
         self.tables = []
-        self.metadata = SimpleNamespace(table_type="TABLE", expires=None, time_partitioning=None,
-                                        modified=datetime(2026, 12, 9, tzinfo=UTC), num_rows=105915,
-                                        etag="stable")
+        self.result_options = []
+        self.jobs = []
+        self.closed = False
+        self.cancelled = False
+        self.metadata = SimpleNamespace(location="us-west1", table_type="VIEW",
+                                        modified=datetime(2026, 12, 9, tzinfo=UTC), etag="stable")
 
     def get_table(self, table, **kwargs):
         self.tables.append(table)
-        return self.metadata
+        return copy.copy(self.metadata)
 
     def query(self, sql, *, job_config, **kwargs):
-        self.queries.append((sql, job_config))
-        return SimpleNamespace(total_bytes_processed=6654502, job_id="offline-billing-job",
-                               result=lambda **kwargs: iter(self.rows))
+        self.queries.append((sql, copy.deepcopy(job_config)))
+        self.query_options.append(kwargs)
+
+        def result(**options):
+            self.result_options.append(options)
+            return iter(self.rows)
+
+        def cancel(**options):
+            self.cancelled = True
+            return True
+
+        job = SimpleNamespace(total_bytes_processed=SOURCE_BYTES, total_bytes_billed=SOURCE_BYTES,
+                              job_id="offline-billing-job", result=result, cancel=cancel)
+        self.jobs.append(job)
+        return job
+
+    def close(self):
+        self.closed = True
 
 
 def billing_day():
-    # Clock is only used to select an allowed date; expected source-day policy is separately checked.
-    return (datetime.now(UTC) + timedelta(hours=8)).date() - timedelta(days=2)
+    return date(2026, 12, 8)  # D-2 of this file's controlled UTC clock.
 
 
 def billing_row(**changes):
-    # Return BQ's projected shape. Pick a retained component by requested meterName;
-    # explicit changes still override any tuple member, enabling contradiction tests.
-    meter_name = changes.get("meterName", "D2s v6")
-    meter_id, (_, subcategory, service_type) = next(
-        ((key, value) for key, value in RETAINED_METERS.items() if value[0] == meter_name),
-        ("9d424300-ccf8-5719-bf47-c18596da5b52", RETAINED_METERS["9d424300-ccf8-5719-bf47-c18596da5b52"]),
-    )
-    return {"account_id": "aaa5414d-7537-4e24-99bd-a7a841221810", "date": billing_day(), "resource_id": VM,
-            "quantity": "0.250004", "unitOfMeasure": "1 Hour", "meterId": meter_id,
-            "meterName": meter_name, "meterSubCategory": subcategory,
-            "region": "US West 3", "chargeType": "Usage",
-            "consumedService": "Microsoft.Compute", "meterCategory": "Virtual Machines",
-            "additionalInfo": json.dumps({"ServiceType": service_type, "VMName": None}),
-            **changes}
+    # Literal public-view projection: no ServiceType/additionalInfo is available.
+    return {"account_id": "aaa5414d-7537-4e24-99bd-a7a841221810",
+            "usage_date": billing_day(), "resource_id": VM,
+            "usage_quantity": "0.250004", "usage_unit": "1 Hour",
+            "sku": "9d424300-ccf8-5719-bf47-c18596da5b52", "sku_description": "D2s v6",
+            "usage_type": "Virtual Machines Dsv6 Series", "region": "westus3",
+            "charge_type": "Usage", "service_code": "Microsoft.Compute", **changes}
 
 
-def test_verified_utc_discovers_candidates_but_never_assigns_daily_quantity():
+def source_profile(**changes):
+    return profile(billing_timezone="UTC", billing_evidence_reference="approved UTC source contract", **changes)
+
+
+def test_verified_utc_discovers_only_same_day_candidates_without_assigning_minutes():
     day = billing_day()
-    client = Billing([billing_row(date=day - timedelta(days=1)), billing_row(date=day)])
-    result = azure.fetch_inventory(day, profile(billing_timezone="UTC", billing_evidence_reference="verified contract"),
-                                   client=client)
+    client = Billing([billing_row()])
+    result = azure.fetch_inventory(day, source_profile(), client=client)
     assert result["account_id"] == "aaa5414d-7537-4e24-99bd-a7a841221810"
     assert result["usage_date"] == day.isoformat()
     assert result["instances"] == [{"region": "westus3", "machine_id": VM, "resource_class": "azure_vm",
                                     "billed_minutes": None, "memory_supported": True}]
-    assert result["source_dates"] == [(day - timedelta(days=1)).isoformat(), day.isoformat()]
-    assert result["source_snapshots"]
+    assert result["source_dates"] == result["selected_source_dates"] == result["observed_source_dates"] == [
+        day.isoformat(),
+    ]
+    snapshot = result["source_snapshots"]
+    assert snapshot["table"] == BILLING_VIEW
+    assert snapshot["view_etag"] == "stable"
+    assert snapshot["view_modified"] == client.metadata.modified.isoformat()
+    assert snapshot["query_job_id"] == "offline-billing-job"
+    assert snapshot["query_bytes_billed"] == SOURCE_BYTES
+    assert snapshot["source_rows"] == 1
+    assert client.tables == [BILLING_VIEW, BILLING_VIEW]
     assert len(client.queries) == 2
+    assert client.queries[0][0] == client.queries[1][0]
     sql = client.queries[0][0]
-    assert "SubscriptionId" in sql and "costInBillingCurrency >" not in sql
-    assert "raw_azure_billing.azure_billing_cost_*" not in sql
-    assert "LIMIT 50001" in sql
-    parameters = {p.name: p.value for p in client.queries[1][1].query_parameters}
-    assert parameters["earliest_usage_date"] == day - timedelta(days=1)
-    assert parameters["usage_end_date"] == day
+    assert f"`{BILLING_VIEW}`" in sql and "usage_date = @usage_date" in sql
+    assert "raw_azure_billing" not in sql and "UNION" not in sql
+    assert "additionalInfo" not in sql and "ServiceType" not in sql
+    assert "costInBillingCurrency" not in sql and "LIMIT 50001" in sql
     for _, config in client.queries:
-        assert config.maximum_bytes_billed == 2 * 1024**3 and config.use_query_cache is False
+        assert {p.name: p.value for p in config.query_parameters} == {
+            "account_id": azure.ACCOUNT_ID, "usage_date": day,
+        }
+        assert config.maximum_bytes_billed == 1024**3 and config.use_query_cache is False
     assert client.queries[0][1].dry_run is True and not client.queries[1][1].dry_run
+    assert client.queries[1][1].to_api_repr()["jobTimeoutMs"] == "120000"
+    assert client.query_options == [{"location": "us-west1", "retry": None, "job_retry": None, "timeout": 20}] * 2
+    assert client.result_options == [{"timeout": 120, "page_size": 1000, "retry": None, "job_retry": None}]
+    assert client.closed is False  # The injected client remains owned by its caller.
 
 
-@pytest.mark.parametrize("observed_offset", [0, 1])
-def test_required_utc_source_dates_reject_either_missing_date(observed_offset):
-    day = billing_day() - timedelta(days=35)  # Real-clock D-37, within the historical 45-day opt-in.
-    observed = day - timedelta(days=observed_offset)
-    missing = day - timedelta(days=1 - observed_offset)
-    client = Billing([billing_row(date=observed)])
-    with pytest.raises(ValueError, match=f"^Azure billing source dates missing: {missing.isoformat()}$"):
-        azure.fetch_inventory(
-            day, profile(billing_timezone="UTC", replay_days=45,
-                         billing_evidence_reference="operator UTC convention"),
-            client=client, require_source_dates=True,
-        )
-    assert len(client.queries) == 2  # The existing dry-run and one source SELECT only.
+@pytest.mark.parametrize("require_source_dates", [False, True])
+@pytest.mark.parametrize("offset", [-1, 1])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_returned_other_utc_day_aborts_instead_of_leaking_candidates(require_source_dates, offset, mixed):
+    wrong_day = billing_row(usage_date=billing_day() + timedelta(days=offset), resource_id=VM + "-other")
+    with pytest.raises(ValueError, match="out-of-scope"):
+        azure.fetch_inventory(billing_day(), source_profile(),
+                              client=Billing([billing_row(), wrong_day] if mixed else [wrong_day]),
+                              require_source_dates=require_source_dates)
 
 
-@pytest.mark.parametrize("observed_offset", [0, 1])
-@pytest.mark.parametrize("explicit_false", [False, True])
-def test_ordinary_utc_single_source_date_keeps_candidates_and_honest_metadata(observed_offset, explicit_false):
-    day = billing_day()
-    observed = day - timedelta(days=observed_offset)
-    client = Billing([billing_row(date=observed)])
-    result = azure.fetch_inventory(
-        day, profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-        client=client, **({"require_source_dates": False} if explicit_false else {}),
-    )
-    selected = [(day - timedelta(days=1)).isoformat(), day.isoformat()]
-    assert result["source_dates"] == result["selected_source_dates"] == selected
-    assert result["observed_source_dates"] == [observed.isoformat()]
-    assert result["instances"] == [{"region": "westus3", "machine_id": VM, "resource_class": "azure_vm",
-                                    "billed_minutes": None, "memory_supported": True}]
+@pytest.mark.parametrize("require_source_dates", [False, True])
+def test_empty_selected_source_day_is_never_a_publishable_inventory(require_source_dates):
+    client = Billing([])
+    message = f"^Azure billing source dates missing: {billing_day()}$" if require_source_dates else "1..5000"
+    with pytest.raises(ValueError, match=message):
+        azure.fetch_inventory(billing_day(), source_profile(), client=client,
+                              require_source_dates=require_source_dates)
     assert len(client.queries) == 2
 
 
-@pytest.mark.parametrize("string_dates", [False, True])
-def test_required_source_dates_allow_disjoint_machines_and_canonical_observed_metadata(string_dates):
-    day = billing_day() - timedelta(days=35)
-    previous = day - timedelta(days=1)
-    other_vm = VM.replace("westus3", "japaneast")
-    dates = [previous, day]
-    if string_dates:
-        dates = [value.strftime("%Y%m%d") for value in dates]  # Existing ISO parsing, canonical output.
-    client = Billing([
-        billing_row(date=dates[0]),
-        billing_row(date=dates[1], resource_id=other_vm, region="JA East",
-                    meterId="f21fca1b-1411-53b6-b7a4-160a40030265"),
-    ])
+@pytest.mark.parametrize("explicit_false", [False, True])
+def test_ordinary_source_selection_is_exactly_the_observed_utc_day(explicit_false):
     result = azure.fetch_inventory(
-        day, profile(billing_timezone="UTC", replay_days=45,
-                     billing_evidence_reference="operator UTC convention"),
-        client=client, require_source_dates=True,
+        billing_day(), source_profile(), client=Billing([billing_row()]),
+        **({"require_source_dates": False} if explicit_false else {}),
+    )
+    assert result["source_dates"] == result["selected_source_dates"] == result["observed_source_dates"] == [
+        billing_day().isoformat(),
+    ]
+
+
+def test_required_historical_source_presence_accepts_same_day_disjoint_machines():
+    day = billing_day() - timedelta(days=35)  # Controlled UTC D-37, inside the explicit 45-day horizon.
+    other_vm = VM.replace("westus3", "japaneast")
+    result = azure.fetch_inventory(
+        day, source_profile(replay_days=45), client=Billing([
+            billing_row(usage_date=day),
+            billing_row(usage_date=day, resource_id=other_vm, region="japaneast",
+                        sku="f21fca1b-1411-53b6-b7a4-160a40030265"),
+        ]), require_source_dates=True,
     )
     assert {item["machine_id"]: item["region"] for item in result["instances"]} == {
         VM: "westus3", other_vm: "japaneast",
     }
     assert all(item["billed_minutes"] is None for item in result["instances"])
     assert result["source_dates"] == result["selected_source_dates"] == result["observed_source_dates"] == [
-        previous.isoformat(), day.isoformat(),
+        day.isoformat(),
     ]
-    assert len(client.queries) == 2
 
 
-def test_required_beijing_source_date_is_only_the_selected_day_and_preserves_minutes():
-    day = billing_day()
-    client = Billing([billing_row(date=day, quantity="1")])
-    result = azure.fetch_inventory(
-        day, profile(billing_timezone="Asia/Shanghai", billing_evidence_reference="verified Beijing source contract"),
-        client=client, require_source_dates=True,
-    )
-    assert result["source_dates"] == result["selected_source_dates"] == result["observed_source_dates"] == [day.isoformat()]
-    assert result["instances"][0]["billed_minutes"] == 60
-    assert len(client.queries) == 2
+@pytest.mark.parametrize("mixed", [False, True])
+def test_required_date_presence_does_not_admit_unknown_compute_components(mixed):
+    bad = billing_row(sku="unknown")
+    with pytest.raises(ValueError, match="compute.*component"):
+        azure.fetch_inventory(billing_day(), source_profile(),
+                              client=Billing([billing_row(), bad] if mixed else [bad]), require_source_dates=True)
 
 
-@pytest.mark.parametrize("all_unknown", [False, True])
-def test_required_date_presence_cannot_admit_unknown_compute_rows(all_unknown):
-    day = billing_day()
-    previous = billing_row(date=day - timedelta(days=1))
-    current = billing_row(date=day, meterId="unknown")
-    if all_unknown:
-        previous["meterId"] = "unknown"
-    with pytest.raises(ValueError, match="compute meter component"):
-        azure.fetch_inventory(
-            day, profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing([previous, current]), require_source_dates=True,
-        )
+@pytest.mark.parametrize("bad_date", [True, None, "2026-12-08", "20261208", datetime(2026, 12, 8, tzinfo=UTC)])
+def test_required_source_presence_does_not_bypass_public_view_date_type(bad_date):
+    with pytest.raises(ValueError, match="out-of-scope"):
+        azure.fetch_inventory(billing_day(), source_profile(),
+                              client=Billing([billing_row(usage_date=bad_date)]), require_source_dates=True)
 
 
-@pytest.mark.parametrize("bad_date", [True, datetime(2026, 12, 7, tzinfo=UTC)])
-def test_required_source_dates_do_not_bypass_existing_date_type_validation(bad_date):
-    with pytest.raises(ValueError, match="out-of-scope compute row"):
-        azure.fetch_inventory(
-            billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing([billing_row(date=bad_date)]), require_source_dates=True,
-        )
-
-
-def test_beijing_source_sums_decimal_before_flooring_and_splits_uniform_children():
-    parent = VMSS.rsplit("/virtualmachines/", 1)[0]
-    client = Billing([
-        billing_row(quantity="0.0083334"), billing_row(quantity="0.0083335"),
-        billing_row(resource_id=parent, quantity="24", meterName="D4s v6",
-                    additionalInfo=json.dumps({"ServiceType": "Standard_D4s_v6", "VMName": "aks-w3syspool-36264746-vmss_0"})),
-        billing_row(resource_id=parent, quantity="12", meterName="D4s v6",
-                    additionalInfo=json.dumps({"ServiceType": "Standard_D4s_v6", "VMName": "aks-w3syspool-36264746-vmss_1"})),
-    ])
-    result = azure.fetch_inventory(billing_day(), profile(billing_timezone="Asia/Shanghai",
-                                   billing_evidence_reference="verified Beijing source-day contract"), client=client)
-    by_id = {i["machine_id"]: i for i in result["instances"]}
-    assert by_id[VM]["billed_minutes"] == 1
-    assert by_id[VMSS]["billed_minutes"] == 1440
-    assert by_id[VMSS[:-1] + "1"]["billed_minutes"] == 720
-    assert by_id[VMSS]["resource_class"] == "azure_vmss"
-
-
-@pytest.mark.parametrize("changes", [
-    {"unitOfMeasure": "100 Hours"}, {"quantity": "24.1"},
-    {"quantity": "0.250004"}, {"meterName": "D4s v6"},
-])
-def test_unknown_or_duplicate_duration_is_not_clipped_or_guessed(changes):
-    client = Billing([billing_row(), billing_row(**changes)])
-    result = azure.fetch_inventory(billing_day(), profile(billing_timezone="Asia/Shanghai",
-                                   billing_evidence_reference="verified Beijing contract"), client=client)
+@pytest.mark.parametrize("quantity", ["0.0083334", "0.0083335", "0.250004", "24", "24.000001", "24.1"])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_positive_fractional_or_duplicate_usage_never_guesses_billed_minutes(quantity, duplicate):
+    row = billing_row(usage_quantity=quantity)
+    result = azure.fetch_inventory(billing_day(), source_profile(),
+                                   client=Billing([row, row] if duplicate else [row]))
+    assert len(result["instances"]) == 1
     assert result["instances"][0]["billed_minutes"] is None
 
 
 def test_unobserved_confidential_component_is_not_admitted_from_its_family_name():
-    # No confidential billing meter tuple was retained; worker unsupported-memory
-    # handling is tested independently, not by pretending this SKU was observed.
-    client = Billing([billing_row(meterName="DC2as v5", meterSubCategory="Virtual Machines DCasv5 Series",
-                                 additionalInfo='{"ServiceType":"Standard_DC2as_v5"}')])
-    with pytest.raises(ValueError, match="compute meter component"):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="offline scenario only"), client=client)
+    # Worker unsupported-memory handling does not invent unobserved billing coverage.
+    row = billing_row(sku="unobserved", sku_description="DC2as v5",
+                      usage_type="Virtual Machines DCasv5 Series")
+    with pytest.raises(ValueError, match="compute.*component"):
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing([row]))
 
 
 @pytest.mark.parametrize("changes", [
-    {"region": "East US"}, {"region": ""},
+    {"account_id": "other"}, {"service_code": "Microsoft.Storage"}, {"service_code": None},
+    {"charge_type": "Purchase"}, {"usage_unit": "100 Hours"}, {"usage_unit": None},
+    {"region": "eastus"}, {"region": "US West 3"}, {"region": ""}, {"region": None},
     {"resource_id": VM.replace("aaa5414d", "aaa5414e")}, {"resource_id": VM + "x" * 200},
-    {"additionalInfo": "not-json"}, {"additionalInfo": "[]"},
-    {"additionalInfo": '{"ServiceType":"Standard_D2s_v6","VMName":"different-vm"}'},
-    {"resource_id": VMSS.rsplit("/virtualmachines/", 1)[0],
-     "additionalInfo": '{"ServiceType":"Standard_D2s_v6","VMName":"aks-w3syspool-36264746-vmss_abc"}'},
-    {"resource_id": VMSS.rsplit("/virtualmachines/", 1)[0],
-     "additionalInfo": '{"ServiceType":"Standard_D2s_v6","VMName":"aks-w3syspool-36264746-vmss_0","VMSSName":"other-set"}'},
-    {"meterName": "Windows License"}, {"meterSubCategory": "Unknown Compute"},
-    {"quantity": "NaN"}, {"quantity": "-1"}, {"quantity": "bad"},
+    {"resource_id": None}, {"resource_id": 42}, {"resource_id": VM + "/extensions/agent"},
+    {"resource_id": VMSS + "/"}, {"resource_id": VMSS[:-1] + "01"},
+    {"resource_id": VMSS[:-1] + "abc"}, {"resource_id": VMSS[:-1] + "-1"},
+    {"resource_id": VMSS.rsplit("/", 1)[0]},
+    {"sku_description": "Windows License"}, {"usage_type": "Unknown Compute"},
+    {"usage_quantity": "NaN"}, {"usage_quantity": "Infinity"}, {"usage_quantity": "-1"},
+    {"usage_quantity": "0"}, {"usage_quantity": "bad"}, {"usage_quantity": None},
 ])
-def test_bad_billing_identity_or_meter_aborts_the_complete_plan(changes):
+def test_bad_public_billing_identity_or_component_aborts_the_complete_plan(changes):
     with pytest.raises(ValueError):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="verified UTC contract"),
+        azure.fetch_inventory(billing_day(), source_profile(),
                               client=Billing([billing_row(), billing_row(**changes)]))
 
 
-@pytest.mark.parametrize("vmssname", [{}, [], False, 0, 42, {"name": "other"}])
-def test_non_string_vmss_evidence_cannot_masquerade_as_absent(vmssname):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_vmss_parents_are_counted_separately_without_inventing_children(reverse):
     parent = VMSS.rsplit("/virtualmachines/", 1)[0]
-    row = billing_row(resource_id=parent, additionalInfo=json.dumps({
-        "ServiceType": "Standard_D2s_v6", "VMName": parent.rsplit("/", 1)[1] + "_0", "VMSSName": vmssname,
-    }))
-    with pytest.raises(ValueError, match="VMSS identity"):
-        azure.fetch_inventory(
-            billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing([billing_row(), row]),
-        )
+    other_parent = parent + "-other"
+    rows = [billing_row(), billing_row(resource_id=parent.upper()), billing_row(resource_id=parent),
+            billing_row(resource_id=other_parent, usage_quantity="2400")]
+    result = azure.fetch_inventory(billing_day(), source_profile(),
+                                   client=Billing(rows[::-1] if reverse else rows), require_source_dates=True)
+    assert [item["machine_id"] for item in result["instances"]] == [VM]
+    assert result["skipped_parent_ids"] == 2 and result["skipped_parent_rows"] == 3
+    assert result["source_snapshots"]["source_rows"] == 4
+    assert result["observed_source_dates"] == [billing_day().isoformat()]
 
 
-@pytest.mark.parametrize("vmssname", [None, "", "aks-w3syspool-36264746-vmss"])
-def test_optional_or_matching_vmss_name_preserves_uniform_child(vmssname):
+@pytest.mark.parametrize("require_source_dates", [False, True])
+def test_parent_only_source_is_not_a_complete_machine_inventory(require_source_dates):
     parent = VMSS.rsplit("/virtualmachines/", 1)[0]
-    row = billing_row(resource_id=parent, additionalInfo=json.dumps({
-        "ServiceType": "Standard_D2s_v6", "VMName": "aks-w3syspool-36264746-vmss_0", "VMSSName": vmssname,
-    }))
-    result = azure.fetch_inventory(
-        billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-        client=Billing([row]),
-    )
-    assert result["instances"][0]["machine_id"] == VMSS
+    with pytest.raises(ValueError, match="1..5000"):
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing([billing_row(resource_id=parent)]),
+                              require_source_dates=require_source_dates)
 
 
-@pytest.mark.parametrize("duplicate,valid", [
-    ('"ServiceType":42,"ServiceType":"Standard_D2s_v6"', True),
-    ('"ServiceType":"Standard_D2s_v6","ServiceType":42', False),
-    ('"ServiceType":"Standard_D2s_v6","VMSSName":{},"VMSSName":"aks-w3syspool-36264746-vmss"', True),
-    ('"ServiceType":"Standard_D2s_v6","VMSSName":"aks-w3syspool-36264746-vmss","VMSSName":{}', False),
+@pytest.mark.parametrize("changes", [
+    {"sku": "unknown"}, {"usage_quantity": "NaN"}, {"region": "eastus"},
+    {"usage_date": date(2026, 12, 7)},
 ])
-def test_original_additional_info_keeps_python_last_key_wins(duplicate, valid):
+def test_parent_exclusion_cannot_hide_invalid_source_evidence(changes):
     parent = VMSS.rsplit("/virtualmachines/", 1)[0]
-    row = billing_row(resource_id=parent, additionalInfo=(
-        '{"VMName":"aks-w3syspool-36264746-vmss_0",' + duplicate + "}"
-    ))
-    client = Billing([row])
-    cfg = profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention")
-    if valid:
-        assert azure.fetch_inventory(billing_day(), cfg, client=client)["instances"][0]["machine_id"] == VMSS
-    else:
-        with pytest.raises(ValueError):
-            azure.fetch_inventory(billing_day(), cfg, client=client)
-    assert "JSON_VALUE" not in client.queries[0][0] and "PARSE_JSON" not in client.queries[0][0]
+    with pytest.raises(ValueError):
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing([
+            billing_row(), billing_row(resource_id=parent, **changes),
+        ]))
 
 
-def test_changed_source_and_overbudget_query_do_not_publish_inventory():
+def test_complete_child_arm_id_is_preserved_and_parent_cannot_reclassify_it():
+    parent = VMSS.rsplit("/virtualmachines/", 1)[0]
+    result = azure.fetch_inventory(billing_day(), source_profile(), client=Billing([
+        billing_row(resource_id=parent), billing_row(resource_id=VMSS.upper()),
+    ]))
+    assert result["instances"] == [{"region": "westus3", "machine_id": VMSS,
+                                    "resource_class": "azure_vmss", "billed_minutes": None,
+                                    "memory_supported": True}]
+    assert result["skipped_parent_ids"] == result["skipped_parent_rows"] == 1
+
+
+@pytest.mark.parametrize("field,value", [
+    ("location", "US"), ("location", None), ("table_type", "TABLE"),
+    ("modified", None), ("etag", None), ("etag", ""),
+])
+def test_public_view_metadata_must_be_verified_before_query(field, value):
+    client = Billing([billing_row()])
+    setattr(client.metadata, field, value)
+    with pytest.raises(ValueError):
+        azure.fetch_inventory(billing_day(), source_profile(), client=client)
+    assert client.queries == []
+
+
+@pytest.mark.parametrize("field,value", [
+    ("etag", "changed during read"), ("modified", datetime(2026, 12, 10, tzinfo=UTC)),
+    ("location", "US"), ("table_type", "TABLE"),
+])
+def test_changed_view_metadata_does_not_publish_inventory(field, value):
     class Changed(Billing):
         def get_table(self, table, **kwargs):
-            result = copy.copy(super().get_table(table, **kwargs))
-            if len(self.tables) > 2:
-                result.etag = "modified during read"
-            return result
-    with pytest.raises(ValueError, match="snapshot changed"):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="verified UTC contract"),
-                              client=Changed([billing_row()]))
+            metadata = super().get_table(table, **kwargs)
+            if len(self.tables) > 1:
+                setattr(metadata, field, value)
+            return metadata
+
+    with pytest.raises(ValueError):
+        azure.fetch_inventory(billing_day(), source_profile(), client=Changed([billing_row()]))
+
+
+@pytest.mark.parametrize("value", [None, True, -1, "100", 100.0, 1024**3 + 1])
+def test_missing_or_invalid_or_overbudget_dry_run_never_starts_billable_query(value):
     class OverBudget(Billing):
         def query(self, *args, **kwargs):
             job = super().query(*args, **kwargs)
-            job.total_bytes_processed = 2 * 1024**3 + 1
+            job.total_bytes_processed = value
             return job
+
     client = OverBudget([billing_row()])
-    with pytest.raises(ValueError, match="over-budget"):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="verified UTC contract"), client=client)
-    assert len(client.queries) == 1  # Only the rejected dry-run, no billable query.
+    with pytest.raises(ValueError):
+        azure.fetch_inventory(billing_day(), source_profile(), client=client)
+    assert len(client.queries) == 1
+    assert client.result_options == []
 
 
-def test_candidate_and_source_caps_fail_instead_of_truncating():
-    client = Billing([billing_row(resource_id=VM + str(i)) for i in range(5001)])
-    with pytest.raises(ValueError, match="1..5000"):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="verified UTC contract"), client=client)
-    client = Billing([billing_row()] * 50001)
-    with pytest.raises(ValueError, match="row cap"):
-        azure.fetch_inventory(billing_day(), profile(billing_timezone="UTC",
-                              billing_evidence_reference="verified UTC contract"), client=client)
+@pytest.mark.parametrize("value", [None, True, -1, "100", 100.0, 1024**3 + 1])
+def test_missing_or_invalid_or_overbudget_real_query_processed_bytes_does_not_publish(value):
+    class OverBudget(Billing):
+        def query(self, *args, **kwargs):
+            job = super().query(*args, **kwargs)
+            if len(self.queries) == 2:
+                job.total_bytes_processed = value
+            return job
+
+    with pytest.raises(ValueError):
+        azure.fetch_inventory(billing_day(), source_profile(), client=OverBudget([billing_row()]))
+
+
+def test_exact_query_byte_budget_is_allowed():
+    class AtBudget(Billing):
+        def query(self, *args, **kwargs):
+            job = super().query(*args, **kwargs)
+            job.total_bytes_processed = job.total_bytes_billed = 1024**3
+            return job
+
+    result = azure.fetch_inventory(billing_day(), source_profile(), client=AtBudget([billing_row()]))
+    assert result["source_snapshots"]["query_bytes_billed"] == 1024**3
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("failure", [None, "dry_query", "real_query", "result", "metadata", "rows"])
+def test_client_ownership_and_disposal_on_success_or_failure(monkeypatch, owned, failure):
+    class Failed(Billing):
+        def get_table(self, *args, **kwargs):
+            if failure == "metadata":
+                raise RuntimeError("offline metadata failure")
+            return super().get_table(*args, **kwargs)
+
+        def query(self, *args, **kwargs):
+            if failure == "dry_query" or (failure == "real_query" and len(self.queries) == 1):
+                raise RuntimeError("offline query failure")
+            job = super().query(*args, **kwargs)
+            if failure == "result":
+                def timeout(**options):
+                    self.result_options.append(options)
+                    raise TimeoutError("offline query result deadline")
+                job.result = timeout
+            return job
+
+    client = Failed([billing_row(sku="unknown")] if failure == "rows" else [billing_row()])
+    monkeypatch.setattr(azure, "build_billing_bigquery_client", lambda: client)
+    kwargs = {} if owned else {"client": client}
+    if failure is None:
+        assert azure.fetch_inventory(billing_day(), source_profile(), **kwargs)["instances"]
+    else:
+        expected = TimeoutError if failure == "result" else ValueError if failure == "rows" else RuntimeError
+        with pytest.raises(expected):
+            azure.fetch_inventory(billing_day(), source_profile(), **kwargs)
+    assert client.closed is owned
+    assert client.cancelled is (failure in ("result", "rows"))
+    if failure == "result":
+        assert client.result_options == [{"timeout": 120, "page_size": 1000, "retry": None, "job_retry": None}]
+        assert client.cancelled is True
+
+
+@pytest.mark.parametrize("elapsed", [119, 120])
+def test_result_iterator_collection_obeys_total_120_second_budget(monkeypatch, elapsed):
+    ticks = iter([0])
+    monkeypatch.setattr(azure, "monotonic", lambda: next(ticks, elapsed))
+    client = Billing([billing_row()])
+    if elapsed == 119:
+        assert azure.fetch_inventory(billing_day(), source_profile(), client=client)["instances"]
+    else:
+        with pytest.raises(TimeoutError, match="120 seconds"):
+            azure.fetch_inventory(billing_day(), source_profile(), client=client)
+        assert client.cancelled is True
+    assert client.closed is False
+
+
+@pytest.mark.parametrize("wait,durations,succeeds", [
+    (0, [119, 119], False), (0, [119.75, 1], False),
+    (119, [0.25, 2], False), (120, [1, 1], False),
+    (0, [120, 1], False), (0, [1, 2, 3], True), (10, [1, 2], True),
+])
+def test_sdk_query_wait_and_pages_share_one_deadline(monkeypatch, wait, durations, succeeds):
+    """Real QueryJob/RowIterator; only transport and monotonic time are simulated."""
+    clock, calls, cancellations = [0.0], [], []
+    monkeypatch.setattr(azure, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **kw: pytest.fail("network forbidden"))
+    sdk = bigquery.Client(project="offline-deadline", credentials=AnonymousCredentials())
+    row = billing_row()
+    schema = {"fields": [bigquery.SchemaField(key, "DATE" if key == "usage_date" else "STRING").to_api_repr()
+                         for key in row]}
+    wire = {"f": [{"v": str(value)} for value in row.values()]}
+    properties = {"jobReference": {"projectId": sdk.project, "jobId": "offline", "location": "us-west1"},
+                  "status": {"state": "DONE"}, "configuration": {"query": {"query": "SELECT offline"}},
+                  "statistics": {"query": {"totalBytesProcessed": "100", "totalBytesBilled": "100"}}}
+    pages = iter(enumerate(durations))
+
+    def rpc(retry, **kwargs):
+        assert retry is None
+        timeout = kwargs["timeout"]
+        assert 0 < timeout <= 120 - clock[0]
+        calls.append((clock[0], timeout, kwargs["path"]))
+        if "/jobs/" in kwargs["path"]:
+            delay, payload = wait, properties
+        else:
+            index, delay = next(pages)
+            payload = {"schema": schema, "totalRows": str(len(durations)), "jobComplete": True, "rows": [wire]}
+            if index < len(durations) - 1:
+                payload["pageToken"] = str(index + 1)
+        clock[0] += min(delay, timeout)
+        if delay >= timeout and "/jobs/" not in kwargs["path"]:
+            raise TimeoutError("offline transport exhausted remaining deadline")
+        return payload
+
+    sdk._call_api = rpc
+    job = bigquery.QueryJob("offline", "SELECT offline", sdk)
+    job._set_properties(copy.deepcopy(properties))
+    if wait:
+        job._properties["status"]["state"] = "RUNNING"
+        job._properties.pop("statistics")
+    else:
+        job._query_results = _QueryResults({"schema": schema, "totalRows": str(len(durations)), "jobComplete": True})
+    monkeypatch.setattr(job, "cancel", lambda **kw: cancellations.append(kw))
+
+    class SDKBilling(Billing):
+        def query(self, *args, **kwargs):
+            preview = super().query(*args, **kwargs)
+            return preview if kwargs["job_config"].dry_run else job
+
+    client = SDKBilling([])
+    try:
+        if succeeds:
+            result = azure.fetch_inventory(billing_day(), source_profile(), client=client)
+            assert result["source_snapshots"]["source_rows"] == len(durations)
+            assert result["source_snapshots"]["query_bytes_billed"] == 100
+            assert len(result["instances"]) == 1
+            assert cancellations == []
+        else:
+            with pytest.raises(TimeoutError):
+                azure.fetch_inventory(billing_day(), source_profile(), client=client)
+            assert cancellations == [{"retry": None, "timeout": 20}]
+            assert client.tables == [BILLING_VIEW]  # No validated or partial plan returned.
+        assert clock[0] <= 120
+        assert len(calls) == (len(durations) + bool(wait) if succeeds else 1 if wait == 120 or durations[0] == 120 else 2 + bool(wait))
+        assert sdk._call_api is rpc and job._client is sdk
+        assert job.state == ("RUNNING" if wait else "DONE")
+        if wait:
+            assert job._query_results is None and job.total_bytes_processed is None
+        assert client.closed is False
+    finally:
+        sdk.close()
+
+
+def test_query_cancel_failure_cannot_mask_original_validation_failure(caplog):
+    class CancelFails(Billing):
+        def query(self, *args, **kwargs):
+            job = super().query(*args, **kwargs)
+            def failed_cancel(**options):
+                raise RuntimeError("offline cancellation failure")
+            job.cancel = failed_cancel
+            return job
+
+    with pytest.raises(ValueError, match="compute meter component"):
+        azure.fetch_inventory(billing_day(), source_profile(), client=CancelFails([billing_row(sku="unknown")]))
+    assert "cancellation failed" in caplog.text
+
+
+@pytest.mark.parametrize("count", [5000, 5001])
+def test_candidate_cap_accepts_boundary_and_refuses_excess(count):
+    client = Billing([billing_row(resource_id=VM + str(i)) for i in range(count)])
+    if count == 5000:
+        assert len(azure.fetch_inventory(billing_day(), source_profile(), client=client)["instances"]) == count
+    else:
+        with pytest.raises(ValueError, match="1..5000"):
+            azure.fetch_inventory(billing_day(), source_profile(), client=client)
+
+
+@pytest.mark.parametrize("count", [50000, 50001])
+def test_source_cap_accepts_boundary_and_refuses_truncated_plan(count):
+    client = Billing([billing_row()] * count)
+    if count == 50000:
+        result = azure.fetch_inventory(billing_day(), source_profile(), client=client)
+        assert len(result["instances"]) == 1 and result["source_snapshots"]["source_rows"] == count
+    else:
+        with pytest.raises(ValueError, match="row cap"):
+            azure.fetch_inventory(billing_day(), source_profile(), client=client)
 
 
 @pytest.mark.parametrize("location", [("timeseries", {}), ("timeseries", None), ("data", {}), ("data", None)])
@@ -741,7 +934,8 @@ def test_disabled_example_loads_but_cannot_authorize_billing_reads():
 
 @pytest.mark.parametrize("changes", [
     {"account_id": "other"}, {"tenant_id": "other"}, {"cloud": "AzureUSGovernment"},
-    {"credential": "default"}, {"billing_timezone": "US/Pacific"}, {"replay_days": True},
+    {"credential": "default"}, {"billing_timezone": "US/Pacific"}, {"billing_timezone": "Asia/Shanghai"},
+    {"replay_days": True},
     {"replay_days": 1}, {"replay_days": 91}, {"metric_evidence_reference": ""},
     {"metric_evidence_reference": None}, {"billing_evidence_reference": None},
     {"client_secret": "must-not-be-persisted"}, {"enabled": True},
@@ -772,24 +966,14 @@ def test_credential_selection_is_explicit_and_tenant_bound(monkeypatch):
         azure.AzureReader()
 
 
-def test_verified_utc_month_boundary_snapshots_both_physical_months():
-    day = billing_day().replace(day=1)
-    client = Billing([billing_row(date=day)])
-    azure.fetch_inventory(day, profile(billing_timezone="UTC", billing_evidence_reference="verified UTC contract",
-                                      replay_days=90), client=client)
-    suffixes = {table.rsplit("_", 1)[1] for table in client.tables}
-    assert suffixes == {day.strftime("%Y%m%d"), (day - timedelta(days=1)).replace(day=1).strftime("%Y%m%d")}
-    sql = client.queries[0][0]
-    assert "\nUNION ALL BY NAME\n" in sql
-    assert "\nUNION ALL\n" not in sql
-    assert "OUTER" not in sql and "CORRESPONDING" not in sql
-
-
-def test_decimal_rounding_at_full_day_retains_1440_but_not_1441():
-    result = azure.fetch_inventory(billing_day(), profile(billing_timezone="Asia/Shanghai",
-                                   billing_evidence_reference="verified Beijing contract"),
-                                   client=Billing([billing_row(quantity="24.000001")]))
-    assert result["instances"][0]["billed_minutes"] == 1440
+@pytest.mark.parametrize("day", [date(2026, 12, 1), date(2026, 11, 1), date(2026, 9, 30)])
+def test_utc_month_boundary_reads_only_same_day_from_public_view(day):
+    client = Billing([billing_row(usage_date=day)])
+    result = azure.fetch_inventory(day, source_profile(replay_days=90), client=client)
+    assert client.tables == [BILLING_VIEW, BILLING_VIEW]
+    assert result["source_dates"] == result["observed_source_dates"] == [day.isoformat()]
+    assert "UNION" not in client.queries[0][0]
+    assert {p.name: p.value for p in client.queries[1][1].query_parameters}["usage_date"] == day
 
 
 @pytest.mark.parametrize("level", ["resource", "metric"])
@@ -823,18 +1007,18 @@ def test_default_http_transport_rejects_redirect_before_following(monkeypatch):
     assert len(requests) == 1
 
 
-def test_source_scope_and_contradictory_sku_fail_before_any_inventory_is_returned():
-    source_profile = profile(billing_timezone="UTC", billing_evidence_reference="verified UTC contract")
-    with pytest.raises(ValueError, match="out-of-scope"):
-        azure.fetch_inventory(billing_day(), source_profile,
-                              client=Billing([billing_row(account_id="other")]))
-    with pytest.raises(ValueError, match="compute meter component"):
-        azure.fetch_inventory(billing_day(), source_profile, client=Billing([
-            billing_row(), billing_row(meterName="DC2as v5", meterSubCategory="Virtual Machines DCasv5 Series",
-                                       additionalInfo='{"ServiceType":"Standard_DC2as_v5"}')]))
-    with pytest.raises(ValueError, match="ServiceType"):
-        azure.fetch_inventory(billing_day(), source_profile,
-                              client=Billing([billing_row(additionalInfo='{"ServiceType":42}')]))
+@pytest.mark.parametrize("changes", [
+    {"billing_timezone": None}, {"billing_evidence_reference": ""}, {"billing_evidence_reference": "  "},
+])
+def test_enabled_profile_needs_explicit_utc_and_nonempty_billing_evidence(changes):
+    cfg = {**source_profile(), **changes}
+    with pytest.raises(ValueError, match="billing.*contract"):
+        azure.validate_profile(cfg, enabled=True)
+
+
+def test_disabled_profile_can_be_unverified_but_enabled_utc_profile_is_accepted():
+    assert azure.validate_profile(profile())["billing_timezone"] is None
+    assert azure.validate_profile(source_profile(), enabled=True)["billing_timezone"] == "UTC"
 
 
 @pytest.mark.parametrize("payload", [None, [], {"values": [None]}])
@@ -853,133 +1037,32 @@ def test_public_validators_reject_non_date_and_non_object_inputs():
         reader.daily("2026-12-07", "westus3", "azure_vmss", [VMSS])
 
 
-# Minimal consumed-field transcription of the retained probe's 20 selected_billing_details.
-# The four tuples and all quantity fragments below are independent real-source fixtures;
-# no product catalog or collector output is used to generate their expected values.
-RETAINED_METERS = {
-    "41479ebc-f66f-5da2-96ce-7d0a8bced506": ("E192is v6", "Virtual Machines Esv6 Series", "Standard_E192is_v6"),
-    "7aec3132-a70a-59a3-9732-90cc3568ef20": ("D4s v6", "Virtual Machines Dsv6 Series", "Standard_D4s_v6"),
-    "9d424300-ccf8-5719-bf47-c18596da5b52": ("D2s v6", "Virtual Machines Dsv6 Series", "Standard_D2s_v6"),
-    "f58ef946-550f-5494-8907-99d9aa61ef88": ("Standard_E192s_v7", "Virtual Machines Esv7-series Linux", "Standard_E192s_v7"),
-}
-
-
-def retained_billing_rows():
-    node = (f"/subscriptions/{azure.ACCOUNT_ID}/resourceGroups/TEST-INFRA-WESTUS3-NODE-RG/"
-            "providers/Microsoft.Compute/")
-    r2 = (f"/subscriptions/{azure.ACCOUNT_ID}/resourceGroups/TEST-INFRA-WESTUS3-R2-NODE-RG/"
-          "providers/Microsoft.Compute/")
-    # date, original ResourceId, meterId, exact quantity, original additionalInfo.VMName
-    records = [
-        ("2026-12-07", node + "virtualMachineScaleSets/aks-w3pr74296e1-36777150-vmss", "41479ebc-f66f-5da2-96ce-7d0a8bced506", "6.150003", "aks-w3pr74296e1-36777150-vmss_0"),
-        ("2026-12-07", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-w3syspool-36264746-vmss_1"),
-        ("2026-12-07", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-w3syspool-36264746-vmss_0"),
-        ("2026-12-07", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-w3syspool-36264746-vmss_2"),
-        ("2026-12-07", node + "virtualMachines/aks-w3vms1-42208203-vms1", "9d424300-ccf8-5719-bf47-c18596da5b52", "24.0", None),
-        ("2026-12-07", node + "virtualMachines/aks-w3vms1-42208203-vms307", "9d424300-ccf8-5719-bf47-c18596da5b52", "24.0", None),
-        ("2026-12-07", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-syspool-10305777-vmss_2"),
-        ("2026-12-07", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-syspool-10305777-vmss_1"),
-        ("2026-12-07", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "24.0", "aks-syspool-10305777-vmss_0"),
-        ("2026-12-08", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-w3syspool-36264746-vmss_2"),
-        ("2026-12-08", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-w3syspool-36264746-vmss_1"),
-        ("2026-12-08", node + "virtualMachineScaleSets/aks-w3syspool-36264746-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-w3syspool-36264746-vmss_0"),
-        ("2026-12-08", node + "virtualMachines/aks-w3vms1-42208203-vms1", "9d424300-ccf8-5719-bf47-c18596da5b52", "11.0", None),
-        ("2026-12-08", node + "virtualMachines/aks-w3vms1-42208203-vms307", "9d424300-ccf8-5719-bf47-c18596da5b52", "11.0", None),
-        ("2026-12-08", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-syspool-10305777-vmss_0"),
-        ("2026-12-08", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-syspool-10305777-vmss_1"),
-        ("2026-12-08", r2 + "virtualMachineScaleSets/aks-syspool-10305777-vmss", "7aec3132-a70a-59a3-9732-90cc3568ef20", "11.0", "aks-syspool-10305777-vmss_2"),
-        ("2026-12-08", r2 + "virtualMachines/aks-e192s-v7-perf-6ch9q", "f58ef946-550f-5494-8907-99d9aa61ef88", "0.133336", None),
-        ("2026-12-08", r2 + "virtualMachines/aks-e192s-v7-perf-6ch9q", "f58ef946-550f-5494-8907-99d9aa61ef88", "0.300005", None),
-        ("2026-12-08", r2 + "virtualMachines/aks-e192s-v7-perf-6ch9q", "f58ef946-550f-5494-8907-99d9aa61ef88", "2.983352", None),
-    ]
-    rows = []
-    for day, resource_id, meter_id, quantity, vmname in records:
-        meter, subcategory, service = RETAINED_METERS[meter_id]
-        rows.append({"date": date.fromisoformat(day), "resource_id": resource_id, "region": "US West 3",
-                     "account_id": azure.ACCOUNT_ID, "consumedService": "Microsoft.Compute",
-                     "meterCategory": "Virtual Machines", "chargeType": "Usage", "quantity": quantity,
-                     "unitOfMeasure": "1 Hour", "meterId": meter_id, "meterName": meter,
-                     "meterSubCategory": subcategory,
-                     "additionalInfo": json.dumps({"ServiceType": service, "VMName": vmname})})
-    return rows
-
-
-def retained_clock(monkeypatch):
-    monkeypatch.setattr(azure, "datetime", SimpleNamespace(now=lambda tz: datetime(2026, 12, 10, 1, tzinfo=UTC)))
-
-
-@pytest.mark.parametrize("timezone", ["UTC", "Asia/Shanghai"])
-@pytest.mark.parametrize("day", [date(2026, 12, 7), date(2026, 12, 8)])
-def test_retained_selected_billing_details_accept_exact_compute_components(monkeypatch, timezone, day):
-    retained_clock(monkeypatch)
-    # These are hypothetical source-TZ fixtures, not a claim about the real raw date timezone.
-    rows = [r for r in retained_billing_rows() if r["date"] == day
-            or (timezone == "UTC" and r["date"] == day - timedelta(days=1))]
-    assert len(rows) == (20 if day.day == 8 and timezone == "UTC" else 11 if day.day == 8 else 9)
-    result = azure.fetch_inventory(day, profile(billing_timezone=timezone, replay_days=3,
-                                   billing_evidence_reference="offline scenario only"), client=Billing(rows))
-    candidates = result["instances"]
-    assert len(candidates) == (10 if day.day == 8 and timezone == "UTC" else 9)
-    if timezone == "UTC":
-        assert all(i["billed_minutes"] is None for i in candidates)
-    if day.day == 8:
-        perf = next(i for i in candidates if i["machine_id"].endswith("aks-e192s-v7-perf-6ch9q"))
-        assert perf["billed_minutes"] == (205 if timezone == "Asia/Shanghai" else None)
-    else:
-        large = next(i for i in candidates if "aks-w3pr74296e1-36777150-vmss" in i["machine_id"])
-        assert large["billed_minutes"] == (369 if timezone == "Asia/Shanghai" else None)
-
-
 @pytest.mark.parametrize("changes", [
-    {"meterId": "11111111-2222-4333-8444-555555555555"},
-    {"meterId": None},
-    {"meterId": "7aec3132-a70a-59a3-9732-90cc3568ef20"},
-    {"meterName": "D4s v6"},
-    {"meterName": "ZZ99_License"}, {"meterSubCategory": "Virtual Machines Unverified Series"},
-    {"additionalInfo": '{"ServiceType":"Standard_D2ls_v6"}'},
-    {"meterId": "11111111-2222-4333-8444-555555555555", "meterName": "ZZ99_License",
-     "meterSubCategory": "Virtual Machines Unverified Series",
-     "additionalInfo": '{"ServiceType":"Standard_D2ls_v6"}'},
+    {"sku": "11111111-2222-4333-8444-555555555555"}, {"sku": None}, {"sku": []},
+    {"sku": "7aec3132-a70a-59a3-9732-90cc3568ef20"}, {"sku_description": "D4s v6"},
+    {"sku_description": "ZZ99_License"}, {"usage_type": "Virtual Machines Unverified Series"},
+    {"sku": "11111111-2222-4333-8444-555555555555", "sku_description": "ZZ99_License",
+     "usage_type": "Virtual Machines Unverified Series"},
 ])
 @pytest.mark.parametrize("mixed", [False, True])
-def test_unknown_or_contradictory_component_refuses_the_complete_day(monkeypatch, changes, mixed):
-    retained_clock(monkeypatch)
-    good = next(r for r in retained_billing_rows()
-                if r["date"] == date(2026, 12, 8) and r["meterName"] == "D2s v6")
+def test_unknown_or_contradictory_component_refuses_the_complete_day(changes, mixed):
+    good = billing_row()
     bad = {**good, **changes}
-    with pytest.raises(ValueError, match="compute.*meter|compute.*component"):
-        azure.fetch_inventory(date(2026, 12, 8), profile(billing_timezone="Asia/Shanghai",
-                              billing_evidence_reference="offline scenario only"),
-                              client=Billing([good, bad] if mixed else [bad]))
+    with pytest.raises(ValueError, match="compute.*component"):
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing([good, bad] if mixed else [bad]))
 
 
-@pytest.mark.parametrize("raw, projected", [
-    ({"location": "US West 3", "resourceLocation": "", "meterRegion": "East US"}, "US West 3"),
-    ({"location": "US West 3", "resourceLocation": "East US", "meterRegion": None}, "US West 3"),
-    ({"location": "", "resourceLocation": "US West 3", "meterRegion": "East US"}, "US West 3"),
-    ({"location": None, "resourceLocation": "", "meterRegion": "US West 3"}, "US West 3"),
-    ({"location": "", "resourceLocation": None, "meterRegion": "US West 3"}, "US West 3"),
-    ({"location": None, "resourceLocation": None, "meterRegion": None}, None),
-    ({"location": "East US", "resourceLocation": "US West 3", "meterRegion": "US West 3"}, "East US"),
-])
-def test_region_projection_uses_probe_precedence_and_nulls(monkeypatch, raw, projected):
-    retained_clock(monkeypatch)
-    # BQ returns projected rows; this fake does not pretend to execute BigQuery SQL.
-    # Each literal projected value is the expected COALESCE/NULLIF result for raw inputs.
-    row = next(r for r in retained_billing_rows() if r["date"] == date(2026, 12, 8) and r["meterName"] == "D2s v6")
-    client = Billing([{**row, **raw, "region": projected}])
-    cfg = profile(billing_timezone="Asia/Shanghai", billing_evidence_reference="offline scenario only")
-    if projected == "US West 3":
-        assert azure.fetch_inventory(date(2026, 12, 8), cfg, client=client)["instances"][0]["region"] == "westus3"
-    else:
-        with pytest.raises(ValueError, match="region"):
-            azure.fetch_inventory(date(2026, 12, 8), cfg, client=client)
-    assert "COALESCE(NULLIF(location,''),NULLIF(resourceLocation,''),meterRegion) AS region" in client.queries[0][0]
+@pytest.mark.parametrize("region", ["westus3", "japaneast"])
+def test_public_region_is_used_directly_without_raw_region_projection(region):
+    client = Billing([billing_row(region=region)])
+    assert azure.fetch_inventory(billing_day(), source_profile(), client=client)["instances"][0]["region"] == region
+    assert "COALESCE" not in client.queries[0][0] and "meterRegion" not in client.queries[0][0]
 
 
 # Complete literal tuples transcribed from source_census_complete.catalog in the
 # retained 2026-10-31..2026-12-08 source census (57,172 rows, 24 groups).
-# These are billing evidence, not a claim that metrics were sampled on every SKU.
+# Preserve all original evidence fields, but public rows expose only SKU/name/subcategory.
+# ServiceType is evidence history, not fabricated public-view data or metric coverage.
 CENSUS_METERS = [
     ("JA East", "0784e046-0a27-557a-9765-d10781b097c9", "D2ls v6", "Virtual Machines Dlsv6 Series", "Standard_D2ls_v6"),
     ("JA East", "c450d2d5-b2d7-59b9-a104-e4d6fee01715", "D4ls v6", "Virtual Machines Dlsv6 Series", "Standard_D4ls_v6"),
@@ -1013,15 +1096,11 @@ CENSUS_METERS = [
 def test_source_census_exact_components_discover_both_machine_classes(
     raw_region, meter_id, meter, subcategory, service, kind, machine_id,
 ):
-    source_id = machine_id if kind == "azure_vm" else machine_id.rsplit("/virtualmachines/", 1)[0]
-    vmname = None if kind == "azure_vm" else source_id.rsplit("/", 1)[1] + "_0"
-    row = billing_row(resource_id=source_id, region=raw_region, meterId=meter_id,
-                      meterName=meter, meterSubCategory=subcategory,
-                      additionalInfo=json.dumps({"ServiceType": service, "VMName": vmname}))
-    result = azure.fetch_inventory(
-        billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-        client=Billing([row]),
-    )
+    row = billing_row(resource_id=machine_id.upper(),
+                      region="japaneast" if raw_region == "JA East" else "westus3",
+                      sku=meter_id, sku_description=meter, usage_type=subcategory)
+    assert "additionalInfo" not in row and "ServiceType" not in row
+    result = azure.fetch_inventory(billing_day(), source_profile(), client=Billing([row]))
     assert result["instances"] == [{
         "region": "japaneast" if raw_region == "JA East" else "westus3", "machine_id": machine_id,
         "resource_class": kind, "billed_minutes": None, "memory_supported": True,
@@ -1029,61 +1108,36 @@ def test_source_census_exact_components_discover_both_machine_classes(
 
 
 @pytest.mark.parametrize("raw_region,meter_id,meter,subcategory,service", CENSUS_METERS)
-@pytest.mark.parametrize("field", ["meterId", "meterName", "meterSubCategory", "ServiceType"])
+@pytest.mark.parametrize("field", ["sku", "sku_description", "usage_type"])
 def test_census_components_remain_exact_and_unknown_rows_abort_the_day(
     raw_region, meter_id, meter, subcategory, service, field,
 ):
-    row = billing_row(region=raw_region, meterId=meter_id, meterName=meter,
-                      meterSubCategory=subcategory, additionalInfo=json.dumps({"ServiceType": service}))
-    if field == "ServiceType":
-        row["additionalInfo"] = json.dumps({"ServiceType": service + "_unknown"})
-    else:
-        row[field] += "_unknown"
+    row = billing_row(region="japaneast" if raw_region == "JA East" else "westus3",
+                      sku=meter_id, sku_description=meter, usage_type=subcategory)
+    row[field] += "_unknown"
     with pytest.raises(ValueError, match="compute meter component"):
-        azure.fetch_inventory(
-            billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing([billing_row(), row]),
-        )
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing([billing_row(), row]))
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("previous_source_date", [False, True])
-def test_same_normalized_machine_id_with_conflicting_region_aborts_the_day(reverse, previous_source_date):
-    day = billing_day()
-    rows = [billing_row(), billing_row(
-        resource_id=VM.upper(), region="JA East", meterId="f21fca1b-1411-53b6-b7a4-160a40030265",
-        date=day - timedelta(days=int(previous_source_date)),
+@pytest.mark.parametrize("machine_id", [VM, VMSS])
+def test_same_normalized_machine_id_with_conflicting_region_aborts_the_day(reverse, machine_id):
+    rows = [billing_row(resource_id=machine_id), billing_row(
+        resource_id=machine_id.upper(), region="japaneast", sku="f21fca1b-1411-53b6-b7a4-160a40030265",
     )]
     with pytest.raises(ValueError, match="conflicting.*identity"):
-        azure.fetch_inventory(
-            day, profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing(rows[::-1] if reverse else rows),
-        )
+        azure.fetch_inventory(billing_day(), source_profile(), client=Billing(rows[::-1] if reverse else rows))
 
 
 def test_disjoint_regions_remain_separate_candidates_in_one_plan():
     other_vm = VM.replace("westus3", "japaneast")
     result = azure.fetch_inventory(
         billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-        client=Billing([billing_row(), billing_row(resource_id=other_vm, region="JA East",
-                                                  meterId="f21fca1b-1411-53b6-b7a4-160a40030265")]),
+        client=Billing([billing_row(), billing_row(resource_id=other_vm, region="japaneast",
+                                                  sku="f21fca1b-1411-53b6-b7a4-160a40030265")]),
     )
     assert {i["machine_id"]: i["region"] for i in result["instances"]} == {VM: "westus3", other_vm: "japaneast"}
     assert all(i["billed_minutes"] is None and i["memory_supported"] is True for i in result["instances"])
-
-
-def test_parent_derived_vmss_child_cannot_be_reclassified_as_standalone():
-    parent = VMSS.rsplit("/virtualmachines/", 1)[0]
-    with pytest.raises(ValueError):
-        azure.fetch_inventory(
-            billing_day(), profile(billing_timezone="UTC", billing_evidence_reference="operator UTC convention"),
-            client=Billing([
-                billing_row(resource_id=parent, additionalInfo=json.dumps({
-                    "ServiceType": "Standard_D2s_v6", "VMName": parent.rsplit("/", 1)[1] + "_0",
-                })),
-                billing_row(resource_id=VMSS),
-            ]),
-        )
 
 
 def test_standalone_missing_memory_preserves_valid_cpu():

@@ -36,27 +36,30 @@ Current design:
 - [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
-- [Azure Dev historical backfill: two regions, safe recovery and durable GKE progress](docs/azure-utilization-backfill.md)
+- [Azure UTC machine-day collection: source contract, Kafka messages and recovery limits](docs/azure-utilization-backfill.md)
 
 Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
 in Git history.
 
 Azure Dev machine utilization remains explicitly invoked, with no new scheduled
-job. Billing discovery publishes complete machine/day messages to a dedicated
-Kafka topic; workers write existing machine-day facts without a task-state table. CPU uses native daily average/maximum; memory is the complement of
-Azure available-memory average/minimum. Billing duration is approximate and
-unknown attribution stays N/A, independently of valid CPU/memory readings.
+job. Billing discovery reads only UTC day D from the approved public billing view
+and publishes complete machine/day messages to a dedicated Kafka topic; workers
+query that same UTC day and write existing machine-day facts without a task-state
+table. CPU uses native daily average/maximum; memory is the complement of Azure
+available-memory average/minimum. Duration stays unknown/N/A, independently of
+valid CPU/memory readings. AWS/Tencent day semantics are unchanged.
 
 Start with `config/azure-utilization.example.json` and the [current queue-based
 collection and recompute commands](docs/azure-utilization-backfill.md).
 Its null source timezone and empty billing evidence intentionally refuse discovery;
-FOCUS UTC mappings are not proof of the raw MCA source contract. Local validation
-can use an explicit CLI credential; production needs separately provisioned workload
-identity, source evidence, migration 033 and rollout authorization. Billing component
-recognition admits 24 exact census-evidenced meter/SKU tuples in `westus3` and
-`japaneast`, not arbitrary subscription SKUs; an unknown component rejects the
-entire plan. Historical recompute explicitly republishes the selected day with
+only an explicit UTC contract is accepted. Local validation can use an explicit
+CLI credential; production needs source/identity evidence and separate rollout
+authorization. The public view's SKU/name/subcategory must match the 24 existing
+census-evidenced components in `westus3` and `japaneast`; an unknown component
+rejects the entire plan. VMSS parents without member evidence are separately
+reported, never expanded. Existing Beijing-day facts and queued messages require
+an approved reconciliation plan before any UTC production recovery. Historical recompute explicitly republishes the selected day with
 `--recompute`; ordinary failures retry only that machine's message. Kafka progress
 is not proof that every machine produced valid measurements.
 This PR does not apply DDL, enable collection or add lifecycle/availability/minute queries.

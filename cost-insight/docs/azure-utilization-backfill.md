@@ -9,15 +9,40 @@ state, or GC tables. Shared AWS/Tencent tables and workers are unchanged.
 
 - Scope remains the verified Azure Dev subscription, `westus3` / `japaneast`,
   admitted VM and Uniform VMSS instance identities and billing components.
-- One machine / Beijing natural day. CPU is native Average/Maximum. Memory used
-  is `100 - available Average` / `100 - available Minimum`.
+- One machine / **UTC natural day D**. Discovery reads only billing day D;
+  metrics query `[D 00:00:00Z, D+1 00:00:00Z)`, and messages/facts retain D.
+  D-2 and the configured replay horizon are evaluated against the current UTC
+  date, including around Beijing midnight. The CLI requires an explicit day.
+  AWS/Tencent retain their existing Beijing-day semantics.
+- CPU is native Average/Maximum. Memory used is `100 - available Average` /
+  `100 - available Minimum`.
 - No minute sampling, new asset inventory source, Pod, network or disk collection.
-- Billing minutes are approximate. Unattributable/unknown duration remains N/A;
-  zero/100 are valid supported metric values, missing metrics are not zero.
+- Discovery uses only the approved
+  `warehouse-f80fbbe8e8.pub_ci_qa_cloud_cost.azure_resource_daily_cost` view in
+  `us-west1`, not the old raw monthly source or a fallback. Query scope is the
+  verified account, positive compute Usage in `1 Hour`, one UTC day, at most
+  50,000 source rows / 5,000 complete machine IDs. Dry-run and execution have a
+  1 GiB cap, cache disabled and a 120-second result collection limit.
+- The view exposes SKU/name/subcategory, not raw `additionalInfo.ServiceType` or
+  `VMName`. Those three exposed component fields must match the existing exact
+  allowlist. Full VM / VMSS child ARM IDs are admitted; VMSS parents are counted
+  separately as `skipped_parent_ids` / `skipped_parent_rows`, never expanded by
+  guessing members or interpreting quantity as a member count. This is not
+  all-account inventory coverage.
+- Duration stays unknown/N/A even when quantity is present; this fix does not
+  enable a new duration calculation. Zero/100 are valid supported metric values;
+  missing metrics are not zero. Duplicate billing fragments do not multiply
+  candidates or metrics.
+- View type/location/etag/modified metadata must be valid and unchanged across
+  the read. This checks the view definition, **not an immutable snapshot of its
+  underlying data** or billing-day completeness. `--require-source-dates` checks
+  observed rows on D only; it never reads D-1 or proves the bill is final.
 - `config/azure-utilization.example.json` intentionally refuses discovery until
-  source timezone/evidence are supplied. Do not infer raw billing timezone from
-  FOCUS or dataset location. `replay_days` defaults to 2; approved historical
-  source windows can explicitly use 2..90. An expired source day is not replayable.
+  explicit `billing_timezone: "UTC"` and billing evidence are supplied. Beijing
+  profiles are rejected, not silently reinterpreted. `replay_days` defaults to 2;
+  approved historical source windows can explicitly use 2..90. An expired source
+  day is not replayable. The UTC direction was validated on a bounded two-day,
+  five-machine/six-machine-day sample, not the entire historical range.
 
 ## Queue scope and commands
 
@@ -77,6 +102,16 @@ explicit day; repeated deliveries are safe, no progress cursor is required.
   existing runtime; Kafka lag alone does not prove complete successful coverage.
 
 ## Cutover and limits
+
+**The UTC code fix is not production recovery authorization.** Existing Beijing-day
+facts have the same machine/date keys as UTC facts. Ordinary fill-missing preserves
+old valid measurements and can report done without correcting their window.
+Do not restart the previous backfill or mix queued old-day messages with this
+worker. Reconcile old facts (including candidates no longer present on UTC D),
+queued retries and offsets under a separately approved data-repair/recovery plan.
+No deletion, overwrite/recompute, offset reset, production restart, DDL, IAM or
+release is performed by this fix. Explicit `--recompute` capability is unchanged;
+its existence does not authorize running it against old production facts.
 
 This replaces the old Azure task-id/day-drain/GKE round coordinator path. Stop and
 resolve old Azure producers/consumers before enabling the new dedicated topic;
