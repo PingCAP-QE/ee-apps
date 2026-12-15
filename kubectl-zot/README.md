@@ -26,9 +26,28 @@ Public adds read for anonymous and authenticated users. Private grants only
 explicit members plus Zot administrators. Creating a project replaces the
 catch-all access for its prefix, including CI group permissions. Check existing
 repositories and automation first. The plugin does not inspect registry data.
-Names use lowercase letters, digits and internal hyphens (max 63). Reserve
-personal, mirrors and ttl-* for static ACLs. Keep this list synchronized with
-ee-ops. Each project controls NAME/**, not an unprefixed image named NAME.
+All managed projects live below the fixed `projects/` root. CLI names are relative:
+`project create demo` controls `projects/demo/**`, and `project create a/b`
+controls `projects/a/b/**`. Each path segment uses lowercase letters, digits
+and internal hyphens (max 63). Empty segments, wildcards and dot segments are
+rejected. A project name is a namespace; push an image below it, for example
+`cr.pingcap.net/projects/demo/app:v1`.
+
+Nested projects have independent ACLs. Before a child has its own rule, paths
+below it follow the parent rule. Once created, the child's more specific rule
+replaces the parent policy for that subtree; parent members are not automatically
+child members. A parent need not exist before creating a child. Deleting a
+parent does not delete or revoke independently configured children. Zot global
+administrators retain access. The static `projects/**` fallback denies
+unallocated top-level project namespaces; static ACLs may not add rules beneath it.
+See [Zot path matching](https://zotregistry.dev/v2.1.22/articles/authn-authz/).
+
+Deploy the companion ee-ops namespace validation before using this CLI version.
+Existing top-level active projects must be migrated after reviewing repository
+paths and consumers; this CLI does not move image data. Top-level deny-only
+rules are accepted as legacy tombstones and are preserved by all writes. Active
+or public top-level rules are rejected. The new CLI intentionally refuses an
+unmigrated active configuration rather than silently changing its meaning.
 
 `project delete NAME` retires the prefix, clearing all members and public
 access while retaining an explicit empty policy. Images remain. Reuse requires
