@@ -214,3 +214,31 @@ func TestGSADelegationDenialAndOutageAreTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestGSAAuthorityWithoutAppGrantRechecksEachHTTPExchange(t *testing.T) {
+	var allowed atomic.Bool
+	allowed.Store(true)
+	cfg, calls := delegatedConfig(t, "repository_patterns: ['*/*']", func(w http.ResponseWriter, _ *http.Request) {
+		if !allowed.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"source":"gsa","token":"synthetic-source-credential"}`))
+	})
+	// This repository is registered only with GSA, with no App-policy grant.
+	cfg.EffectivePolicy().Rules[0].Allow[0].Repositories = []string{"another-repo"}
+	minter := &fakeMinter{lookupErr: githubapp.ErrNoInstallation}
+	svc := newService(cfg, minter, nil)
+	ctx := authn.WithCallerToken(callerContext(), "caller-proof")
+	payload := &tokenapi.TokenPayload{Repo: "example-org/example-repo"}
+	if result, err := svc.Issue(ctx, payload); err != nil || result.Source != "gsa" {
+		t.Fatalf("GSA authority was blocked by App policy: %#v, %v", result, err)
+	}
+	allowed.Store(false)
+	if result, err := svc.Issue(ctx, payload); result != nil || serviceError(t, err).Name != "forbidden" {
+		t.Fatalf("GSA revocation did not take effect: %#v, %v", result, err)
+	}
+	if calls.Load() != 2 || minter.lookupCalls != 2 || minter.calls != 0 {
+		t.Fatalf("wrong routing/caching: delegate=%d lookup=%d mint=%d", calls.Load(), minter.lookupCalls, minter.calls)
+	}
+}

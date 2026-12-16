@@ -26,6 +26,8 @@ type Token struct {
 // Minter mints installation tokens. permissions may be nil to request all
 // permissions granted to the App (callers should normally narrow them).
 type Minter interface {
+	// FindInstallation checks App coverage without issuing a credential.
+	FindInstallation(ctx context.Context, owner, repository string) (int64, error)
 	// An empty repositories list defaults to the target repository.
 	Mint(ctx context.Context, owner, repository string, repositories []string, permissions map[string]string) (Token, error)
 }
@@ -65,6 +67,23 @@ func New(appID int64, privateKeyPath, baseURL string, timeout time.Duration) (*C
 	return &Client{api: api}, nil
 }
 
+// FindInstallation resolves App coverage without issuing a token. Only a
+// repository installation lookup miss may select the independent GSA authority.
+func (c *Client) FindInstallation(ctx context.Context, owner, repository string) (int64, error) {
+	installation, response, err := c.api.Apps.GetRepositoryInstallation(ctx, owner, repository)
+	if err != nil {
+		if isNotFound(response, err) {
+			return 0, ErrNoInstallation
+		}
+		return 0, fmt.Errorf("find installation: %w", err)
+	}
+	installationID := installation.GetID()
+	if installationID == 0 {
+		return 0, errors.New("github returned an installation without an id")
+	}
+	return installationID, nil
+}
+
 // Mint resolves the App installation for the repository and creates an
 // installation token scoped to explicit repositories (the target by default)
 // and optionally narrowed permissions.
@@ -72,16 +91,9 @@ func (c *Client) Mint(ctx context.Context, owner, repository string, repositorie
 	if len(repositories) == 0 {
 		repositories = []string{repository}
 	}
-	installation, response, err := c.api.Apps.GetRepositoryInstallation(ctx, owner, repository)
+	installationID, err := c.FindInstallation(ctx, owner, repository)
 	if err != nil {
-		if isNotFound(response, err) {
-			return Token{}, ErrNoInstallation
-		}
-		return Token{}, fmt.Errorf("find installation: %w", err)
-	}
-	installationID := installation.GetID()
-	if installationID == 0 {
-		return Token{}, errors.New("github returned an installation without an id")
+		return Token{}, err
 	}
 
 	permissionSet, err := permissionsToGitHub(permissions)

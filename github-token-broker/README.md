@@ -10,15 +10,17 @@ where user credentials are blocked but GitHub App installation tokens are not.
 1. A workload (CI step, service, or agent) calls `POST /v1/token` with its
    Kubernetes ServiceAccount token.
 2. The broker authenticates the caller with the Kubernetes `TokenReview` API.
-3. The caller is authorized against the configured policy (default deny).
-4. The broker resolves the GitHub App installation for the target repository
-   and mints a token restricted to the authorized repository set and permissions.
-   An omitted or empty request repository list defaults to the target alone.
-5. Delegate to GSA broker only when App installation discovery returns not found,
-   `gsa.url` is configured, the full `owner/repo` matches an explicit
-   `gsa.repository_patterns` entry, and the request is single-repository
-   `contents: read`. GSA broker independently authorizes the caller and registered
-   fork. An empty pattern list disables delegation, even with a configured URL.
+3. App token issuance requires the configured caller/repository/permission
+   policy (default deny). Tokens are restricted to the authorized repository set;
+   an omitted or empty request repository list defaults to the target alone.
+4. An eligible GSA source read does not require a duplicate App-policy grant.
+   If App policy denies it, the broker checks installation coverage **without
+   minting a token**. An App-covered repository remains denied by App policy.
+5. Delegate to GSA broker only after a definitive installation lookup miss,
+   with `gsa.url` configured, a matching `gsa.repository_patterns` route, and a
+   single-repository `contents: read` request. GSA owns the caller allowlist and
+   exact approved registration, expiry and revocation. No per-advisory grant is
+   needed in the general broker. An empty pattern list disables delegation.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
@@ -37,15 +39,17 @@ gsa:
   url: https://gsa-onboarding.tibuild.svc:8443
   ca_file: /etc/github-token-broker/gsa-ca/ca.crt
   repository_patterns:
-    - example-org/private-*
-    - example-org/*-review-*
+    # One deployment-level route; GSA still authorizes each exact registration.
+    - "*/*"
 ```
 
-Patterns match the complete `owner/repository` name case-insensitively. They only
-select delegation candidates: they do not bypass caller policy or prove that a
-repository is an approved GSA fork. There is no required repository naming scheme;
-configure patterns for the actual registered forks. The GSA
-broker separately TokenReviews the relay and original caller and checks the
+Patterns match the complete `owner/repository` name case-insensitively. They
+select which requests may consult GSA; they are not App grants or GSA approvals.
+Use a stable deployment-level route such as `"*/*"` to onboard advisories only
+in GSA, or a narrower organization route if required by the deployment. Do not
+copy advisory registrations into App policy or configure one route per advisory.
+App-covered repositories always require their existing App policy grants.
+The GSA broker separately TokenReviews the relay and original caller and checks the
 approved registration, immutable fork identity, expiry, fresh readiness, source
 credential fingerprint and live membership. URL-only configuration is not a
 global fallback. App mint failures, transport errors and rate limits never delegate.
@@ -57,6 +61,12 @@ nor updated clients cache GSA credentials. GSA denials return 403; GSA outages
 return terminal 503 with `goa-error: gsa_unavailable`, suppressing static-token
 fallback. Upgrade the git helper and all HTTP client consumers before enabling
 delegation. The general broker stores no PAT and never chooses one locally.
+
+For rollout, deploy this broker version before removing legacy exact-fork
+App-policy grants. Configure the stable delegation route once, verify the GSA
+relay/caller policy, then remove only those duplicate grants from the current
+private policy while preserving unrelated App grants. GSA registrations and
+caller permissions stay exclusively in GSA; no source PAT is added to this broker.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
