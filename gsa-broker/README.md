@@ -6,6 +6,11 @@ binds an upstream repository ID, GHSA, private-fork ID, bot ID, approval window,
 and allowed invitation senders. Configuration is a trusted control-plane input;
 restrict it to security operators. There is no unauthenticated registration API.
 
+An opt-in authenticated registration API is available for review, disabled by
+default and not yet deployed. See [the delivery flow, API contract and migration
+design](docs/registration-api.md). It replaces per-advisory config edits with
+create/read/revoke operations while retaining the existing controller and ledger.
+
 The worker preserves other collaborators, adds the bot to the advisory, accepts
 only a matching `write` repository invitation, and independently checks access
 with the source credential. It persists grant intent before calling GitHub,

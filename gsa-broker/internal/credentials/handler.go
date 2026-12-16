@@ -44,6 +44,8 @@ type Source interface {
 }
 type Options struct {
 	ConfigFile, LedgerFile, PolicyFile string
+	LoadConfig                         func(string) (onboarding.Config, error)
+	AuthorizationLease                 func() func()
 	Reviewer                           Reviewer
 	NewSource                          func(string) Source
 	Now                                func() time.Time
@@ -108,6 +110,10 @@ func NewHandler(opts Options) http.Handler {
 			deny(w, http.StatusBadRequest)
 			return
 		}
+		if opts.AuthorizationLease != nil {
+			unlock := opts.AuthorizationLease()
+			defer unlock()
+		}
 		cfg, reg, token, err := readyRegistration(opts, req.Repo)
 		if err != nil {
 			denyDependency(w, err, http.StatusForbidden)
@@ -168,7 +174,11 @@ func allowed(callers []Identity, caller Identity) bool {
 
 func readyRegistration(opts Options, repo string) (onboarding.Config, onboarding.Registration, string, error) {
 	fail := errors.New("registration_not_ready")
-	cfg, err := onboarding.LoadConfig(opts.ConfigFile)
+	load := opts.LoadConfig
+	if load == nil {
+		load = onboarding.LoadConfig
+	}
+	cfg, err := load(opts.ConfigFile)
 	if err != nil {
 		return cfg, onboarding.Registration{}, "", fail
 	}

@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/credentials"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/registrations"
 )
 
 func main() {
@@ -27,7 +29,22 @@ func main() {
 	policy := flag.String("credential-policy", "", "relay and original caller allowlist JSON")
 	certFile := flag.String("credential-tls-cert", "", "internal service TLS certificate")
 	keyFile := flag.String("credential-tls-key", "", "internal service TLS private key")
+	registrationFile := flag.String("registration-file", "", "opt-in desired registry file next to the persistent ledger")
+	registrationPolicy := flag.String("registration-policy", "", "management principal/upstream policy JSON")
+	importRegistrations := flag.Bool("import-registrations", false, "offline create-only import from legacy config; makes no GitHub changes")
 	flag.Parse()
+	if (*registrationFile == "" && (*registrationPolicy != "" || *importRegistrations)) ||
+		(*importRegistrations && (*listen != "" || *once || *registrationPolicy != "")) ||
+		(*registrationFile != "" && !*importRegistrations && (*listen == "" || *registrationPolicy == "")) {
+		fmt.Fprintln(os.Stderr, "invalid_registration_api_config")
+		os.Exit(1)
+	}
+	if *registrationFile != "" {
+		if _, err := onboarding.RegistryPath(*ledgerPath, *registrationFile); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid_registration_api_config")
+			os.Exit(1)
+		}
+	}
 	if *interval < 10*time.Second {
 		fmt.Fprintln(os.Stderr, "interval_too_short")
 		os.Exit(1)
@@ -42,8 +59,37 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+	if *importRegistrations {
+		cfg, err := onboarding.LoadConfig(*configPath)
+		if err == nil {
+			err = onboarding.ImportRegistry(cfg, store, *registrationFile)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "registration_import_failed")
+			os.Exit(1)
+		}
+		fmt.Println("registrations_imported")
+		return
+	}
+	loadConfig := onboarding.LoadConfig
+	var registry *onboarding.Registry
+	if *registrationFile != "" {
+		registry, err = onboarding.OpenRegistry(*ledgerPath, *registrationFile)
+		if err == nil {
+			_, err = registry.LoadConfig(*configPath)
+		}
+		if err == nil {
+			_, err = registrations.ReadPolicy(*registrationPolicy)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "registration_api_unavailable")
+			os.Exit(1)
+		}
+		loadConfig = registry.LoadConfig
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	wake := make(chan struct{}, 1)
 	if *listen != "" {
 		if *once || *policy == "" || *certFile == "" || *keyFile == "" {
 			fmt.Fprintln(os.Stderr, "invalid_credential_listener_config")
@@ -67,7 +113,31 @@ func main() {
 			fmt.Fprintln(os.Stderr, "credential_listener_unavailable")
 			os.Exit(1)
 		}
-		server := &http.Server{Handler: credentials.NewHandler(credentials.Options{ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
+		credentialOptions := credentials.Options{ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer, LoadConfig: loadConfig}
+		if registry != nil {
+			credentialOptions.AuthorizationLease = registry.Lease
+		}
+		var handler http.Handler = credentials.NewHandler(credentialOptions)
+		if registry != nil {
+			credentialHandler := handler
+			management := registrations.NewHandler(registrations.Options{
+				Registry: registry, ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *registrationPolicy, Reviewer: reviewer,
+				Changed: func() {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
+				}, Fatal: cancel,
+			})
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/v1/registrations") {
+					management.ServeHTTP(w, r)
+				} else {
+					credentialHandler.ServeHTTP(w, r)
+				}
+			})
+		}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 		go func() {
 			if err := server.Serve(tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert})); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				fmt.Fprintln(os.Stderr, "credential_listener_stopped")
@@ -82,7 +152,7 @@ func main() {
 	}
 	exitCode := 0
 	for {
-		cfg, err := onboarding.LoadConfig(*configPath)
+		cfg, err := loadConfig(*configPath)
 		if err == nil {
 			var controller *onboarding.Controller
 			controller, err = onboarding.NewController(cfg, store)
@@ -105,6 +175,8 @@ func main() {
 			timer.Stop()
 			return
 		case <-timer.C:
+		case <-wake:
+			timer.Stop()
 		}
 	}
 	if exitCode != 0 {

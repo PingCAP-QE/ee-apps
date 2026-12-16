@@ -128,6 +128,20 @@ func uniqueJSONKeys(data []byte) error {
 	return nil
 }
 
+// DecodeStrictJSON rejects duplicate keys, unknown fields and trailing documents.
+// Errors are fixed codes suitable for trusted control-plane input validation.
+func DecodeStrictJSON(data []byte, target any) error {
+	if uniqueJSONKeys(data) != nil {
+		return errors.New("invalid_json")
+	}
+	d := json.NewDecoder(strings.NewReader(string(data)))
+	d.DisallowUnknownFields()
+	if d.Decode(target) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("invalid_json")
+	}
+	return nil
+}
+
 func (cfg Config) Validate() error {
 	if cfg.BotID <= 0 || cfg.AdminID <= 0 || cfg.BotID == cfg.AdminID {
 		return errors.New("invalid_identity_policy")
