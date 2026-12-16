@@ -29,6 +29,7 @@ type ocisrvc struct {
 	allowedRegistries   []string
 	artifactRegistryADC bool
 	garTokenSource      oauth2.TokenSource
+	authCache           auth.Cache
 	mu                  sync.RWMutex
 }
 
@@ -37,7 +38,7 @@ type ocisrvc struct {
 func New(logger *log.Logger, cfgFile *string, allowedRegistries []string) oci.Service {
 	var cfg pkgoci.Config
 	if cfgFile == nil {
-		return &ocisrvc{logger: logger, credential: &auth.EmptyCredential, allowedRegistries: allowedRegistries}
+		return &ocisrvc{logger: logger, credential: &auth.EmptyCredential, allowedRegistries: allowedRegistries, authCache: auth.NewCache()}
 	}
 
 	cfgBytes, err := os.ReadFile(*cfgFile)
@@ -53,6 +54,7 @@ func New(logger *log.Logger, cfgFile *string, allowedRegistries []string) oci.Se
 		credential:          &auth.Credential{Username: cfg.Username, Password: cfg.Password},
 		allowedRegistries:   allowedRegistries,
 		artifactRegistryADC: cfg.ArtifactRegistryADC,
+		authCache:           auth.NewCache(),
 	}
 }
 
@@ -107,6 +109,7 @@ func (s *ocisrvc) Reload(ctx context.Context, cfgFile string) error {
 	s.mu.Lock()
 	s.credential = cred
 	s.artifactRegistryADC = cfg.ArtifactRegistryADC
+	s.authCache = auth.NewCache()
 	s.mu.Unlock()
 
 	s.logger.Printf("OCI credentials reloaded from %q", cfgFile)
@@ -124,9 +127,12 @@ func (s *ocisrvc) GetTargetRepo(repo string) (*remote.Repository, error) {
 		return nil, ErrInvalidRepository
 	}
 
+	s.mu.RLock()
+	cache := s.authCache
+	s.mu.RUnlock()
 	repository.Client = &auth.Client{
 		Client:     retry.DefaultClient,
-		Cache:      auth.DefaultCache,
+		Cache:      cache,
 		Credential: s.registryCredential,
 	}
 

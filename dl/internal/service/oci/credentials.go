@@ -10,6 +10,10 @@ import (
 )
 
 func (s *ocisrvc) registryCredential(ctx context.Context, host string) (auth.Credential, error) {
+	host, err := normalizeRegistryHost(host)
+	if err != nil {
+		return auth.EmptyCredential, err
+	}
 	s.mu.RLock()
 	useADC := s.artifactRegistryADC && strings.HasSuffix(host, "-docker.pkg.dev")
 	static := *s.credential
