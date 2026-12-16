@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, event, text
 
 from cost_insight.common import db_retry
 from cost_insight.jobs import materialize_resource_serving as job
+from cost_insight.jobs.billing_cutover import public_summary_lineage_sql
 from cost_insight.jobs.materialize_resource_serving import (
     build_resource_serving_rows,
     build_tencent_resource_serving_rows,
@@ -402,6 +403,11 @@ def test_public_cud_price_requires_exact_summary_lineage(mismatch) -> None:
                     'summary-cud', 'fact-cud'
                 )
             """))
+            # Existing one-argument callers still need no bound scope parameters.
+            assert connection.execute(text(
+                f"SELECT {public_summary_lineage_sql('attribution')} "
+                "FROM cost_attribution_daily attribution"
+            )).scalar_one() == (mismatch is None)
         result = run_materialize_resource_serving(
             engine, start_date=date(2026, 8, 10), end_date=date(2026, 8, 10),
         )
@@ -415,6 +421,48 @@ def test_public_cud_price_requires_exact_summary_lineage(mismatch) -> None:
                 SELECT list_cost, effective_cost, credit_amount, net_cost
                 FROM cost_resource_serving_daily
             """)).one() == (expected, None, None, None)
+    finally:
+        engine.dispose()
+
+
+def test_native_lineage_lookup_is_bounded_to_requested_window() -> None:
+    engine = create_engine("sqlite://")
+    statements = []
+
+    def observe(connection, cursor, sql, parameters, *unused):
+        if "FROM cost_attribution_daily attribution" in sql:
+            statements.append((sql, parameters))
+
+    try:
+        with engine.begin() as connection:
+            for statement in _SCHEMA:
+                connection.exec_driver_sql(statement)
+            connection.exec_driver_sql("""
+                CREATE INDEX idx_cost_summary_source_day_hash ON cost_bq_export_summary_daily
+                    (vendor, account_id, usage_date, source_row_hash)
+            """)
+            connection.exec_driver_sql("""
+                INSERT INTO cost_attribution_daily
+                    (vendor, account_id, usage_date, sku_name, list_cost, source_rows,
+                     source_summary_row_hash, dimension_hash)
+                VALUES ('gcp', 'project-1', '2026-08-10',
+                        'Compute Flexible Committed Use Discounts - 1 Year', 12, 1,
+                        'summary-cud', 'fact-cud')
+            """)
+        event.listen(engine, "before_cursor_execute", observe)
+        run_materialize_resource_serving(
+            engine, start_date=date(2026, 8, 10), end_date=date(2026, 8, 10),
+            vendor="gcp", account_id="project-1",
+        )
+        sql, parameters = statements.pop()
+        lookup = sql.split("EXISTS (", 1)[1].split(")", 1)[0]
+        for column in ("vendor", "account_id", "usage_date"):
+            assert f"pub_source.{column}=?" in lookup
+            assert f"pub_source.{column}=attribution.{column}" in lookup
+        with engine.connect() as connection:
+            plan = connection.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters).all()
+        assert any("SEARCH pub_source USING INDEX idx_cost_summary_source_day_hash" in row[3]
+                   for row in plan)
     finally:
         engine.dispose()
 

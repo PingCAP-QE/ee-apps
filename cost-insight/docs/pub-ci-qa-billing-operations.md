@@ -46,6 +46,35 @@ still alert; ordinary/public Jobs cannot defer them as `processing`. A mistaken
 public registration reports `invalid_registry` even under exclusions or active
 Jobs; monitoring neither reads its public view nor auto-repairs its registration.
 
+## Alibaba incremental schedule (new days only)
+
+After the Alibaba registry and historical migration are complete, the opt-in
+scheduled command is:
+
+```sh
+cost-insight sync-alibaba-public-daily --account-id 5028760335873601 --enable-pub-billing
+```
+
+At 12:50 Asia/Shanghai, import consecutive missing **usage dates** through the
+local calendar date minus two days, inclusive. With December 1–14 published,
+December 16 needs no source query; December 17 first reads December 15. Do not
+apply the legacy export lag or a rolling lookback. The command owns attribution
+and native publication as well as collection. Do not run a second refresh.
+
+This is a standing first-import policy for this one account, not permission to
+replace historical facts. T-2 is an operational cutoff, not a guarantee from the
+warehouse. Neither a successful query nor `billing_data_as_of` alone proves that
+a day is final. For each due usage date, a narrow query discovers the billing
+periods and their row counts. A second query reads those partitions and must
+match each count. These are not a single BigQuery snapshot: a changed count in a
+selected period stops the run, but a new period added after discovery is outside
+that run's scope. Such late additions require a separate reviewed correction.
+Blank, failed or incomplete reads must not advance progress.
+Stop at the first failure. On the next run resume an owned pending day only with
+its original verified binding; investigate changed inputs or conflicting state.
+Never clear a checkpoint to get past a failed day. Completed days are not fetched
+again. The manual manifest procedure below remains separate.
+
 ## Explicit input and replacement authority
 
 Run `sync-pub-ci-qa-billing` with `--manifest`, matching `--vendor`, `--account-id`

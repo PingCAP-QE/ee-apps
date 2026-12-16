@@ -1088,7 +1088,7 @@ _NATIVE_SOURCES = text(f"""
 SELECT {_SOURCE_COLUMNS},
   CASE
     WHEN vendor = 'gcp' AND sku_name LIKE 'Compute Flexible Committed Use Discounts%'
-      AND NOT {public_summary_lineage_sql('attribution')}
+      AND NOT {public_summary_lineage_sql('attribution', scoped=True)}
       THEN 0
     ELSE list_cost
   END AS list_cost,
