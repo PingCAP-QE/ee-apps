@@ -338,3 +338,24 @@ func TestGSADelegationOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestGSARepositoryPatterns(t *testing.T) {
+	for _, patterns := range []string{`[]`, `["example-org/tidb-gsa-*","example-org/*-gsa-*"]`} {
+		objects, err := renderArgs(t, "--set", "gsa.url=https://gsa.example.com", "--set-json", "gsa.repositoryPatterns="+patterns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(mapping(object(t, objects, "ConfigMap"), "data")["config.yaml"].(string)), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := mapping(cfg, "gsa")["repository_patterns"].([]any)
+		if patterns == `[]` {
+			if len(got) != 0 {
+				t.Fatalf("URL alone enables repository delegation: %v", got)
+			}
+		} else if len(got) != 2 || got[0] != "example-org/tidb-gsa-*" || got[1] != "example-org/*-gsa-*" {
+			t.Fatalf("GSA repository patterns were not rendered: %v", got)
+		}
+	}
+}

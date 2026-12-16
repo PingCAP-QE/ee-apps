@@ -14,6 +14,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/cache"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/config"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/githubapp"
+	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/gsadelegate"
 	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/metrics"
 	tokenapi "github.com/PingCAP-QE/ee-apps/github-token-broker/internal/service/gen/token"
 )
@@ -27,6 +28,7 @@ type Token struct {
 	logger    *slog.Logger
 	readiness func(context.Context) error
 	now       func() time.Time
+	delegate  gsadelegate.Delegator
 }
 
 // TokenOptions are the dependencies of the token service.
@@ -38,10 +40,14 @@ type TokenOptions struct {
 	Logger    *slog.Logger
 	Readiness func(context.Context) error
 	Now       func() time.Time
+	Delegate  gsadelegate.Delegator
 }
 
 // NewToken creates the token service implementation.
 func NewToken(opts TokenOptions) *Token {
+	if opts.Delegate == nil {
+		opts.Delegate = gsadelegate.Client{}
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -58,6 +64,7 @@ func NewToken(opts TokenOptions) *Token {
 		logger:    logger,
 		readiness: opts.Readiness,
 		now:       now,
+		delegate:  opts.Delegate,
 	}
 }
 
@@ -102,10 +109,8 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		minted, err := s.minter.Mint(ctx, owner, repository, repositories, permissions)
 		s.metrics.MintDuration(time.Since(start))
 		if err != nil {
-			// A repository without an App installation is refused. Handing back a
-			// configured static PAT here would answer a narrowed request
-			// ("contents: read on owner/repo") with a token that is neither
-			// narrowed nor scoped, so it is not a fallback at all.
+			// Only App tokens belong in this cache. GSA authorizes each
+			// eligible request independently after an installation miss.
 			return cache.Token{}, err
 		}
 		return cache.Token{
@@ -116,6 +121,23 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
+		qualifiedRepo := owner + "/" + repository
+		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" &&
+			cfg.GSA.MatchesRepository(qualifiedRepo) && len(repositories) == 1 &&
+			strings.EqualFold(repositories[0], repository) && len(permissions) == 1 && permissions["contents"] == "read" {
+			value, delegateErr := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), qualifiedRepo)
+			if errors.Is(delegateErr, gsadelegate.ErrDenied) {
+				return nil, tokenapi.MakeForbidden(gsadelegate.ErrDenied)
+			}
+			if delegateErr != nil {
+				return nil, tokenapi.MakeGsaUnavailable(gsadelegate.ErrUnavailable)
+			}
+			s.metrics.Request("gsa", true)
+			s.auditIssue(caller, owner, repository, repositories, permissions, "gsa")
+			// GSA owns authorization and source credentials. Do not claim
+			// App-style scope/expiry or cache its original source PAT.
+			return &tokenapi.TokenResult{Token: value, Source: "gsa"}, nil
+		}
 		reason := "upstream"
 		switch {
 		case errors.Is(err, githubapp.ErrNoInstallation):
@@ -128,7 +150,6 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		s.logger.Warn("repository-scoped App authorization failed",
 			"namespace", caller.Namespace, "service_account", caller.ServiceAccount,
 			"owner", owner, "repository", repository, "reason", reason)
-		// A GSA source PAT cannot be narrowed to the authorized repositories.
 		// Existing HTTP clients treat 403 as terminal; 404/5xx may use a PAT.
 		return nil, tokenapi.MakeForbidden(errors.New("repository-scoped App authorization is unavailable"))
 	}

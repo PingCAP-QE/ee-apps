@@ -146,10 +146,10 @@ func ParseEndpoint(
 
 // tokenUsage displays the usage of the token command and its subcommands.
 func tokenUsage() {
-	fmt.Fprintln(os.Stderr, `Issues repository-scoped App tokens; unscoped source PATs are refused.`)
+	fmt.Fprintln(os.Stderr, `Issues scoped App tokens and delegates explicitly matched single-repository reads to GSA broker after an App installation miss.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] token COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
-	fmt.Fprintln(os.Stderr, `    issue: Issue an App token for the authorized repository set. Scoped issuance failures return terminal HTTP 403 without GSA delegation.`)
+	fmt.Fprintln(os.Stderr, `    issue: Issue an App token for the authorized repository set. Only single-repository contents:read requests matching configured GSA patterns may delegate after App installation discovery returns not found. GSA source PATs retain their original scope and lifetime.`)
 	fmt.Fprintln(os.Stderr, `    healthz: Liveness check.`)
 	fmt.Fprintln(os.Stderr, `    readyz: Readiness check.`)
 	fmt.Fprintln(os.Stderr)
@@ -164,7 +164,7 @@ func tokenIssueUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Issue an App token for the authorized repository set. Scoped issuance failures return terminal HTTP 403 without GSA delegation.`)
+	fmt.Fprintln(os.Stderr, `Issue an App token for the authorized repository set. Only single-repository contents:read requests matching configured GSA patterns may delegate after App installation discovery returns not found. GSA source PATs retain their original scope and lifetime.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)

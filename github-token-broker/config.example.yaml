@@ -110,8 +110,11 @@ policy:
           max_permissions:
             contents: read
 
-# Legacy settings accepted for compatibility. Raw GSA PAT delegation is refused
-# because its repository scope cannot be guaranteed.
+# Explicit GSA delegation for matching owner/repository patterns after an App
+# installation miss. Empty URL or patterns disable delegation. The GSA broker
+# independently authorizes registered forks; its source PAT is not an App token.
 gsa:
   url: ""
+  repository_patterns: []
+  # No required naming scheme; match actual registered forks, for example: ["example-org/private-*"]
   ca_file: ""

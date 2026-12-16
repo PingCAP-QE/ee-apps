@@ -15,10 +15,13 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
-// Issues repository-scoped App tokens; unscoped source PATs are refused.
+// Issues scoped App tokens and delegates explicitly matched single-repository
+// reads to GSA broker after an App installation miss.
 type Service interface {
-	// Issue an App token for the authorized repository set. Scoped issuance
-	// failures return terminal HTTP 403 without GSA delegation.
+	// Issue an App token for the authorized repository set. Only single-repository
+	// contents:read requests matching configured GSA patterns may delegate after
+	// App installation discovery returns not found. GSA source PATs retain their
+	// original scope and lifetime.
 	Issue(context.Context, *TokenPayload) (res *TokenResult, err error)
 	// Liveness check.
 	Healthz(context.Context) (res string, err error)
@@ -55,15 +58,15 @@ type TokenPayload struct {
 
 // TokenResult is the result type of the token service issue method.
 type TokenResult struct {
-	// Repository-scoped GitHub App installation token. Legacy brokers may return a
-	// source bot PAT when source is gsa.
+	// Repository-scoped GitHub App installation token, or the original source bot
+	// PAT authorized by GSA broker when source is gsa.
 	Token string
 	// Token expiry (RFC3339).
 	ExpiresAt *string
 	// GitHub App installation ID.
 	InstallationID *int64
-	// Token source. Current brokers only issue app; gsa is retained for legacy
-	// compatibility.
+	// Token source: app for a scoped installation token, gsa for an independently
+	// authorized source credential.
 	Source string
 }
 

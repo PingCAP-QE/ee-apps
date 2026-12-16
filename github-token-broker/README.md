@@ -14,23 +14,49 @@ where user credentials are blocked but GitHub App installation tokens are not.
 4. The broker resolves the GitHub App installation for the target repository
    and mints a token restricted to the authorized repository set and permissions.
    An omitted or empty request repository list defaults to the target alone.
-5. If scoped App issuance fails, return HTTP 403. Do not delegate to GSA or
-   substitute a PAT: the original source PAT cannot be narrowed to the
-   authorized repository set.
+5. Delegate to GSA broker only when App installation discovery returns not found,
+   `gsa.url` is configured, the full `owner/repo` matches an explicit
+   `gsa.repository_patterns` entry, and the request is single-repository
+   `contents: read`. GSA broker independently authorizes the caller and registered
+   fork. An empty pattern list disables delegation, even with a configured URL.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
 
 Successful issuance emits a token-free caller, repository, permission and source
-audit event. App issuance failures return the fixed message
+audit event. Non-delegated App issuance failures return the fixed message
 `repository-scoped App authorization is unavailable`; server logs record a
 sanitized failure category. HTTP clients treat this 403 as terminal, suppressing
 static-token fallback for these failures. Network failures before reaching the
 broker and clients' own credentials are outside the broker's guarantee.
 
-Legacy `gsa.url` and `gsa.ca_file` configuration is still accepted for rollout
-compatibility, but no longer enables delegation. The response schema and clients
-retain legacy GSA compatibility; this broker only issues `source: "app"`.
+### Explicit GSA delegation
+
+```yaml
+gsa:
+  url: https://gsa-onboarding.tibuild.svc:8443
+  ca_file: /etc/github-token-broker/gsa-ca/ca.crt
+  repository_patterns:
+    - example-org/private-*
+    - example-org/*-review-*
+```
+
+Patterns match the complete `owner/repository` name case-insensitively. They only
+select delegation candidates: they do not bypass caller policy or prove that a
+repository is an approved GSA fork. There is no required repository naming scheme;
+configure patterns for the actual registered forks. The GSA
+broker separately TokenReviews the relay and original caller and checks the
+approved registration, immutable fork identity, expiry, fresh readiness, source
+credential fingerprint and live membership. URL-only configuration is not a
+global fallback. App mint failures, transport errors and rate limits never delegate.
+
+GSA owns the source PAT and returns `source: "gsa"` without an App installation ID
+or claimed expiry. The PAT retains its original GitHub permissions and lifetime;
+the App token's repository-scope guarantee does not apply to it. Neither broker
+nor updated clients cache GSA credentials. GSA denials return 403; GSA outages
+return terminal 503 with `goa-error: gsa_unavailable`, suppressing static-token
+fallback. Upgrade the git helper and all HTTP client consumers before enabling
+delegation. The general broker stores no PAT and never chooses one locally.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
@@ -62,7 +88,7 @@ Content-Type: application/json
 
 - omitted `permissions` defaults to `{"contents": "read"}`;
 - omitted or empty `repositories` defaults to the target repository for both
-  read and write requests; the broker never issues an installation-wide token;
+  read and write requests; App tokens never cover the entire installation by default;
 - an explicit list must include the target, and any additional repositories must
   be named literally in the same policy grant. Request lists contain repository
   names, not policy patterns.
@@ -140,7 +166,9 @@ repository and `contents: read` to another under the same owner.
 One entry must cover the full repository set and all requested permissions;
 permissions are never combined across entries.
 
-Patterns such as `tidb-gsa-*` and `*-gsa-*` select target repositories. `"*"`
+Patterns such as `tidb-gsa-*` and `*-gsa-*` are examples of general glob
+matching, with no special meaning assigned to `tidb` or `gsa`. They select target
+repositories. `"*"`
 continues to match any target. Matching does not enumerate other repositories or
 add them to the token. For example, `["tidb-gsa-*", "tools-repo"]` permits a
 target `tidb-gsa-123` plus an explicitly requested `tools-repo`, but does not
@@ -174,14 +202,18 @@ load. The following behavior changes are intentional:
   credentials for each repository, or explicitly request a finite repository set
   authorized by literal names in one grant. `"*"` no longer authorizes additional
   repositories in one token.
-- Raw GSA PAT checkout is refused with HTTP 403, even with `gsa.url` configured.
-  Such workflows need credentials whose repository scope can be guaranteed.
-- App discovery, mint, timeout and upstream failures now return terminal 403
-  responses rather than triggering HTTP clients' compatibility PAT fallback.
+- GSA delegation requires both `gsa.url` and matching `gsa.repository_patterns`.
+  Existing URL-only configurations no longer delegate. GSA's independent approval
+  checks and original source-PAT permissions remain unchanged.
+- Non-delegated App discovery, mint, timeout and upstream failures now return
+  terminal 403 responses rather than triggering HTTP clients' compatibility PAT fallback.
 
 Upgrade every broker instance before adding new patterns: older versions treat
-`tidb-gsa-*` as a literal name. Until all instances are upgraded, old brokers can
-still issue broad tokens. The new broker authorizes the effective repository set
+`tidb-gsa-*` in caller policy as a literal name. Also upgrade every binary consuming
+the configuration before adding `gsa.repository_patterns`, even an empty list:
+older binaries reject this unknown field and retain their previous configuration
+on reload. Until all instances are upgraded, old brokers can still issue broad
+App tokens or delegate from URL-only configuration. The new broker authorizes the effective repository set
 before cache lookup, so it cannot reuse installation-wide or differently scoped
 entries. This does not revoke previously issued tokens or invalidate client
 caches; clear those caches and revoke old credentials or wait for their expiry

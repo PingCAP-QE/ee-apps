@@ -1,7 +1,7 @@
 swagger: "2.0"
 info:
     title: GitHub Token Broker
-    description: Issues GitHub App installation tokens restricted to authorized repositories and permissions.
+    description: Issues repository-scoped GitHub App tokens and explicitly matched, independently authorized GSA source credentials.
     version: 0.1.0
 host: localhost:8080
 consumes:
@@ -50,7 +50,7 @@ paths:
             tags:
                 - token
             summary: issue token
-            description: Issue an App token for the authorized repository set. Scoped issuance failures return terminal HTTP 403 without GSA delegation.
+            description: Issue an App token for the authorized repository set. Only single-repository contents:read requests matching configured GSA patterns may delegate after App installation discovery returns not found. GSA source PATs retain their original scope and lifetime.
             operationId: token#issue
             parameters:
                 - name: IssueRequestBody
@@ -544,14 +544,14 @@ definitions:
                 format: int64
             source:
                 type: string
-                description: Token source. Current brokers only issue app; gsa is retained for legacy compatibility.
+                description: 'Token source: app for a scoped installation token, gsa for an independently authorized source credential.'
                 example: app
                 enum:
                     - app
                     - gsa
             token:
                 type: string
-                description: Repository-scoped GitHub App installation token. Legacy brokers may return a source bot PAT when source is gsa.
+                description: Repository-scoped GitHub App installation token, or the original source bot PAT authorized by GSA broker when source is gsa.
                 example: Ipsa ullam non ut qui officia.
         example:
             expires_at: "1991-11-19T00:04:54Z"
