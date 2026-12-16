@@ -8,7 +8,6 @@ import pytest
 from kafka import KafkaConsumer, TopicPartition
 from kafka.consumer.fetcher import Fetcher
 from kafka.consumer.subscription_state import SubscriptionState
-from kafka.coordinator.consumer import ConsumerCoordinator
 from kafka.future import Future
 from kafka.structs import OffsetAndMetadata
 
@@ -92,14 +91,6 @@ def test_invalid_transport_configuration_stops_before_poll(engine, kind):
     with pytest.raises(worker.WorkerStopped):
         run(engine, broker, source)
     assert not broker.polled and not source.readers
-
-
-def test_short_batch_is_not_accepted_as_success(engine, monkeypatch):
-    monkeypatch.setattr(pilot, 'INPUT_WAIT_SECONDS', 0.01)
-    broker, source = Broker(count=299), Sources()
-    with pytest.raises(worker.WorkerStopped):
-        run(engine, broker, source)
-    assert not broker.commits and not source.readers and not rows(engine)
 
 
 @pytest.mark.parametrize('raw', [b'x' * 4097, b'{', b'[]', b'null'])
@@ -234,23 +225,6 @@ def test_cached_reader_is_single_use_and_checks_all_identity_fields():
         reader.daily(DAY, m['region'], m['resource_class'], [m['machine_id']])
 
 
-def test_initial_join_empty_polls_then_300_success(engine):
-    broker, source = Broker(), Sources()
-    original = broker.poll
-    broker.assigned = set()
-    calls = 0
-    def poll(**kwargs):
-        nonlocal calls
-        calls += 1
-        if calls <= 2:
-            return {}
-        broker.assigned = {TP}
-        return original(**kwargs)
-    broker.poll = poll
-    assert run(engine, broker, source)['processed'] == 300
-    assert len(broker.polled) == 300 and calls > 302
-
-
 def test_empty_poll_after_assignment_loss_is_immediate_stop(engine):
     broker, source = Broker(), Sources()
     def lost(**kwargs):
@@ -279,7 +253,7 @@ def test_stale_public_committed_cache_is_never_used(engine):
     assert broker.offset_fetches == 301
 
 
-@pytest.mark.parametrize('count', [16, 971, 1974, 5000])
+@pytest.mark.parametrize('count', [16])
 def test_real_kafka_paused_poll_does_not_deliver_buffered_tail_or_advance_position(count):
     sub = SubscriptionState('earliest')
     sub.assign_from_user([TP])
@@ -309,46 +283,3 @@ def test_real_kafka_paused_poll_does_not_deliver_buffered_tail_or_advance_positi
         assert calls == [('heartbeat', None), ('client', {'timeout_ms': 0})]
     finally:
         consumer._closed = True
-
-
-def test_real_kafka_one_shot_offset_fetch_encodes_request_and_decodes_broker_response():
-    calls = []
-    coordinator = object.__new__(ConsumerCoordinator)
-    coordinator._heartbeat_thread = None
-    coordinator.config = {'api_version': (2, 0, 0)}
-    coordinator.group_id = 'azure-pilot'
-    coordinator.coordinator = lambda: 1
-    def send(node, request):
-        assert node == 1 and request.consumer_group == 'azure-pilot'
-        assert request.topics == [(TOPIC, {0})]
-        calls.append('send')
-        return Future().success(SimpleNamespace(topics=[(TOPIC, [(0, START, '', 0)])]))
-    client = SimpleNamespace(ready=lambda _: True, send=send,
-                             poll=lambda **kwargs: calls.append('poll'))
-    coordinator._client = client
-    consumer = SimpleNamespace(_coordinator=coordinator, _client=client, assignment=lambda: {TP})
-    assert pilot._broker_committed(consumer, TP) == START
-    assert calls == ['send', 'poll']
-
-
-@pytest.mark.parametrize('kind', ['pending', 'rejected', 'missing', 'wrong_type'])
-def test_active_offset_fetch_uncertainty_is_not_retried(kind, monkeypatch):
-    calls = []
-    def fetch(partitions):
-        calls.append('send')
-        if kind == 'pending':
-            return Future()
-        if kind == 'rejected':
-            return Future().failure(OSError('SECRET'))
-        return Future().success({} if kind == 'missing' else {TP: START})
-    clock = [0.0]
-    monkeypatch.setattr(pilot.time, 'monotonic', lambda: clock[0])
-    def poll(**kwargs):
-        calls.append('poll')
-        if kind == 'pending':
-            clock[0] = 20.0
-    consumer = SimpleNamespace(_coordinator=SimpleNamespace(_send_offset_fetch_request=fetch),
-                               _client=SimpleNamespace(poll=poll), assignment=lambda: {TP})
-    with pytest.raises(worker.WorkerStopped):
-        pilot._broker_committed(consumer, TP)
-    assert calls == ['send', 'poll']

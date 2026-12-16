@@ -16,6 +16,7 @@ from cost_insight.utilization.schema import machines
 
 DAY = "2026-12-14"
 NOW = datetime(2026, 12, 17, 10, tzinfo=UTC)
+SETTLED = {"day": "2026-12-12", "status": "settled", "committed": 2, "end_offset": 2}
 PREFIX = f"/subscriptions/{azure.ACCOUNT_ID}/resourcegroups/test/providers/microsoft.compute/virtualmachines/"
 
 
@@ -205,15 +206,29 @@ def test_fresh_serial_tail_and_durable_redacted_bypass(setup, monkeypatch, bypas
     assert PREFIX not in raw and "PRIVATE" not in raw
 
 
-def test_retention_and_next_day_rollover(setup, monkeypatch):
+@pytest.mark.parametrize("target,missed", [("2026-12-15", 0), ("2026-12-16", 1), ("2026-12-17", 2)])
+def test_retention_and_rollover_after_missed_schedule(setup, monkeypatch, capsys, target, missed):
     run(setup, "publish")
     originals_stub(setup, monkeypatch)
     run(setup, "drain")
+    previous = setup.state.current()
     setup.broker.begin = 2
-    result = run(setup, "publish", now=datetime(2026, 12, 18, 10, tzinfo=UTC))
-    assert result["day"] == "2026-12-15" and result["start_offset"] == 2
-    assert json.loads(setup.api.cm["data"]["recent.json"])["status"] == "settled"
+    assert capsys.readouterr().out == ""  # First execution cannot infer history.
+    now = datetime(2026, 12, int(target[-2:]) + 3, 10, tzinfo=UTC)
+    result = run(setup, "publish", now=now)
+    assert result["day"] == target and result["start_offset"] == 2
+    assert setup.broker.committed == 2 and setup.broker.end == 4
+    assert [m["usage_date"] for m in setup.broker.messages] == [DAY, DAY, target, target]
+    assert json.loads(setup.api.cm["data"]["recent.json"]) == previous
     assert len(setup.api.cm["data"]) == 2
+    output = capsys.readouterr().out
+    if missed:
+        assert json.loads(output) == {"event": "azure_daily_gap", "previous_day": DAY,
+                                      "day": target, "missed_days": missed}
+        assert type(json.loads(output)["missed_days"]) is int
+        assert PREFIX not in output and "PRIVATE" not in output
+    else:
+        assert output == ""
 
 
 @pytest.mark.parametrize("now,expected", [
@@ -255,36 +270,61 @@ def test_phase_and_runtime_checks(setup, monkeypatch):
     assert setup.api.calls == []
 
 
-def test_half_publication_cannot_restart_or_consume(setup):
+@pytest.mark.parametrize("uncertain_claim", [False, True])
+def test_uncertain_publication_cannot_restart_or_consume(setup, monkeypatch, uncertain_claim):
     setup.broker.fail_after = 1
+    if uncertain_claim:
+        original = setup.api._request
+        def request(method, *args, **kwargs):
+            result = original(method, *args, **kwargs)
+            if method == "PATCH":
+                raise TimeoutError("claim applied but response lost")
+            return result
+        monkeypatch.setattr(setup.api, "_request", request)
+    fetch = Mock(return_value=inventory())
+    monkeypatch.setattr(azure, "fetch_inventory", fetch)
     with pytest.raises(TimeoutError):
         run(setup, "publish")
-    assert setup.state.current()["status"] == "publishing" and len(setup.broker.messages) == 1
-    for phase in ("publish", "drain"):
+    assert setup.state.current()["status"] == "publishing"
+    assert len(setup.broker.messages) == int(not uncertain_claim)
+    for phase, now in (("publish", NOW), ("drain", NOW), ("publish", datetime(2026, 12, 18, 10, tzinfo=UTC))):
         with pytest.raises(ValueError):
-            run(setup, phase)
-    assert len(setup.broker.messages) == 1
+            run(setup, phase, now=now)
+    fetch.assert_called_once()
+    assert len(setup.broker.messages) == int(not uncertain_claim)
+    assert sum(m == "PATCH" for m, _ in setup.api.calls) == 1
 
 
-@pytest.mark.parametrize("committed,end,begin", [(None, 1, 0), (0, 1, 0), (5, 5, 3)])
-def test_unadopted_queue_rejected(setup, committed, end, begin):
+@pytest.mark.parametrize("previous", [None, SETTLED])
+@pytest.mark.parametrize("committed,end,begin", [(None, 1, 0), (0, 1, 0), (5, 5, 3), (2, 3, 0)])
+def test_unadopted_queue_rejected(setup, monkeypatch, committed, end, begin, previous):
+    if previous:
+        setup.api.cm["data"]["current.json"] = json.dumps(previous)
     setup.broker.committed, setup.broker.end, setup.broker.begin = committed, end, begin
+    fetch = Mock()
+    monkeypatch.setattr(azure, "fetch_inventory", fetch)
     with pytest.raises(ValueError):
         run(setup, "publish")
-    assert setup.state.current() is None
+    assert setup.state.current() == previous
+    fetch.assert_not_called()
 
 
-def test_no_publication_waits_bounded_then_stops(setup, monkeypatch):
+@pytest.mark.parametrize("previous", [None, SETTLED])
+def test_no_publication_waits_bounded_then_stops(setup, monkeypatch, previous):
+    if previous:
+        setup.api.cm["data"]["current.json"] = json.dumps(previous)
+    before = copy.deepcopy(setup.api.cm)
     sleeps = Mock()
     monkeypatch.setattr(daily.time, "sleep", sleeps)
     with pytest.raises(ValueError, match="same-day"):
         run(setup, "drain")
     assert sleeps.call_count == 130 and not setup.broker.messages
+    assert setup.api.cm == before and setup.broker.snapshots == 0
 
 
 def test_publication_wait_covers_delayed_schedule_and_publish(setup, monkeypatch):
     clock = [0]
-    stages = [None, {"day": "2026-12-13", "status": "settled"},
+    stages = [None, {"day": "2026-12-10", "status": "settled", "end_offset": 2, "committed": 2},
               {"day": DAY, "status": "publishing"}, {"day": DAY, "status": "published"}]
     state = SimpleNamespace(current=lambda: stages[min(int(clock[0] // 30), 3)])
     monkeypatch.setattr(daily.time, "monotonic", lambda: clock[0])
@@ -300,10 +340,11 @@ def test_publication_wait_total_deadline_and_fast_fail(setup, monkeypatch):
     with pytest.raises(ValueError, match="same-day"):
         daily.publication_for_day(SimpleNamespace(current=lambda: None), DAY)
     assert clock[0] == 3900 and setup.api.calls == [] and not setup.broker.messages
-    for current in ({"day": "2026-12-12", "status": "settled"}, {"day": DAY, "status": "draining"},
-                    {"day": DAY, "status": "settled"}, {"day": "2026-12-13", "status": "publishing"}):
+    for current in ({"day": "2026-12-15", "status": "settled", "end_offset": 2, "committed": 2},
+                    {"day": DAY, "status": "draining"}, {"day": DAY, "status": "settled"},
+                    {"day": "2026-12-13", "status": "publishing"}):
         before = clock[0]
-        with pytest.raises(ValueError, match="wrong day"):
+        with pytest.raises(ValueError):
             daily.publication_for_day(SimpleNamespace(current=lambda value=current: value), DAY)
         assert clock[0] == before
     def no_access():
@@ -312,12 +353,22 @@ def test_publication_wait_total_deadline_and_fast_fail(setup, monkeypatch):
         daily.publication_for_day(SimpleNamespace(current=no_access), DAY)
 
 
-def test_drain_reentry_and_duplicate_publish_rejected(setup, monkeypatch):
-    run(setup, "publish")
+def test_reentrant_publish_and_drain_have_only_one_owner(setup, monkeypatch):
+    fetch = Mock(return_value=inventory())
+    def discovered(*args, **kwargs):
+        fetch.side_effect = None
+        assert run(setup, "publish")["status"] == "published"
+        return inventory()
+    fetch.side_effect = discovered
+    monkeypatch.setattr(azure, "fetch_inventory", fetch)
+    with pytest.raises(ValueError, match="baseline"):
+        run(setup, "publish")
+    assert fetch.call_count == 2 and len(setup.broker.messages) == 2
+    assert sum(m == "PATCH" for m, _ in setup.api.calls) == 2  # Winner's claim + finish.
     with pytest.raises(ValueError):
         run(setup, "publish")
-    publication = setup.state.current()
-    setup.state.claim_drain(DAY, publication)
+    assert fetch.call_count == 2
+    setup.state.claim_drain(DAY, setup.state.current())
     with pytest.raises(ValueError):
         run(setup, "drain")
 
@@ -329,14 +380,48 @@ def test_drain_reentry_and_duplicate_publish_rejected(setup, monkeypatch):
     lambda s: s["source_snapshots"].update(table="private"),
     lambda s: s["instances"][0].update(billed_minutes=10),
     lambda s: s["instances"][0].update(memory_supported=False),
+    lambda s: s.update(instances=[]),
+    lambda s: s["instances"].append(copy.deepcopy(s["instances"][0])),
+    lambda s: s["instances"][1].update(machine_id="invalid"),
 ])
-def test_invalid_inventory_leaves_claim_and_no_publish(setup, monkeypatch, mutation):
+def test_invalid_inventory_leaves_no_claim_or_publish(setup, monkeypatch, mutation):
     snapshot = inventory()
     mutation(snapshot)
     monkeypatch.setattr(azure, "fetch_inventory", lambda *args, **kwargs: snapshot)
     with pytest.raises(ValueError):
         run(setup, "publish")
-    assert setup.state.current()["status"] == "publishing" and not setup.broker.messages
+    assert setup.state.current() is None and not setup.broker.messages
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+@pytest.mark.parametrize("owner,name", [(azure, "fetch_inventory"), (daily, "read_rows"), (daily.transport, "Producer")])
+@pytest.mark.parametrize("retry_now,expected_day", [
+    (datetime(2026, 12, 18, 10, tzinfo=UTC), "2026-12-15"), (datetime(2026, 12, 19, 10, tzinfo=UTC), "2026-12-16"),
+])
+def test_preclaim_timeout_does_not_block_retry(setup, monkeypatch, with_history, owner, name, retry_now, expected_day):
+    if with_history:
+        run(setup, "publish")
+        originals_stub(setup, monkeypatch)
+        run(setup, "drain")
+    before = copy.deepcopy(setup.api.cm)
+    messages = copy.deepcopy(setup.broker.messages)
+    original = getattr(owner, name)
+    monkeypatch.setattr(owner, name, Mock(side_effect=TimeoutError("PRIVATE-preclaim-timeout")))
+    with pytest.raises(TimeoutError):
+        run(setup, "publish", now=datetime(2026, 12, 18, 10, tzinfo=UTC))
+    assert setup.api.cm == before and setup.broker.messages == messages
+    monkeypatch.setattr(owner, name, original)
+    result = run(setup, "publish", now=retry_now)
+    assert result["day"] == expected_day and result["status"] == "published"
+    if with_history:
+        assert json.loads(setup.api.cm["data"]["recent.json"]) == json.loads(before["data"]["current.json"])
+
+
+def test_publish_hook_runs_once_after_validation_before_send():
+    events = []
+    producer = SimpleNamespace(publish=lambda *a, **kw: events.append("send"))
+    assert azure_queue.publish_day(inventory(), producer, before_publish=lambda: events.append("claim")) == 2
+    assert events == ["claim", "send", "send"]
 
 
 def test_foreign_sql_not_admitted(setup):
@@ -347,7 +432,10 @@ def test_foreign_sql_not_admitted(setup):
 
 
 def test_exact_broker_and_count_on_publication(setup, monkeypatch):
-    monkeypatch.setattr(azure_queue, "publish_day", lambda *args, **kwargs: 1)
+    def short_publication(*args, before_publish=None, **kwargs):
+        before_publish()
+        return 1
+    monkeypatch.setattr(azure_queue, "publish_day", short_publication)
     setup.broker.snapshot_hook = lambda broker: setattr(broker, "end", 1) if broker.snapshots == 3 else None
     with pytest.raises(ValueError, match="count mismatch"):
         run(setup, "publish")

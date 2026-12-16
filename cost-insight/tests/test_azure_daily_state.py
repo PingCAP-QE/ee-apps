@@ -9,7 +9,7 @@ import pytest
 from cost_insight.jobs import azure_daily_state as module
 from cost_insight.jobs.retry_failed_warehouse_jobs import KubernetesAPI
 from cost_insight.utilization import azure
-from test_azure_daily import API, DAY, inventory
+from test_azure_daily import API, DAY, SETTLED, inventory
 
 
 @pytest.fixture
@@ -35,17 +35,22 @@ def test_cas_conflict_retry_and_duplicate_claim(state):
     state.claim_publish(DAY)
     patches = [p for m, p in state.client.calls if m == "PATCH"]
     assert [p["metadata"]["resourceVersion"] for p in patches] == ["1", "2"]
-    with pytest.raises(ValueError, match="duplicate"):
+    with pytest.raises(ValueError, match="state changed"):
         state.claim_publish(DAY)
 
 
-def test_cas_race_rechecks_latest_state(state):
+@pytest.mark.parametrize("previous,changed", [
+    (None, {"day": DAY, "status": "publishing", "pod_uid": "other"}), (None, SETTLED),
+    (SETTLED, {**SETTLED, "day": "2026-12-13"}), (SETTLED, {**SETTLED, "committed": 2.0}),
+])
+def test_cas_race_never_adopts_new_or_stale_baseline(state, previous, changed):
+    if previous:
+        state.client.cm["data"]["current.json"] = module.canonical(previous)
     state.client.conflicts = 1
-    state.client.mutate = lambda cm: cm["data"].update({"current.json": module.canonical(
-        {"day": DAY, "status": "publishing", "pod_uid": "other"})})
-    with pytest.raises(ValueError, match="unsettled"):
-        state.claim_publish(DAY)
-    assert state.current()["pod_uid"] == "other"
+    state.client.mutate = lambda cm: cm["data"].update({"current.json": module.canonical(changed)})
+    with pytest.raises(ValueError, match="state changed"):
+        state.claim_publish(DAY, previous)
+    assert state.current() == changed
     assert len([m for m, _ in state.client.calls if m == "PATCH"]) == 1
 
 
@@ -82,11 +87,23 @@ def test_patch_success_must_be_read_confirmed(state):
     lambda cm: cm["data"].update({"arbitrary": "x"}),
     lambda cm: cm["data"].update({"current.json": {}}),
     lambda cm: cm["data"].update({"recent.json": "{}"}),
+    lambda cm: cm["data"].update({"current.json": "null"}),
 ])
 def test_invalid_preprovisioned_state_fails(state, change):
     change(state.client.cm)
+    with pytest.raises((ValueError, TypeError)):
+        state.current()
+
+
+@pytest.mark.parametrize("previous,day", [
+    (None, "20261214"), (None, "bad"), ({**SETTLED, "day": "2026-12-15"}, DAY),
+    ({**SETTLED, "day": DAY}, DAY), ({**SETTLED, "day": "20261212"}, DAY),
+    ({**SETTLED, "committed": None}, DAY), ({**SETTLED, "status": "publishing"}, DAY),
+])
+def test_invalid_publish_history_cannot_claim(state, previous, day):
     with pytest.raises(ValueError):
-        state.read()
+        state.claim_publish(day, previous)
+    assert state.client.calls == []
 
 
 def test_missing_or_recreated_cm(state):
@@ -111,7 +128,7 @@ def test_namespace_and_pod_identity(monkeypatch):
             module.DailyState(api)
 
 
-def test_finish_owner_phase_and_daily_gap(state):
+def test_finish_owner_phase_and_daily_rollover(state):
     state.claim_publish(DAY)
     other = module.DailyState(state.client)
     other.owner = "other"
@@ -126,10 +143,8 @@ def test_finish_owner_phase_and_daily_gap(state):
     with pytest.raises(ValueError):
         state.claim_drain(DAY, {**publication, "candidates": 1})
     state.claim_drain(DAY, publication)
-    state.finish(DAY, "drain", {"coverage_state": "complete"})
-    with pytest.raises(ValueError, match="gap"):
-        state.claim_publish("2026-12-16")
-    state.claim_publish("2026-12-15")
+    state.finish(DAY, "drain", {"coverage_state": "complete", "end_offset": 2, "committed": 2})
+    state.claim_publish("2026-12-16", state.current())
     assert json.loads(state.client.cm["data"]["recent.json"])["day"] == DAY
 
 
@@ -151,8 +166,8 @@ def test_bypass_append_only_durable_redacted_and_capacity(state, monkeypatch):
     assert state.client.cm["data"] == before
     # Overwriting summaries cannot erase retained terminal evidence.
     monkeypatch.setattr(module, "CAPACITY", 700 * 1024)
-    state.finish(DAY, "drain", {"end_offset": 2})
-    state.claim_publish("2026-12-15")
+    state.finish(DAY, "drain", {"end_offset": 2, "committed": 2})
+    state.claim_publish("2026-12-15", state.current())
     assert len(state.bypasses(DAY)) == 1
 
 
@@ -230,6 +245,6 @@ def test_real_kubernetes_api_cas_409_and_unknown_patch(monkeypatch, tmp_path):
     with pytest.raises(TimeoutError):
         state.finish(DAY, "publish", {"candidates": 2})
     assert seen.count("PATCH") == 3 and state.current()["status"] == "published"
-    with pytest.raises(ValueError, match="duplicate"):
+    with pytest.raises(ValueError, match="state changed"):
         state.claim_publish(DAY)
     assert seen.count("PATCH") == 3

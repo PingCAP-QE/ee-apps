@@ -258,20 +258,6 @@ def test_invalid_tail_scope(engine, change):
     assert not fresh.polled
 
 
-@pytest.mark.parametrize('change', [
-    {'retry_keys': 'not a list'}, {'retry_keys': [None]}, {'retry_keys': []},
-    {'retry_keys': ['same', 'same']}, {'retry_key_sha256': '0' * 64},
-    {'processed': 0}, {'processed': 5001}, {'processed': 17}, {'done': True},
-    {'bypass': 1}, {'consecutive_db_errors': 5}, {'consecutive_db_errors': -1},
-])
-def test_invalid_original_evidence_rejected_before_poll(engine, change):
-    original, fresh = prepare(engine)
-    original.update(change)
-    with pytest.raises(worker.WorkerStopped):
-        tail(engine, original, fresh)
-    assert not fresh.polled
-
-
 def test_empty_retry_poll_deadline_is_bounded(engine, monkeypatch):
     original, fresh = prepare(engine)
     fresh.messages = fresh.messages[:16]

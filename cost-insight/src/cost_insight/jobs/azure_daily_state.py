@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import date, timedelta
+from datetime import date
 
 NAME = "azure-dev-utilization-daily-state"
 PATH = "/api/v1/namespaces/apps/configmaps/" + NAME
@@ -20,6 +20,25 @@ def identity_hash(keys):
 
 def bypass_identity(region, machine):
     return identity_hash([region + "|" + machine])
+
+
+def validate_publish(day, previous):
+    target = date.fromisoformat(day)
+    if target.isoformat() != day:
+        raise ValueError("invalid daily target date")
+    if previous is None:
+        return 0  # No history: do not invent a missed-day count.
+    if (not isinstance(previous, dict) or previous.get("status") != "settled"
+            or not isinstance(previous.get("day"), str)):
+        raise ValueError("previous daily execution is not settled; no replay")
+    old_day = date.fromisoformat(previous["day"])
+    if old_day.isoformat() != previous["day"] or old_day >= target:
+        raise ValueError("duplicate, future or invalid previous daily date; no replay")
+    if (type(previous.get("end_offset")) is not int or previous["end_offset"] < 0
+            or type(previous.get("committed")) is not int
+            or previous["committed"] != previous["end_offset"]):
+        raise ValueError("previous daily settled offsets are unknown or inconsistent")
+    return (target - old_day).days - 1
 
 
 class DailyState:
@@ -76,14 +95,21 @@ class DailyState:
             return
 
     def current(self):
-        return json.loads(self.read()[1].get("current.json", "null"))
+        data = self.read()[1]
+        if not data:
+            return None
+        current = json.loads(data["current.json"])
+        if not isinstance(current, dict):
+            raise TypeError("invalid daily current summary; never adopt unknown history")
+        return current
 
-    def claim_publish(self, day):
+    def claim_publish(self, day, previous=None):
+        validate_publish(day, previous)
+
         def change(data):
             old = json.loads(data.get("current.json", "null"))
-            if old is not None and (old.get("status") != "settled"
-                    or old.get("day") != str(date.fromisoformat(day) - timedelta(days=1))):
-                raise ValueError("unsettled execution, duplicate day or daily gap; no replay")
+            if canonical(old) != canonical(previous) or (old is None and data):
+                raise ValueError("previous daily state changed; broker baseline is stale")
             updates = {"current.json": {"day": day, "status": "publishing", "pod_uid": self.owner}}
             if old is not None:
                 updates["recent.json"] = old

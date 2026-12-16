@@ -494,9 +494,10 @@ def retry_tail(engine, reader, consumer, producer, *, day, replay_days, record_b
                original, start_offset, topic):
     """Drain only this day's newly produced retries with a fresh consumer.
 
-    original is run_originals' returned dict; start_offset is the first retry's
-    offset. The caller closes consumer and the ObservedReader's native reader,
-    then verifies final broker end/committed offsets and SQL/bypass accounting.
+    original is run_originals' returned dict, validated by daily.validate_originals;
+    start_offset is the first retry's offset. The caller closes consumer and the
+    ObservedReader's native reader, then verifies final broker end/committed offsets
+    and SQL/bypass accounting.
     """
     totals = {'processed': 0, 'done': 0, 'retry': 0, 'bypass': 0, 'rows_inserted': 0,
               'db_errors': 0, 'consecutive_db_errors': 0}
@@ -514,15 +515,6 @@ def retry_tail(engine, reader, consumer, producer, *, day, replay_days, record_b
             raise WorkerStopped('invalid retry scope')
         azure.validate_day(date.fromisoformat(day), replay_days=replay_days)
         keys = original['retry_keys']
-        counters = ('processed', 'done', 'retry', 'bypass', 'consecutive_db_errors')
-        if (any(type(original[k]) is not int or original[k] < 0 for k in counters)
-                or not 1 <= original['processed'] <= MAX_ORIGINALS
-                or original['processed'] != original['done'] + original['retry']
-                or original['bypass'] != 0 or original['consecutive_db_errors'] >= 5
-                or not isinstance(keys, list) or any(type(k) is not str for k in keys)
-                or len(set(keys)) != len(keys) or len(keys) != original['retry']
-                or _hash(keys) != original['retry_key_sha256']):
-            raise WorkerStopped('invalid original retry evidence')
         if (consumer.config.get('enable_auto_commit') is not False or consumer.paused()
                 or producer.topic != topic or consumer.partitions_for_topic(topic) != {0}
                 or (consumer.assignment() and consumer.assignment() != {tp})):

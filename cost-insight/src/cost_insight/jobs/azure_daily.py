@@ -1,5 +1,6 @@
 """Azure Dev UTC T-3 daily publication and fail-closed whole-day drain."""
 import contextlib
+import json
 import os
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -11,6 +12,7 @@ from cost_insight.jobs.azure_daily_state import (
     DailyState,
     bypass_identity,
     identity_hash,
+    validate_publish,
 )
 from cost_insight.utilization import azure, azure_queue, transport
 from cost_insight.utilization.schema import machines
@@ -157,6 +159,7 @@ def close_once(stack, consumer):
 
 def publish(engine, profile, state, day):
     previous = state.current()
+    missed_days = validate_publish(day, previous)
     with contextlib.ExitStack() as stack:
         consumer = transport.consumer()
         stack.callback(consumer.close)
@@ -164,10 +167,7 @@ def publish(engine, profile, state, day):
         if previous is None:
             require_baseline(before, committed=None, end=0)
         else:
-            if previous.get("status") != "settled":
-                raise ValueError("previous daily execution is not settled")
             require_baseline(before, committed=previous["end_offset"], end=previous["end_offset"])
-        state.claim_publish(day)
         snapshot = azure.fetch_inventory(date.fromisoformat(day), profile, require_source_dates=True)
         if (snapshot["account_id"] != azure.ACCOUNT_ID or snapshot["usage_date"] != day
                 or snapshot["selected_source_dates"] != [day]
@@ -186,10 +186,16 @@ def publish(engine, profile, state, day):
                   "identity_sha256": identity_hash(bypass_identity(x["region"], x["machine_id"]) for x in instances),
                   "selected_source_dates": [day], "start_offset": before["end"],
                   "start_committed": before["committed"]}
-        require_baseline(broker_snapshot(consumer), committed=before["committed"], end=before["end"])
+        def before_publish():
+            require_baseline(broker_snapshot(consumer), committed=before["committed"], end=before["end"])
+            state.claim_publish(day, previous)
+            if missed_days:
+                print(json.dumps({"event": "azure_daily_gap", "previous_day": previous["day"],
+                                  "day": day, "missed_days": missed_days}, sort_keys=True))
+
         producer = transport.Producer()
         stack.callback(producer.close)
-        published = azure_queue.publish_day(snapshot, producer, recompute=False)
+        published = azure_queue.publish_day(snapshot, producer, recompute=False, before_publish=before_publish)
         require_baseline(broker_snapshot(consumer), committed=before["committed"], end=before["end"] + published)
         if published != len(keys):
             raise ValueError("daily publication count mismatch")
@@ -201,16 +207,17 @@ def publish(engine, profile, state, day):
 def publication_for_day(state, day):
     # Covers publisher scheduling delay + its one-hour deadline; read-only wait.
     deadline = time.monotonic() + 65 * 60
-    previous_day = str(date.fromisoformat(day) - timedelta(days=1))
     for attempt in range(131):
         if attempt and time.monotonic() >= deadline:
             break
         current = state.current()
         if isinstance(current, dict) and current.get("day") == day and current.get("status") == "published":
             return current
-        waiting = (current is None or (isinstance(current, dict) and (
-            (current.get("day") == day and current.get("status") == "publishing")
-            or (current.get("day") == previous_day and current.get("status") == "settled"))))
+        waiting = current is None or (isinstance(current, dict)
+                                      and current.get("day") == day and current.get("status") == "publishing")
+        if isinstance(current, dict) and current.get("status") == "settled":
+            validate_publish(day, current)
+            waiting = True
         if not waiting:
             raise ValueError("wrong day or unavailable publication state; no consumption")
         remaining = deadline - time.monotonic()

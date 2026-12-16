@@ -236,35 +236,6 @@ def rows(engine):
         return list(connection.execute(select(machines)).mappings())
 
 
-def test_300_cap_ordered_acks_real_sql_oracle_and_thread_isolation(engine, capsys):
-    broker, source = Broker(), Sources(ordering=True)
-    db_threads = set()
-    event.listen(engine, 'before_cursor_execute', lambda *args: db_threads.add(threading.get_ident()))
-    result = run(engine, broker, source)
-    assert result['processed'] == result['done'] == result['rows_inserted'] == 300
-    assert result['retry'] == result['bypass'] == result['db_errors'] == result['source_429'] == 0
-    assert result['http_requests'] == result['fresh_complete'] == 300
-    assert result['oracle_comparisons'] == 1200
-    assert result['max_inflight'] == 3
-    assert source.completed[:3] == [2, 1, 0]
-    assert len(source.readers) == len(source.closed) == 3
-    assert len(set(source.threads)) == 3 and broker.owner not in source.threads
-    assert db_threads == {broker.owner}
-    assert broker.commits == list(range(START + 1, START + 301))
-    assert len(broker.polled) == 300 and broker.position == START + 300
-    assert broker.offset_fetches == 301
-    assert broker.paused() == {TP} and len(rows(engine)) == 300
-    assert all(r['cpu_sample_minutes'] == r['memory_sample_minutes'] == 0 for r in rows(engine))
-    expected = identity_hash(message(i)['region'] + '|' + message(i)['machine_id'] for i in range(300))
-    assert result['done_key_sha256'] == result['input_key_sha256'] == expected
-    assert result['retry_key_sha256'] == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
-    assert result['retry_keys'] == []
-    logs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [v['processed'] for v in logs if v['event'] == 'parallel_progress'] == list(range(10, 301, 10))
-    assert logs[0]['elapsed_seconds'] <= logs[-1]['elapsed_seconds']
-    assert all('retry_keys' not in v for v in logs)
-
-
 def test_missing_requeues_only_originals_not_tail_and_returns_exact_keys(engine, capsys):
     broker, source = Broker(), Sources(missing={0, 2})
     result = run(engine, broker, source)

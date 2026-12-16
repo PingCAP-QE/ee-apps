@@ -72,9 +72,28 @@ The daily worker fills missing pairs only. It handles retries at the queue tail
 with a fresh consumer. After the initial attempt and three queue retries, a
 permanent gap is recorded before acknowledgment; a bypass is not a success.
 Check the final SQL identity counts, bypass records and committed/end offsets,
-not just the CronJob result. If a day is unsettled, do not clear the state,
-reset offsets or republish the day. Suspend both schedules and reconcile
-publication, queue and SQL evidence before any separately authorized repair.
+not just the CronJob result. A previous calendar day may be older than yesterday:
+publication can continue for the current UTC T-3 only when the previous execution
+is settled and its known end offset equals both broker committed and end. The
+`recent.json` summary retains that actual previous settled day, not a synthetic
+adjacent day. A skipped calendar day emits a redacted JSON event
+`azure_daily_gap` with `previous_day`, `day` and integer `missed_days`; it does not
+automatically backfill the missing days or send an external notification. A first
+execution without history cannot infer a gap. Same-day duplicates, future or
+invalid previous dates, unknown offsets and unsettled executions remain blocked.
+The drain waits for today's publication even after older settled history, within
+its existing 65-minute bound; it never consumes an older day instead.
+
+Billing inventory, SQL and candidate validation, producer initialization and the
+final read-only broker baseline check precede the publication claim. A read-only
+failure therefore fails the Job without leaving a publishing intent. Immediately
+before the first possible Kafka send, resourceVersion CAS must still match the
+exact previous summary used for those reads; a concurrent or changed baseline
+cannot be adopted. Once claimed, an uncertain state write, Kafka publication,
+SQL write or ACK still cannot be taken over or automatically retried. If a day is
+unsettled, do not clear the state, reset offsets or republish the day. Suspend
+both schedules and reconcile publication, queue and SQL evidence before any
+separately authorized repair.
 
 ## Manual queue scope and commands
 
