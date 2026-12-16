@@ -3,7 +3,6 @@ import copy
 import importlib.util
 import io
 import json
-import os
 import socket
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,13 +15,10 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import OperationalError
 
 from cost_insight.utilization import azure, azure_queue, transport
+from cost_insight.utilization import azure_backfill_worker as worker
 from cost_insight.utilization.schema import machines
 from test_azure_utilization import HTTP, VMSS, Credential, native_response
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/azure_backfill_worker.py"
-spec = importlib.util.spec_from_file_location("azure_backfill_worker", SCRIPT)
-worker = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(worker)
 DAY = "2026-12-07"
 
 
@@ -111,12 +107,6 @@ def engine():
 
 def source(payload=None, opener=None):
     native = azure.AzureReader(credential=Credential(), opener=opener or HTTP(payload or native_response()))
-    path = os.environ.get("AZURE_BACKFILL_OPS_PATH")
-    if path:
-        spec = importlib.util.spec_from_file_location("frozen_ops", path)
-        ops = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ops)
-        return ops.ObservedReader(native)
     return Observed(native)
 
 
@@ -495,6 +485,16 @@ def test_resume_existing_414_records_preserves_146_facts_and_isolates_target(eng
         assert [m["retry"] for m in broker.polls if m["machine_id"] == target] == [1, 2, 3]
     assert broker.position == len(broker.messages)
     assert all(m["retry"] <= 3 for m in broker.messages)
+
+
+def test_script_entry_is_the_same_packaged_worker():
+    script = Path(__file__).resolve().parents[1] / "scripts/azure_backfill_worker.py"
+    spec = importlib.util.spec_from_file_location("legacy_worker", script)
+    legacy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(legacy)
+    assert legacy.process_one is worker.process_one
+    assert legacy.WorkerStopped is worker.WorkerStopped
+    assert legacy.DB_ERROR_LIMIT == worker.DB_ERROR_LIMIT
 
 
 def test_released_transport_waits_for_broker_confirmation():

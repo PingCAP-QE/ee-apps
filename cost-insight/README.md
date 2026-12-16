@@ -48,8 +48,9 @@ Tencent resource utilization is off by default and does not change billing,
 allocation or the ordinary cost pages. V1, V2 and the old cleanup draft remain
 in Git history.
 
-Azure Dev machine utilization remains explicitly invoked, with no new scheduled
-job. Billing discovery reads only UTC day D from the approved public billing view
+Azure Dev machine utilization supports [daily UTC T-3 collection](docs/azure-utilization-backfill.md#daily-utc-t-3)
+and separate explicit backfills. Scheduling and activation are managed in `ee-ops`.
+Billing discovery reads only UTC day D from the approved public billing view
 and publishes complete machine/day messages to a dedicated Kafka topic; workers
 query that same UTC day and write existing machine-day facts without a task-state
 table. CPU uses native daily average/maximum; memory is the complement of Azure
