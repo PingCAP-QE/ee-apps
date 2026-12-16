@@ -160,13 +160,19 @@ GitHub permissions and lifetime. Management/invitation tokens are never read by
 the endpoint. Request concurrency, body/header sizes and upstream timeouts are
 bounded. No API/GitHub credential is placed in the candidate source workspace.
 
-GitHub token broker delegates to this endpoint only after its caller policy
-allows a single-repository `contents: read` request, the full `owner/repo` matches
-an explicit `gsa.repository_patterns` entry, and App installation discovery returns
-not found. Configuring `gsa.url` alone does not enable a global fallback. This
-endpoint independently authorizes the original caller and exact registered fork;
-a broker pattern match is not approval. The returned PAT retains its original
-permissions and lifetime, without the App token's repository-scope guarantee.
+GSA owns advisory registrations and the source caller allowlist. A new advisory
+needs no duplicate caller/repository grant in GitHub token broker's App policy.
+The general broker authenticates the caller and delegates only a single-repository
+`contents: read` request matching its deployment-level `gsa.repository_patterns`
+route, after App installation discovery explicitly returns not found. It checks
+coverage without minting when App policy denies the request; an App-covered
+repository stays subject to App policy and is never delegated to bypass it.
+Configure a stable route once (for example `"*/*"`), then onboard each advisory
+here. URL-only configuration still disables delegation. This endpoint independently
+TokenReviews the relay/original caller and authorizes the exact registered fork;
+a route match is not approval. Expired, disabled, revoked or unready registrations
+are denied on every request. The returned PAT retains its original permissions
+and lifetime, without the App token's repository-scope guarantee.
 
 Deploy the service, TokenReview RBAC, TLS and caller policy first. Upgrade the git
 helper and all HTTP client consumers before enabling the broker URL and fork

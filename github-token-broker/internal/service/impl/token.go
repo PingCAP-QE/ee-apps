@@ -96,6 +96,19 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		if errors.Is(err, authz.ErrCallerNotAllowed) ||
 			errors.Is(err, authz.ErrRepositoryNotAllowed) ||
 			errors.Is(err, authz.ErrPermissionNotAllowed) {
+			// App grants do not authorize GSA sources. Discover coverage
+			// without minting an unauthorized App token; after a definitive
+			// miss, GSA independently checks the caller and registration.
+			requested := authz.NormalizePermissions(payload.Permissions)
+			if canDelegateGSA(cfg.GSA, owner, repository, repositories, requested) {
+				_, discoveryErr := s.minter.FindInstallation(ctx, owner, repository)
+				if errors.Is(discoveryErr, githubapp.ErrNoInstallation) {
+					return s.issueGSA(ctx, cfg, caller, owner, repository, repositories, requested)
+				}
+				if discoveryErr != nil {
+					return nil, s.appFailure(caller, owner, repository, discoveryErr)
+				}
+			}
 			return nil, tokenapi.MakeForbidden(err)
 		}
 		return nil, tokenapi.MakeBadRequest(err)
@@ -121,37 +134,10 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
-		qualifiedRepo := owner + "/" + repository
-		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" &&
-			cfg.GSA.MatchesRepository(qualifiedRepo) && len(repositories) == 1 &&
-			strings.EqualFold(repositories[0], repository) && len(permissions) == 1 && permissions["contents"] == "read" {
-			value, delegateErr := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), qualifiedRepo)
-			if errors.Is(delegateErr, gsadelegate.ErrDenied) {
-				return nil, tokenapi.MakeForbidden(gsadelegate.ErrDenied)
-			}
-			if delegateErr != nil {
-				return nil, tokenapi.MakeGsaUnavailable(gsadelegate.ErrUnavailable)
-			}
-			s.metrics.Request("gsa", true)
-			s.auditIssue(caller, owner, repository, repositories, permissions, "gsa")
-			// GSA owns authorization and source credentials. Do not claim
-			// App-style scope/expiry or cache its original source PAT.
-			return &tokenapi.TokenResult{Token: value, Source: "gsa"}, nil
+		if errors.Is(err, githubapp.ErrNoInstallation) && canDelegateGSA(cfg.GSA, owner, repository, repositories, permissions) {
+			return s.issueGSA(ctx, cfg, caller, owner, repository, repositories, permissions)
 		}
-		reason := "upstream"
-		switch {
-		case errors.Is(err, githubapp.ErrNoInstallation):
-			reason = "no_installation"
-		case errors.Is(err, context.DeadlineExceeded):
-			reason = "timeout"
-		case errors.Is(err, context.Canceled):
-			reason = "canceled"
-		}
-		s.logger.Warn("repository-scoped App authorization failed",
-			"namespace", caller.Namespace, "service_account", caller.ServiceAccount,
-			"owner", owner, "repository", repository, "reason", reason)
-		// Existing HTTP clients treat 403 as terminal; 404/5xx may use a PAT.
-		return nil, tokenapi.MakeForbidden(errors.New("repository-scoped App authorization is unavailable"))
+		return nil, s.appFailure(caller, owner, repository, err)
 	}
 
 	s.metrics.Request(token.Source, true)
@@ -170,6 +156,44 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		result.InstallationID = &installationID
 	}
 	return result, nil
+}
+
+func canDelegateGSA(cfg config.GSA, owner, repository string, repositories []string, permissions map[string]string) bool {
+	return cfg.URL != "" && cfg.MatchesRepository(owner+"/"+repository) &&
+		len(repositories) == 1 && strings.EqualFold(repositories[0], repository) &&
+		len(permissions) == 1 && permissions["contents"] == "read"
+}
+
+func (s *Token) issueGSA(ctx context.Context, cfg *config.Config, caller authz.Caller, owner, repository string, repositories []string, permissions map[string]string) (*tokenapi.TokenResult, error) {
+	value, err := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), owner+"/"+repository)
+	if errors.Is(err, gsadelegate.ErrDenied) {
+		return nil, tokenapi.MakeForbidden(gsadelegate.ErrDenied)
+	}
+	if err != nil {
+		return nil, tokenapi.MakeGsaUnavailable(gsadelegate.ErrUnavailable)
+	}
+	s.metrics.Request("gsa", true)
+	s.auditIssue(caller, owner, repository, repositories, permissions, "gsa")
+	// GSA owns authorization and source credentials. Do not claim App-style
+	// scope/expiry or put this original source PAT in the App token cache.
+	return &tokenapi.TokenResult{Token: value, Source: "gsa"}, nil
+}
+
+func (s *Token) appFailure(caller authz.Caller, owner, repository string, err error) error {
+	reason := "upstream"
+	switch {
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		reason = "no_installation"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	}
+	s.logger.Warn("repository-scoped App authorization failed",
+		"namespace", caller.Namespace, "service_account", caller.ServiceAccount,
+		"owner", owner, "repository", repository, "reason", reason)
+	// Existing HTTP clients treat 403 as terminal; 404/5xx may use a PAT.
+	return tokenapi.MakeForbidden(errors.New("repository-scoped App authorization is unavailable"))
 }
 
 func (s *Token) auditIssue(caller authz.Caller, owner, repository string, repositories []string, permissions map[string]string, source string) {

@@ -93,6 +93,45 @@ func TestMint(t *testing.T) {
 	}
 }
 
+func TestFindInstallationDoesNotIssueCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		wantMissing bool
+		wantID      int64
+	}{
+		{name: "covered", status: 200, body: `{"id":42}`, wantID: 42},
+		{name: "not covered", status: 404, body: `{"message":"Not Found"}`, wantMissing: true},
+		{name: "forbidden", status: 403, body: `{"message":"Forbidden"}`},
+		{name: "rate limited", status: 429, body: `{"message":"rate limited"}`},
+		{name: "unavailable", status: 500, body: `{"message":"unavailable"}`},
+		{name: "missing id", status: 200, body: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v3/repos/acme/widget/installation" {
+					t.Errorf("discovery issued an unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			client, err := New(123456, writeTestKey(t, false), server.URL, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := client.FindInstallation(context.Background(), "acme", "widget")
+			if id != tc.wantID || errors.Is(err, ErrNoInstallation) != tc.wantMissing || (err == nil) != (tc.wantID != 0) || requests != 1 {
+				t.Fatalf("discovery id=%d error=%v requests=%d", id, err, requests)
+			}
+		})
+	}
+}
+
 func TestMintDefaultsToTargetRepository(t *testing.T) {
 	var tokenRequest map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

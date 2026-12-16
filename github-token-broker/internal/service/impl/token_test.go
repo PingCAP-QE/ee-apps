@@ -21,11 +21,18 @@ import (
 )
 
 type fakeMinter struct {
-	token githubapp.Token
-	err   error
-	calls int
-	repos []string
-	perms map[string]string
+	lookupErr   error
+	lookupCalls int
+	token       githubapp.Token
+	err         error
+	calls       int
+	repos       []string
+	perms       map[string]string
+}
+
+func (f *fakeMinter) FindInstallation(context.Context, string, string) (int64, error) {
+	f.lookupCalls++
+	return 42, f.lookupErr
 }
 
 func (f *fakeMinter) Mint(_ context.Context, _, _ string, repositories []string, permissions map[string]string) (githubapp.Token, error) {
