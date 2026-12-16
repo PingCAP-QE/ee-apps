@@ -93,7 +93,7 @@ func TestMint(t *testing.T) {
 	}
 }
 
-func TestMintWithoutNarrowing(t *testing.T) {
+func TestMintDefaultsToTargetRepository(t *testing.T) {
 	var tokenRequest map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -112,14 +112,17 @@ func TestMintWithoutNarrowing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Mint(context.Background(), "acme", "widget", nil, nil); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := tokenRequest["repositories"]; ok {
-		t.Fatalf("did not expect repositories in request: %#v", tokenRequest)
-	}
-	if _, ok := tokenRequest["permissions"]; ok {
-		t.Fatalf("did not expect permissions in request: %#v", tokenRequest)
+	for _, repos := range [][]string{nil, {}} {
+		if _, err := client.Mint(context.Background(), "acme", "widget", repos, nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		repositories, ok := tokenRequest["repositories"].([]any)
+		if !ok || len(repositories) != 1 || repositories[0] != "widget" {
+			t.Fatalf("expected target-only repositories in request: %#v", tokenRequest)
+		}
+		if _, ok := tokenRequest["permissions"]; ok {
+			t.Fatalf("did not expect permissions in request: %#v", tokenRequest)
+		}
 	}
 }
 

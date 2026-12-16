@@ -19,7 +19,8 @@ import (
 type IssueRequestBody struct {
 	// Target repository in owner/name form.
 	Repo string `form:"repo" json:"repo" xml:"repo"`
-	// Optional repository names to narrow the token to.
+	// Optional explicit repository names, including the target. Defaults to the
+	// target alone; additional repositories require literal policy grants.
 	Repositories []string `form:"repositories,omitempty" json:"repositories,omitempty" xml:"repositories,omitempty"`
 	// Optional GitHub permissions subset.
 	Permissions map[string]string `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
@@ -28,14 +29,15 @@ type IssueRequestBody struct {
 // IssueResponseBody is the type of the "token" service "issue" endpoint HTTP
 // response body.
 type IssueResponseBody struct {
-	// GitHub App installation token, or the original source bot PAT when source is
-	// gsa.
+	// Repository-scoped GitHub App installation token, or the original source bot
+	// PAT authorized by GSA broker when source is gsa.
 	Token *string `form:"token,omitempty" json:"token,omitempty" xml:"token,omitempty"`
 	// Token expiry (RFC3339).
 	ExpiresAt *string `form:"expires_at,omitempty" json:"expires_at,omitempty" xml:"expires_at,omitempty"`
 	// GitHub App installation ID.
 	InstallationID *int64 `form:"installation_id,omitempty" json:"installation_id,omitempty" xml:"installation_id,omitempty"`
-	// Token source.
+	// Token source: app for a scoped installation token, gsa for an independently
+	// authorized source credential.
 	Source *string `form:"source,omitempty" json:"source,omitempty" xml:"source,omitempty"`
 }
 

@@ -43,7 +43,7 @@ be regenerated and revalidated, rather than reusing approval metadata.
 
 The existing GCP Linux pipeline contract must be deployed first. It checks plan
 expiry, configured destination, full commit/tree and supported build inputs,
-authenticates checkout through GitHub token broker (which delegates App-uncovered repositories to GSA broker), and
+authenticates checkout through GitHub token broker (which delegates App-uncovered repositories only when they match explicit `gsa.repository_patterns`, with independent GSA broker authorization), and
 skips publisher/TiUP delivery. Neither checkout nor later compilation Tasks mount a source PAT Secret. Checkout alone uses its projected Kubernetes identity. This is step credential scoping within the existing shared runtime,
 not namespace or candidate-code isolation.
 

@@ -102,7 +102,7 @@ func TestAuthorize(t *testing.T) {
 				MaxPermissions: map[string]string{"contents": "read"},
 			}},
 		}}}
-		if _, err := policy.Authorize(caller, "example-org", "anything", []string{"anything", "another"}, nil); err != nil {
+		if _, err := policy.Authorize(caller, "example-org", "anything", []string{"anything"}, nil); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
@@ -120,6 +120,87 @@ func TestAuthorize(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestAuthorizeRepositoryScope(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		repos   []string
+		wantErr error
+	}{
+		{name: "missing grant repositories", wantErr: ErrRepositoryNotAllowed},
+		{name: "empty grant repositories", allowed: []string{}, wantErr: ErrRepositoryNotAllowed},
+		{name: "wildcard target", allowed: []string{"*"}},
+		{name: "wildcard explicit target", allowed: []string{"*"}, repos: []string{"example-repo"}},
+		{name: "wildcard duplicate target", allowed: []string{"*"}, repos: []string{"EXAMPLE-REPO", "example-repo"}},
+		{name: "wildcard cannot authorize extra repositories", allowed: []string{"*"}, repos: []string{"example-repo", "another-repo"}, wantErr: ErrRepositoryNotAllowed},
+		{name: "explicit repositories", allowed: []string{"example-repo", "another-repo"}, repos: []string{"example-repo", "another-repo"}},
+		{name: "unlisted repository", allowed: []string{"example-repo"}, repos: []string{"example-repo", "another-repo"}, wantErr: ErrRepositoryNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := testPolicy(map[string]string{"contents": "read"})
+			policy.Rules[0].Allow[0].Repositories = tc.allowed
+			_, err := policy.Authorize(policy.Rules[0].Caller, "example-org", "example-repo", tc.repos, nil)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Authorize error=%v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateRepositoryScope(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		repos   []string
+		invalid bool
+	}{
+		{name: "omitted", invalid: true},
+		{name: "empty", repos: []string{}, invalid: true},
+		{name: "blank", repos: []string{" "}, invalid: true},
+		{name: "invalid pattern", repos: []string{"tidb-gsa-["}, invalid: true},
+		{name: "owner path", repos: []string{"owner/tidb-gsa-*"}, invalid: true},
+		{name: "wildcard", repos: []string{"*"}},
+		{name: "trimmed wildcard", repos: []string{" * "}},
+		{name: "prefix pattern", repos: []string{"tidb-gsa-*"}},
+		{name: "pattern with literal", repos: []string{"tidb-gsa-*", "tools-repo"}},
+		{name: "explicit list", repos: []string{"example-repo", "another-repo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := testPolicy(map[string]string{"contents": "read"})
+			policy.Rules[0].Allow[0].Repositories = tc.repos
+			if err := policy.Validate(); (err != nil) != tc.invalid {
+				t.Fatalf("Validate error=%v, want invalid=%t", err, tc.invalid)
+			}
+		})
+	}
+}
+
+func TestAuthorizeRepositoryPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name, repo string
+		allowed    []string
+		repos      []string
+		wantErr    error
+	}{
+		{name: "prefix match", repo: "tidb-gsa-123", allowed: []string{"tidb-gsa-*"}},
+		{name: "case insensitive", repo: "TIDB-GSA-123", allowed: []string{"tidb-gsa-*"}, repos: []string{"tidb-gsa-123"}},
+		{name: "different prefix denied", repo: "tiflash-gsa-123", allowed: []string{"tidb-gsa-*"}, wantErr: ErrRepositoryNotAllowed},
+		{name: "multiple patterns", repo: "tiflash-gsa-123", allowed: []string{"tidb-gsa-*", "tiflash-gsa-*"}},
+		{name: "pattern does not authorize another matching repo", repo: "tidb-gsa-123", allowed: []string{"tidb-gsa-*"}, repos: []string{"tidb-gsa-123", "tidb-gsa-456"}, wantErr: ErrRepositoryNotAllowed},
+		{name: "additional literal grant", repo: "tidb-gsa-123", allowed: []string{"tidb-gsa-*", "tools-repo"}, repos: []string{"tidb-gsa-123", "tools-repo"}},
+		{name: "infix match", repo: "tidb-gsa-123", allowed: []string{"*-gsa-*"}},
+		{name: "infix mismatch", repo: "tidb-123", allowed: []string{"*-gsa-*"}, wantErr: ErrRepositoryNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := testPolicy(map[string]string{"contents": "read"})
+			policy.Rules[0].Allow[0].Repositories = tc.allowed
+			_, err := policy.Authorize(policy.Rules[0].Caller, "example-org", tc.repo, tc.repos, nil)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Authorize error=%v, want %v", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestAuthorizeAdditiveAllow(t *testing.T) {
@@ -255,6 +336,35 @@ func TestAuthorizeAdditiveAllow(t *testing.T) {
 				t.Fatalf("expected %v, got %v", tt.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestPatternGrantsRemainAdditive(t *testing.T) {
+	for _, patternFirst := range []bool{false, true} {
+		pattern := Allow{Owner: "*", Repositories: []string{"*"}, MaxPermissions: map[string]string{"contents": "read"}}
+		literal := Allow{Owner: "example-org", Repositories: []string{"example-repo", "another-repo"}, MaxPermissions: map[string]string{"contents": "write", "pull_requests": "read"}}
+		allows := []Allow{pattern, literal}
+		if !patternFirst {
+			allows = []Allow{literal, pattern}
+		}
+		policy := testPolicy(nil)
+		caller := policy.Rules[0].Caller
+		policy.Rules = []Rule{{Caller: caller, Allow: allows[:1]}, {Caller: caller, Allow: allows[1:]}}
+		for _, repos := range [][]string{nil, {"example-repo", "another-repo"}} {
+			_, err := policy.Authorize(caller, "example-org", "example-repo", repos, map[string]string{"contents": "write", "pull_requests": "read"})
+			if err != nil {
+				t.Fatalf("pattern-first=%t repos=%v: explicit grant denied: %v", patternFirst, repos, err)
+			}
+		}
+	}
+}
+
+func TestAuthorizeDoesNotCombinePermissionGrants(t *testing.T) {
+	policy := testPolicy(map[string]string{"contents": "read"})
+	policy.Rules[0].Allow = append(policy.Rules[0].Allow, Allow{Owner: "example-org", Repositories: []string{"*"}, MaxPermissions: map[string]string{"pull_requests": "read"}})
+	_, err := policy.Authorize(policy.Rules[0].Caller, "example-org", "example-repo", nil, map[string]string{"contents": "read", "pull_requests": "read"})
+	if !errors.Is(err, ErrPermissionNotAllowed) {
+		t.Fatalf("combined permission grants: %v", err)
 	}
 }
 

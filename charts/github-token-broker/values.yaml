@@ -70,10 +70,12 @@ github:
     name: github-app-credentials
     key: privateKey.pem
 
-# Optional delegation after repository installation discovery returns not found.
-# Empty url keeps the existing App-only behavior and mounts no additional trust.
+# Explicit GSA delegation after an App installation miss for contents: read.
+# Both URL and a matching owner/repository pattern are required; no default fallback.
 gsa:
   url: ""
+  repositoryPatterns: []
+  # No required naming scheme. Example: ["example-org/private-*", "example-org/*-review-*"]
   caConfigMap: ""
   caKey: ca.crt
 

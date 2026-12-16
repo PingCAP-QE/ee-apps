@@ -250,11 +250,12 @@ func (t *Transport) mint(ctx context.Context, repo string, perms map[string]stri
 		return "", time.Time{}, &DelegationError{}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("read broker response: %w", err)
-	}
+	// The status is an authorization decision even if its body is truncated.
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return "", time.Time{}, &DenialError{StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(body))}
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("read broker response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", time.Time{}, fmt.Errorf("token broker returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

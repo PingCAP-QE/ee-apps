@@ -12,48 +12,51 @@ where user credentials are blocked but GitHub App installation tokens are not.
 2. The broker authenticates the caller with the Kubernetes `TokenReview` API.
 3. The caller is authorized against the configured policy (default deny).
 4. The broker resolves the GitHub App installation for the target repository
-   and mints an installation token. Tokens can be narrowed to specific
-   repositories and permissions.
-5. If repository installation discovery returns not found and `gsa.url` is
-   configured, delegate to GSA broker. It independently authenticates both the
-   relay and original caller, and validates registration and current access.
-   If `gsa.url` is empty, preserve the original not-found response immediately.
-   Policy denials, mint failures, rate limits, timeouts and upstream errors never
-   trigger delegation. The broker has no local PAT fallback.
+   and mints a token restricted to the authorized repository set and permissions.
+   An omitted or empty request repository list defaults to the target alone.
+5. Delegate to GSA broker only when App installation discovery returns not found,
+   `gsa.url` is configured, the full `owner/repo` matches an explicit
+   `gsa.repository_patterns` entry, and the request is single-repository
+   `contents: read`. GSA broker independently authorizes the caller and registered
+   fork. An empty pattern list disables delegation, even with a configured URL.
 
 The GitHub App private key only ever lives in the broker pod (mounted from a
 Secret). Callers receive short-lived installation tokens (about one hour).
 
-GSA credentials have `source: "gsa"` and no `expires_at`: they are the source
-bot's original PAT, not a narrowed or short-lived installation token. Neither
-broker nor the updated git helper caches them. The helper reports the actual
-source and supports `check-gsa-support` so checkout can reject older helper
-images before requesting a PAT. HTTP responses prohibit caching. GSA failure
-is terminal; it does not fall back to a locally stored PAT. A delegation outage
-returns HTTP 503 with `goa-error: gsa_unavailable`; the HTTP client preserves
-that error and suppresses its static-token fallback. Actual GSA denials remain
-403. Unsupported GSA scopes keep the original App not-found result without
-calling GSA. Successful App and GSA issuance both emit token-free caller,
-repository, permission and source audit events.
+Successful issuance emits a token-free caller, repository, permission and source
+audit event. Non-delegated App issuance failures return the fixed message
+`repository-scoped App authorization is unavailable`; server logs record a
+sanitized failure category. HTTP clients treat this 403 as terminal, suppressing
+static-token fallback for these failures. Network failures before reaching the
+broker and clients' own credentials are outside the broker's guarantee.
 
-Upgrade every HTTP client consumer (including tibuild and chatops) and the git
-helper before enabling `gsa.url`. Older HTTP clients do not recognize the new
-terminal error and may cache GSA credentials.
-
-Optional configuration (disabled by default):
+### Explicit GSA delegation
 
 ```yaml
 gsa:
   url: https://gsa-onboarding.tibuild.svc:8443
   ca_file: /etc/github-token-broker/gsa-ca/ca.crt
+  repository_patterns:
+    - example-org/private-*
+    - example-org/*-review-*
 ```
 
-The relay uses `auth.token_file` for its own service identity and forwards the
-original caller's verified bearer proof for independent TokenReview. GSA broker
-owns the allowed caller list and all advisory registrations. Existing broker
-policy still authorizes the caller/repository/permissions before App discovery.
-Only a single repository with `contents: read` can be delegated; no additional
-client scenario or credential-selection parameter is introduced.
+Patterns match the complete `owner/repository` name case-insensitively. They only
+select delegation candidates: they do not bypass caller policy or prove that a
+repository is an approved GSA fork. There is no required repository naming scheme;
+configure patterns for the actual registered forks. The GSA
+broker separately TokenReviews the relay and original caller and checks the
+approved registration, immutable fork identity, expiry, fresh readiness, source
+credential fingerprint and live membership. URL-only configuration is not a
+global fallback. App mint failures, transport errors and rate limits never delegate.
+
+GSA owns the source PAT and returns `source: "gsa"` without an App installation ID
+or claimed expiry. The PAT retains its original GitHub permissions and lifetime;
+the App token's repository-scope guarantee does not apply to it. Neither broker
+nor updated clients cache GSA credentials. GSA denials return 403; GSA outages
+return terminal 503 with `goa-error: gsa_unavailable`, suppressing static-token
+fallback. Upgrade the git helper and all HTTP client consumers before enabling
+delegation. The general broker stores no PAT and never chooses one locally.
 
 The implementation uses
 [`google/go-github`](https://github.com/google/go-github) and
@@ -84,9 +87,11 @@ Content-Type: application/json
 `repositories` and `permissions` are optional:
 
 - omitted `permissions` defaults to `{"contents": "read"}`;
-- `repositories` omitted means the token covers the whole installation (useful
-  for submodules). For requests that include any `write` permission the broker
-  narrows the token to the target repository unless `repositories` is given.
+- omitted or empty `repositories` defaults to the target repository for both
+  read and write requests; App tokens never cover the entire installation by default;
+- an explicit list must include the target, and any additional repositories must
+  be named literally in the same policy grant. Request lists contain repository
+  names, not policy patterns.
 
 Response:
 
@@ -135,7 +140,7 @@ policy:
         service_account: checkout
       allow:
         - owner: example-org          # or "*" for any owner
-          repositories: ["*"]       # repository names, ["*"], or [] for all
+          repositories: ["*"]       # required nonempty names or target patterns
           max_permissions:
             contents: read
 ```
@@ -149,14 +154,31 @@ For a caller, the broker evaluates all matching `allow` entries. An entry
 matches when:
 
 - the owner matches (`*` matches any owner);
-- the target repository and any `repositories` narrowing are covered by the
-  entry's `repositories` list (`["*"]` or an empty list covers all repositories
-  of the owner);
+- the target repository matches a name or glob pattern in the entry's required,
+  nonempty `repositories` list (case-insensitive);
+- every explicitly requested additional repository is listed literally in that
+  same entry; patterns only authorize the current target;
 - `max_permissions` covers the requested permissions (`write` implies `read`).
 
 The request is allowed when **any** matching entry grants it. Entries for the
 same owner are additive, so a policy can grant `contents: write` to one
 repository and `contents: read` to another under the same owner.
+One entry must cover the full repository set and all requested permissions;
+permissions are never combined across entries.
+
+Patterns such as `tidb-gsa-*` and `*-gsa-*` are examples of general glob
+matching, with no special meaning assigned to `tidb` or `gsa`. They select target
+repositories. `"*"`
+continues to match any target. Matching does not enumerate other repositories or
+add them to the token. For example, `["tidb-gsa-*", "tools-repo"]` permits a
+target `tidb-gsa-123` plus an explicitly requested `tools-repo`, but does not
+permit adding `tidb-gsa-456` through the pattern. Patterns use Go's
+`path.Match` syntax and cannot contain an owner/path prefix. Missing, null,
+empty or malformed repository lists reject configuration loading.
+
+Repository restrictions constrain repository-level permissions. Organization-level
+permissions such as `members` are still controlled by the owner's
+`max_permissions` and are not made repository-scoped by GitHub's repository list.
 
 When no entry grants the request, the broker returns HTTP 403 with one of:
 
@@ -167,6 +189,35 @@ When no entry grants the request, the broker returns HTTP 403 with one of:
   repository is covered, but the requested permission exceeds the grant.
 
 Error responses never include token material.
+
+### Upgrade and compatibility
+
+Request and response formats are unchanged, and existing `"*"` policies still
+load. The following behavior changes are intentional:
+
+- Set missing/null/empty `allow.repositories` to concrete names or an intentional
+  target pattern before upgrading. Invalid startup policies prevent startup;
+  invalid hot reloads retain the previous valid policy.
+- Default read tokens only cover the target. Submodule workflows must request
+  credentials for each repository, or explicitly request a finite repository set
+  authorized by literal names in one grant. `"*"` no longer authorizes additional
+  repositories in one token.
+- GSA delegation requires both `gsa.url` and matching `gsa.repository_patterns`.
+  Existing URL-only configurations no longer delegate. GSA's independent approval
+  checks and original source-PAT permissions remain unchanged.
+- Non-delegated App discovery, mint, timeout and upstream failures now return
+  terminal 403 responses rather than triggering HTTP clients' compatibility PAT fallback.
+
+Upgrade every broker instance before adding new patterns: older versions treat
+`tidb-gsa-*` in caller policy as a literal name. Also upgrade every binary consuming
+the configuration before adding `gsa.repository_patterns`, even an empty list:
+older binaries reject this unknown field and retain their previous configuration
+on reload. Until all instances are upgraded, old brokers can still issue broad
+App tokens or delegate from URL-only configuration. The new broker authorizes the effective repository set
+before cache lookup, so it cannot reuse installation-wide or differently scoped
+entries. This does not revoke previously issued tokens or invalidate client
+caches; clear those caches and revoke old credentials or wait for their expiry
+when enforcing the new boundary.
 
 ## Configuration
 

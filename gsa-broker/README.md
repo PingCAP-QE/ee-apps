@@ -160,10 +160,17 @@ GitHub permissions and lifetime. Management/invitation tokens are never read by
 the endpoint. Request concurrency, body/header sizes and upstream timeouts are
 bounded. No API/GitHub credential is placed in the candidate source workspace.
 
-Deploy the service, TokenReview RBAC, TLS and caller policy first. Roll out the updated git helper and all HTTP client consumers
-(including tibuild and chatops) before enabling the optional GSA URL in GitHub token broker. Its App path is unchanged and only
-installation-discovery not-found errors can reach this endpoint. Pipeline
-checkout uses a short-lived projected Kubernetes identity instead of a source
-PAT Secret. The operator build-plan CLI still runs in the trusted GSA/operator
-context to validate source pins; generated PipelineRuns contain no source PAT
-workspace. Publishing this service does not enable common tibuild GSA creation.
+GitHub token broker delegates to this endpoint only after its caller policy
+allows a single-repository `contents: read` request, the full `owner/repo` matches
+an explicit `gsa.repository_patterns` entry, and App installation discovery returns
+not found. Configuring `gsa.url` alone does not enable a global fallback. This
+endpoint independently authorizes the original caller and exact registered fork;
+a broker pattern match is not approval. The returned PAT retains its original
+permissions and lifetime, without the App token's repository-scope guarantee.
+
+Deploy the service, TokenReview RBAC, TLS and caller policy first. Upgrade the git
+helper and all HTTP client consumers before enabling the broker URL and fork
+patterns. Checkout uses its projected Kubernetes identity instead of a source-PAT
+Secret. The trusted controller and operator CLI retain their configured credentials
+for reconciliation and source-pin validation. Publishing this service does not
+enable common tibuild GSA creation.

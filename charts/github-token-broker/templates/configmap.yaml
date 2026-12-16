@@ -26,6 +26,10 @@ data:
     {{- if .Values.gsa.url }}
     gsa:
       url: {{ .Values.gsa.url | quote }}
+      {{- if .Values.gsa.repositoryPatterns }}
+      repository_patterns:
+        {{- toYaml .Values.gsa.repositoryPatterns | nindent 8 }}
+      {{- end }}
       {{- if .Values.gsa.caConfigMap }}
       ca_file: /etc/github-token-broker/gsa-ca/ca.crt
       {{- end }}

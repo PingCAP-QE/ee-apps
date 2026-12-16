@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,44 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadRepositoryScope(t *testing.T) {
+	for _, external := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, setting string
+			invalid       bool
+		}{
+			{name: "omitted", invalid: true},
+			{name: "null", setting: "repositories: null", invalid: true},
+			{name: "empty", setting: "repositories: []", invalid: true},
+			{name: "pattern and literal", setting: "repositories: ['tidb-gsa-*', 'example-repo']"},
+			{name: "wildcard", setting: "repositories: ['*']"},
+			{name: "pattern", setting: "repositories: ['tidb-gsa-*']"},
+			{name: "explicit", setting: "repositories: ['example-repo']"},
+		} {
+			t.Run(fmt.Sprintf("%s/external=%t", tc.name, external), func(t *testing.T) {
+				content := strings.Replace(minimalConfig, `repositories: ["*"]`, tc.setting, 1)
+				path := writeConfig(t, content)
+				if external {
+					parts := strings.SplitN(content, "policy:\n", 2)
+					if err := os.WriteFile(filepath.Join(filepath.Dir(path), "policy.yaml"), []byte(parts[1]), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(parts[0]+"policy:\n  file: policy.yaml\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err := Load(path)
+				if (err != nil) != tc.invalid {
+					t.Fatalf("Load error=%v, want invalid=%t", err, tc.invalid)
+				}
+				if err != nil && !strings.Contains(err.Error(), "repositories") {
+					t.Fatalf("unexpected policy validation error: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestLoadCacheMinRemaining(t *testing.T) {
 	cfg, err := Load(writeConfig(t, minimalConfig+`
 cache:
@@ -136,6 +175,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `},
 		{name: "missing private key", content: `
@@ -146,6 +186,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `},
 		{name: "unknown field", content: minimalConfig + "\nunknown_field: true\n"},
@@ -160,6 +201,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `},
 		{name: "negative rate limit", content: `
@@ -173,6 +215,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `},
 		{name: "invalid policy", content: `
@@ -250,6 +293,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `
 	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
@@ -295,6 +339,7 @@ policy:
     - caller: {namespace: ci, service_account: checkout}
       allow:
         - owner: example-org
+          repositories: ["example-repo"]
           max_permissions: {contents: read}
 `
 	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {

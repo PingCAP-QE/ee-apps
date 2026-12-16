@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
     title: GitHub Token Broker
-    description: Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.
+    description: Issues repository-scoped GitHub App tokens and explicitly matched, independently authorized GSA source credentials.
     version: 0.1.0
 servers:
     - url: http://localhost:8080
@@ -49,7 +49,7 @@ paths:
             tags:
                 - token
             summary: issue token
-            description: Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.
+            description: Issue an App token for the authorized repository set. Only single-repository contents:read requests matching configured GSA patterns may delegate after App installation discovery returns not found. GSA source PATs retain their original scope and lifetime.
             operationId: token#issue
             requestBody:
                 required: true
@@ -189,7 +189,7 @@ components:
                     items:
                         type: string
                         example: Fugit maxime sit voluptas illum dolores.
-                    description: Optional repository names to narrow the token to.
+                    description: Optional explicit repository names, including the target. Defaults to the target alone; additional repositories require literal policy grants.
                     example:
                         - Dolore perferendis et quia dicta impedit.
                         - Et est qui voluptatem.
@@ -219,14 +219,14 @@ components:
                     format: int64
                 source:
                     type: string
-                    description: Token source.
+                    description: 'Token source: app for a scoped installation token, gsa for an independently authorized source credential.'
                     example: app
                     enum:
                         - app
                         - gsa
                 token:
                     type: string
-                    description: GitHub App installation token, or the original source bot PAT when source is gsa.
+                    description: Repository-scoped GitHub App installation token, or the original source bot PAT authorized by GSA broker when source is gsa.
                     example: Architecto quo nesciunt quam maxime neque.
             example:
                 expires_at: "1979-07-25T08:20:51Z"
@@ -238,4 +238,4 @@ components:
                 - source
 tags:
     - name: token
-      description: Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.
+      description: Issues scoped App tokens and delegates explicitly matched single-repository reads to GSA broker after an App installation miss.

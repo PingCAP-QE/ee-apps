@@ -26,6 +26,7 @@ type Token struct {
 // Minter mints installation tokens. permissions may be nil to request all
 // permissions granted to the App (callers should normally narrow them).
 type Minter interface {
+	// An empty repositories list defaults to the target repository.
 	Mint(ctx context.Context, owner, repository string, repositories []string, permissions map[string]string) (Token, error)
 }
 
@@ -65,8 +66,12 @@ func New(appID int64, privateKeyPath, baseURL string, timeout time.Duration) (*C
 }
 
 // Mint resolves the App installation for the repository and creates an
-// installation token, optionally narrowed to repositories and permissions.
+// installation token scoped to explicit repositories (the target by default)
+// and optionally narrowed permissions.
 func (c *Client) Mint(ctx context.Context, owner, repository string, repositories []string, permissions map[string]string) (Token, error) {
+	if len(repositories) == 0 {
+		repositories = []string{repository}
+	}
 	installation, response, err := c.api.Apps.GetRepositoryInstallation(ctx, owner, repository)
 	if err != nil {
 		if isNotFound(response, err) {

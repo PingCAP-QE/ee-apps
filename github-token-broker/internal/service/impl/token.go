@@ -85,8 +85,13 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 	if err := validateNarrowing(payload.Repositories, repository); err != nil {
 		return nil, tokenapi.MakeBadRequest(err)
 	}
+	repositories := normalizeRepositories(payload.Repositories)
+	if len(repositories) == 0 {
+		// Never request an installation-wide token, including for reads.
+		repositories = []string{repository}
+	}
 
-	permissions, err := cfg.EffectivePolicy().Authorize(caller, owner, repository, payload.Repositories, payload.Permissions)
+	permissions, err := cfg.EffectivePolicy().Authorize(caller, owner, repository, repositories, payload.Permissions)
 	if err != nil {
 		if errors.Is(err, authz.ErrCallerNotAllowed) ||
 			errors.Is(err, authz.ErrRepositoryNotAllowed) ||
@@ -97,11 +102,6 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 	}
 
 	s.cache.SetTTLMargin(cfg.Cache.TTLMargin)
-	repositories := normalizeRepositories(payload.Repositories)
-	if len(repositories) == 0 && hasWrite(permissions) {
-		// Never hand out an installation-wide write token by default.
-		repositories = []string{repository}
-	}
 
 	key := cacheKey(owner, repository, repositories, permissions)
 	token, err := s.cache.GetOrMint(ctx, key, func(ctx context.Context) (cache.Token, error) {
@@ -109,10 +109,8 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		minted, err := s.minter.Mint(ctx, owner, repository, repositories, permissions)
 		s.metrics.MintDuration(time.Since(start))
 		if err != nil {
-			// A repository without an App installation is refused. Handing back a
-			// configured static PAT here would answer a narrowed request
-			// ("contents: read on owner/repo") with a token that is neither
-			// narrowed nor scoped, so it is not a fallback at all.
+			// Only App tokens belong in this cache. GSA authorizes each
+			// eligible request independently after an installation miss.
 			return cache.Token{}, err
 		}
 		return cache.Token{
@@ -123,13 +121,11 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
-		// Only installation discovery can produce ErrNoInstallation. Never
-		// delegate policy denials, mint failures, rate limits or transport errors.
-		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" {
-			if len(permissions) != 1 || permissions["contents"] != "read" || (len(repositories) != 0 && (len(repositories) != 1 || !strings.EqualFold(repositories[0], repository))) {
-				return nil, tokenapi.MakeNotFound(err)
-			}
-			value, delegateErr := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), owner+"/"+repository)
+		qualifiedRepo := owner + "/" + repository
+		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.URL != "" &&
+			cfg.GSA.MatchesRepository(qualifiedRepo) && len(repositories) == 1 &&
+			strings.EqualFold(repositories[0], repository) && len(permissions) == 1 && permissions["contents"] == "read" {
+			value, delegateErr := s.delegate.Exchange(ctx, cfg.GSA, cfg.Auth.TokenFile, authn.CallerTokenFromContext(ctx), qualifiedRepo)
 			if errors.Is(delegateErr, gsadelegate.ErrDenied) {
 				return nil, tokenapi.MakeForbidden(gsadelegate.ErrDenied)
 			}
@@ -138,17 +134,24 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 			}
 			s.metrics.Request("gsa", true)
 			s.auditIssue(caller, owner, repository, repositories, permissions, "gsa")
-			// No expiry is claimed for a static PAT; never put it in App cache.
+			// GSA owns authorization and source credentials. Do not claim
+			// App-style scope/expiry or cache its original source PAT.
 			return &tokenapi.TokenResult{Token: value, Source: "gsa"}, nil
 		}
+		reason := "upstream"
 		switch {
 		case errors.Is(err, githubapp.ErrNoInstallation):
-			return nil, tokenapi.MakeNotFound(err)
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return nil, tokenapi.MakeTimeout(err)
-		default:
-			return nil, tokenapi.MakeUpstream(err)
+			reason = "no_installation"
+		case errors.Is(err, context.DeadlineExceeded):
+			reason = "timeout"
+		case errors.Is(err, context.Canceled):
+			reason = "canceled"
 		}
+		s.logger.Warn("repository-scoped App authorization failed",
+			"namespace", caller.Namespace, "service_account", caller.ServiceAccount,
+			"owner", owner, "repository", repository, "reason", reason)
+		// Existing HTTP clients treat 403 as terminal; 404/5xx may use a PAT.
+		return nil, tokenapi.MakeForbidden(errors.New("repository-scoped App authorization is unavailable"))
 	}
 
 	s.metrics.Request(token.Source, true)
@@ -244,15 +247,6 @@ func normalizeRepositories(repositories []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func hasWrite(permissions map[string]string) bool {
-	for _, level := range permissions {
-		if level == "write" {
-			return true
-		}
-	}
-	return false
 }
 
 func cacheKey(owner, repository string, repositories []string, permissions map[string]string) string {

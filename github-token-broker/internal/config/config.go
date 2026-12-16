@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -33,11 +34,23 @@ type Config struct {
 	policy *authz.Policy
 }
 
-// GSA optionally delegates repositories without an App installation. No PAT is
-// loaded by this provider. Empty URL preserves the original App-only behavior.
+// GSA delegates only explicitly matched repositories to the independent GSA
+// authorization service. An empty pattern list disables delegation.
 type GSA struct {
-	URL    string `yaml:"url"`
-	CAFile string `yaml:"ca_file"`
+	URL                string   `yaml:"url"`
+	CAFile             string   `yaml:"ca_file"`
+	RepositoryPatterns []string `yaml:"repository_patterns"`
+}
+
+// MatchesRepository selects delegation candidates, not an authorization result.
+// Patterns match the complete owner/repository name, case-insensitively.
+func (g GSA) MatchesRepository(repository string) bool {
+	for _, pattern := range g.RepositoryPatterns {
+		if matched, err := path.Match(strings.ToLower(pattern), strings.ToLower(repository)); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 // Server configures the HTTP listener and optional additional HTTPS listener.
@@ -183,6 +196,17 @@ func (c *Config) Validate() error {
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 			return fmt.Errorf("gsa.url must be an HTTPS origin without credentials, query or fragment")
 		}
+	}
+	for i, pattern := range c.GSA.RepositoryPatterns {
+		pattern = strings.TrimSpace(pattern)
+		parts := strings.Split(pattern, "/")
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return fmt.Errorf("gsa.repository_patterns must contain owner/repository patterns")
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("gsa.repository_patterns: %w", err)
+		}
+		c.GSA.RepositoryPatterns[i] = pattern
 	}
 	if strings.TrimSpace(c.Server.Address) == "" {
 		return fmt.Errorf("server.address is required")

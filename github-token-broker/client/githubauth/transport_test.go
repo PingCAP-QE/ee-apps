@@ -164,6 +164,41 @@ func TestTransportDoesNotFallBackWhenBrokerDenies(t *testing.T) {
 	}
 }
 
+func TestTransportTruncatedDenialNeverFallsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"forbidden", http.StatusForbidden}, {"unauthorized", http.StatusUnauthorized}} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "1000")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("denied"))
+			}))
+			defer broker.Close()
+			calls, fallbacks := 0, 0
+			base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+			})
+			transport := testTransport(t, broker.URL, "static-fallback", base)
+			transport.onFallback = func(string, error) { fallbacks++ }
+			client := &http.Client{Transport: transport}
+			response, err := client.Get("https://api.github.com/repos/pingcap/tidb/git/ref/heads/master")
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			var denial *DenialError
+			if !errors.As(err, &denial) || denial.StatusCode != tc.status {
+				t.Fatalf("truncated denial returned %v; want terminal status %d", err, tc.status)
+			}
+			if calls != 0 || fallbacks != 0 {
+				t.Fatalf("denial used a fallback: GitHub calls=%d fallback calls=%d", calls, fallbacks)
+			}
+		})
+	}
+}
+
 // A broker that fails without answering falls back: that is availability, not
 // an authorization decision.
 func TestTransportFallsBackOnTransientBrokerFailure(t *testing.T) {
