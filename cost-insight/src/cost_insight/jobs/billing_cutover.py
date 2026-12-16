@@ -49,10 +49,13 @@ def assert_legacy_delete(connection, params):
     assert_legacy_scope(connection, params['vendor'], params['account_id'], start, end)
 
 
-def public_summary_lineage_sql(alias: str) -> str:
+def public_summary_lineage_sql(alias: str, *, scoped: bool = False) -> str:
     """No currency/date heuristic: a new price belongs to its exact source row."""
+    # Redundant constants bound the summary scan when the outer query is one source/day.
+    scope = ("pub_source.vendor=:vendor AND pub_source.account_id=:account_id "
+             "AND pub_source.usage_date=:usage_date AND ") if scoped else ""
     return f"""EXISTS (SELECT 1 FROM cost_bq_export_summary_daily pub_source
-      WHERE pub_source.vendor={alias}.vendor AND pub_source.account_id={alias}.account_id
+      WHERE {scope}pub_source.vendor={alias}.vendor AND pub_source.account_id={alias}.account_id
         AND pub_source.usage_date={alias}.usage_date
         AND pub_source.source_row_hash={alias}.source_summary_row_hash
         AND pub_source.source_schema_version='{PROFILE}')"""

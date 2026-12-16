@@ -379,6 +379,62 @@ def fetch_billing_day(client, scope: BillingScope, *, budget: QueryBudget) -> Fr
     """One bounded SELECT of a view, never a physical-table snapshot or raw fallback."""
     from google.cloud import bigquery
 
+    sql = build_billing_query(scope)
+    parameters = [
+        bigquery.ScalarQueryParameter('account_id', 'STRING', scope.account_id),
+        bigquery.ScalarQueryParameter('usage_date', 'DATE', scope.usage_date),
+        bigquery.ArrayQueryParameter('billing_periods', 'DATE', sorted(scope.billing_periods)),
+    ]
+    if scope.account_id == F04:
+        parameters.append(bigquery.ScalarQueryParameter('used_by', 'STRING', F04_TAG))
+    try:
+        return freeze_billing_day(scope, _fetch_bounded_rows(client, sql, parameters, budget))
+    except BaseException:
+        budget.failed = True
+        raise
+
+
+def fetch_alibaba_billing_day(client, usage_date: date, *, budget: QueryBudget) -> FrozenBillingDay:
+    """Discover every applicable month before reading the partitioned Alibaba view."""
+    try:
+        return _collect_alibaba_billing_day(client, usage_date, budget)
+    except BaseException:
+        budget.failed = True
+        raise
+
+
+def _collect_alibaba_billing_day(client, usage_date, budget):
+    from google.cloud import bigquery
+
+    account = '5028760335873601'
+    table = f'{DATASET}.alibaba_resource_daily_cost'
+    rows = _fetch_bounded_rows(client,
+        f'SELECT billing_period, COUNT(*) AS source_rows FROM `{table}` '
+        'WHERE account_id = @account_id AND usage_date = @usage_date GROUP BY billing_period', [
+            bigquery.ScalarQueryParameter('account_id', 'STRING', account),
+            bigquery.ScalarQueryParameter('usage_date', 'DATE', usage_date),
+        ], budget)
+    if not rows:
+        raise ValueError('Alibaba billing source day is empty')
+    scope = BillingScope('alibaba', account, usage_date,
+                         tuple(sorted(_day(row['billing_period']) for row in rows)))
+    expected = {_day(row['billing_period']): row['source_rows'] for row in rows}
+    if any(type(count) is not int or count <= 0 for count in expected.values()):
+        raise ValueError('Alibaba billing period row count is invalid')
+    if sum(expected.values()) > min(100_000, budget.max_rows - budget.collected_rows):
+        raise ValueError('Alibaba billing day exceeds the row budget')
+    frozen = fetch_billing_day(client, scope, budget=budget)
+    actual = dict.fromkeys(scope.billing_periods, 0)
+    for row in frozen.summaries:
+        actual[row['export_partition_date']] += 1
+    if actual != expected:
+        raise ValueError('Alibaba billing period row coverage changed')
+    return frozen
+
+
+def _fetch_bounded_rows(client, sql, parameters, budget):
+    from google.cloud import bigquery
+
     if budget.failed:
         raise ValueError('Public billing query budget is stopped')
     job = None
@@ -387,15 +443,7 @@ def fetch_billing_day(client, scope: BillingScope, *, budget: QueryBudget) -> Fr
         cap = min(budget.per_query_scan_bytes, budget.total_scan_bytes - budget.scanned_bytes)
         if cap <= 0:
             raise ValueError('Public billing scan budget exhausted')
-        parameters = [
-            bigquery.ScalarQueryParameter('account_id', 'STRING', scope.account_id),
-            bigquery.ScalarQueryParameter('usage_date', 'DATE', scope.usage_date),
-            bigquery.ArrayQueryParameter('billing_periods', 'DATE', sorted(scope.billing_periods)),
-        ]
-        if scope.account_id == F04:
-            parameters.append(bigquery.ScalarQueryParameter('used_by', 'STRING', F04_TAG))
         options = {'query_parameters': parameters, 'maximum_bytes_billed': cap, 'use_query_cache': False}
-        sql = build_billing_query(scope)
         preview = client.query(sql, job_config=bigquery.QueryJobConfig(dry_run=True, **options),
                                location=LOCATION, timeout=30, retry=None, job_retry=None)
         if type(preview.total_bytes_processed) is not int or not 0 <= preview.total_bytes_processed <= cap:
@@ -427,7 +475,7 @@ def fetch_billing_day(client, scope: BillingScope, *, budget: QueryBudget) -> Fr
         if type(actual) is not int or not 0 <= actual <= cap:
             raise ValueError('Unknown or over-budget public billing actual scan')
         budget.scanned_bytes += actual
-        return freeze_billing_day(scope, rows)
+        return rows
     except BaseException:
         budget.failed = True
         if job is not None:

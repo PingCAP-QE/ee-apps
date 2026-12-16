@@ -219,7 +219,21 @@ def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
             f'SELECT {columns} FROM {table} WHERE {SCOPE}' + lock), params).mappings()]
     if not any(stored.values()):
         for table in (ATTRIBUTION, SERVING, PUBLICATION):
-            if connection.execute(text(f'SELECT 1 FROM {table} WHERE {SCOPE} LIMIT 1' + lock), params).first():
+            predicate, index = SCOPE, ''
+            if table == SERVING:
+                hint = (' FORCE INDEX(idx_resource_serving_owner_date)'
+                        if connection.dialect.name != 'sqlite' else '')
+                # Only a proven native-only domain permits narrowing the all-basis check.
+                edges = [connection.execute(text(
+                    f'SELECT basis_key FROM {table}{hint} '
+                    f'ORDER BY basis_key {order} LIMIT 1'
+                )).scalar_one_or_none() for order in ('ASC', 'DESC')]
+                if edges == ['native', 'native']:
+                    predicate += " AND basis_key='native'"
+                    index = hint
+            if connection.execute(text(
+                f'SELECT 1 FROM {table}{index} WHERE {predicate} LIMIT 1' + lock
+            ), params).first():
                 raise ValueError('Orphan billing output is not an empty legacy day')
     return stored
 
@@ -357,7 +371,7 @@ def _assert_old_scope(connection, frozen, binding, previous, previous_version):
                 raise ValueError('Overlapping failed/running legacy owner requires reconciliation')
 
 
-def _write_day(connection, frozen, binding):
+def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
     _assert_registry(connection, frozen)
     if frozen.scope.vendor in _TCMS_ALLOCATION_VENDORS and not binding['tcms_allocation_table']:
         raise ValueError(f'tcms_allocation_table is required for {frozen.scope.vendor} attribution refresh')
@@ -370,6 +384,9 @@ def _write_day(connection, frozen, binding):
                             "VALUES(:name,'{}','never') " + conflict), {'name': name})
     state = _locked_state(connection, frozen)
     previous = state.watermark
+    if (require_empty_first_day and not previous
+            and state_store.get_job_state(connection, _queue_name(frozen), for_update=True)):
+        raise ValueError('First daily import conflicts with an existing attribution queue')
     params = _params(frozen)
     queue = (state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
              if previous.get('stage') == 'complete' else None)
@@ -454,14 +471,16 @@ def _complete(connection, frozen, binding):
 
 def sync_billing_day(engine, frozen: FrozenBillingDay, *, owner: str, run_id: str,
                      lookup_digest: str, authority: ReplacementAuthority | None = None,
-                     enabled: bool = False, tcms_allocation_table: str | None = None) -> dict:
+                     enabled: bool = False, tcms_allocation_table: str | None = None,
+                     require_empty_first_day: bool = False) -> dict:
     if not enabled:
         raise ValueError('Public billing requires explicit opt-in')
     _validate(frozen, authority)
     _assert_target(engine, authority)
     binding = _binding(frozen, owner, run_id, lookup_digest, authority, tcms_allocation_table)
     try:
-        state = replay_safe_transaction(engine, lambda c: _write_day(c, frozen, binding))
+        state = replay_safe_transaction(engine, lambda c: _write_day(
+            c, frozen, binding, require_empty_first_day=require_empty_first_day))
     except StatementError as exc:
         exc.hide_parameters = True  # Frozen rows include resource and person labels.
         raise

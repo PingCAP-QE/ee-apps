@@ -909,16 +909,26 @@ def test_nonempty_legacy_day_never_auto_authorizes_without_a_snapshot(pub_engine
     assert deletes == []
 
 
-@pytest.mark.parametrize('orphan', ['cost_attribution_daily', 'cost_resource_serving_daily',
-                                  'cost_resource_serving_publication'])
-def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, watch_deletes, orphan):
+@pytest.mark.parametrize('orphan,basis', [
+    ('cost_attribution_daily', None),
+    *[('cost_resource_serving_daily', basis) for basis in
+      (None, 'native', 'amortized', 'zz_future_basis')],
+    *[('cost_resource_serving_publication', basis) for basis in
+      (None, 'native', 'amortized')],
+])
+def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, watch_deletes, orphan, basis):
     frozen = freeze_billing_day(scope(), [source_row()])
     with pub_engine.begin() as c:
         evidence = inspect_legacy_billing_day(c, frozen.scope)
         assert all(t['row_count'] == 0 and t['partitions'] == [] for t in evidence['tables'].values())
         lookup = reference_digest(c, frozen.scope)
-        c.execute(text(f'INSERT INTO {orphan}(vendor,account_id,usage_date) VALUES(:v,:a,:d)'),
-            {'v': 'gcp', 'a': 'pingcap-testing-account', 'd': '2026-12-11'})
+        columns, values = ('', '') if orphan == 'cost_attribution_daily' else (',basis_key', ',:basis')
+        c.execute(text(f'INSERT INTO {orphan}(vendor,account_id,usage_date{columns}) '
+                       f'VALUES(:v,:a,:d{values})'),
+            {'v': 'gcp', 'a': 'pingcap-testing-account', 'd': '2026-12-11', 'basis': basis})
+        c.exec_driver_sql("INSERT INTO cost_resource_serving_daily "
+                         "(vendor,account_id,usage_date,basis_key) "
+                         "VALUES('gcp','other-account','2026-12-11','native')")
     deletes = watch_deletes()
     for snapshot in (None, evidence):
         with pytest.raises(ValueError, match='Orphan'):
@@ -926,6 +936,127 @@ def test_no_old_facts_does_not_hide_orphan_outputs(pub_engine, watch_deletes, or
                 lookup_digest=lookup, enabled=True, authority=ReplacementAuthority.local_fixture(
                     frozen, 'input-approval', legacy_snapshot=snapshot))
     assert deletes == []
+
+
+def test_empty_legacy_day_uses_index_when_serving_basis_domain_is_native(pub_engine):
+    with pub_engine.begin() as c:
+        c.exec_driver_sql('CREATE INDEX idx_resource_serving_owner_date '
+                         'ON cost_resource_serving_daily '
+                         '(basis_key,vendor,account_id,owner_key,usage_date)')
+        c.exec_driver_sql("INSERT INTO cost_resource_serving_daily "
+                         "(vendor,account_id,usage_date,basis_key) "
+                         "VALUES('gcp','other-account','2026-12-11','native')")
+    statements = []
+
+    def observe(c, cur, sql, parameters, *unused):
+        if sql.startswith('SELECT') and 'FROM cost_resource_serving_daily' in sql:
+            statements.append((sql, parameters))
+
+    event.listen(pub_engine, 'before_cursor_execute', observe)
+    try:
+        with pub_engine.connect() as c:
+            evidence = inspect_legacy_billing_day(c, scope())
+            assert all(t['row_count'] == 0 for t in evidence['tables'].values())
+            sql, parameters = next((sql, params) for sql, params in statements
+                                   if sql.startswith('SELECT 1'))
+            assert "basis_key='native'" in sql
+            plan = c.exec_driver_sql('EXPLAIN QUERY PLAN ' + sql, parameters).all()
+            assert any('SEARCH cost_resource_serving_daily USING COVERING INDEX '
+                       'idx_resource_serving_owner_date' in row[3] for row in plan)
+            endpoints = [sql for sql, _ in statements if sql.startswith('SELECT basis_key')]
+            assert len(endpoints) == 2
+            assert any('ORDER BY basis_key ASC LIMIT 1' in sql for sql in endpoints)
+            assert any('ORDER BY basis_key DESC LIMIT 1' in sql for sql in endpoints)
+    finally:
+        event.remove(pub_engine, 'before_cursor_execute', observe)
+
+
+@pytest.mark.parametrize('edges', [
+    ('native', 'native'), ('amortized', 'native'), (None, 'native'), (None, None),
+])
+def test_mysql_empty_day_only_locks_the_requested_account_day(edges):
+    from unittest.mock import Mock
+
+    from cost_insight.jobs.sync_pub_ci_qa_billing import _stored_billing_rows
+
+    connection = Mock()
+    connection.dialect.name = 'mysql'
+    endpoints = iter(edges)
+    statements = []
+
+    def execute(statement, parameters=None):
+        sql = str(statement)
+        statements.append((sql, parameters))
+        result = Mock()
+        result.mappings.return_value = []
+        result.first.return_value = None
+        if sql.startswith('SELECT basis_key'):
+            result.scalar_one_or_none.return_value = next(endpoints)
+        return result
+
+    connection.execute.side_effect = execute
+    _stored_billing_rows(connection, scope(), for_update=True)
+    probes = [sql for sql, _ in statements if sql.startswith('SELECT basis_key')]
+    assert probes == [
+        'SELECT basis_key FROM cost_resource_serving_daily '
+        'FORCE INDEX(idx_resource_serving_owner_date) '
+        f'ORDER BY basis_key {order} LIMIT 1' for order in ('ASC', 'DESC')
+    ]
+    checks = [(sql, params) for sql, params in statements if sql.startswith('SELECT 1')]
+    assert len(checks) == 3
+    for sql, params in checks:
+        assert 'WHERE vendor=:vendor AND account_id=:account_id AND usage_date=:usage_date' in sql
+        assert sql.endswith('LIMIT 1 FOR UPDATE')
+        assert params == {'vendor': 'gcp', 'account_id': 'pingcap-testing-account',
+                          'usage_date': date(2026, 12, 11)}
+    serving = next(sql for sql, _ in checks if 'FROM cost_resource_serving_daily' in sql)
+    assert ("AND basis_key='native'" in serving) == (edges == ('native', 'native'))
+
+
+@pytest.mark.parametrize('basis', [None, 'amortized', 'zz_future_basis'])
+@pytest.mark.parametrize('other', ['vendor', 'account_id', 'usage_date'])
+def test_other_window_basis_never_rejects_this_empty_day(pub_engine, basis, other):
+    frozen = freeze_billing_day(scope(), [source_row()])
+    unrelated = {'vendor': 'gcp', 'account_id': 'pingcap-testing-account',
+                 'usage_date': '2026-12-11', 'basis': basis}
+    unrelated[other] = '2026-12-10' if other == 'usage_date' else 'other'
+    with pub_engine.begin() as c:
+        c.execute(text('INSERT INTO cost_resource_serving_daily '
+                       '(vendor,account_id,usage_date,basis_key) '
+                       'VALUES(:vendor,:account_id,:usage_date,:basis)'), unrelated)
+        c.exec_driver_sql("INSERT INTO cost_resource_serving_daily "
+                         "(vendor,account_id,usage_date,basis_key) "
+                         "VALUES('gcp','native-other-account','2026-12-11','native')")
+    statements = []
+
+    def observe(c, cur, sql, *unused):
+        if sql.startswith('SELECT 1 FROM cost_resource_serving_daily'):
+            statements.append(sql)
+
+    event.listen(pub_engine, 'before_cursor_execute', observe)
+    try:
+        evidence, args = _legacy_replacement_args(pub_engine, frozen, 'unrelated-basis')
+        assert all(t['row_count'] == 0 for t in evidence['tables'].values())
+        assert statements and all('basis_key=' not in sql for sql in statements)
+        assert sync_billing_day(pub_engine, frozen, **args)['stage'] == 'complete'
+    finally:
+        event.remove(pub_engine, 'before_cursor_execute', observe)
+
+
+def test_empty_serving_domain_keeps_original_orphan_query(pub_engine):
+    statements = []
+
+    def observe(c, cur, sql, *unused):
+        if sql.startswith('SELECT 1 FROM cost_resource_serving_daily'):
+            statements.append(sql)
+
+    event.listen(pub_engine, 'before_cursor_execute', observe)
+    try:
+        with pub_engine.connect() as c:
+            inspect_legacy_billing_day(c, scope())
+        assert len(statements) == 1 and 'basis_key=' not in statements[0]
+    finally:
+        event.remove(pub_engine, 'before_cursor_execute', observe)
 
 
 @pytest.mark.parametrize('arrived', [False, True])

@@ -170,7 +170,10 @@ def run_refresh_cost_attribution_from_summary(
         if (split_day or transaction_guard) and isinstance(exc, StatementError):
             # Staged INSERT parameters can include employee identities and billing details.
             exc.hide_parameters = True
-        LOG.exception("refresh_cost_attribution_from_summary failed")
+        if transaction_guard:
+            LOG.error("Guarded attribution refresh failed (%s)", type(exc).__name__)
+        else:
+            LOG.exception("refresh_cost_attribution_from_summary failed")
         try:
             with engine.begin() as connection:
                 if transaction_guard:
@@ -183,7 +186,8 @@ def run_refresh_cost_attribution_from_summary(
                     state = state_store.get_job_state(connection, job_name)
                     mark_failure = attribution_committed or (state and state.last_status == "running")
                 if mark_failure:
-                    state_store.mark_job_failed(connection, job_name, watermark, repr(exc))
+                    state_store.mark_job_failed(connection, job_name, watermark,
+                                                type(exc).__name__ if transaction_guard else repr(exc))
         except Exception:  # noqa: BLE001 - bookkeeping must not mask the original failure
             LOG.warning("Could not persist attribution failure state; preserving original error")
         raise
