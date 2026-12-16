@@ -33,8 +33,8 @@ type Config struct {
 	policy *authz.Policy
 }
 
-// GSA optionally delegates repositories without an App installation. No PAT is
-// loaded by this provider. Empty URL preserves the original App-only behavior.
+// GSA retains legacy delegation settings for configuration compatibility.
+// Raw source PATs cannot be repository-scoped and are no longer issued.
 type GSA struct {
 	URL    string `yaml:"url"`
 	CAFile string `yaml:"ca_file"`

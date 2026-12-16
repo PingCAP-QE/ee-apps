@@ -46,7 +46,10 @@ For example, creating a git tag (`POST /git/tags`) requests only
 
 Tokens are cached by repository and permission set until five minutes before
 expiry. Requests without a repository path, requests to other hosts, and
-requests the broker denies use `FallbackToken` when it is configured.
+transient broker failures may use `FallbackToken` when configured. HTTP 401/403
+denials are terminal even if the response body is truncated. GSA delegation
+failures are also terminal. Current brokers return 403 when scoped App issuance
+is unavailable, so those failures cannot substitute a static PAT.
 
 ## Pinned (command-scoped) mode
 

@@ -70,7 +70,7 @@ github:
     name: github-app-credentials
     key: privateKey.pem
 
-# Optional delegation after repository installation discovery returns not found.
+# Legacy delegation settings. Current brokers refuse unscoped GSA PAT issuance.
 # Empty url keeps the existing App-only behavior and mounts no additional trust.
 gsa:
   url: ""

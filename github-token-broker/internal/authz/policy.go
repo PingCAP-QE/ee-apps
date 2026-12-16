@@ -3,6 +3,7 @@ package authz
 import (
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -26,8 +27,8 @@ type Caller struct {
 // Allow is a single owner/repositories/permissions grant for a caller.
 type Allow struct {
 	Owner string `yaml:"owner" json:"owner"`
-	// Repositories is a list of repository names, or ["*"] for all repositories
-	// of the owner. An empty list means all repositories.
+	// Repositories must list names or glob patterns. Patterns authorize only the
+	// target; extra repositories must be named literally. An empty list is invalid.
 	Repositories   []string          `yaml:"repositories,omitempty" json:"repositories,omitempty"`
 	MaxPermissions map[string]string `yaml:"max_permissions" json:"maxPermissions"`
 }
@@ -61,6 +62,9 @@ func (p *Policy) Validate() error {
 			if strings.TrimSpace(allow.Owner) == "" {
 				return fmt.Errorf("policy rule %d allow %d: owner is required", i, j)
 			}
+			if len(allow.Repositories) == 0 {
+				return fmt.Errorf("policy rule %d allow %d: repositories must not be empty", i, j)
+			}
 			if len(allow.MaxPermissions) == 0 {
 				return fmt.Errorf("policy rule %d allow %d: max_permissions is required", i, j)
 			}
@@ -82,6 +86,12 @@ func (p *Policy) Validate() error {
 					return fmt.Errorf("policy rule %d allow %d: empty repository name", i, j)
 				}
 				allow.Repositories[k] = strings.TrimSpace(repo)
+				if strings.Contains(allow.Repositories[k], "/") {
+					return fmt.Errorf("policy rule %d allow %d: repositories must be names or name patterns", i, j)
+				}
+				if _, err := path.Match(allow.Repositories[k], ""); err != nil {
+					return fmt.Errorf("policy rule %d allow %d: invalid repositories pattern: %w", i, j, err)
+				}
 			}
 		}
 	}
@@ -169,26 +179,32 @@ func normalizeKey(key string) string {
 }
 
 func checkRepositories(allowed []string, repository string, narrowed []string) error {
-	allowedSet := map[string]struct{}{}
-	allowAll := len(allowed) == 0
-	for _, name := range allowed {
-		if name == "*" {
-			allowAll = true
-			continue
-		}
-		allowedSet[strings.ToLower(name)] = struct{}{}
+	if len(allowed) == 0 {
+		return fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, repository)
 	}
-
-	if !allowAll {
-		if _, ok := allowedSet[strings.ToLower(repository)]; !ok {
+	allowedSet := map[string]struct{}{}
+	targetAllowed := false
+	for _, name := range allowed {
+		name = strings.ToLower(name)
+		matched, err := path.Match(name, strings.ToLower(repository))
+		if err != nil {
 			return fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, repository)
 		}
+		targetAllowed = targetAllowed || matched
+		if !strings.ContainsAny(name, "*?[\\") {
+			allowedSet[name] = struct{}{}
+		}
+	}
+
+	if !targetAllowed {
+		return fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, repository)
 	}
 	for _, name := range narrowed {
-		if !allowAll {
-			if _, ok := allowedSet[strings.ToLower(name)]; !ok {
-				return fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, name)
-			}
+		if strings.EqualFold(name, repository) {
+			continue
+		}
+		if _, ok := allowedSet[strings.ToLower(name)]; !ok {
+			return fmt.Errorf("%w: %s", ErrRepositoryNotAllowed, name)
 		}
 	}
 	return nil

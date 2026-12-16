@@ -42,13 +42,15 @@ auth:
 
 # Access is denied by default. Each rule matches one Kubernetes
 # namespace/serviceaccount and lists the owners/repositories it may use.
+# Every allow entry requires a nonempty repositories list. Patterns select the
+# target only; additional requested repositories must be named literally.
 # The policy can also be read from a separate file (for example a mounted
 # Secret) to keep it out of the GitOps repository:
 #   file: /etc/github-token-broker/policy/policy.yaml
 # When `file` is set it takes precedence over the inline rules below.
 policy:
   rules:
-    # Tekton checkout + build steps (read-only, may cover submodules).
+    # Tekton checkout + build steps (read-only, one target per token).
     - caller:
         namespace: ci
         service_account: checkout
@@ -57,13 +59,13 @@ policy:
           repositories: ["*"]
           max_permissions:
             contents: read
-    # Build steps (read-only; may cover submodules).
+    # Build steps (read-only; supports prefix and infix target patterns).
     - caller:
         namespace: ci
         service_account: builder
       allow:
         - owner: example-org
-          repositories: ["*"]
+          repositories: ["tidb-gsa-*", "*-gsa-*"]
           max_permissions:
             contents: read
     # Build service: ref resolution and pull requests.
@@ -108,7 +110,8 @@ policy:
           max_permissions:
             contents: read
 
-# Optional GSA delegation. Empty URL preserves App-only behavior.
+# Legacy settings accepted for compatibility. Raw GSA PAT delegation is refused
+# because its repository scope cannot be guaranteed.
 gsa:
   url: ""
   ca_file: ""

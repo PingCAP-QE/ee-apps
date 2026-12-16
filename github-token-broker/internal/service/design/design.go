@@ -7,7 +7,7 @@ import (
 
 var _ = API("github-token-broker", func() {
 	Title("GitHub Token Broker")
-	Description("Issues GitHub App installation tokens and optionally delegates registered GSA source credentials.")
+	Description("Issues GitHub App installation tokens restricted to authorized repositories and permissions.")
 	Version("0.1.0")
 
 	Server("github-token-broker", func() {
@@ -25,19 +25,19 @@ var TokenPayload = Type("TokenPayload", func() {
 		Pattern(`^[^/]+/[^/]+$`)
 		Example("example-org/example-repo")
 	})
-	Attribute("repositories", ArrayOf(String), "Optional repository names to narrow the token to.")
+	Attribute("repositories", ArrayOf(String), "Optional explicit repository names, including the target. Defaults to the target alone; additional repositories require literal policy grants.")
 	Attribute("permissions", MapOf(String, String), "Optional GitHub permissions subset.")
 	Required("repo")
 })
 
 // TokenResult is the token response body.
 var TokenResult = Type("TokenResult", func() {
-	Attribute("token", String, "GitHub App installation token, or the original source bot PAT when source is gsa.")
+	Attribute("token", String, "Repository-scoped GitHub App installation token. Legacy brokers may return a source bot PAT when source is gsa.")
 	Attribute("expires_at", String, "Token expiry (RFC3339).", func() {
 		Format(FormatDateTime)
 	})
 	Attribute("installation_id", Int64, "GitHub App installation ID.")
-	Attribute("source", String, "Token source.", func() {
+	Attribute("source", String, "Token source. Current brokers only issue app; gsa is retained for legacy compatibility.", func() {
 		Enum("app", "gsa")
 	})
 	Required("token", "source")
@@ -45,7 +45,7 @@ var TokenResult = Type("TokenResult", func() {
 
 // Token service issues installation tokens.
 var _ = Service("token", func() {
-	Description("Issues App tokens, optionally delegating App-uncovered repositories to GSA broker.")
+	Description("Issues repository-scoped App tokens; unscoped source PATs are refused.")
 
 	Error("bad_request", func() { Description("Invalid request.") })
 	Error("unauthorized", func() { Description("Caller is not authenticated.") })
@@ -58,7 +58,7 @@ var _ = Service("token", func() {
 	Error("not_ready", func() { Description("The service is not ready to serve requests.") })
 
 	Method("issue", func() {
-		Description("Issue an App installation token or a registered GSA source credential. GSA PATs are not narrowed and have no claimed token expiry.")
+		Description("Issue an App token for the authorized repository set. Scoped issuance failures return terminal HTTP 403 without GSA delegation.")
 		Payload(TokenPayload)
 		Result(TokenResult)
 
