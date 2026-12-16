@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/oauth2"
+
 	oci "github.com/PingCAP-QE/ee-apps/dl/gen/oci"
 	"github.com/PingCAP-QE/ee-apps/dl/pkg/attachment"
 	pkgoci "github.com/PingCAP-QE/ee-apps/dl/pkg/oci"
@@ -22,10 +24,13 @@ import (
 
 // ocisrvc implements the OCI service.
 type ocisrvc struct {
-	logger            *log.Logger
-	credential        *auth.Credential
-	allowedRegistries []string
-	mu                sync.RWMutex
+	logger              *log.Logger
+	credential          *auth.Credential
+	allowedRegistries   []string
+	artifactRegistryADC bool
+	garTokenSource      oauth2.TokenSource
+	authCache           auth.Cache
+	mu                  sync.RWMutex
 }
 
 // New returns the oci service implementation. allowedRegistries is an explicit
@@ -33,7 +38,7 @@ type ocisrvc struct {
 func New(logger *log.Logger, cfgFile *string, allowedRegistries []string) oci.Service {
 	var cfg pkgoci.Config
 	if cfgFile == nil {
-		return &ocisrvc{logger: logger, credential: &auth.EmptyCredential, allowedRegistries: allowedRegistries}
+		return &ocisrvc{logger: logger, credential: &auth.EmptyCredential, allowedRegistries: allowedRegistries, authCache: auth.NewCache()}
 	}
 
 	cfgBytes, err := os.ReadFile(*cfgFile)
@@ -45,9 +50,11 @@ func New(logger *log.Logger, cfgFile *string, allowedRegistries []string) oci.Se
 	}
 
 	return &ocisrvc{
-		logger:            logger,
-		credential:        &auth.Credential{Username: cfg.Username, Password: cfg.Password},
-		allowedRegistries: allowedRegistries,
+		logger:              logger,
+		credential:          &auth.Credential{Username: cfg.Username, Password: cfg.Password},
+		allowedRegistries:   allowedRegistries,
+		artifactRegistryADC: cfg.ArtifactRegistryADC,
+		authCache:           auth.NewCache(),
 	}
 }
 
@@ -68,12 +75,6 @@ func (s *ocisrvc) ListFiles(ctx context.Context, p *oci.ListFilesPayload) (res [
 	}
 
 	return files, nil
-}
-
-func (s *ocisrvc) getCredential() *auth.Credential {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.credential
 }
 
 var errArtifactNotFound = errors.New("artifact not found")
@@ -107,6 +108,8 @@ func (s *ocisrvc) Reload(ctx context.Context, cfgFile string) error {
 
 	s.mu.Lock()
 	s.credential = cred
+	s.artifactRegistryADC = cfg.ArtifactRegistryADC
+	s.authCache = auth.NewCache()
 	s.mu.Unlock()
 
 	s.logger.Printf("OCI credentials reloaded from %q", cfgFile)
@@ -124,11 +127,13 @@ func (s *ocisrvc) GetTargetRepo(repo string) (*remote.Repository, error) {
 		return nil, ErrInvalidRepository
 	}
 
-	reg := strings.SplitN(repo, "/", 2)[0]
+	s.mu.RLock()
+	cache := s.authCache
+	s.mu.RUnlock()
 	repository.Client = &auth.Client{
 		Client:     retry.DefaultClient,
-		Cache:      auth.DefaultCache,
-		Credential: auth.StaticCredential(reg, *s.getCredential()),
+		Cache:      cache,
+		Credential: s.registryCredential,
 	}
 
 	return repository, nil

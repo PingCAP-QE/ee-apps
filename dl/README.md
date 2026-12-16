@@ -70,3 +70,22 @@ dl \
 The OCI allowlist is checked before any DNS lookup or registry request. Rejected
 targets return a generic 4xx response; upstream host names, TLS errors and
 service-account identities are never included in the response body.
+
+## Private Artifact Registry downloads
+
+The OCI configuration accepts `artifact_registry_adc: true` to authenticate
+`*-docker.pkg.dev` requests with short-lived Application Default Credentials.
+In GKE, use the existing Pod Workload Identity and grant that identity reader
+access only to the required Artifact Registry repository. No service-account
+key or user token belongs in this file.
+
+```yaml
+artifact_registry_adc: true
+```
+
+Other configured registries continue using the existing `username`/`password`.
+The option defaults to false and can be hot-reloaded. A failed or empty ADC token
+is an error, without falling back to static credentials. This option does not
+grant IAM access or change the Gateway login policy. Internal GSA downloads
+require a reader grant for the internal dl identity; public delivery identities
+should not receive that grant.
