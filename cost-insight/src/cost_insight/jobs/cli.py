@@ -466,6 +466,10 @@ def build_parser() -> argparse.ArgumentParser:
     ec2_plan.add_argument("--usage-day", required=True, type=_parse_date)
     ec2_plan.add_argument("--dry-run", action="store_true", help="Count CUR candidates without connecting to TiDB")
 
+    azure_daily = subparsers.add_parser("azure-utilization-daily", help="Azure Dev UTC T-3 whole-day publication or drain")
+    azure_daily.add_argument("--phase", choices=("publish", "drain"), required=True)
+    azure_daily.add_argument("--profile", required=True)
+
     azure_plan = subparsers.add_parser("plan-azure-utilization", help="Publish one Azure machine-day message per billed candidate")
     azure_plan.add_argument("--usage-day", required=True, type=_parse_date, help="Explicit UTC billing and metric day")
     azure_plan.add_argument("--profile", required=True)
@@ -519,6 +523,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         or getattr(args, "replace_existing_partitions", False)
     ):
         raise ValueError("--limit cannot be used with destructive replacement")
+    if args.command == "azure-utilization-daily":
+        from cost_insight.jobs.azure_daily import require_runtime, run_daily
+        from cost_insight.jobs.retry_failed_warehouse_jobs import KubernetesAPI
+        from cost_insight.utilization.azure import load_profile
+
+        try:
+            require_runtime()
+            settings = get_settings(require_database=True)
+            # Kafka/SQL DEBUG logs can include credentials or raw ARM identities.
+            configure_logging("WARNING")
+            logging.getLogger().setLevel(logging.WARNING)
+            profile = load_profile(args.profile)
+            client = KubernetesAPI()
+            with ExitStack() as resources:
+                engine = build_engine(settings)
+                resources.callback(engine.dispose)
+                result = run_daily(engine, phase=args.phase, profile=profile, client=client)
+            print(json.dumps({"event": "azure_daily_complete", **result}, sort_keys=True))
+            return 0
+        except Exception as exc:  # noqa: BLE001 -- no credentials, ARM IDs or SDK/SQL payloads.
+            print(json.dumps({"event": "azure_daily_stopped", "phase": args.phase,
+                              "error_type": type(exc).__name__}, sort_keys=True))
+            return 1
     if args.command == 'sync-pub-ci-qa-billing':
         from cost_insight.sources.pub_ci_qa_billing_export import validate_billing_account
 

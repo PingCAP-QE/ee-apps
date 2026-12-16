@@ -12,7 +12,8 @@ state, or GC tables. Shared AWS/Tencent tables and workers are unchanged.
 - One machine / **UTC natural day D**. Discovery reads only billing day D;
   metrics query `[D 00:00:00Z, D+1 00:00:00Z)`, and messages/facts retain D.
   D-2 and the configured replay horizon are evaluated against the current UTC
-  date, including around Beijing midnight. The CLI requires an explicit day.
+  date, including around Beijing midnight. Manual discovery requires an explicit
+  day; the scheduled command selects only UTC T-3.
   AWS/Tencent retain their existing Beijing-day semantics.
 - CPU is native Average/Maximum. Memory used is `100 - available Average` /
   `100 - available Minimum`.
@@ -44,7 +45,57 @@ state, or GC tables. Shared AWS/Tencent tables and workers are unchanged.
   day is not replayable. The UTC direction was validated on a bounded two-day,
   five-machine/six-machine-day sample, not the entire historical range.
 
-## Queue scope and commands
+## Daily UTC T-3
+
+`cost-insight azure-utilization-daily --phase publish --profile /run/config/azure-profile.json`
+starts the daily collection at 18:00 Asia/Shanghai (10:00 UTC). The `drain` phase
+runs at 18:05 under the separate Azure reader identity. Each invocation selects
+**the current UTC date minus three calendar days**, never a rolling 72-hour
+window. For example, December 17 targets December 14, 00:00–24:00 UTC.
+The profile must explicitly allow UTC, workload identity and `replay_days: 3`.
+The billing view can change after discovery; this schedule does not guarantee
+that late bills will be collected. It neither recomputes nor backfills older days.
+
+Use the `ee-ops` manifests under `apps/gcp/cost-insight` for activation and
+recovery. The daily path requires the dedicated single-partition topic
+`azure-dev-utilization-daily-v1`, group `azure-dev-utilization-daily-v1-workers`
+and the `apps/azure-dev-utilization-daily-state` ConfigMap. Never point a manual
+worker at these resources. The publisher records the target day, expected
+machine set digest and broker boundaries. The reader requires a matching
+completed publication. It checks the original messages before processing,
+uses up to three Azure readers and one ordered SQL writer, and confirms the
+specific next offset rather than the prefetched position. Only transient
+**read-only offset checks** are retried by this confirmation logic. It never
+reissues a write or a commit to recover a failed check.
+
+The daily worker fills missing pairs only. It handles retries at the queue tail
+with a fresh consumer. After the initial attempt and three queue retries, a
+permanent gap is recorded before acknowledgment; a bypass is not a success.
+Check the final SQL identity counts, bypass records and committed/end offsets,
+not just the CronJob result. A previous calendar day may be older than yesterday:
+publication can continue for the current UTC T-3 only when the previous execution
+is settled and its known end offset equals both broker committed and end. The
+`recent.json` summary retains that actual previous settled day, not a synthetic
+adjacent day. A skipped calendar day emits a redacted JSON event
+`azure_daily_gap` with `previous_day`, `day` and integer `missed_days`; it does not
+automatically backfill the missing days or send an external notification. A first
+execution without history cannot infer a gap. Same-day duplicates, future or
+invalid previous dates, unknown offsets and unsettled executions remain blocked.
+The drain waits for today's publication even after older settled history, within
+its existing 65-minute bound; it never consumes an older day instead.
+
+Billing inventory, SQL and candidate validation, producer initialization and the
+final read-only broker baseline check precede the publication claim. A read-only
+failure therefore fails the Job without leaving a publishing intent. Immediately
+before the first possible Kafka send, resourceVersion CAS must still match the
+exact previous summary used for those reads; a concurrent or changed baseline
+cannot be adopted. Once claimed, an uncertain state write, Kafka publication,
+SQL write or ACK still cannot be taken over or automatically retried. If a day is
+unsettled, do not clear the state, reset offsets or republish the day. Suspend
+both schedules and reconcile publication, queue and SQL evidence before any
+separately authorized repair.
+
+## Manual queue scope and commands
 
 Use an existing authorised broker and a **dedicated** `azure-*` topic and consumer
 group. Explicit `UTILIZATION_KAFKA_TOPIC` and `UTILIZATION_KAFKA_GROUP` are required;
@@ -76,7 +127,7 @@ same identity is routed to one partition. Full inventory validation precedes the
 first publish. A publisher interruption can leave partial delivery: rerun that
 explicit day; repeated deliveries are safe, no progress cursor is required.
 
-## Writes, retries and completion
+## Manual worker writes, retries and completion
 
 - A complete source read occurs outside SQL. Valid metric pairs are written in
   one fact transaction, with the existing machine-day unique key. No source error
@@ -103,11 +154,10 @@ explicit day; repeated deliveries are safe, no progress cursor is required.
 
 ## GKE recovery single-message worker (separately authorised campaign)
 
-`scripts/azure_backfill_worker.py` is mounted at
-`/run/config/azure_backfill_worker.py`, beside the campaign's `ops.py`. It imports
-`azure_queue.validate_message`, `handle_message` and the common disconnect
-classifier from the **unchanged released image**. Do not replace installed
-packages or change the shared CLI. This helper alone does not launch a Job,
+The historical campaign mounted its frozen worker beside `ops.py` in
+`/run/config`. New jobs use `cost_insight.utilization.azure_backfill_worker`
+from the released image. Do not mount a new compatibility wrapper into an
+older image that lacks the packaged module. This helper alone does not launch a Job,
 consume a whole day, publish inventory, reset offsets or authorise production
 execution. The caller still owns queue/account/day/inventory checks and final
 exact SQL identity-set verification.

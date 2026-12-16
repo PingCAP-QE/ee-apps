@@ -121,7 +121,7 @@ def message_key(message):
     return f"{message['account_id']}|{message['usage_date']}|{message['machine_id']}".encode()
 
 
-def publish_day(snapshot, producer, *, recompute=False):
+def publish_day(snapshot, producer, *, recompute=False, before_publish=None):
     """Validate the full billed inventory, then publish one complete message per machine."""
     instances = snapshot["instances"]
     if not isinstance(instances, list) or not 1 <= len(instances) <= azure.MAX_CANDIDATES:
@@ -139,6 +139,8 @@ def publish_day(snapshot, producer, *, recompute=False):
             raise ValueError("Azure inventory contains duplicate machine identities")
         identities.add(message["machine_id"])
         messages.append(message)
+    if before_publish is not None:
+        before_publish()
     for message in messages:
         producer.publish(message, key=message_key(message))
     return len(messages)
