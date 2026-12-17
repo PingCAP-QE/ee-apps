@@ -75,12 +75,60 @@ original permissions/lifetime until GitHub collaborator removal takes effect.
 
 ## Authentication and authorization
 
-Use `Authorization: Bearer <Kubernetes-authenticated credential>`. TokenReview
+The current implementation uses `Authorization: Bearer
+<Kubernetes-authenticated credential>`. TokenReview
 returns the principal; exact `operators` may create/read/revoke, and optional
 `readers` may query. `approved_by` is that principal, never a body/header actor.
 GKE recognizes the existing operator's Google access token (read-only preflight
 confirmed this); automation may use an explicitly allowed ServiceAccount subject.
 No new Google SA is needed. Source callers/relay gain no management access.
+
+### Planned authentication consolidation
+
+Decision (2026-12-17): centralize authentication at the trusted entry points and
+retain GSA authorization/lifecycle decisions in this service. Keep the two broker
+deployments. This PR retains the existing TokenReview implementation and RBAC;
+it does not introduce a bypass flag or remove authentication.
+
+For source requests, the GitHub token broker's authenticated entry point verifies
+the original workload. Enforced NetworkPolicy restricts application ingress to
+the designated broker Pods/namespaces; the management listener accepts only its
+designated authentication gateway. Keep TLS and restrict control over trusted
+workloads/labels. NetworkPolicy alone cannot establish the original caller's
+identity or HTTP permissions.
+
+The trusted broker/gateway must remove or overwrite client-supplied identity
+fields and convey the verified principal over the controlled connection. Missing,
+conflicting or invalid identity fails closed. The exact identity propagation
+protocol must be specified and reviewed in the migration PR. Browser management
+uses the unified Google OIDC entry point; automation uses the unified machine
+authentication entry point. Preserve the real operator as `approved_by`, rather
+than substituting the relay's identity.
+
+GSA keeps its caller allowlist, management `operators`/`readers`, allowed upstreams,
+TTL limits, exact registrations, immutable IDs, expiry/revocation, fresh readiness
+and live GitHub membership checks. Source access does not grant management access.
+App authorization and the installation-first delegation rules remain unchanged.
+
+Remove duplicate GSA TokenReview only in a separately reviewed follow-up after:
+
+1. Data-plane tests prove the intended broker/gateway paths work and ordinary
+   workloads cannot bypass them through Service addresses, Pod IPs or another
+   application listener. Policy manifests or Ready Pods alone are insufficient.
+2. Both machine and management entry points verify identities, overwrite forged
+   identity fields and reject missing/invalid/duplicate identities and dependency
+   failures. Observe-only decisions do not qualify as enforced authentication.
+3. Positive App/GSA requests and negative caller/operator, registration,
+   expiry/revocation/readiness, upstream-scope and permission tests pass without
+   recording tokens in evidence.
+
+Migrate and validate both entry points before removing the now-unused
+`internal/credentials/tokenreview.go`, client initialization and dedicated
+TokenReview ClusterRole/Binding. Retain them while either path still depends on
+TokenReview. Roll back to the original authenticated path on failure; do not
+restore service by allowing unauthenticated traffic or weakening network rules.
+
+### Current management policy
 
 The separate policy is hot-read from `-registration-policy`:
 
