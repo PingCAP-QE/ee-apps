@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
@@ -43,6 +44,7 @@ type Source interface {
 	Advisory(context.Context, onboarding.Registration) (onboarding.Advisory, error)
 }
 type Options struct {
+	SnapshotGuard                      sync.Locker
 	ConfigFile, LedgerFile, PolicyFile string
 	Reviewer                           Reviewer
 	NewSource                          func(string) Source
@@ -120,6 +122,10 @@ func NewHandler(opts Options) http.Handler {
 		}
 		// A concurrent config/ledger change must not reuse the approval checked
 		// before the live GitHub calls. Token rotation also requires a new check.
+		if opts.SnapshotGuard != nil {
+			opts.SnapshotGuard.Lock()
+			defer opts.SnapshotGuard.Unlock()
+		}
 		latest, latestReg, currentToken, err := readyRegistration(opts, req.Repo)
 		if err != nil || latest.BotID != cfg.BotID || latest.SourceTokenFile != cfg.SourceTokenFile || latestReg.Fingerprint() != reg.Fingerprint() || currentToken != token {
 			denyDependency(w, err, http.StatusForbidden)
@@ -172,28 +178,21 @@ func readyRegistration(opts Options, repo string) (onboarding.Config, onboarding
 	if err != nil {
 		return cfg, onboarding.Registration{}, "", fail
 	}
-	var reg onboarding.Registration
-	count := 0
-	for _, r := range cfg.Registrations {
-		if strings.EqualFold(r.Fork, repo) {
-			reg = r
-			count++
-		}
-	}
 	now := opts.Now()
-	if count != 1 || !reg.Enabled || !now.Before(reg.ExpiresAt) || reg.ApprovedAt.After(now.Add(30*time.Second)) {
-		return cfg, reg, "", fail
-	}
 	info, err := os.Lstat(opts.LedgerFile)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return cfg, reg, "", fail
+		return cfg, onboarding.Registration{}, "", fail
 	}
 	data, err := os.ReadFile(opts.LedgerFile)
-	var records map[string]*onboarding.Record
-	if err != nil || json.Unmarshal(data, &records) != nil {
+	snapshot, decodeErr := onboarding.DecodeLedger(data)
+	if err != nil || decodeErr != nil {
+		return cfg, onboarding.Registration{}, "", fail
+	}
+	reg, ok := snapshot.ResolveSource(cfg, repo, now)
+	if !ok {
 		return cfg, reg, "", fail
 	}
-	record := records[reg.OperationID]
+	record := snapshot.Records[reg.OperationID]
 	if record == nil || record.State != onboarding.AccessReady || record.Reason != "" || record.BotID != cfg.BotID || record.Fingerprint != reg.Fingerprint() || record.Registration.Fingerprint() != reg.Fingerprint() || record.VerifiedAt.IsZero() || record.VerifiedAt.After(now.Add(30*time.Second)) || now.Sub(record.VerifiedAt) > ReadinessMaxAge {
 		return cfg, reg, "", fail
 	}

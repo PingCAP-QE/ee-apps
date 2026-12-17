@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"flag"
 	"fmt"
@@ -40,8 +40,8 @@ func run() error {
 	if err != nil {
 		return errors.New("ledger_unavailable")
 	}
-	var records map[string]*onboarding.Record
-	if err := json.Unmarshal(data, &records); err != nil {
+	snapshot, err := onboarding.DecodeLedger(data)
+	if err != nil {
 		return errors.New("invalid_ledger")
 	}
 	token, err := onboarding.ReadToken(cfg.SourceTokenFile)
@@ -50,7 +50,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	plan, err := buildplan.Resolve(ctx, cfg, records, onboarding.NewClient(token), buildplan.Request{OperationID: *operation, PR: *pr, ExpectedSHA: *sha, RequestedBy: *by}, time.Now())
+	plan, err := buildplan.Resolve(ctx, cfg, snapshot.Records, onboarding.NewClient(token), buildplan.Request{OperationID: *operation, PR: *pr, ExpectedSHA: *sha, RequestedBy: *by}, time.Now())
 	if err != nil {
 		return err
 	}

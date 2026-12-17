@@ -55,7 +55,7 @@ func fixture() (onboarding.Config, map[string]*onboarding.Record, *fakeSource, R
 	f.pull.Head.Repo = &f.fork
 	f.pull.Head.Ref = "patch"
 	f.pull.Head.SHA = strings.Repeat("a", 40)
-	f.pull.Base.Repo = &f.fork
+	f.pull.Base.Repo = &f.upstream
 	f.pull.Base.Ref = "release-8.5"
 	f.pull.Base.SHA = strings.Repeat("b", 40)
 	f.commit.SHA = f.pull.Head.SHA
@@ -162,7 +162,7 @@ func TestResolveRejectsInactiveOrUnreadyOperationsBeforeGitHub(t *testing.T) {
 }
 
 func TestResolveFailsClosedOnGitHubScopeAndHeadChanges(t *testing.T) {
-	for _, name := range []string{"source-bot", "upstream", "fork-id", "fork-public", "advisory", "published", "removed-collaborator", "closed-pr", "foreign-head", "moved-head", "bad-tree"} {
+	for _, name := range []string{"source-bot", "upstream", "fork-id", "fork-public", "advisory", "published", "removed-collaborator", "closed-pr", "foreign-head", "foreign-base", "moved-head", "bad-tree"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, records, f, req, now := fixture()
 			switch name {
@@ -184,6 +184,8 @@ func TestResolveFailsClosedOnGitHubScopeAndHeadChanges(t *testing.T) {
 				f.pull.State = "closed"
 			case "foreign-head":
 				f.pull.Head.Repo = &onboarding.Repository{ID: 99}
+			case "foreign-base":
+				f.pull.Base.Repo = &onboarding.Repository{ID: 99}
 			case "moved-head":
 				f.pull.Head.SHA = strings.Repeat("d", 40)
 			case "bad-tree":

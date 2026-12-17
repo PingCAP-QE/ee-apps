@@ -67,7 +67,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "credential_listener_unavailable")
 			os.Exit(1)
 		}
-		server := &http.Server{Handler: credentials.NewHandler(credentials.Options{ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
+		server := &http.Server{Handler: credentials.NewHandler(credentials.Options{SnapshotGuard: store.SnapshotGuard(), ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 		go func() {
 			if err := server.Serve(tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert})); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				fmt.Fprintln(os.Stderr, "credential_listener_stopped")

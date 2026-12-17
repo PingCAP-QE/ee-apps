@@ -129,7 +129,7 @@ func Resolve(ctx context.Context, cfg onboarding.Config, records map[string]*onb
 	if err != nil {
 		return Plan{}, err
 	}
-	if p.Number != req.PR || p.State != "open" || p.Head.Repo == nil || p.Head.Repo.ID != r.ForkID || p.Head.SHA != req.ExpectedSHA || p.Head.Ref == "" || p.Base.Repo == nil || p.Base.Repo.ID != r.ForkID || !sha.MatchString(p.Base.SHA) || p.Base.Ref == "" {
+	if p.Number != req.PR || p.State != "open" || p.Head.Repo == nil || p.Head.Repo.ID != r.ForkID || p.Head.SHA != req.ExpectedSHA || p.Head.Ref == "" || !p.HasBoundBase(r.UpstreamID, r.ForkID) || !sha.MatchString(p.Base.SHA) || p.Base.Ref == "" {
 		return fail("pull_pin_mismatch")
 	}
 	commit, err := source.Commit(ctx, r.Fork, req.ExpectedSHA)

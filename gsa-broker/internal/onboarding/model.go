@@ -14,12 +14,13 @@ import (
 )
 
 type Config struct {
-	BotID               int64          `json:"bot_user_id"`
-	AdminID             int64          `json:"admin_user_id"`
-	AdminTokenFile      string         `json:"admin_token_file"`
-	InvitationTokenFile string         `json:"invitation_token_file"`
-	SourceTokenFile     string         `json:"source_token_file"`
-	Registrations       []Registration `json:"registrations"`
+	Discovery           []DiscoveryPolicy `json:"discovery,omitempty"`
+	BotID               int64             `json:"bot_user_id"`
+	AdminID             int64             `json:"admin_user_id"`
+	AdminTokenFile      string            `json:"admin_token_file"`
+	InvitationTokenFile string            `json:"invitation_token_file"`
+	SourceTokenFile     string            `json:"source_token_file"`
+	Registrations       []Registration    `json:"registrations"`
 }
 
 // Registration is an operator-approved input, never populated from an event
@@ -139,6 +140,15 @@ func (cfg Config) Validate() error {
 		}
 		paths[path] = true
 	}
+	seen := map[int64]bool{}
+	names := map[string]bool{}
+	for _, p := range cfg.Discovery {
+		name := strings.ToLower(p.Upstream)
+		if !p.valid() || seen[p.UpstreamID] || names[name] {
+			return errors.New("invalid_discovery_policy")
+		}
+		seen[p.UpstreamID], names[name] = true, true
+	}
 	ops, scopes := map[string]bool{}, map[string]bool{}
 	for _, r := range cfg.Registrations {
 		if err := r.validate(); err != nil {
@@ -187,6 +197,7 @@ type Event struct {
 }
 
 type Record struct {
+	Lease                       *Lease       `json:"lease,omitempty"`
 	Registration                Registration `json:"registration"`
 	Fingerprint                 string       `json:"fingerprint"`
 	BotID                       int64        `json:"bot_user_id"`

@@ -42,14 +42,16 @@ type Invitation struct {
 	Expired     bool       `json:"expired"`
 }
 type Receipt struct {
+	Link      string
 	Status    int
 	RequestID string
 }
 
 type Pull struct {
-	Number int    `json:"number"`
-	State  string `json:"state"`
-	Head   struct {
+	UpdatedAt time.Time `json:"updated_at"`
+	Number    int       `json:"number"`
+	State     string    `json:"state"`
+	Head      struct {
 		SHA  string      `json:"sha"`
 		Ref  string      `json:"ref"`
 		Repo *Repository `json:"repo"`
@@ -136,7 +138,7 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		return Receipt{}, errors.New("github_transport_error")
 	}
 	defer resp.Body.Close()
-	receipt := Receipt{Status: resp.StatusCode, RequestID: resp.Header.Get("X-GitHub-Request-Id")}
+	receipt := Receipt{Link: resp.Header.Get("Link"), Status: resp.StatusCode, RequestID: resp.Header.Get("X-GitHub-Request-Id")}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		retry := time.Time{}
 		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
