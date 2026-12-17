@@ -1,4 +1,4 @@
-import { api, APIError, read } from "./client";
+import { api, read } from "./client";
 import type { components, operations } from "./schema";
 
 export type DevBuild = components["schemas"]["DevBuild"];
@@ -25,7 +25,6 @@ export async function getBuildCapabilities(signal: AbortSignal) {
 export async function createBuild(request: CreateBuildRequest): Promise<DevBuild> {
   const result = await api.POST("/api/v2/devbuilds", {
     body: { request },
-    redirect: "manual",
   });
   const build = read(result, result.response.status === 403
     ? "You do not have permission to create a development build."
