@@ -31,7 +31,7 @@ All managed projects live below the fixed `projects/` root. CLI names are relati
 controls `projects/a/b/**`. Each path segment uses lowercase letters, digits
 and internal hyphens (max 63). Empty segments, wildcards and dot segments are
 rejected. A project name is a namespace; push an image below it, for example
-`cr.pingcap.net/projects/demo/app:v1`.
+`registry.example.org/projects/demo/app:v1`.
 
 Nested projects have independent ACLs. Before a child has its own rule, paths
 below it follow the parent rule. Once created, the child's more specific rule
@@ -57,3 +57,68 @@ The plugin reads and writes the entire projects.yaml key with optimistic
 concurrency. It replays changes on conflict. Keep an external backup before
 bulk work. Validation checks the project document only. Verify publication and
 real pull/push results separately as described in ee-ops.
+
+## Project users and groups
+
+Use one selector per project for `member add`, `member set-role` and `member remove`.
+
+- `--user NAME` targets an exact Zot username, such as `demo-bot`, `alice@example.org`
+  or `ci:example/demo`. Match the spelling and case
+  supplied to Zot.
+- `--group NAME` targets an exact Zot group, such as `pullers`, `example.org`
+  or `example-readers`. Access follows current and future group membership.
+- Both selectors accept `reader`, `writer` and `maintainer`. Choose the role with
+  `--role` and change an existing grant with `member set-role`. These roles
+  control registry operations. Managing the project ACL requires Kubernetes
+  permissions on the ConfigMap.
+- Both selectors reject wildcards, control characters and surrounding whitespace.
+
+```sh
+ctx=example-cluster
+project=demo
+id=ci:example/demo
+kubectl zot --context "$ctx" validate
+kubectl zot --context "$ctx" member list "$project"
+kubectl zot --context "$ctx" --dry-run --diff member add "$project" --user "$id" --role reader
+# After approval
+kubectl zot --context "$ctx" --diff member add "$project" --user "$id" --role reader
+kubectl zot --context "$ctx" project get "$project"
+# To revoke this project's grant
+kubectl zot --context "$ctx" --dry-run --diff member remove "$project" --user "$id"
+kubectl zot --context "$ctx" --diff member remove "$project" --user "$id"
+```
+
+Preview a username or group grant
+
+```sh
+kubectl zot --context "$ctx" --dry-run --diff member add "$project" --user demo-bot --role writer
+kubectl zot --context "$ctx" --dry-run --diff member add "$project" --group release-team --role maintainer
+kubectl zot --context "$ctx" --dry-run --diff member add "$project" --group pullers --role reader
+kubectl zot --context "$ctx" --dry-run --diff member add "$project" --group example-readers --role reader
+kubectl zot --context "$ctx" --dry-run --diff member remove "$project" --group example-readers
+```
+
+New grants contain only `users` or `groups` and `actions`. Zot handles
+authentication. Any credential that authenticates as the selected user or
+group can use this grant. Verify identity mappings before granting access.
+
+The plugin preserves existing conditions on users and groups when
+editing members. Listings mark these grants as `conditional`. Use `export`
+to inspect the expressions. Removing a grant also deletes its conditions.
+Adding the member again creates a new unconditional grant.
+
+Listings prefix groups with `group:`. Usernames beginning with `group:` or
+`user:` get an extra `user:` label to distinguish them. Pass the original name
+to `--user` or `--group`. Export preserves the original names. Duplicate
+adds and removals leave the ConfigMap unchanged. If both grants apply, remove
+both to revoke private access.
+
+New projects start without that member. A nested project replaces its parent's
+policy when created. Revoking one grant leaves other projects and public reads
+unchanged. Verify the server reload after each update.
+
+Deploy the companion ee-ops merger and upgrade operator clients before adding
+the first group or non-email user. Remove these grants and any conditional
+policies unsupported by older clients before downgrading. Verify revocation.
+Direct ConfigMap updates bypass the plugin's member validation.
+Restrict write access to trusted administrators.
