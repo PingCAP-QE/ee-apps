@@ -9,7 +9,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
@@ -1193,6 +1193,91 @@ def test_persist_pod_events_retries_retryable_db_error(sqlite_engine, monkeypatc
     assert calls == 2
     assert heartbeats == 2
     assert sleep_calls == [0.025]
+
+
+@pytest.mark.parametrize("resource", ["pods", "events"])
+def test_prow_repeated_uid_rv_and_query_failure_relist_without_name_fallback(
+    sqlite_engine, monkeypatch, resource
+):
+    namespace = "prow-test-pods"
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("""
+            INSERT INTO ci_l1_builds (
+              source_prow_job_id, normalized_build_url, cloud_phase, build_system,
+              pod_name, start_time, state
+            ) VALUES (
+              'exact', 'https://prow.tidb.net/view/gs/bucket/job/exact/', 'GCP', 'PROW_NATIVE',
+              'old-name', '2025-01-01 00:00:00', 'success'
+            )
+        """))
+    # Events have no Prow ID label themselves; they must reuse the saved Pod snapshot.
+    if resource == "events":
+        _persist_pod_snapshots(sqlite_engine, _settings(), [_watched_snapshot(
+            namespace_name=namespace, labels={"prow.k8s.io/id": "exact"}
+        )])
+    item = {
+        "metadata": {
+            "namespace": namespace, "uid": "uid-a", "name": "agent-pod",
+            "resourceVersion": "10", "creationTimestamp": "2026-05-01T01:00:01Z",
+            "labels": {"prow.k8s.io/id": "exact"},
+        },
+    }
+    if resource == "events":
+        item.update({
+            "involvedObject": {"kind": "Pod", "namespace": namespace,
+                               "name": "agent-pod", "uid": "uid-a"},
+            "reason": "Scheduled", "type": "Normal",
+            "lastTimestamp": "2026-05-01T01:00:05Z",
+        })
+    stop = threading.Event()
+
+    class Client:
+        lists = 0
+
+        def list_collection(self, **kwargs):
+            self.lists += 1
+            if self.lists > 2:
+                pytest.fail("worker did not recover after one relist")
+            return [item], "10"
+
+        def stream_collection(self, **kwargs):
+            assert kwargs["resource_version"] == "10"
+            if self.lists == 1:
+                yield {"type": "MODIFIED", "object": item}
+                yield {"type": "MODIFIED", "object": item}
+            stop.set()
+
+    queries = []
+
+    def fail_third_query(connection, cursor, statement, parameters, context, executemany):
+        if "FROM ci_l1_builds" in statement and "source_prow_job_id IN" in statement:
+            queries.append(statement)
+            if len(queries) == 3:
+                raise OperationalError(statement, parameters, RuntimeError("simulated query loss"))
+
+    monkeypatch.setattr(watcher, "_sleep_until_retry", lambda _: None)
+    event.listen(sqlite_engine, "before_cursor_execute", fail_third_query)
+    client = Client()
+    try:
+        worker = _run_pod_worker if resource == "pods" else _run_event_worker
+        worker(
+            engine=sqlite_engine, settings=_settings(), client=client, context=_runtime_context(),
+            namespace_name=namespace, stream_key=f"{namespace}/{resource}",
+            health_state=WatchHealthState(stale_after_seconds=60), recorder=_FakeRecorder(),
+            jenkins_prefix_cache=None, stop_event=stop,
+        )
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", fail_third_query)
+    assert client.lists == 2
+    assert len(queries) == 4  # List, repeated RV, failed repeated RV, and relist.
+    assert all("pod_name IN" not in sql and " OR " not in sql for sql in queries)
+    with sqlite_engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT pod_uid, source_prow_job_id FROM ci_l1_pod_lifecycle"
+        )).all() == [("uid-a", "exact")]
+        assert connection.execute(text("SELECT COUNT(*) FROM ci_l1_pod_events")).scalar_one() == (
+            1 if resource == "events" else 0
+        )
 
 
 def test_get_jenkins_prefixes_if_needed_respects_namespace(sqlite_engine, monkeypatch) -> None:
