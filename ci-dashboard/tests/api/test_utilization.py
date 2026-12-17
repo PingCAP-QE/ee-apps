@@ -651,6 +651,26 @@ def test_machine_metadata_uses_published_aws_name_tag(client, engine):
                        "tags": [{"key": "name", "values": ["runner"]}]}
 
 
+def test_aws_metadata_reads_current_without_basis_or_data_versions(client, engine, monkeypatch):
+    monkeypatch.setenv("COST_RESOURCE_SERVING_MODE", "new")
+    account_id = queries.AWS_ACCOUNT_ID
+    with engine.begin() as connection:
+        connection.execute(text("INSERT INTO cost_job_state VALUES (:key,:state)"), {
+            "key": queries.AWS_STATE_KEY, "state": json.dumps({"2026-11-24": "checkpoint"}),
+        })
+        connection.execute(text('''CREATE TABLE cost_resource_serving_current_daily(
+            vendor TEXT, account_id TEXT, usage_date DATE, resource_id TEXT, representative_labels_json JSON)'''))
+        connection.execute(text('''INSERT INTO cost_resource_serving_current_daily
+            VALUES('aws',:account,'2026-11-24','i-node',:tags)'''),
+                           {"account": account_id, "tags": json.dumps({"name": "runner"})})
+    insert(engine, account_id=account_id, machine_id="i-node", region="us-west-2", resource_class="ec2")
+    payload = client.get("/api/v1/utilization/machine-metadata", params={
+        "account_id": account_id, "usage_date": "2026-11-24", "machine_id": "i-node", "region": "us-west-2",
+    }).json()
+    assert payload == {"available": True, "name": "runner", "source": "aws_billing",
+                       "tags": [{"key": "name", "values": ["runner"]}]}
+
+
 def test_machine_reads_365_days_with_direct_pagination(client, engine):
     first = NOW.date() - timedelta(days=364)
     insert(engine, usage_date=first.isoformat(), machine_id="old-machine")

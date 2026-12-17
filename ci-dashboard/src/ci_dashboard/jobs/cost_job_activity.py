@@ -7,7 +7,7 @@ import os
 import re
 import ssl
 import urllib.request
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 _TENCENT_CI_SOURCE = ("tencent", "100050658403")  # Existing allocator/refresher contract.
@@ -60,6 +60,25 @@ def processing_job(jobs: list[dict], vendor: str, account: str, now: datetime, *
             op in command for op in ('sync-pub-ci-qa-billing', 'sync-warehouse-billing-summary')
         ):
             continue  # This account retains the legacy split writer, not ordinary AWS or L4.
+        daily = any(op in command for op in ('sync-public-billing-daily', 'sync-alibaba-public-daily'))
+        if daily:
+            from ci_dashboard.jobs.cost_source_freshness import _PUB_DAILY_ACCOUNTS
+            flags = {'account-id': account}
+            if 'sync-alibaba-public-daily' in command:
+                if vendor != 'alibaba':
+                    continue
+            else:
+                flags['vendor'] = vendor
+            if (account not in _PUB_DAILY_ACCOUNTS.get(vendor, ()) or usage_date is None
+                    or not status.get('startTime')
+                    or not re.search(r'(?:^|\s)--enable-pub-billing(?=\s|$)', command)
+                    or any(re.findall(rf'--{flag}(?:=|\s+)([^\s]+)', command) != [expected]
+                           for flag, expected in flags.items())):
+                continue
+            target = datetime.fromisoformat(status['startTime'].replace('Z', '+00:00')).astimezone(
+                timezone(timedelta(hours=8))).date() - timedelta(days=3)
+            if not date(2026, 12, 1) <= date.fromisoformat(str(usage_date)) <= target:
+                continue
         if 'sync-pub-ci-qa-billing' in command:
             # Manifest-only or wrong-day activity is not evidence for this account-day.
             required = {

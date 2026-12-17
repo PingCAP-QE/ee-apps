@@ -15,10 +15,11 @@ from decimal import Decimal
 from functools import partial
 from itertools import islice
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import StatementError
 
 from cost_insight.common.db_retry import replay_safe_transaction
+from cost_insight.jobs import resource_current as current
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import get_cost_source
 from cost_insight.jobs.daily_attribution import enqueue_days
@@ -48,6 +49,48 @@ DETAIL = 'cost_unmatched_resource_daily'
 PUBLICATION = 'cost_resource_serving_publication'
 SERVING = 'cost_resource_serving_daily'
 ATTRIBUTION = 'cost_attribution_daily'
+CURRENT_PROTOCOL = 'current_v1'
+
+
+def _window(frozen):
+    s = frozen.scope
+    return current.window(s.vendor, s.account_id, s.usage_date)
+
+
+def verify_current_publication(connection, scope, watermark):
+    """Validate actual current output plus its exact public completion association."""
+    w = current.window(scope.vendor, scope.account_id, scope.usage_date)
+    control = current.load(connection, w)
+    certificate = current.verify_certificate(connection, w)
+    validate_current_receipt(w, watermark, control, certificate)
+    if not current.complete(connection, control):
+        raise current.CurrentConflict('Public current input dependencies changed')
+    return certificate
+
+
+def validate_current_receipt(w, watermark, control, certificate):
+    """Metadata-only continuity check, also used by the bounded daily pre-read."""
+    receipt = watermark.get('current_receipt')
+    slots = control.get('inputs', {}) if isinstance(control, dict) else {}
+    if (not isinstance(receipt, dict) or any(slots.get(kind, {}).get('status') != 'complete'
+            for kind in ('S', 'A', 'D'))):
+        raise current.CurrentConflict('Public current completion inputs/receipt are incomplete')
+    if (not control or control.get('W') != w or not certificate
+            or certificate['currency'] != 'USD' or certificate['output_row_count'] < 1
+            or certificate['source_row_count'] != slots['S']['completion_proof'].get('row_count')
+            or Decimal(str(certificate['total_list_cost'])) != Decimal(slots['S']['completion_proof']['list_cost'])
+            or control['mode'] != 'live' or control['writer']['phase'] != 'succeeded'
+            or certificate['source_revision'] != control['source_revision']
+            or certificate['refresh_epoch'] != control['writer']['epoch']
+            or receipt != current.ack_request(control, certificate)
+            or receipt != control['ack_receipt']
+            or control['queue_fulfilled'] != [receipt['q'], receipt['s']]
+            or receipt['q'] != watermark.get('queue_stamp')
+            or receipt['run'] != watermark['materialization_version']
+            or any(control['inputs'].get(kind, {}).get('completion_proof', {}).get('binding_digest')
+                   != watermark['binding_digest'] for kind in ('S', 'D'))
+            or slots['A'].get('dependencies') != [receipt['s'], receipt['q']]):
+        raise current.CurrentConflict('Public current completion receipt/certificate changed')
 
 
 @dataclass(frozen=True)
@@ -174,35 +217,55 @@ def _locked_state(connection, frozen):
 
 
 def _guard(connection, frozen, binding, *, allow_complete=False):
+    if current.enabled():
+        current.lock(connection, _window(frozen))
     _assert_registry(connection, frozen)
-    current = _locked_state(connection, frozen)
+    state = _locked_state(connection, frozen)
     if reference_digest(connection, frozen.scope, binding['tcms_allocation_table']) != binding['lookup_digest']:
         raise ValueError('Public billing attribution lookup input changed')
-    if not current or current.watermark.get('binding_digest') != binding['binding_digest']:
+    if not state or state.watermark.get('binding_digest') != binding['binding_digest']:
         raise ValueError('Public billing run is superseded')
-    if any(current.watermark.get(k) != v for k, v in binding.items()):
+    if any(state.watermark.get(k) != v for k, v in binding.items()):
         raise ValueError('Public billing binding changed')
-    if current.watermark.get('stage') == 'complete' and not allow_complete:
+    if state.watermark.get('stage') == 'complete' and not allow_complete:
         raise ValueError('Public binding is already complete; refusing another write phase')
+    if state.watermark.get('serving_protocol', 'old') != (CURRENT_PROTOCOL if current.enabled() else 'old'):
+        raise ValueError('Public serving protocol cannot change on replay or recovery')
     queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
-    lock = (' FOR UPDATE' if current.watermark.get('stage') == 'complete'
+    if current.enabled():
+        control = current.load(connection, _window(frozen))
+        if any(control['inputs'].get(kind, {}).get('completion_proof', {}).get('binding_digest')
+               != binding['binding_digest'] for kind in ('S', 'D')):
+            raise ValueError('Public current input binding changed')
+        if state.watermark.get('stage') == 'complete':
+            if queue or state.last_status != 'succeeded':
+                raise ValueError('Completed public binding has a new queue stamp or changed status')
+            verify_current_publication(connection, frozen.scope, state.watermark)
+            return state, None
+        _assert_queue(queue, state.watermark, binding)
+        return state, None
+    lock = (' FOR UPDATE' if state.watermark.get('stage') == 'complete'
             and connection.dialect.name != 'sqlite' else '')
     active = connection.execute(text(f"SELECT active_materialization_version FROM {PUBLICATION} "
         f"WHERE {SCOPE} AND basis_key='native'" + lock), _params(frozen)).scalar_one_or_none()
     if active is not None and active != binding['materialization_version']:
         raise ValueError('Public billing publication is superseded')
-    if current.watermark.get('stage') == 'complete' and (queue or active != binding['materialization_version']):
-        raise ValueError('Completed public binding has a new queue stamp or changed publication')
+    if state.watermark.get('stage') == 'complete':
+        if queue or active != binding['materialization_version']:
+            raise ValueError('Completed public binding has a new queue stamp or changed publication')
+    else:
+        _assert_queue(queue, state.watermark, binding)
+    return state, active
+
+
+def _assert_queue(queue, watermark, binding):
     generation = queue.watermark.get('generation') if queue else None
-    if current.watermark.get('stage') != 'complete' and (
-        not queue or queue.last_status != 'pending'
-        or not isinstance(generation, str) or re.fullmatch('[0-9a-f]{32}', generation) is None
-        or generation != current.watermark.get('queue_stamp')
-        or queue.watermark.get('profile') != PROFILE
-        or queue.watermark.get('binding_digest') != binding['binding_digest']
-    ):
+    if (not queue or queue.last_status != 'pending'
+            or not isinstance(generation, str) or re.fullmatch('[0-9a-f]{32}', generation) is None
+            or generation != watermark.get('queue_stamp')
+            or queue.watermark.get('profile') != PROFILE
+            or queue.watermark.get('binding_digest') != binding['binding_digest']):
         raise ValueError('Public billing queue stamp changed')
-    return current, active
 
 
 def _assert_no_native_orphans_by_group(connection, params, lock):
@@ -230,6 +293,11 @@ def _assert_no_native_orphans_by_group(connection, params, lock):
             raise ValueError('Orphan billing output is not an empty legacy day')
 
 
+def _legacy_table_exists(connection, table):
+    # Optional old outputs are not prerequisites for a fresh current-only deployment.
+    return not current.enabled() or inspect(connection).has_table(table)
+
+
 def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
     params = {'vendor': scope.vendor, 'account_id': scope.account_id, 'usage_date': scope.usage_date}
     lock = ' FOR UPDATE' if for_update and connection.dialect.name != 'sqlite' else ''
@@ -244,6 +312,8 @@ def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
             f'SELECT {columns} FROM {table} WHERE {SCOPE}' + lock), params).mappings()]
     if not any(stored.values()):
         for table in (ATTRIBUTION, SERVING, PUBLICATION):
+            if table in (SERVING, PUBLICATION) and not _legacy_table_exists(connection, table):
+                continue
             predicate, index = SCOPE, ''
             if table == SERVING:
                 hint = (' FORCE INDEX(idx_resource_serving_owner_date)'
@@ -335,7 +405,8 @@ def _assert_old_scope(connection, frozen, binding, previous, previous_version):
                 raise ValueError('Approved legacy snapshot authority is required')
         elif binding['legacy_snapshot'] != actual:
             raise ValueError('Approved legacy snapshot changed or omits old partitions/rows/scope')
-    if connection.execute(text(f"SELECT 1 FROM {PUBLICATION} WHERE {SCOPE} AND basis_key<>'native' LIMIT 1"), params).first():
+    if (_legacy_table_exists(connection, PUBLICATION) and connection.execute(text(
+            f"SELECT 1 FROM {PUBLICATION} WHERE {SCOPE} AND basis_key<>'native' LIMIT 1"), params).first()):
         raise ValueError('Non-native publication dependency requires a separate replacement plan')
     # F04 has no whole-account deletion authority when any old lineage is mixed.
     if frozen.scope.account_id == F04:
@@ -351,9 +422,10 @@ def _assert_old_scope(connection, frozen, binding, previous, previous_version):
                     raise ValueError('Mixed or unprovable old F04 lineage/tags')
                 _assert_f04_labels(row['vendor_tags_json'], inherited=True)
         active_serving = False
-        for row in connection.execute(text(
+        serving = (connection.execute(text(
             f"SELECT materialization_version,representative_labels_json FROM {SERVING} WHERE {SCOPE} AND basis_key='native'"
-        ), params).mappings():
+        ), params).mappings() if _legacy_table_exists(connection, SERVING) else ())
+        for row in serving:
             _assert_f04_labels(row['representative_labels_json'])
             active_serving |= row['materialization_version'] == previous_version
         if previous_version and (not active_serving or not hashes):
@@ -402,6 +474,14 @@ def _assert_old_scope(connection, frozen, binding, previous, previous_version):
 
 
 def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
+    use_current = current.enabled()
+    w = _window(frozen)
+    existing_control = None
+    if use_current:
+        existing_control = state_store.get_job_state(connection, current.job_name(w))
+        current.lock(connection, w, create_mode='live')
+        if binding['predecessor'] is not None or binding['legacy_snapshot'] is not None:
+            raise ValueError('Current public imports authorize only new days, not corrections or history')
     _assert_registry(connection, frozen)
     if frozen.scope.vendor in _TCMS_ALLOCATION_VENDORS and not binding['tcms_allocation_table']:
         raise ValueError(f'tcms_allocation_table is required for {frozen.scope.vendor} attribution refresh')
@@ -414,16 +494,22 @@ def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
                             "VALUES(:name,'{}','never') " + conflict), {'name': name})
     state = _locked_state(connection, frozen)
     previous = state.watermark
-    if (require_empty_first_day and not previous
+    if ((require_empty_first_day or use_current) and not previous
             and state_store.get_job_state(connection, _queue_name(frozen), for_update=True)):
         raise ValueError('First daily import conflicts with an existing attribution queue')
     params = _params(frozen)
     queue = (state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
              if previous.get('stage') == 'complete' else None)
     lock = ' FOR UPDATE' if connection.dialect.name != 'sqlite' else ''
-    previous_version = connection.execute(text(f'SELECT active_materialization_version FROM {PUBLICATION} '
+    has_legacy_publication = _legacy_table_exists(connection, PUBLICATION)
+    previous_version = (connection.execute(text(f'SELECT active_materialization_version FROM {PUBLICATION} '
         f"WHERE {SCOPE} AND basis_key='native'" + lock), params).scalar_one_or_none()
+        if has_legacy_publication else None)
     if previous:
+        if previous.get('serving_protocol', 'old') != (CURRENT_PROTOCOL if use_current else 'old'):
+            raise ValueError('Public serving protocol cannot change on replay or recovery')
+        if use_current and previous.get('binding_digest') != binding['binding_digest']:
+            raise ValueError('Current public imports cannot overwrite an existing binding')
         keys = binding.keys() - {'binding_digest', 'materialization_version'}
         if not keys <= previous.keys():
             raise ValueError('Public billing predecessor binding is incomplete')
@@ -434,7 +520,8 @@ def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
             raise ValueError('Public billing predecessor binding is damaged')
         # A correction must still own the old publication, but may authorize new lookups.
         if previous.get('stage') == 'complete' and (
-            state.last_status != 'succeeded' or queue or previous_version != previous['materialization_version']
+            state.last_status != 'succeeded' or queue
+            or (not use_current and previous_version != previous['materialization_version'])
         ):
             raise ValueError('Public billing predecessor publication/status is superseded')
     if previous.get('binding_digest') == binding['binding_digest']:
@@ -446,20 +533,45 @@ def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
     if not previous and binding['predecessor'] is not None:
         raise ValueError('Public billing predecessor does not exist')
     _assert_old_scope(connection, frozen, binding, previous, previous_version)
-    connection.execute(text(f'DELETE FROM {DETAIL} WHERE {SCOPE}'), params)
-    connection.execute(text(f'DELETE FROM {SUMMARY} WHERE {SCOPE}'), params)
-    for rows, write in (
-        (frozen.summaries, lambda c, batch: _write_summary_rows(c, batch, cleanup_superseded=False, allow_public=True)),
-        (frozen.details, partial(_write_unmatched_resource_rows, target_table=DETAIL, allow_public=True)),
+    attempts, source_connections = [], {}
+    if use_current:
+        control = current.load(connection, w)
+        if (existing_control or control != current.initial(w, 'live') or connection.execute(text(
+                f'SELECT 1 FROM {current.DAILY} WHERE ' + current.where() + ' LIMIT 1'), w).first()
+                or connection.execute(text(f'SELECT 1 FROM {current.PUBLICATION} WHERE '
+                    + current.where() + ' LIMIT 1'), w).first()):
+            raise current.CurrentConflict('Orphan current output/control is not a new public day')
+        from cost_insight.jobs.resource_current_sources import SourceConnection, SourceEngine
+        for kind in ('S', 'D'):
+            source = SourceEngine(None, kind, owner=binding['binding_digest'])
+            source.attempt = current.begin_input(None, [w], kind,
+                scope={'public_binding': binding['binding_digest'], 'W': w},
+                owner=binding['binding_digest'], connection=connection)
+            attempts.append(source.attempt)
+            source_connections[kind] = SourceConnection(connection, source)
+    source_connections.get('D', connection).execute(text(f'DELETE FROM {DETAIL} WHERE {SCOPE}'), params)
+    source_connections.get('S', connection).execute(text(f'DELETE FROM {SUMMARY} WHERE {SCOPE}'), params)
+    for kind, rows, write in (
+        ('S', frozen.summaries, lambda c, batch: _write_summary_rows(c, batch, cleanup_superseded=False, allow_public=True)),
+        ('D', frozen.details, partial(_write_unmatched_resource_rows, target_table=DETAIL, allow_public=True)),
     ):
         iterator = iter(rows)
         while batch := list(islice(iterator, 500)):
-            write(connection, batch)
-    connection.execute(text(f"DELETE FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params)
+            write(source_connections.get(kind, connection), batch)
+    if has_legacy_publication:
+        connection.execute(text(f"DELETE FROM {PUBLICATION} WHERE {SCOPE} AND basis_key='native'"), params)
     enqueue_days(connection, frozen.scope.vendor, frozen.scope.account_id, [frozen.scope.usage_date])
     queue = state_store.get_job_state(connection, _queue_name(frozen))
     watermark = {**binding, 'queue_stamp': queue.watermark['generation'], 'stage': 'pending',
                  'previous_publication_version': previous_version}
+    if use_current:
+        watermark['serving_protocol'] = CURRENT_PROTOCOL
+        for attempt in attempts:
+            current.finish_input(None, attempt, eof=True,
+                proof={'binding_digest': binding['binding_digest'], 'currency': 'USD', 'EOF': True,
+                       'row_count': len(frozen.summaries if attempt['kind'] == 'S' else frozen.details),
+                       'list_cost': str(sum((r['list_cost'] for r in frozen.summaries), Decimal()))},
+                connection=connection)
     state_store.mark_job_started(connection, name, watermark)
     # A generic legacy queue drain must not claim this bound publication.
     connection.execute(text('UPDATE cost_job_state SET watermark_json=:wm WHERE job_name=:name'),
@@ -471,10 +583,11 @@ def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
 def _complete(connection, frozen, binding):
     state, pointer = _guard(connection, frozen, binding, allow_complete=True)
     params = _params(frozen)
-    for table in (SUMMARY, ATTRIBUTION, SERVING):
+    serving = current.DAILY if current.enabled() else SERVING
+    for table in (SUMMARY, ATTRIBUTION, serving):
         clause = " AND basis_key='native' AND materialization_version=:version" if table == SERVING else ''
         row = connection.execute(text(f'SELECT COUNT(*) AS n,SUM(list_cost) AS total,'
-            'SUM(CASE WHEN effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL '
+            "SUM(CASE WHEN currency IS NULL OR currency<>'USD' OR effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL "
             f'THEN 1 ELSE 0 END) AS polluted FROM {table} WHERE {SCOPE}' + clause),
             {**params, 'version': binding['materialization_version']}).mappings().one()
         expected = sum((r['list_cost'] for r in frozen.summaries), Decimal())
@@ -489,6 +602,17 @@ def _complete(connection, frozen, binding):
     detail_count = connection.execute(text(f'SELECT COUNT(*) FROM {DETAIL} WHERE {SCOPE}'), params).scalar_one()
     if detail_count != len(frozen.details):
         raise ValueError('Public billing detail row coverage changed')
+    if current.enabled():
+        w = _window(frozen)
+        control = current.lock(connection, w)
+        certificate = current.verify_certificate(connection, w)
+        receipt = current.ack_request(control, certificate)
+        if receipt['run'] != binding['materialization_version'] or receipt['q'] != state.watermark['queue_stamp']:
+            raise current.CurrentConflict('Public completion writer/queue changed')
+        current.acknowledge_connection(connection, w, receipt, state=control)
+        state_store.mark_job_succeeded(connection, _state_name(frozen),
+            {**state.watermark, 'stage': 'complete', 'current_receipt': receipt})
+        return
     if pointer != binding['materialization_version']:
         raise ValueError('Public billing publication binding changed')
     if state.watermark.get('stage') != 'complete':

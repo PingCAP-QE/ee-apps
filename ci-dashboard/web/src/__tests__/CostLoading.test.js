@@ -43,14 +43,14 @@ async function withPage(check) {
     requests.push({ url: String(url), signal, resolve, settled: false });
   });
   const paths = () => requests.map(({ url }) => new URL(url, "http://localhost").pathname);
-  const settle = async (name, failed = false) => {
+  const settle = async (name, failed = false, payload = reports[name]) => {
     const request = requests.findLast(({ url, settled }) => !settled
       && new URL(url, "http://localhost").pathname === `/api/v1/pages/cost-${name}`);
     assert.ok(request, `Missing request: ${name}`);
     request.settled = true;
     await act(async () => request.resolve({
       ok: !failed, status: 503, statusText: "Service Unavailable",
-      json: async () => reports[name],
+      json: async () => payload,
     }));
   };
   try {
@@ -133,6 +133,31 @@ for (const failed of ["share", "trend", "repo-group-stack"]) {
       assert.match(JSON.stringify(renderer.toJSON()), /503 Service Unavailable/);
       assert.equal(paths().at(-1), "/api/v1/pages/cost-engineering-group-share");
       await settle("engineering-group-share");
+    });
+  });
+}
+
+for (const [mode, items] of [
+  ["old", [{ resource_key: "B", resource_name: "partial-current-B", list_cost: 25 }]],
+  ["new", [{ resource_key: "B", resource_name: "partial-current-B", list_cost: 25 }]],
+  ["new", []],
+]) {
+  test(`Cost ${mode} mode handles ${items.length ? "partial" : "empty"} pending resource rows`, async () => {
+    await withPage(async ({ renderer, settle }) => {
+      await settle("share");
+      const owner = renderer.root.findByProps({ className: "donut-legend__name" });
+      await act(async () => owner.parent.props.onClick());
+      await settle("unmatched-resources", false, {
+        items, meta: { serving_mode: mode, pending_dates: ["2026-10-01"], services: [], next_cursor: null },
+      });
+      const rendered = JSON.stringify(renderer.toJSON());
+      if (mode === "old") {
+        assert.match(rendered, /Resource data is unavailable/);
+        assert.doesNotMatch(rendered, /partial-current-B/);
+      } else {
+        assert.doesNotMatch(rendered, /Resource data is unavailable/);
+        assert.match(rendered, items.length ? /partial-current-B/ : /No resource rows/);
+      }
     });
   });
 }

@@ -1,0 +1,47 @@
+-- Opt-in single-current projection. This migration never alters/deletes old tables.
+CREATE TABLE IF NOT EXISTS cost_resource_serving_current_daily (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  vendor VARCHAR(32) COLLATE utf8mb4_bin NOT NULL,
+  account_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+  usage_date DATE NOT NULL,
+  row_identity CHAR(64) COLLATE utf8mb4_bin NOT NULL,
+  owner_key CHAR(64) NOT NULL,
+  owner VARCHAR(255) NOT NULL DEFAULT '',
+  group_id BIGINT NULL,
+  manager_id BIGINT NULL,
+  project VARCHAR(255) NULL,
+  target_branch VARCHAR(255) NULL,
+  resource_group_key CHAR(64) NOT NULL,
+  resource_key CHAR(64) NOT NULL,
+  resource_name VARCHAR(512) NOT NULL,
+  resource_id VARCHAR(1024) NULL,
+  service_name VARCHAR(255) NULL,
+  representative_labels_json JSON NULL,
+  detail_list_cost DECIMAL(16,9) NOT NULL DEFAULT 0,
+  fallback_list_cost DECIMAL(16,9) NOT NULL DEFAULT 0,
+  usage_seconds DECIMAL(20,2) NULL,
+  list_cost DECIMAL(16,9) NOT NULL,
+  effective_cost DECIMAL(16,9) NULL,
+  credit_amount DECIMAL(16,9) NULL,
+  net_cost DECIMAL(16,9) NULL,
+  currency CHAR(3) NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_current_window_row (vendor,account_id,usage_date,row_identity),
+  KEY idx_current_owner_date (vendor,account_id,owner_key,usage_date),
+  KEY idx_current_group_date (vendor,account_id,group_id,usage_date),
+  KEY idx_current_project_date (vendor,account_id,project,usage_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS cost_resource_serving_current_publication (
+  vendor VARCHAR(32) COLLATE utf8mb4_bin NOT NULL,
+  account_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+  usage_date DATE NOT NULL,
+  refresh_epoch BIGINT NOT NULL,
+  source_revision BIGINT NOT NULL,
+  output_row_count BIGINT NOT NULL,
+  output_digest CHAR(64) NOT NULL,
+  currency CHAR(3) NOT NULL,
+  source_row_count BIGINT NOT NULL,
+  total_list_cost DECIMAL(16,9) NOT NULL,
+  PRIMARY KEY (vendor,account_id,usage_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

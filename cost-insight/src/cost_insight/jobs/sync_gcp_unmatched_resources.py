@@ -28,11 +28,12 @@ from cost_insight.common.row_utils import (
     normalize_vendor_tags_json,
     nullable_text,
 )
-from cost_insight.jobs import state_store
+from cost_insight.jobs import resource_current, state_store
 from cost_insight.jobs.billing_cutover import assert_legacy_delete, assert_legacy_rows
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
+from cost_insight.jobs.resource_current_sources import fetched
 from cost_insight.sources.gcp_billing_export import (
     decimal_or_none,
     fetch_gcp_unmatched_resource_rows,
@@ -92,6 +93,7 @@ class SyncGcpUnmatchedResourcesSummary:
     dry_run: bool
 
 
+@fetched('D')
 def run_sync_gcp_unmatched_resources(
     engine: Engine,
     *,
@@ -366,6 +368,7 @@ def write_unmatched_resource_rows(
 def _replace_resource_scope(connection, rows, params, batch_size, target_table=UNMATCHED_RESOURCE_TABLE):
     if target_table == UNMATCHED_RESOURCE_TABLE:
         assert_legacy_delete(connection, params)
+    _require_current_source(connection,target_table)
     connection.execute(_delete_unmatched_resource_usage_dates_statement(target_table), params)
     if target_table == UNMATCHED_RESOURCE_TABLE:
         _invalidate_resource_serving_publication_range(connection, params)
@@ -445,6 +448,7 @@ def replace_unmatched_resource_usage_dates(
     with engine.begin() as connection:
         if target_table == UNMATCHED_RESOURCE_TABLE:
             assert_legacy_delete(connection, replacement_params)
+        _require_current_source(connection,target_table)
         connection.execute(
             _delete_unmatched_resource_usage_dates_statement(target_table),
             replacement_params,
@@ -491,6 +495,11 @@ def _write_unmatched_resource_replacement_transaction(
     return len(rows)
 
 
+def _require_current_source(connection,target_table):
+    if resource_current.enabled() and target_table==UNMATCHED_RESOURCE_TABLE and not hasattr(connection,'current_job_status'):
+        raise resource_current.CurrentConflict('Detail source write requires its fixed current input scope')
+
+
 def _write_unmatched_resource_rows(
     connection: Connection,
     rows: Sequence[dict[str, Any]],
@@ -500,6 +509,7 @@ def _write_unmatched_resource_rows(
 ) -> None:
     if target_table == UNMATCHED_RESOURCE_TABLE:
         assert_legacy_rows(connection, rows, allow_public=allow_public)
+    _require_current_source(connection,target_table)
     connection.execute(
         _build_upsert_statement(connection, target_table=target_table),
         _bind_rows(connection, rows),
@@ -510,7 +520,7 @@ def _invalidate_resource_serving_publication_range(
     connection: Connection,
     params: dict[str, Any],
 ) -> None:
-    if _table_exists(connection, "cost_resource_serving_publication"):
+    if not resource_current.enabled() and _table_exists(connection, "cost_resource_serving_publication"):
         connection.execute(_INVALIDATE_RESOURCE_SERVING_PUBLICATION_RANGE, params)
 
 
@@ -518,7 +528,7 @@ def _invalidate_resource_serving_publications(
     connection: Connection,
     rows: Sequence[dict[str, Any]],
 ) -> None:
-    if not _table_exists(connection, "cost_resource_serving_publication"):
+    if resource_current.enabled() or not _table_exists(connection, "cost_resource_serving_publication"):
         return
     for vendor, account_id, usage_date in {
         (row["vendor"], row["account_id"], row["usage_date"]) for row in rows

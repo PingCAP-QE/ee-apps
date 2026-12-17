@@ -130,6 +130,56 @@ legacy owners or change shared/automatic-recovery jobs. Merge, image publication
 and production rollout retain their separate approval and acceptance gates. The
 manual frozen-manifest procedure below remains separate.
 
+## Current resource serving: new public days only
+
+`COST_RESOURCE_SERVING_MODE` still defaults to `old`. In explicit `new` mode,
+public daily and frozen-manifest imports may publish **new empty account-days**
+through the current protocol. The 11-account Shanghai T-3 daily policy, 13-account
+manual allowlist, Alibaba compatibility owner, F04 tag restriction, TCMS inputs,
+cutover and shared query budgets above are unchanged. This is not a rollout flag
+recommendation or permission to migrate historical data.
+
+S and D are registered, written and completed on the same connection and source
+transaction as the public binding/queue. D=0 is a completed detail input, not a
+no-detail exemption. Attribution and every current write phase retain the exact
+public binding/lookup/queue guards under the current window lock. The final
+transaction validates the actual current business set and USD/strict-NULL
+contract, writes the completion certificate, records the public receipt, and
+acknowledges exactly the bound queue generation. A failed phase cannot leave a
+false complete receipt. Current rows remain empty/partially readable during a
+refresh; the certificate is **not** an online read gate.
+
+A pending retry must use the same serving protocol, frozen input, periods,
+lookup and public binding. A current writer with an unresolved live lease needs
+the existing exact-run/token `resource-current` recovery procedure; do not clear
+state or manufacture a new binding. Replay of a completed explicit input checks
+its actual output/certificate and exact receipt before returning. A newer queue,
+changed input or damaged receipt is not a successful replay.
+
+Daily continuity verifies historical old completions against their old pointer
+and skips them without rewriting, querying their warehouse source or creating
+current rows/certificates. Current history uses bounded batches of control and
+certificate metadata (100,000-row limits), not a per-day resource-table scan.
+The latest-integrity consumer checks the actual latest current set plus its
+public receipt/ACK; it does not fall back to old outputs. Pending protocol
+mismatches and unowned attribution queues fail before daily source discovery.
+
+In `new` mode, `predecessor` and `legacy_snapshot` authority is rejected: this
+implementation does not authorize corrections, overwrites, historical conversion
+or adoption of orphan current rows/certificates/control. Old-mode manual
+replacement behavior remains unchanged. Old history does not become visible in
+current just because the daily importer can append new days; historical migration
+requires its separately approved job and consumer/cutover plan.
+
+Migration `034_create_resource_serving_current.sql` defines current `resource_id`
+as `VARCHAR(1024)` to preserve the public source contract without truncation.
+ID-only display identity retains its existing 512-character restriction. New-only
+installations need not create old serving/publication tables; when old tables
+exist, orphan, non-native and F04 all-version checks still apply. `CREATE TABLE IF
+NOT EXISTS` does not widen an already-created 512-column table: inspect its schema
+and obtain separate authorization for any forward DDL before enabling writers.
+No migration, schedule, API mode or production state is changed by this code.
+
 ## Explicit input and replacement authority
 
 Run `sync-pub-ci-qa-billing` with `--manifest`, matching `--vendor`, `--account-id`

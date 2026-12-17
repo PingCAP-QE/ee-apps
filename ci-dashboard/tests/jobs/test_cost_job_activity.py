@@ -66,6 +66,30 @@ def test_7266_only_legacy_split_writers_can_defer(operation, expected):
     assert bool(result) == expected
 
 
+@pytest.mark.parametrize('case,expected', [('due', True), ('too_recent', False), ('pre_cutover', False),
+    ('missing_day', False), ('no_enable', False), ('manual_only_account', False), ('alibaba_alias', True)])
+def test_public_daily_activity_is_only_exact_enabled_due_account_day(case, expected):
+    vendor, account, day = 'gcp', 'pingcap-testing-account', date(2026, 12, 4)
+    if case == 'manual_only_account':
+        vendor, account = 'aws', '296171618728'
+    if case == 'alibaba_alias':
+        vendor, account = 'alibaba', '5028760335873601'
+    args = ['sync-public-billing-daily', '--vendor', vendor, '--account-id', account, '--enable-pub-billing']
+    if case == 'alibaba_alias':
+        args = ['sync-alibaba-public-daily', '--account-id', account, '--enable-pub-billing']
+    elif case == 'too_recent':
+        day = date(2026, 12, 5)
+    elif case == 'pre_cutover':
+        day = date(2026, 11, 30)
+    elif case == 'missing_day':
+        day = None
+    elif case == 'no_enable':
+        args.pop()
+    result = activity.processing_job([writer(name='cost-insight-sync-public-daily', args=args)],
+                                     vendor, account, NOW, usage_date=day)
+    assert bool(result) == expected
+
+
 def test_registry_wide_importer_is_not_restricted_to_fallback_env_account():
     job = writer()
     job["spec"]["template"]["spec"]["containers"][0]["env"] = [

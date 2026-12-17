@@ -29,6 +29,7 @@ from cost_insight.common.db_batch import (
 )
 from cost_insight.common.db_retry import replay_safe_transaction
 from cost_insight.common.row_utils import bind_decimal_rows, tencent_ci_pool_key
+from cost_insight.jobs import resource_current
 from cost_insight.jobs.billing_cutover import assert_legacy_scope, public_summary_lineage_sql
 
 _AMOUNT_QUANTUM = Decimal("0.000000001")
@@ -86,6 +87,8 @@ def run_materialize_resource_serving(
     )
     bases = ("native",)
     if not _serving_schema_ready(engine):
+        if resource_current.enabled():
+            raise resource_current.CurrentConflict('Current serving schema is missing required tables or columns')
         LOG.warning("resource serving materialization skipped because required serving migrations are missing")
         return MaterializeResourceServingSummary(
             start_date=start_date,
@@ -111,6 +114,7 @@ def run_materialize_resource_serving(
         for window in windows:
             params = dict(window)
             is_tencent_ci = (params["vendor"], params["account_id"]) == TENCENT_CI_SOURCE
+            current_w = resource_current.window(params['vendor'], params['account_id'], params['usage_date'])
             with engine.begin() as connection:
                 if transaction_guard:
                     transaction_guard(connection)
@@ -123,11 +127,14 @@ def run_materialize_resource_serving(
                             raise
                         LOG.warning('Skipping public billing scope in legacy materializer')
                         continue
-                previous_version = None if dry_run else connection.execute(
+                current_state = resource_current.load(connection, current_w) if resource_current.enabled() else None
+                previous_version = None if dry_run or current_state is not None else connection.execute(
                     _SELECT_PUBLICATION, {**params, "basis_key": basis_key},
                 ).scalar_one_or_none()
                 source_rows = _load_source_rows(connection, **params)
                 detail_rows = () if is_tencent_ci else _load_detail_rows(connection, **params)
+                if current_state is not None and is_tencent_ci and not _table_exists(connection,'cost_bq_export_summary_daily'):
+                    raise resource_current.CurrentConflict('Current Tencent source schema is missing billing summary lineage')
                 tencent_summary_rows = (
                     _load_tencent_summary_rows(connection, **params) if is_tencent_ci else ()
                 )
@@ -152,6 +159,24 @@ def run_materialize_resource_serving(
             checked_rows = partial(_checked_serving_rows, source_rows, serving_rows, totals)
             if dry_run:
                 row_count = sum(1 for _ in checked_rows())
+            elif current_state is not None:
+                frozen_rows = tuple(checked_rows())
+                currencies = {_currency(row) for row in source_rows}
+                if len(currencies) > 1:
+                    raise ValueError('Current source window mixes currencies')
+                currency = next(iter(currencies), None)
+                if currency is None:
+                    currency = current_state['inputs'].get('S', {}).get('completion_proof', {}).get('currency')
+                if currency not in ('USD', 'CNY'):
+                    raise ValueError('Zero current window requires proven source currency')
+                resource_current.materialize(
+                    engine, w=current_w, source_rows=source_rows, serving_rows=frozen_rows,
+                    captured_revision=current_state['source_revision'], currency=currency,
+                    batch_size=batch_size, run_id=version,
+                    transaction_guard=publication_guard or transaction_guard,
+                    publication_complete=publication_complete,
+                )
+                row_count = len(frozen_rows)
             else:
                 row_count = _replace_staged_window(
                     engine,
@@ -642,6 +667,25 @@ def _aggregate_contributions(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[st
 
 
 def _serving_schema_ready(engine: Engine) -> bool:
+    if resource_current.enabled():
+        required = {
+            'cost_job_state': ['job_name', 'watermark_json', 'last_status', 'last_started_at', 'last_succeeded_at', 'last_error', 'updated_at'],
+            'cost_attribution_daily': [part.strip() for part in _SOURCE_COLUMNS.split(',')] + ['list_cost','dimension_hash'],
+            'cost_unmatched_resource_daily': ['usage_date', 'vendor', 'account_id', 'source_summary_row_hash', 'resource_name', 'resource_id', 'parent_resource_name', 'service_name', 'vendor_tags_json', 'usage_seconds', 'list_cost', 'currency', 'source_row_hash'],
+            resource_current.DAILY: ['id', 'vendor', 'account_id', 'usage_date', 'row_identity', 'owner_key', 'owner', 'group_id', 'manager_id', 'project', 'target_branch', 'resource_group_key', 'resource_key', 'resource_name', 'resource_id', 'service_name', 'representative_labels_json', 'detail_list_cost', 'fallback_list_cost', 'usage_seconds', 'list_cost', 'effective_cost', 'credit_amount', 'net_cost', 'currency'],
+            resource_current.PUBLICATION: ['vendor', 'account_id', 'usage_date', 'refresh_epoch', 'source_revision', 'output_row_count', 'output_digest', 'currency', 'source_row_count', 'total_list_cost'],
+        }
+        with engine.connect() as connection:
+            for table,columns in required.items():
+                if not _table_exists(connection,table):
+                    return False
+                if connection.dialect.name=='sqlite':
+                    existing={row[1] for row in connection.execute(text(f'PRAGMA table_info({table})'))}
+                else:
+                    existing=set(connection.execute(text('SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=:table'),{'table':table}).scalars())
+                if not set(columns).issubset(existing):
+                    return False
+        return True
     required_tables = (
         "cost_attribution_daily",
         "cost_unmatched_resource_daily",
@@ -723,6 +767,20 @@ def _source_windows(
         )
         if vendor is None or (refreshed_vendor, refreshed_account_id) == (vendor, account_id)
     )
+    if resource_current.enabled():
+        if vendor is not None and account_id is not None and start_date == end_date:
+            # Explicit public appends own exactly one W, including empty output.
+            controls = connection.execute(text('SELECT watermark_json FROM cost_job_state WHERE job_name=:name'),
+                {'name': resource_current.job_name(resource_current.window(vendor, account_id, start_date))}).scalars()
+        else:
+            controls = connection.execute(text('SELECT watermark_json FROM cost_job_state WHERE job_name LIKE :prefix'),
+                                          {'prefix':resource_current.PREFIX+'%'}).scalars()
+        for raw in controls:
+            state = json.loads(raw) if isinstance(raw, str) else raw
+            w = state['W']
+            day = _as_date(w['usage_date'])
+            if start_date <= day <= end_date and (vendor is None or (vendor,account_id)==(w['vendor'],w['account_id'])):
+                windows.add((day,w['vendor'],w['account_id']))
     return tuple({"usage_date": d, "vendor": v, "account_id": a} for d, v, a in sorted(windows))
 
 def _as_date(value: Any) -> date:

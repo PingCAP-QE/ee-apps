@@ -14,6 +14,7 @@ from cost_insight.common.config import AwsBillingSettings
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
+from cost_insight.jobs.resource_current_sources import fetched
 from cost_insight.jobs.sync_gcp_billing_summary import (
     SyncGcpBillingSummaryResult,
     _dump_spooled_row,
@@ -54,6 +55,7 @@ class AwsBillingSource:
     available_from: date | None = None
 
 
+@fetched('S')
 def run_sync_aws_billing_summary(
     engine: Engine,
     *,
