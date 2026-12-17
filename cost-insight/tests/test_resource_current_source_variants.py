@@ -45,8 +45,10 @@ def payload(vendor):
         for name,amount in [('B',25),('C',5)]]
 
 
-@pytest.mark.parametrize('variant',['gcp','alibaba','azure','aws-legacy','aws-split'])
-def test_actual_source_a_native_repeat_and_profile_obligations(schema,monkeypatch,variant):
+@pytest.mark.parametrize('variant,failure',
+    [(v, None) for v in ('gcp', 'alibaba', 'azure', 'aws-legacy', 'aws-split')]
+    + [(v, f) for v in ('gcp', 'aws-split') for f in ('source', 'attribution', 'protected', 'publication')])
+def test_actual_source_a_native_repeat_and_profile_obligations(schema,monkeypatch,variant,failure):
     full_attribution_schema(schema)
     monkeypatch.setenv('COST_RESOURCE_SERVING_MODE','new')
     vendor='aws' if variant.startswith('aws') else variant
@@ -65,27 +67,61 @@ def test_actual_source_a_native_repeat_and_profile_obligations(schema,monkeypatc
         cls=GcpBillingSettings if vendor=='gcp' else AlibabaBillingSettings
         return run_sync_billing_summary(schema,settings=cls(account_id=ACCOUNT,billing_table='synthetic.common.billing'),vendor=vendor,
             job_name='sync_'+vendor+'_billing_summary',**options)
+    def attribute():
+        return run_refresh_cost_attribution_from_summary(schema,source=CostAttributionSource(vendor,ACCOUNT,
+            source.schema_version if source else None),start_date=DAY,end_date=DAY,
+            tcms_allocation_table='resource_allocation' if vendor in ('aws','azure') else None)
+    def detail():
+        job=run_sync_aws_unmatched_resources if vendor=='aws' else run_sync_gcp_unmatched_resources
+        settings=AwsBillingSettings(account_id=ACCOUNT) if vendor=='aws' else GcpBillingSettings(account_id=ACCOUNT)
+        return job(schema,settings=settings,usage_start_date=DAY,usage_end_date=DAY,
+            fetch_rows=lambda **_:iter(rows),**({'source':source,'account_id':ACCOUNT} if vendor=='aws' else {}))
     w=p.window(vendor,ACCOUNT,DAY)
     summary()
-    if vendor in ('aws','gcp'):
-        detail=run_sync_aws_unmatched_resources if vendor=='aws' else run_sync_gcp_unmatched_resources
-        settings=AwsBillingSettings(account_id=ACCOUNT) if vendor=='aws' else GcpBillingSettings(account_id=ACCOUNT)
+    if failure:
+        if failure=='attribution':
+            attempt=p.begin_input(schema,[w],'A',scope={'whole':w},owner='failed-a')
+            p.fail_input(schema,attempt)
+        elif failure=='protected':
+            with schema.begin() as c:
+                state=p.lock(c,w)
+                state['writer']['phase']='rolled_back'
+                p.save(c,state)
+        elif failure=='publication':
+            detail()
+            attribute()
+        if failure in ('source','publication'):
+            table='cost_unmatched_resource_daily' if failure=='source' else p.DAILY
+            with schema.begin() as c:
+                c.exec_driver_sql(f"CREATE TRIGGER fail_detail BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'real SQL failure'); END")
         with pytest.raises(p.CurrentConflict):
-            detail(schema,settings=settings,usage_start_date=DAY,usage_end_date=DAY,
-                fetch_rows=lambda **_:iter(rows),**({'source':source,'account_id':ACCOUNT} if vendor=='aws' else {}))
-        with schema.connect() as c:assert p.load(c,w)['inputs']['D']['status']=='complete'
+            detail()
+        with schema.connect() as c:
+            assert c.execute(text('SELECT COUNT(*) FROM '+p.PUBLICATION)).scalar_one()==0
+            with pytest.raises(p.CurrentConflict):
+                p.verify_certificate(c,w)
+        return
+    if vendor in ('aws','gcp'):
+        detail()
+        with schema.connect() as c:
+            assert p.load(c,w)['inputs']['D']['status']=='complete'
+            assert c.execute(text('SELECT COUNT(*) FROM '+p.PUBLICATION)).scalar_one()==0
     else:
         with schema.connect() as c:
             assert p.load(c,w)['inputs']['D']['status']=='not_applicable'
             assert p.load(c,w)['inputs']['D']['profile']['evidence']['entrypoint']
     for _ in range(2):
-        run_refresh_cost_attribution_from_summary(schema,source=CostAttributionSource(vendor,ACCOUNT,
-            source.schema_version if source else None),start_date=DAY,end_date=DAY,
-            tcms_allocation_table='resource_allocation' if vendor in ('aws','azure') else None)
+        attribute()
     with schema.connect() as c:
         certificate=p.verify_certificate(c,w)
         assert certificate['output_row_count']==2 and certificate['total_list_cost']==30
         assert c.execute(text(f'SELECT resource_name,list_cost FROM {p.DAILY} ORDER BY resource_name')).all()==[('B',25),('C',5)]
+    if vendor in ('aws','gcp'):
+        detail()
+        with schema.connect() as c:
+            refreshed=p.verify_certificate(c,w)
+            assert refreshed['refresh_epoch']>certificate['refresh_epoch']
+            assert refreshed['output_row_count']==2 and refreshed['total_list_cost']==30
 
 
 def test_real_gcp_authoritative_empty_summary_yields_zero_without_raw_detail_gc(schema,monkeypatch):
@@ -97,9 +133,8 @@ def test_real_gcp_authoritative_empty_summary_yields_zero_without_raw_detail_gc(
         run_sync_billing_summary(schema,settings=settings,vendor='gcp',job_name='sync_gcp_billing_summary',
             export_partition_start=DAY,export_partition_end=DAY,replace_existing_partitions=True,
             replacement_usage_start_date=DAY,replacement_usage_end_date=DAY,fetch_rows=lambda rows=rows,**_:iter(rows))
-        with pytest.raises(p.CurrentConflict):
-            run_sync_gcp_unmatched_resources(schema,settings=settings,usage_start_date=DAY,usage_end_date=DAY,
-                export_partition_start=DAY,export_partition_end=DAY,fetch_rows=lambda rows=rows,**_:iter(rows))
+        run_sync_gcp_unmatched_resources(schema,settings=settings,usage_start_date=DAY,usage_end_date=DAY,
+            export_partition_start=DAY,export_partition_end=DAY,fetch_rows=lambda rows=rows,**_:iter(rows))
         run_refresh_cost_attribution_from_summary(schema,source=CostAttributionSource('gcp',ACCOUNT),start_date=DAY,end_date=DAY)
     with schema.connect() as c:
         cert=p.verify_certificate(c,w)

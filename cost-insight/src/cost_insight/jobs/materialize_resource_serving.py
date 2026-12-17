@@ -65,6 +65,7 @@ def run_materialize_resource_serving(
     transaction_guard=None,
     publication_complete=None,
     publication_guard=None,
+    defer_until_attribution: bool = False,
 ) -> MaterializeResourceServingSummary:
     """Stage and publish each daily source window independently.
 
@@ -128,6 +129,14 @@ def run_materialize_resource_serving(
                         LOG.warning('Skipping public billing scope in legacy materializer')
                         continue
                 current_state = resource_current.load(connection, current_w) if resource_current.enabled() else None
+                if (defer_until_attribution and current_state is not None
+                        and current_state['mode'] == 'live' and current_state['writer']['phase'] != 'rolled_back'
+                        and all(current_state['inputs'].get(k, {}).get('status') == 'complete' for k in ('S', 'D'))
+                        and current_state['inputs'].get('A', {}).get('status') in (None, 'running')
+                        and ('A' not in current_state['inputs'] or current_state['inputs']['A'].get('dependencies')
+                             == [current_state['inputs']['S']['generation'], current_state['queue_gen']])):
+                    # D is committed; the existing A/drain owns subsequent publication and ACK.
+                    continue
                 previous_version = None if dry_run or current_state is not None else connection.execute(
                     _SELECT_PUBLICATION, {**params, "basis_key": basis_key},
                 ).scalar_one_or_none()
@@ -160,7 +169,6 @@ def run_materialize_resource_serving(
             if dry_run:
                 row_count = sum(1 for _ in checked_rows())
             elif current_state is not None:
-                frozen_rows = tuple(checked_rows())
                 currencies = {_currency(row) for row in source_rows}
                 if len(currencies) > 1:
                     raise ValueError('Current source window mixes currencies')
@@ -169,14 +177,14 @@ def run_materialize_resource_serving(
                     currency = current_state['inputs'].get('S', {}).get('completion_proof', {}).get('currency')
                 if currency not in ('USD', 'CNY'):
                     raise ValueError('Zero current window requires proven source currency')
-                resource_current.materialize(
-                    engine, w=current_w, source_rows=source_rows, serving_rows=frozen_rows,
+                proof = resource_current.materialize(
+                    engine, w=current_w, source_rows=source_rows, serving_rows=serving_rows(),
                     captured_revision=current_state['source_revision'], currency=currency,
                     batch_size=batch_size, run_id=version,
                     transaction_guard=publication_guard or transaction_guard,
                     publication_complete=publication_complete,
                 )
-                row_count = len(frozen_rows)
+                row_count = proof['output_row_count']
             else:
                 row_count = _replace_staged_window(
                     engine,

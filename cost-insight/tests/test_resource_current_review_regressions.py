@@ -434,10 +434,9 @@ def test_f4_late_a1_failure_keeps_a2_generic_status_watermark_and_control(schema
         return run_sync_billing_summary(schema,settings=settings,vendor='gcp',job_name='sync_gcp_billing_summary',
             export_partition_start=start,export_partition_end=end,fetch_rows=lambda **_:iter(rows))
     summary([raw(day,30),raw(last,30)],day,last)
-    # The real D job commits EOF but its inline writer correctly lacks A yet.
-    with pytest.raises(current.CurrentConflict):
-        run_sync_gcp_unmatched_resources(schema,settings=settings,usage_start_date=day,usage_end_date=last,
-            fetch_rows=lambda **_:iter([raw(day,30),raw(last,30)]))
+    # D commits EOF and defers publication until the subsequent A/drain.
+    run_sync_gcp_unmatched_resources(schema,settings=settings,usage_start_date=day,usage_end_date=last,
+        fetch_rows=lambda **_:iter([raw(day,30),raw(last,30)]))
     a1_ready,a2_inserting,release_a1,release_a2=(threading.Event() for _ in range(4))
     failures={};owners={}
     real_materialize=attribution.run_materialize_resource_serving

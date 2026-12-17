@@ -98,15 +98,13 @@ class SourceConnection:
         if changes:
             if self.source.attempt is None:
                 raise protocol.CurrentConflict('Source write before fixed manifest/full fetch')
-            for w in self.source.attempt['windows']:
-                protocol.input_guard(self.connection,self.source.attempt,w)
+            owned = [protocol.input_guard(self.connection,self.source.attempt,w)
+                     for w in self.source.attempt['windows']]
         result = self.connection.execute(statement,parameters,*args,**kwargs)
         if changes:
-            for w in self.source.attempt['windows']:
-                state,slot = protocol.input_guard(self.connection,self.source.attempt,w)
-                slot['last_seq'] += 1
-                slot['lease_expires']=protocol.database_now(self.connection)+protocol.LEASE_SECONDS
-                slot['last_digest'] = protocol.digest([str(statement),parameters])
+            lease_expires = protocol.database_now(self.connection)+protocol.LEASE_SECONDS
+            for state,slot in owned:
+                slot['lease_expires']=lease_expires
                 protocol.revoke(self.connection,state)
                 protocol.save(self.connection,state)
         return result

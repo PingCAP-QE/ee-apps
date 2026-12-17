@@ -185,6 +185,7 @@ def run_sync_gcp_unmatched_resources(
                 end_date=usage_end_date,
                 vendor="gcp",
                 account_id=settings.account_id,
+                defer_until_attribution=True,
             )
 
         return SyncGcpUnmatchedResourcesSummary(

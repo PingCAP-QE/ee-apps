@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal
@@ -217,7 +217,7 @@ def begin_input(engine, windows, kind, *, scope, owner, recover=False, detail_pr
             token = uuid4().hex
             generation = token if kind == 'S' else previous.get('generation', token)
             slot = {'token': token, 'generation': generation, 'owner': owner, 'scope': scope,
-                        'status': 'running', 'last_seq': 0, 'last_digest': None, 'lease_expires': database_now(c)+LEASE_SECONDS}
+                        'status': 'running', 'lease_expires': database_now(c)+LEASE_SECONDS}
             if kind == 'A':
                 slot['dependencies'] = [state['inputs']['S']['generation'], state['queue_gen']]
             state['inputs'][kind] = slot
@@ -245,33 +245,6 @@ def input_guard(c, attempt, w):
     if attempt['kind'] == 'A' and slot.get('dependencies') != [state['inputs']['S']['generation'], state['queue_gen']]:
         raise CurrentConflict('Summary/queue superseded attribution')
     return state, slot
-
-
-def input_batch(engine, attempt, w, seq, payload_digest, write: Callable):
-    def confirmation(c):
-        state = lock(c, w)
-        slot = state['inputs'].get(attempt['kind'], {})
-        return (slot.get('token') == attempt['tokens'][canonical(w)]
-                and slot.get('last_seq') == seq and slot.get('last_digest') == payload_digest)
-    try:
-        with engine.begin() as c:
-            state, slot = input_guard(c, attempt, w)
-            if slot['last_seq'] == seq and slot['last_digest'] == payload_digest:
-                return
-            if seq != slot['last_seq'] + 1:
-                raise CurrentConflict('Input batch sequence/digest mismatch')
-            write(c)
-            slot.update(last_seq=seq, last_digest=payload_digest, lease_expires=database_now(c)+LEASE_SECONDS)
-            revoke(c, state)
-            save(c, state)
-    except CurrentConflict:
-        raise
-    except Exception as exc:
-        hide_statement_parameters(exc)
-        with engine.begin() as c:
-            if confirmation(c):
-                return
-        raise UnknownCommit('Input batch has no exact commit proof; recover entire original scope') from exc
 
 
 def finish_input(engine, attempt, *, eof, proof, connection=None):
@@ -334,17 +307,17 @@ def verify_rows(rows, expected):
         raise CurrentConflict('Actual current business set differs from frozen expected output')
 
 
-def writer_guard(c, w, request, phase, *, mode='live', require_inputs=True):
+def writer_guard(c, w, request, phase):
     state = lock(c, w)
     writer = state['writer']
-    if (state['mode'] != mode or writer.get('run') != request['run']
+    if (state['mode'] != 'live' or writer.get('run') != request['run']
             or writer['epoch'] != request['epoch'] or writer['phase'] != phase
-            or state['source_revision'] != request['r'] or (mode=='live' and require_inputs and not complete(c, state))):
+            or state['source_revision'] != request['r'] or not complete(c, state)):
         raise CurrentConflict('Writer was superseded, inputs changed, or phase is closed')
     return state
 
 
-def writer_batch(engine, w, request, phase, seq, payload, write, *, mode='live', require_inputs=True, transaction_guard=None):
+def writer_batch(engine, w, request, phase, seq, payload, write, *, transaction_guard=None):
     fingerprint = digest(payload)
     try:
         with engine.begin() as c:
@@ -355,7 +328,7 @@ def writer_batch(engine, w, request, phase, seq, payload, write, *, mode='live',
             if (writer.get('run') == request['run'] and writer['epoch'] == request['epoch']
                     and writer.get('last_seq') == seq and writer.get('last_digest') == fingerprint):
                 return  # Positive historical confirmation, never writes again.
-            state = writer_guard(c, w, request, phase, mode=mode, require_inputs=require_inputs)
+            state = writer_guard(c, w, request, phase)
             if seq != state['writer']['last_seq'] + 1:
                 raise CurrentConflict('Writer batch sequence/digest mismatch')
             write(c)
@@ -412,7 +385,7 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
             raise CurrentConflict('Current window is busy or rolled back; explicit fenced recovery is required')
         request['epoch'] = state['writer']['epoch'] + 1
         state['writer'] = {'epoch': request['epoch'], 'run': request['run'], 'phase': 'deleting',
-                               'captured_revision': captured_revision, 'last_seq': 0, 'last_digest': None,
+                               'last_seq': 0, 'last_digest': None,
                                'lease_expires': database_now(c)+LEASE_SECONDS}
         c.execute(text(f'DELETE FROM {PUBLICATION} WHERE '+where()), w)
         save(c, state)
@@ -498,18 +471,28 @@ def recover_input(engine,w,kind,expected_token):
         slot=state['inputs'].get(kind,{})
         if state['mode']!='live' or slot.get('token')!=expected_token:
             raise CurrentConflict('Input recovery target changed or is protected')
+        if slot.get('status') == 'complete':
+            return  # Completion is not an unresolved attempt, including pending public S/D.
+        if slot.get('status') not in ('running', 'failed', 'unknown'):
+            raise CurrentConflict('Input recovery requires an unresolved attempt')
         slot['status']='failed'
         revoke(c,state)
         save(c,state)
 
 
-def recover_writer(engine, w, expected_run):
+def recover_writer(engine, w, expected_run, expected_epoch=None):
     # Explicit revocation under W lock drains any old transaction; never deletes the fence row.
     with engine.begin() as c:
         state = lock(c,w)
-        if state['mode'] != 'live' or state['writer'].get('run') != expected_run:
+        writer = state['writer']
+        if state['mode'] != 'live' or writer.get('run') != expected_run:
             raise CurrentConflict('Recovery target changed or is protected')
-        state['writer'].update(epoch=state['writer']['epoch']+1,phase='idle')
+        if writer['phase'] == 'succeeded':
+            return  # A late recovery must not revoke a completed publication/receipt.
+        if (expected_epoch is None or writer['epoch'] != expected_epoch
+                or writer['phase'] not in ('deleting', 'inserting', 'validating', 'failed', 'unknown')):
+            raise CurrentConflict('Recovery requires the exact unresolved writer epoch')
+        state['writer'] = {'epoch': writer['epoch']+1, 'phase': 'idle'}
         c.execute(text(f'DELETE FROM {PUBLICATION} WHERE '+where()),w)
         save(c,state)
 

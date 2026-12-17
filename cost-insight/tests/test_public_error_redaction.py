@@ -7,7 +7,6 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.exc import StatementError
 
 from cost_insight.jobs import cli
@@ -124,35 +123,26 @@ def test_real_public_cli_failure_outputs_do_not_expose_parameters(current_engine
     assert PRIVATE_NAME not in output.out + output.err + caplog.text
 
 
-@pytest.mark.parametrize('operation', ['input_batch', 'materialize', 'acknowledge'])
+@pytest.mark.parametrize('operation', ['materialize', 'acknowledge'])
 def test_direct_current_wrappers_redact_real_sql_errors_without_losing_unknown_commit(engine, monkeypatch, operation):
     monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
-    if operation == 'input_batch':
-        attempt = current.begin_input(engine, [W], 'S', scope={'whole': W}, owner='fixture')
+    if operation == 'acknowledge':
+        from cost_insight.jobs.daily_attribution import enqueue_days
         with engine.begin() as c:
-            c.exec_driver_sql('CREATE TABLE private_input(value TEXT)')
-        install_failure(engine, 'private_input')
+            enqueue_days(c, W['vendor'], W['account_id'], [DAY])
+    revision = ready(engine)
+    rows = [row(PRIVATE_ID, 1)]
+    if operation == 'materialize':
+        install_failure(engine, current.DAILY)
         def invoke():
-            current.input_batch(engine, attempt, W, 1, 'fixed-input',
-                lambda c: c.execute(text('INSERT INTO private_input VALUES(:value)'), {'value': PRIVATE_ID}))
-    else:
-        if operation == 'acknowledge':
-            from cost_insight.jobs.daily_attribution import enqueue_days
-            with engine.begin() as c:
-                enqueue_days(c, W['vendor'], W['account_id'], [DAY])
-        revision = ready(engine)
-        rows = [row(PRIVATE_ID, 1)]
-        if operation == 'materialize':
-            install_failure(engine, current.DAILY)
-            def invoke():
-                publish(engine, revision, rows)
-        else:
             publish(engine, revision, rows)
-            with engine.connect() as c:
-                request = current.ack_request(current.load(c, W), current.verify_certificate(c, W))
-            install_failure(engine, 'cost_job_state', operation='DELETE')
-            def invoke():
-                current.acknowledge(engine, W, request)
+    else:
+        publish(engine, revision, rows)
+        with engine.connect() as c:
+            request = current.ack_request(current.load(c, W), current.verify_certificate(c, W))
+        install_failure(engine, 'cost_job_state', operation='DELETE')
+        def invoke():
+            current.acknowledge(engine, W, request)
     with pytest.raises(current.UnknownCommit) as caught:
         invoke()
     assert_redacted(caught.value)

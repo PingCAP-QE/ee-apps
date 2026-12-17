@@ -151,8 +151,14 @@ refresh; the certificate is **not** an online read gate.
 
 A pending retry must use the same serving protocol, frozen input, periods,
 lookup and public binding. A current writer with an unresolved live lease needs
-the existing exact-run/token `resource-current` recovery procedure; do not clear
-state or manufacture a new binding. Replay of a completed explicit input checks
+`resource-current --windows windows.json --action recover-writer --expected-run RUN
+--expected-epoch EPOCH`, using the exact run **and epoch** from the window control;
+a run ID can be reused by a later epoch. Input recovery uses `--action recover-input
+--input-kind S|D|A --expected-token TOKEN` instead. Each recovery validates its
+target under the window lock. Completed inputs (including S/D of a pending public
+binding) and succeeded writers are no-ops, never certificate/receipt revocations;
+only unresolved attempts may be fenced. Do not clear state or manufacture a new
+binding. Replay of a completed explicit input checks
 its actual output/certificate and exact receipt before returning. A newer queue,
 changed input or damaged receipt is not a successful replay.
 

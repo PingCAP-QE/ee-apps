@@ -137,6 +137,8 @@ def build_parser() -> argparse.ArgumentParser:
     current.add_argument('--action',required=True,choices=('recover-writer','recover-input'))
     current.add_argument('--windows',type=Path,required=True,help='Fixed JSON list of canonical W; no implicit all-history scope')
     current.add_argument('--expected-run')
+    current.add_argument('--expected-epoch', type=_parse_positive_int,
+                         help='Exact writer epoch required to revoke an unresolved attempt')
     current.add_argument('--input-kind',choices=('S','A','D'))
     current.add_argument('--expected-token')
 
@@ -1461,7 +1463,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if args.action=='recover-writer':
                 if not args.expected_run: raise ValueError('Recovery requires an exact expected run')
-                result=[protocol.recover_writer(engine,w,args.expected_run) for w in windows]
+                result=[protocol.recover_writer(engine,w,args.expected_run,args.expected_epoch) for w in windows]
             else:
                 if not args.expected_token or not args.input_kind:
                     raise ValueError('Input recovery requires kind and exact expected token')

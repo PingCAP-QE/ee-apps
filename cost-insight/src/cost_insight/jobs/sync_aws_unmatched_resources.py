@@ -232,6 +232,7 @@ def run_sync_aws_unmatched_resources(
                 end_date=usage_end_date,
                 vendor="aws",
                 account_id=account_id,
+                defer_until_attribution=True,
             )
 
         return SyncAwsUnmatchedResourcesSummary(

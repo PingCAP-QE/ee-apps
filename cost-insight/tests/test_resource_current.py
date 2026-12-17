@@ -134,16 +134,8 @@ def test_only_detail_can_use_not_applicable_completion(engine, kind):
         assert c.execute(text(f'SELECT resource_key,list_cost FROM {current.DAILY}')).all()==[('B',30)]
 
 
-def test_input_atomic_batch_and_stale_token(engine):
+def test_input_scope_recovery_and_stale_token(engine):
     old=current.begin_input(engine,[W],'S',scope={'whole':W},owner='a')
-    current.input_batch(engine,old,W,1,'exact',lambda c:None)
-    with engine.connect() as c:
-        before=current.load(c,W)['source_revision']
-    current.input_batch(engine,old,W,1,'exact',lambda c:pytest.fail('Confirmed batch must not execute twice'))
-    with engine.connect() as c:
-        assert current.load(c,W)['source_revision']==before
-    with pytest.raises(current.CurrentConflict):
-        current.input_batch(engine,old,W,1,'wrong',lambda c:None)
     current.fail_input(engine,old)
     with pytest.raises(current.CurrentConflict):
         current.begin_input(engine,[W],'S',scope={'narrow':W},owner='b',recover=True)
@@ -307,15 +299,8 @@ def test_ack_unknown_commit_positive_exact_receipt(engine,monkeypatch):
     assert fault.lost
 
 
-def test_input_lost_commit_confirmed_and_validation(engine):
+def test_input_validation_and_explicit_recovery(engine):
     task=current.begin_input(engine,[W],'S',scope={'whole':W},owner='s')
-    fault=LostCommit(engine)
-    current.input_batch(fault,task,W,1,'payload',lambda c:None)
-    assert fault.lost
-    with pytest.raises(current.CurrentConflict):
-        current.input_batch(engine,task,W,3,'out-of-order',lambda c:None)
-    def error(c): raise ValueError('not submitted')
-    with pytest.raises(current.UnknownCommit): current.input_batch(engine,task,W,2,'missing',error)
     with pytest.raises(ValueError): current.begin_input(engine,[],'S',scope={'s':1},owner='s')
     with pytest.raises(ValueError): current.begin_input(engine,[W,W],'S',scope={'s':1},owner='s')
     with pytest.raises(ValueError): current.begin_input(engine,[W],'bad',scope={'s':1},owner='s')
@@ -342,7 +327,7 @@ def test_writer_batch_phase_and_positive_unknown_commit(engine):
     with pytest.raises(current.CurrentConflict):
         current.writer_batch(engine,W,request,'inserting',2,['late'],lambda c:None)
     with pytest.raises(current.CurrentConflict): current.recover_writer(engine,W,'wrong')
-    current.recover_writer(engine,W,'owned')
+    current.recover_writer(engine,W,'owned',request['epoch'])
     with engine.connect() as c: assert current.load(c,W)['writer']['epoch']==2
     with engine.begin() as c, pytest.raises(current.CurrentConflict):
         current.writer_guard(c,W,request,'inserting')
@@ -380,11 +365,13 @@ def test_stale_failure_cannot_mark_same_run_successor_epoch_unknown(engine, monk
     old.start()
     try:
         assert paused['old'].wait(10), 'old writer did not claim its epoch'
-        current.recover_writer(engine, W, 'same-supported-run')
+        current.recover_writer(engine, W, 'same-supported-run', epochs['old'])
         new.start()
         assert paused['new'].wait(10), 'new writer did not claim its epoch'
         with engine.connect() as connection:
             before = current.load(connection, W)['writer']
+        with pytest.raises(current.CurrentConflict, match='exact unresolved writer epoch'):
+            current.recover_writer(engine, W, 'same-supported-run', epochs['old'])
         release['old'].set()
         old.join(10)
         assert not old.is_alive()
@@ -441,34 +428,68 @@ def test_recovery_cli_rejects_migration_options(option):
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize('action', ['recover-writer', 'recover-input'])
-def test_recovery_cli_keeps_normal_refresh_recovery(engine, tmp_path, monkeypatch, capsys, action):
+def recovery_cli(engine, monkeypatch, tmp_path, w, kind, target, epoch=None):
     from cost_insight.common.config import load_settings
     from cost_insight.jobs import cli
 
-    windows = tmp_path / 'windows.json'
-    windows.write_text(json.dumps([{key: value for key, value in W.items() if key != 'basis_key'}]))
-    arguments = ['resource-current', '--action', action, '--windows', str(windows)]
-    if action == 'recover-writer':
+    file = tmp_path / 'windows.json'
+    file.write_text(json.dumps([w]))
+    monkeypatch.setattr(cli, 'get_settings', lambda **_: load_settings({'COST_INSIGHT_DB_URL': 'sqlite+pysqlite:///:memory:'}))
+    monkeypatch.setattr(cli, 'build_engine', lambda _: engine)
+    # Retain the fixture for readback across CLI calls; monkeypatch restores disposal at teardown.
+    monkeypatch.setattr(engine, 'dispose', lambda: None)
+    args = ['resource-current', '--windows', str(file), '--action']
+    if kind == 'writer':
+        args += ['recover-writer', '--expected-run', target]
+        if epoch is not None:
+            args += ['--expected-epoch', str(epoch)]
+    else:
+        args += ['recover-input', '--input-kind', kind, '--expected-token', target]
+    return cli.main(args)
+
+
+@pytest.mark.parametrize('kind', ['writer', 'S'])
+def test_recovery_cli_keeps_normal_refresh_recovery(engine, tmp_path, monkeypatch, capsys, kind):
+    if kind == 'writer':
         certificate = publish(engine, ready(engine), [row('B', 30)])
-        arguments += ['--expected-run', certificate_request(engine, certificate)['run']]
+        target = certificate_request(engine, certificate)['run']
     else:
         attempt = current.begin_input(engine, [W], 'S', scope={'whole': W}, owner='test')
-        arguments += ['--input-kind', 'S', '--expected-token', attempt['tokens'][current.canonical(W)]]
-    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite+pysqlite:///:memory:'})
-    monkeypatch.setattr(cli, 'get_settings', lambda **_: settings)
-    monkeypatch.setattr(cli, 'build_engine', lambda _: engine)
-
-    assert cli.main(arguments) == 0
+        target = attempt['tokens'][current.canonical(W)]
+    assert recovery_cli(engine, monkeypatch, tmp_path, W, kind, target) == 0
     assert json.loads(capsys.readouterr().out) == [None]
     with engine.connect() as connection:
         state = current.load(connection, W)
-        if action == 'recover-writer':
-            assert state['writer']['phase'] == 'idle'
-            assert state['writer']['epoch'] == certificate['refresh_epoch'] + 1
-            assert connection.execute(text(f'SELECT COUNT(*) FROM {current.PUBLICATION}')).scalar_one() == 0
+        if kind == 'writer':
+            assert state['writer']['phase'] == 'succeeded'
+            assert state['writer']['epoch'] == certificate['refresh_epoch']
+            current.verify_certificate(connection, W)
         else:
             assert state['inputs']['S']['status'] == 'failed'
+
+
+def test_recovery_cli_requires_exact_unresolved_epoch_and_allows_real_retry(engine, tmp_path, monkeypatch):
+    revision = ready(engine)
+    with engine.begin() as c:
+        c.exec_driver_sql(f"CREATE TRIGGER fail_writer BEFORE INSERT ON {current.DAILY} BEGIN SELECT RAISE(ABORT,'interrupted writer'); END")
+    with pytest.raises(current.UnknownCommit):
+        publish(engine, revision, [row('B', 30)])
+    with engine.connect() as c:
+        before = current.load(c, W)['writer']
+        assert before['phase'] == 'unknown'
+    for epoch in (None, before['epoch'] + 1):
+        with pytest.raises(current.CurrentConflict, match='exact unresolved writer epoch'):
+            recovery_cli(engine, monkeypatch, tmp_path, W, 'writer', before['run'], epoch)
+        with engine.connect() as c:
+            assert current.load(c, W)['writer'] == before
+    assert recovery_cli(engine, monkeypatch, tmp_path, W, 'writer', before['run'], before['epoch']) == 0
+    with engine.begin() as c:
+        state = current.load(c, W)
+        assert state['writer'] == {'epoch': before['epoch'] + 1, 'phase': 'idle'}
+        c.exec_driver_sql('DROP TRIGGER fail_writer')
+    publish(engine, revision, [row('B', 30)])
+    with engine.connect() as c:
+        assert current.verify_certificate(c, W)['total_list_cost'] == 30
 
 
 def test_mode_and_validation(monkeypatch):
