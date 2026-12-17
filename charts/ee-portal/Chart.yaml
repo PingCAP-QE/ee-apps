@@ -1,6 +1,6 @@
 apiVersion: v2
 name: ee-portal
-description: Configuration-driven Engineering Effectiveness portal
+description: EE Portal static web application
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 1.0.0
+appVersion: "1.0.0"

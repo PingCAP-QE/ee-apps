@@ -11,17 +11,17 @@ spec:
       {{- include "ee-portal.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      {{- with .Values.podAnnotations }}
       annotations:
-        checksum/registry-name: {{ .Values.registry.configMapName | sha256sum }}
-        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
       labels:
         {{- include "ee-portal.selectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "ee-portal.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
@@ -45,18 +45,11 @@ spec:
               mountPath: /var/cache/nginx
             - name: nginx-pid
               mountPath: /tmp
-            - name: registry
-              mountPath: /usr/share/nginx/html/config/registry.json
-              subPath: {{ .Values.registry.key }}
-              readOnly: true
       volumes:
         - name: nginx-cache
           emptyDir: {}
         - name: nginx-pid
           emptyDir: {}
-        - name: registry
-          configMap:
-            name: {{ .Values.registry.configMapName }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

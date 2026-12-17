@@ -1,0 +1,71 @@
+name: EE Portal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ee-portal.yaml
+      - ee-portal/**
+      - charts/ee-portal/**
+      - tibuild/internal/service/gen/http/openapi3.yaml
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ee-portal.yaml
+      - ee-portal/**
+      - tibuild/internal/service/gen/http/openapi3.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: ee-portal
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ee-portal/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: bash test-image.sh
+      - run: helm lint ../charts/ee-portal
+  publish:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ee-portal/package-lock.json
+      - run: npm ci && npm run build
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --tag "ghcr.io/pingcap-qe/ee-apps/ee-portal:sha-$GITHUB_SHA" --push .
