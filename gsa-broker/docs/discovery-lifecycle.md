@@ -89,8 +89,9 @@ the last observed value, for example `{"GHSA-aaaa-bbbb-cccc":1}`. The same
 recovery mechanism applies to external bot removal and reopened advisories.
 An existing manual registration takes precedence while configured. Removed
 manual registrations require explicit recovery after withdrawal before automatic
-adoption. A new automatic grant requires an open PR with both ends in the same fork. Existing grants can
-renew when individual PRs close.
+adoption. A new automatic grant requires an open PR whose head belongs to the
+verified private fork. Its base must match the pinned upstream or the same fork
+by repository ID. Existing grants can renew when individual PRs close.
 
 Separate immutable source identity/authorization generation from mutable
 `lease_expires_at`, last verified time and renewal audit. Renew only near expiry,
@@ -151,6 +152,15 @@ Restoring a pre-discovery backup without reconciling subsequent grants loses
 withdrawal history. To stop automation, remove the discovery policies and let
 this worker complete outstanding cleanups. Inspect the private catalog and
 records for unresolved membership changes before retiring the worker.
+
+Restarts and redeployments must mount the same persistent volume. A missing
+ledger file initializes an empty store. Discovery cannot reconstruct prior
+ownership, withdrawals or suppression from GitHub alone. To migrate, stop the
+old writer, snapshot the volume or copy the committed `ledger.json`, and
+verify the restored file checksum, ownership and permissions (0700 directory,
+0600 file) before starting one replica with matching policies and identities.
+Check managed grants and pending cleanups against GitHub before resuming
+issuance. The file lock cannot coordinate writers on separate volume copies.
 
 Verify the management identity can list draft advisories and read PRs before
 the bot joins using a non-sensitive canary. Check actual invitation senders.

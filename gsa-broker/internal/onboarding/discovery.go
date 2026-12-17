@@ -284,7 +284,7 @@ func (c *Controller) observe(ctx context.Context, client discoveryClient, p Disc
 		o.Status = "blocked_discovery_access"
 		return err
 	}
-	summary, open, err := summarize(pulls, f)
+	summary, open, err := summarize(pulls, p.UpstreamID, f)
 	if err != nil {
 		o.Status = "invalid_pr_list"
 		return err
@@ -386,13 +386,20 @@ func (c *Controller) refresh(ctx context.Context, p DiscoveryPolicy, o *Observat
 	return c.Store.Save()
 }
 
-func summarize(pulls []Pull, f Repository) ([]PullSummary, bool, error) {
+// HasBoundBase permits GitHub's upstream base on advisory PRs and the
+// existing fork-local form. Both IDs come from the verified advisory scope.
+func (pr Pull) HasBoundBase(upstreamID, forkID int64) bool {
+	base := pr.Base.Repo
+	return base != nil && base.ID > 0 && (base.ID == upstreamID || base.ID == forkID)
+}
+
+func summarize(pulls []Pull, upstreamID int64, f Repository) ([]PullSummary, bool, error) {
 	var result []PullSummary
 	seen := map[int]bool{}
 	open := false
 	for _, pr := range pulls {
 		sha, err := hex.DecodeString(pr.Head.SHA)
-		if err != nil || len(sha) != 20 || pr.Number <= 0 || pr.Base.Ref == "" || pr.Base.Repo == nil || pr.Base.Repo.ID != f.ID ||
+		if err != nil || len(sha) != 20 || pr.Number <= 0 || pr.Base.Ref == "" || !pr.HasBoundBase(upstreamID, f.ID) ||
 			(pr.State != "open" && pr.State != "closed") {
 			return nil, false, errors.New("invalid_pr")
 		}
@@ -400,7 +407,7 @@ func summarize(pulls []Pull, f Repository) ([]PullSummary, bool, error) {
 			continue
 		}
 		seen[pr.Number] = true
-		// Match the fixed-SHA build path: only a same-fork head may trigger
+		// Match the fixed-SHA build path: only a private-fork head may trigger
 		// initial access. Closed PRs may have lost their source repository.
 		open = open || (pr.State == "open" && pr.Head.Repo != nil && pr.Head.Repo.ID == f.ID)
 		result = append(result, PullSummary{pr.Number, pr.State, pr.Base.Ref, pr.Head.SHA, pr.UpdatedAt})

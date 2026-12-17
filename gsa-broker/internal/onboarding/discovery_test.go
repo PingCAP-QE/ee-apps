@@ -151,6 +151,77 @@ func TestDiscoveryWaitsForReadableOpenPRThenRenewsAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestDiscoveryPullRepositoryBinding(t *testing.T) {
+	c, h := automaticFixture(t)
+	pr := &h.pulls[0]
+	pr.Base.Repo = &Repository{ID: 99}
+	if c.ReconcileAll(context.Background()) == nil || len(h.hub.writes) != 0 {
+		t.Fatal("unrelated base accepted")
+	}
+	pr.Base.Repo = &Repository{ID: h.hub.r.UpstreamID, FullName: h.hub.r.Upstream}
+	head := pr.Head.Repo
+	pr.Head.Repo = pr.Base.Repo
+	if o := cycle(t, c, h); o.Status != "waiting_pr" || len(h.hub.writes) != 0 {
+		t.Fatal("upstream head triggered onboarding")
+	}
+	pr.Head.Repo = head
+	active(t, c, h)
+}
+
+func TestRestoreUpgradedDiscoveryLedgerInNewDirectory(t *testing.T) {
+	c, h := automaticFixture(t)
+	// Start with a legacy, manually revoked operation in a different scope.
+	legacy := registration()
+	legacy.GHSA = "GHSA-dddd-eeee-ffff"
+	legacy.ForkID = 30
+	legacy.Fork = "owner/previous-fork"
+	c.Store.Records[legacy.OperationID] = &Record{Registration: legacy, Fingerprint: legacy.Fingerprint(), BotID: 2, State: Revoked}
+	if err := c.Store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	restart(t, c)
+	if c.Store.Catalog != nil {
+		t.Fatal("expected legacy format")
+	}
+	rec := active(t, c, h)
+	h.now = h.now.Add(51 * time.Minute)
+	cycle(t, c, h)
+	if rec.Lease.RenewedAt.IsZero() {
+		t.Fatal("expected renewal before migration")
+	}
+
+	// Quiesce the writer and restore only the last committed snapshot.
+	c.Store.Close()
+	data, err := os.ReadFile(filepath.Join(c.Store.dir, "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "restored")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ledger.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	c.Store = restored
+	old := restored.Records[legacy.OperationID]
+	if restored.Version != 2 || old == nil || old.State != Revoked || old.Fingerprint != legacy.Fingerprint() {
+		t.Fatal("lost manual withdrawal")
+	}
+	if got := restored.Records[rec.Registration.OperationID]; got == nil || !got.ManagedGrant || got.deadline() != rec.deadline() || len(got.Events) != len(rec.Events) {
+		t.Fatal("lost ownership, lease or audit history")
+	}
+	o := cycle(t, c, h)
+	if o.OperationID != rec.Registration.OperationID || o.Status != "active" || len(h.hub.writes) != 1 || h.hub.accepts != 1 {
+		t.Fatal("restore repeated onboarding or changed operation")
+	}
+}
+
 func TestDiscoveryTerminalCleanupAndRetry(t *testing.T) {
 	for _, state := range []string{"published", "closed"} {
 		t.Run(state, func(t *testing.T) {

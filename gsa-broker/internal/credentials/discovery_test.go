@@ -39,8 +39,8 @@ func (d discoverySource) Pulls(context.Context, string) ([]onboarding.Pull, erro
 	pr.State = "open"
 	pr.Number = 1
 	pr.Base.Ref = "main"
-	pr.Base.Repo = &onboarding.Repository{ID: 11}
-	pr.Head.Repo = pr.Base.Repo
+	pr.Base.Repo = &onboarding.Repository{ID: 10}
+	pr.Head.Repo = &onboarding.Repository{ID: 11}
 	pr.Head.SHA = strings.Repeat("a", 40)
 	return []onboarding.Pull{pr}, nil
 }
