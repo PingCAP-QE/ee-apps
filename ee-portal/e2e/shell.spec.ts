@@ -30,3 +30,11 @@ test("static server only falls back for known pages", async ({request}) => {
   }
   expect((await request.post("/web/tibuild")).status()).toBe(405);
 });
+
+test("a missing entry script offers a manual recovery without reload loops", async ({page}) => {
+  test.skip(!process.env.PORTAL_URL, "Nginx container");
+  await page.route("**/web/assets/index-*.js", route => route.fulfill({status:404}));
+  await page.goto("/web/tibuild/123");
+  await expect(page.getByRole("link", {name:"Reload EE Portal"})).toBeVisible();
+  await expect(page).toHaveURL(/\/web\/tibuild\/123$/);
+});

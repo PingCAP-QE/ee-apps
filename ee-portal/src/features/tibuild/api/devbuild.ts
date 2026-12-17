@@ -1,4 +1,4 @@
-import { api, read } from "./client";
+import { APIError, api, read } from "./client";
 import type { components, operations } from "./schema";
 
 export type DevBuild = components["schemas"]["DevBuild"];
@@ -23,6 +23,7 @@ export async function getBuildCapabilities(signal: AbortSignal) {
 }
 
 export async function createBuild(request: CreateBuildRequest): Promise<DevBuild> {
+  if (!navigator.onLine) throw new APIError(0, "You are offline. No build request was sent.");
   const result = await api.POST("/api/v2/devbuilds", {
     body: { request },
   });

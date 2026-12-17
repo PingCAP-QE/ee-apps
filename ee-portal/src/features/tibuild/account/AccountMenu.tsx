@@ -2,7 +2,6 @@ import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import LogoutRounded from "@mui/icons-material/LogoutRounded";
 import { Avatar, Button, Divider, ListItemIcon, ListSubheader, Menu, MenuItem, Skeleton } from "@mui/material";
 import { useState } from "react";
-import { APIError } from "../api/client";
 import { expireSession } from "../../../shared/api/session";
 import { useAccount } from "./useAccount";
 
@@ -12,12 +11,10 @@ export function AccountMenu() {
 
   if (profile.isPending) return <Skeleton className="app-account" variant="rounded" width={112} height={30} />;
   if (!profile.isSuccess) {
-    const signedOut = profile.error instanceof APIError && profile.error.status === 401;
-    return (
-      <Button className="app-account" size="small" onClick={() => signedOut ? window.location.reload() : void profile.refetch()}>
-        {signedOut ? "Sign in" : "Retry account"}
-      </Button>
-    );
+    return <>
+      <Button className="app-account" size="small" onClick={() => void profile.refetch()}>Retry account</Button>
+      <PortalLogout />
+    </>;
   }
 
   const { name, email } = profile.data;
@@ -51,11 +48,18 @@ export function AccountMenu() {
           <div>{name && <strong>{name}</strong>}<span>{email}</span></div>
         </ListSubheader>
         <Divider component="li" />
+        <MenuItem component="a" href="/tibuild/logout" onClick={() => expireSession(true)}>
+          Sign out of TiBuild
+        </MenuItem>
         <MenuItem component="a" href="/web/logout" onClick={() => expireSession(true)}>
           <ListItemIcon><LogoutRounded fontSize="small" /></ListItemIcon>
-          Sign out
+          Sign out of EE Portal
         </MenuItem>
       </Menu>
     </>
   );
+}
+
+export function PortalLogout() {
+  return <Button href="/web/logout" onClick={() => expireSession(true)}>Sign out of EE Portal</Button>;
 }

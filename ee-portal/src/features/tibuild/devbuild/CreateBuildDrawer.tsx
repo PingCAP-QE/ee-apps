@@ -24,7 +24,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
   const [submitted, setSubmitted] = useState(false);
   const [remoteErrors, setRemoteErrors] = useState<FormErrors>({});
   const product = products.find(({ id }) => id === draft.product);
-  const mutation = useMutation({ mutationFn: createBuild, retry: false });
+  const mutation = useMutation({ mutationFn: createBuild, retry: false, networkMode: "always" });
   const errors = validateBuildDraft(draft, product);
   const builders = builderOptions(product, draft.platform);
   const [defaultRepository, ...repositories] = editionRepositories(product, draft.edition);

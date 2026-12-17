@@ -47,3 +47,19 @@ write replay is allowed after login. Roll back by withdrawing the Portal
 route or pinning a previous compatible image. Before a subsequent release,
 stage both asset sets ahead of the HTML switch and keep the old assets for
 active tabs. Missing chunks prompt a manual reload.
+
+## Independent login and rollout
+
+Gateway 1.9 binds the expiry and integrity cookies to each policy. Keep
+Portal and TiBuild cookies separate. If TiBuild needs login, open its
+existing browser entry from the prompt and return to the Portal tab.
+The account menu identifies the TiBuild account and provides separate
+sign-out actions. An offline create fails immediately. A return to the tab
+rechecks access before displaying a draft.
+
+For a later update, run `bash prepare-rollout.sh OLD_DIST NEW_DIST OUTPUT`
+on two clean Vite builds. Build two images using `OUTPUT/stage` and
+`OUTPUT/switch` respectively as the Docker context's `dist` directory.
+Deploy stage to all replicas first. It keeps the old HTML and adds the new
+assets. Then deploy switch, which changes only HTML. Roll back to stage
+if needed. The single-build image is suitable for an unrouted installation.
