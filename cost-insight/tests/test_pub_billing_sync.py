@@ -992,6 +992,8 @@ def test_mysql_empty_day_only_locks_the_requested_account_day(edges):
         result.first.return_value = None
         if sql.startswith('SELECT basis_key'):
             result.scalar_one_or_none.return_value = next(endpoints)
+        elif sql.startswith('SELECT group_id'):
+            result.scalar_one_or_none.return_value = None
         return result
 
     connection.execute.side_effect = execute
@@ -1005,12 +1007,16 @@ def test_mysql_empty_day_only_locks_the_requested_account_day(edges):
     checks = [(sql, params) for sql, params in statements if sql.startswith('SELECT 1')]
     assert len(checks) == 3
     for sql, params in checks:
-        assert 'WHERE vendor=:vendor AND account_id=:account_id AND usage_date=:usage_date' in sql
+        assert all(part in sql for part in (
+            'vendor=:vendor', 'account_id=:account_id', 'usage_date=:usage_date'))
         assert sql.endswith('LIMIT 1 FOR UPDATE')
         assert params == {'vendor': 'gcp', 'account_id': 'pingcap-testing-account',
                           'usage_date': date(2026, 12, 11)}
     serving = next(sql for sql, _ in checks if 'FROM cost_resource_serving_daily' in sql)
-    assert ("AND basis_key='native'" in serving) == (edges == ('native', 'native'))
+    assert ("basis_key='native'" in serving) == (edges == ('native', 'native'))
+    seeks = [sql for sql, _ in statements if sql.startswith('SELECT group_id')]
+    assert len(seeks) == int(edges == ('native', 'native'))
+    assert all('FOR UPDATE' not in sql for sql in seeks)
 
 
 @pytest.mark.parametrize('basis', [None, 'amortized', 'zz_future_basis'])

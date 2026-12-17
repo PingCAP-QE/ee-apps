@@ -98,9 +98,24 @@ it triggers an alert and a nonzero CLI exit.
 
 ### Eligibility and the existing morning schedule
 
-The deployed freshness check is at **09:10 Asia/Shanghai**, before the daily
-cost importers around noon. Use the previous UTC calendar day as the last
-scheduled importer day, then apply its export lag:
+The check runs at **09:10 Asia/Shanghai**. For the eleven accounts in the
+[public daily importer](../../cost-insight/docs/pub-ci-qa-billing-operations.md#shanghai-t-3-daily-billing-new-days-only),
+require a valid `pub_ci_qa_usd_v1` registration. The previous Shanghai night's
+T-3 run should have reached `expected_latest = Shanghai check date − 4 days`.
+Apply this rule only for targets on or after the December 1, 2026 cutover.
+Keep the actual `source_latest` and `eligible_latest` dates visible.
+
+For example, on December 17 a December 13 summary with matching attribution
+is on time even if the source has December 16 data. If the source has reached
+December 13 but the summary stops on December 12, report `ingestion_delay`
+with no extra grace day. If the source itself has not reached the target,
+report `source_not_ready` unless an existing failure such as missing data,
+stale source or attribution mismatch applies. These are latest-date checks,
+not proof of continuity. AWS 8728, Azure Prod, AWS Split Cost, Tencent and
+legacy registrations do not acquire this target.
+
+For the existing legacy export schedules, use the previous UTC calendar day
+as the last scheduled importer day, then apply its export lag:
 
 | Vendor | Eligible export cutoff |
 |---|---|
@@ -111,7 +126,8 @@ scheduled importer day, then apply its export lag:
 
 The policy mirrors this deployment's cadence; moving the check after the
 importers or changing their lag requires reviewing this policy together.
-Ingestion is delayed when `eligible-summary > 1 day`; the one-day grace avoids
+For accounts without a scheduled public target, ingestion is delayed when
+`eligible-summary > 1 day`; the one-day grace avoids
 calling an export update between daily runs a failed import. Attribution must
 keep up with the available summary (zero-day allowance). When both import and
 attribution lag, the status is `ingestion_delay` and the alert shows both gaps
