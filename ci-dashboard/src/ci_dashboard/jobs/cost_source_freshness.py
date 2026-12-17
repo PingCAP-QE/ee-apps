@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
@@ -23,6 +23,15 @@ _PUB_ACCOUNTS = {
     'azure': {'aaa5414d-7537-4e24-99bd-a7a841221810', 'abd27163-b965-4217-8cba-2a4c799579fe'},
     'alibaba': {'5028760335873601'},
 }
+# Keep this exact daily scope aligned with cost-insight's sync_public_billing_daily.
+_PUB_DAILY_ACCOUNTS = {
+    'gcp': {'pingcap-testing-account', 'qa-infra-dev', 'gcp-qa-system-testing-dev',
+            'qa-kernel-test', 'gcp-qa-dbaas-dev'},
+    'aws': {'131464424160', '380838443567', '676546228356', '986330900858'},
+    'azure': {'aaa5414d-7537-4e24-99bd-a7a841221810'},
+    'alibaba': {'5028760335873601'},
+}
+_SHANGHAI = timezone(timedelta(hours=8), 'Asia/Shanghai')
 
 
 @dataclass
@@ -37,6 +46,7 @@ class CostSourceResult:
     detail: str = ""
     scope: str = "account"
     source_available_from: date | None = None
+    expected_latest: date | None = None
 
     @property
     def passed(self) -> bool | None:
@@ -52,6 +62,9 @@ class CostSourceResult:
 
     @property
     def threshold_description(self) -> str:
+        if self.expected_latest is not None:
+            return (f"Shanghai previous-night T-3 target {self.expected_latest}; "
+                    "import gap 0 days; attribution gap 0 days")
         if self.status in {"local_data_stale", "local_data_missing"}:
             return f"local summary usage age ≤{_LOCAL_USAGE_MAX_AGE_DAYS} days"
         return "eligible source gap ≤1 day; attribution gap 0 days"
@@ -67,14 +80,20 @@ class CostSourceResult:
         if self.status == "local_data_missing":
             return "观察窗口内无本地汇总数据；上游口径未验证，需确认导入/无消费"
         if self.status == "ingestion_delay" and self.eligible_latest and summary:
-            gap = (self.eligible_latest - summary).days
-            message = f"导入落后 {gap} 天（允许 1 天，超出 {gap - 1} 天）"
+            target = self.expected_latest or self.eligible_latest
+            allowance = 0 if self.expected_latest is not None else 1
+            gap = (target - summary).days
+            prefix = f"计划目标 {target}，本地汇总 {summary}；" if self.expected_latest else ""
+            message = prefix + f"导入落后 {gap} 天（允许 {allowance} 天，超出 {gap - allowance} 天）"
             if attr and attr < summary:
                 message += f"；归因落后 {(summary - attr).days} 天（允许 0 天）"
             return message
         if self.status in {"attribution_delay", "attribution_ahead"} and summary and attr:
             direction = "落后" if attr < summary else "超前"
             return f"归因比汇总{direction} {abs((summary - attr).days)} 天（允许 0 天）"
+        if self.status == "source_not_ready":
+            return (f"源数据最新 {self.source_latest}，尚未达到计划目标 {self.expected_latest}；"
+                    f"本地汇总 {summary}，不能确认导入延迟")
         if self.status == "local_ahead" and self.source_latest:
             latest = max(d for d in (summary, attr) if d is not None)
             return f"本地水位超前源数据 {(latest - self.source_latest).days} 天，需核对口径"
@@ -108,7 +127,7 @@ class CostSourceResult:
             f"raw-summary={diff(self.source_latest, self.summary_latest)}, "
             f"eligible-summary={diff(self.eligible_latest, self.summary_latest)}, "
             f"summary-attr={diff(self.summary_latest, self.attribution_latest)}; "
-            f"scope={self.scope}; {self.detail}"
+            f"expected={self.expected_latest}; scope={self.scope}; {self.detail}"
         )
 
 
@@ -315,7 +334,12 @@ def _classify(result: CostSourceResult, today: date) -> None:
         result.status = "missing_attribution"
     elif attr > summary:
         result.status = "attribution_ahead"
-    elif eligible is not None and (eligible - summary).days > 1:
+    elif (
+        result.expected_latest is not None and source >= result.expected_latest
+        and summary < result.expected_latest
+    ) or (
+        result.expected_latest is None and eligible is not None and (eligible - summary).days > 1
+    ):
         result.status = "ingestion_delay"
     elif attr < summary:
         result.status = "attribution_delay"
@@ -325,6 +349,8 @@ def _classify(result: CostSourceResult, today: date) -> None:
             if summary < source
             else "source_stale_or_no_recent_usage"
         )
+    elif result.expected_latest is not None and source < result.expected_latest:
+        result.status = "source_not_ready"
     elif eligible is None:
         result.status = "waiting_import_lag"
     elif source > eligible and summary < source:
@@ -343,7 +369,11 @@ def run_cost_source_checks(
     """Compare every active registry identity; failures never escape into legacy checks."""
     if not settings.enabled:
         return []
-    today = today or datetime.now(UTC).date()
+    if today is None:
+        now = datetime.now(UTC)
+        today, public_today = now.date(), now.astimezone(_SHANGHAI).date()
+    else:
+        public_today = today
     start = today - timedelta(days=settings.lookback_days - 1)
     results = []
     groups = defaultdict(list)
@@ -387,6 +417,11 @@ def run_cost_source_checks(
                     result.status, result.scope = "scope_unverified", "unknown_vendor"
                 else:
                     public = profile == _PUB_PROFILE
+                    if public and account in _PUB_DAILY_ACCOUNTS.get(vendor, set()):
+                        # The morning check observes the previous night's Shanghai T-3 run.
+                        target = public_today - timedelta(days=4)
+                        if target >= date(2026, 12, 1):
+                            result.expected_latest = target
                     if not public and profile and not (vendor == "aws" and profile == "aws_cur_legacy_v1"):
                         result.scope = "accountwide_diagnostic_only"
                         result.detail += "; account-wide dates do not verify this profile's scope"

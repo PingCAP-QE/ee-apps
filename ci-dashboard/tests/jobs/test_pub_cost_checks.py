@@ -20,6 +20,239 @@ APPROVED_ACCOUNTS = [
 ]
 
 
+DAILY_ACCOUNTS = [key for key in APPROVED_ACCOUNTS if key not in {
+    ('aws', '296171618728'), ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'),
+}]
+
+
+def public_client(*, source_dates=None):
+    """BQ boundary with the approved December 17 observed watermarks."""
+    def query(sql, *, job_config, **kwargs):
+        if job_config.dry_run:
+            return SimpleNamespace(total_bytes_processed=100)
+        accounts = next(p.values for p in job_config.query_parameters if p.name == 'accounts')
+        vendor = next(v for v in ('aws', 'gcp', 'azure', 'alibaba')
+                      if f'{v}_resource_daily_cost' in sql)
+        day = (source_dates or {}).get(vendor, date(2026, 12, 15 if vendor in ('aws', 'gcp') else 16))
+        return SimpleNamespace(result=lambda **kw: [
+            {'account_id': a, 'source_latest': day, 'eligible_latest': day} for a in accounts])
+    return SimpleNamespace(query=query)
+
+
+@pytest.mark.parametrize('vendor,account', DAILY_ACCOUNTS)
+@pytest.mark.parametrize('local,status', [('2026-12-13', 'ok'), ('2026-12-12', 'ingestion_delay')])
+def test_public_previous_night_t3_target_has_no_extra_day_grace(cost_check_db, vendor, account, local, status):
+    with cost_check_db.begin() as c:
+        _add_account(c, vendor, account)
+        for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily'):
+            c.execute(text(f'UPDATE {table} SET usage_date=:local'), {'local': local})
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=public_client(), today=date(2026, 12, 17))
+    assert result.status == status
+    assert result.passed is (status == 'ok')
+    assert result.source_latest == date(2026, 12, 15 if vendor in ('aws', 'gcp') else 16)
+    assert result.eligible_latest == result.source_latest  # Never clamp the real source.
+    assert result.expected_latest == date(2026, 12, 13)
+    assert result.threshold_description == (
+        'Shanghai previous-night T-3 target 2026-12-13; import gap 0 days; attribution gap 0 days')
+    if status == 'ingestion_delay':
+        assert result.brief() == '计划目标 2026-12-13，本地汇总 2026-12-12；导入落后 1 天（允许 0 天，超出 1 天）'
+
+
+def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(cost_check_db):
+    with cost_check_db.begin() as c:
+        _add_account(c, 'aws', '380838443567')
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=public_client(source_dates={'aws': date(2026, 12, 12)}), today=date(2026, 12, 17))
+    assert result.status == 'source_not_ready' and result.passed is False
+    assert result.source_latest == result.eligible_latest == date(2026, 12, 12)
+    assert result.brief() == '源数据最新 2026-12-12，尚未达到计划目标 2026-12-13；本地汇总 2026-12-11，不能确认导入延迟'
+
+
+def test_daily_scope_is_exactly_eleven_approved_accounts():
+    from ci_dashboard.jobs.cost_source_freshness import _PUB_DAILY_ACCOUNTS
+
+    assert {(v, a) for v, accounts in _PUB_DAILY_ACCOUNTS.items() for a in accounts} == set(DAILY_ACCOUNTS)
+    assert len(DAILY_ACCOUNTS) == 11
+
+
+@pytest.mark.parametrize('clock,target', [
+    ('2026-12-16T15:59:59+00:00', date(2026, 12, 12)),
+    ('2026-12-16T16:00:00+00:00', date(2026, 12, 13)),
+    ('2026-12-17T01:10:00+00:00', date(2026, 12, 13)),
+    ('2027-01-01T01:10:00+00:00', date(2026, 12, 28)),
+    ('2028-03-01T01:10:00+00:00', date(2028, 2, 26)),
+    ('2026-12-04T01:10:00+00:00', None),
+    ('2026-12-05T01:10:00+00:00', date(2026, 12, 1)),
+])
+def test_shanghai_target_clock_does_not_shift_legacy_utc_query_window(cost_check_db, monkeypatch, clock, target):
+    from ci_dashboard.jobs import cost_source_freshness as checks
+
+    instant = datetime.fromisoformat(clock)
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+    monkeypatch.setattr(checks, 'datetime', FrozenDatetime)
+    with cost_check_db.begin() as c:
+        _add_account(c, 'gcp', 'pingcap-testing-account')
+        _add_account(c, 'aws', '946646677266')
+    client = Mock()
+    client.query.side_effect = lambda sql, job_config, **kwargs: (
+        SimpleNamespace(total_bytes_processed=100) if job_config.dry_run else
+        SimpleNamespace(result=lambda **kw: []))
+    indexed = {r.account_id: r for r in run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'), client=client)}
+    assert indexed['pingcap-testing-account'].expected_latest == target
+    assert indexed['946646677266'].expected_latest is None
+    for call in client.query.call_args_list:
+        parameters = {p.name: p.value for p in call.kwargs['job_config'].query_parameters
+                      if p.name != 'accounts'}
+        assert parameters['usage_end'] == instant.date()
+
+
+@pytest.mark.parametrize('vendor,account,profile,status', [
+    ('aws', '296171618728', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
+    ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
+    ('aws', '131464424160', 'aws_cur_legacy_v1', 'ingestion_delay'),
+    ('aws', '946646677266', 'aws_split_cost_v1', 'scope_unverified'),
+    ('tencent', '100050658403', None, 'non_bigquery'),
+])
+def test_non_daily_profiles_keep_existing_watermark_policy(cost_check_db, vendor, account, profile, status):
+    with cost_check_db.begin() as c:
+        _add_account(c, vendor, account)
+        c.execute(text('UPDATE cost_sources SET source_schema_version=:profile'), {'profile': profile})
+        for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily'):
+            c.exec_driver_sql(f"UPDATE {table} SET usage_date='2026-12-13'")
+    client = Mock()
+    client.query.side_effect = lambda sql, job_config, **kwargs: (
+        SimpleNamespace(total_bytes_processed=100) if job_config.dry_run else
+        SimpleNamespace(result=lambda **kw: [{'account_id': account,
+            'source_latest': date(2026, 12, 16), 'eligible_latest': date(2026, 12, 16)}]))
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=client, today=date(2026, 12, 17))
+    assert result.expected_latest is None and result.status == status
+    if status == 'ingestion_delay':
+        assert result.brief() == '导入落后 3 天（允许 1 天，超出 2 天）'
+        assert result.threshold_description == 'eligible source gap ≤1 day; attribution gap 0 days'
+
+
+@pytest.mark.parametrize('summary,attr,source,status', [
+    (None, None, date(2026, 12, 15), 'missing_summary'),
+    ('2026-12-13', None, date(2026, 12, 15), 'missing_attribution'),
+    ('2026-12-13', '2026-12-12', date(2026, 12, 15), 'attribution_delay'),
+    ('2026-12-12', '2026-12-13', date(2026, 12, 15), 'attribution_ahead'),
+    ('2026-12-16', '2026-12-16', date(2026, 12, 15), 'local_ahead'),
+    ('2026-12-09', '2026-12-09', date(2026, 12, 9), 'source_stale_or_no_recent_usage'),
+    ('2026-12-08', '2026-12-08', date(2026, 12, 9), 'source_stale_with_import_gap'),
+    ('2026-12-13', '2026-12-13', None, 'no_data_unknown'),
+    ('2026-12-12', '2026-12-11', date(2026, 12, 15), 'ingestion_delay'),
+    ('2026-12-14', '2026-12-14', date(2026, 12, 15), 'ok'),
+])
+def test_public_daily_target_preserves_existing_failure_guards(cost_check_db, summary, attr, source, status):
+    with cost_check_db.begin() as c:
+        _add_account(c, 'gcp', 'pingcap-testing-account')
+        for table, day in (('cost_bq_export_summary_daily', summary), ('cost_attribution_daily', attr)):
+            c.exec_driver_sql(f'DELETE FROM {table}')
+            if day:
+                c.execute(text(f'INSERT INTO {table}(vendor,account_id,usage_date) VALUES '
+                    "('gcp','pingcap-testing-account',:day)"), {'day': day})
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=public_client(source_dates={'gcp': source}), today=date(2026, 12, 17))
+    assert result.status == status and result.passed is (status == 'ok')
+    if attr == '2026-12-11':
+        assert result.brief().endswith('；归因落后 1 天（允许 0 天）')
+
+
+@pytest.mark.parametrize('mutation,status', [
+    ("UPDATE cost_sources SET source_table='wrong.view'", 'invalid_registry'),
+    ("UPDATE cost_sources SET billing_cutover_usage_date='2026-12-02'", 'invalid_registry'),
+    ("DROP TABLE cost_attribution_daily", 'local_query_error'),
+])
+def test_public_daily_contract_and_local_query_failures_remain_visible(cost_check_db, mutation, status):
+    with cost_check_db.begin() as c:
+        _add_account(c, 'aws', '380838443567')
+        c.exec_driver_sql(mutation)
+    client = Mock(side_effect=AssertionError('No cloud reads expected'))
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=client, today=date(2026, 12, 17))
+    assert result.status == status and result.passed is False
+    client.query.assert_not_called()
+
+
+def test_public_daily_query_error_is_not_hidden_by_target(cost_check_db):
+    with cost_check_db.begin() as c:
+        _add_account(c, 'aws', '380838443567')
+    client = Mock()
+    client.query.side_effect = RuntimeError('offline BQ failure')
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
+        client=client, today=date(2026, 12, 17))
+    assert result.status == 'query_error' and result.passed is False
+    assert result.brief() == 'BigQuery 水位检查失败，详见任务日志'
+
+
+def test_public_daily_exclusion_stays_explicit_not_healthy(cost_check_db):
+    with cost_check_db.begin() as c:
+        _add_account(c, 'aws', '380838443567')
+    (result,) = run_cost_source_checks(cost_check_db,
+        CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8',
+                              excluded_sources=('aws/380838443567',)),
+        client=Mock(), today=date(2026, 12, 17))
+    assert result.status == 'excluded' and result.passed is None and result.expected_latest is None
+
+
+@pytest.mark.parametrize('local,source,passed,message', [
+    ('2026-12-13', date(2026, 12, 15), True, '数据新鲜度正常'),
+    ('2026-12-12', date(2026, 12, 15), False, '导入落后 1 天（允许 0 天，超出 1 天）'),
+    ('2026-12-11', date(2026, 12, 12), False, '尚未达到计划目标 2026-12-13'),
+])
+def test_public_daily_target_reaches_report_alert_and_cli_exit(cost_check_db, monkeypatch, capsys,
+                                                               local, source, passed, message):
+    from ci_dashboard.common.config import load_settings
+    from ci_dashboard.jobs import check_data_freshness as freshness, cli, cost_source_freshness as checks
+
+    instant = datetime(2026, 12, 17, 1, 10, tzinfo=UTC)
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+    monkeypatch.setattr(checks, 'datetime', FrozenDatetime)
+    with cost_check_db.begin() as c:
+        _add_account(c, 'gcp', 'pingcap-testing-account')
+        for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily'):
+            c.execute(text(f'UPDATE {table} SET usage_date=:local'), {'local': local})
+    monkeypatch.setattr(freshness, 'build_engine', lambda settings: cost_check_db)
+    monkeypatch.setattr(freshness, 'run_all_checks', lambda engine: freshness.Report(timestamp=instant))
+    # Independent monetary/publication checks retain their existing SQLite-backed tests.
+    monkeypatch.setattr(freshness, 'run_latest_cost_checks', lambda *args: [])
+    monkeypatch.setattr('google.cloud.bigquery.Client', lambda **kw: public_client(source_dates={'gcp': source}))
+    sender = Mock()
+    monkeypatch.setattr(freshness, '_send_lark_dm', sender)
+    monkeypatch.setenv('FRESHNESS_DRY_RUN', 'true')
+    settings = load_settings({'CI_DASHBOARD_DB_URL': 'sqlite://', 'FRESHNESS_COST_BQ_ENABLED': 'true',
+                             'FRESHNESS_COST_BQ_PROJECT': 'warehouse-f80fbbe8e8'})
+    report = freshness.run_check_data_freshness(settings)
+    assert report.passed_all is passed
+    assert report.results[0].value['expected_latest'] == date(2026, 12, 13)
+    assert 'import gap 0 days' in report.results[0].check.threshold_description
+    output = capsys.readouterr().out
+    assert message in output and '允许 1 天' not in output
+    if not passed:
+        assert 'gcp/pingcap-testing-account' in output and '09:10 CST' in output
+    sender.assert_not_called()
+    monkeypatch.setattr(cli, 'get_settings', lambda: settings)
+    monkeypatch.setattr(cli, 'configure_logging', Mock())
+    monkeypatch.setattr(cli, 'run_check_data_freshness', lambda settings: report)
+    monkeypatch.setattr('sys.argv', ['ci-dashboard', 'check-data-freshness'])
+    assert cli.main() == (0 if passed else 1)
+
+
 def test_dashboard_public_allowlist_is_exactly_thirteen_approved_accounts():
     from ci_dashboard.jobs.cost_source_freshness import _PUB_ACCOUNTS
 
