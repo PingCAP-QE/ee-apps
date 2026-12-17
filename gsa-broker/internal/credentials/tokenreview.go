@@ -35,42 +35,28 @@ func NewKubernetesReviewer() (*KubernetesReviewer, error) {
 }
 
 func (k *KubernetesReviewer) Review(ctx context.Context, token string) (Identity, error) {
-	subject, err := k.ReviewSubject(ctx, token)
-	if err != nil {
-		return Identity{}, err
-	}
-	parts := strings.Split(subject, ":")
-	if len(parts) != 4 || parts[0] != "system" || parts[1] != "serviceaccount" || parts[2] == "" || parts[3] == "" {
-		return Identity{}, errors.New("identity_not_verified")
-	}
-	return Identity{parts[2], parts[3]}, nil
-}
-
-// ReviewSubject authenticates a management principal. Source-credential callers
-// continue to use Review, which accepts only Kubernetes ServiceAccounts.
-func (k *KubernetesReviewer) ReviewSubject(ctx context.Context, token string) (string, error) {
 	fail := errors.New("identity_not_verified")
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
-		return "", fail
+		return Identity{}, fail
 	}
 	reviewer, err := os.ReadFile(k.TokenFile)
 	if err != nil || strings.TrimSpace(string(reviewer)) == "" {
-		return "", ErrUnavailable
+		return Identity{}, ErrUnavailable
 	}
 	data, _ := json.Marshal(map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": map[string]string{"token": token}})
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, k.URL+"/apis/authentication.k8s.io/v1/tokenreviews", bytes.NewReader(data))
 	if err != nil {
-		return "", ErrUnavailable
+		return Identity{}, ErrUnavailable
 	}
 	r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(reviewer)))
 	r.Header.Set("Content-Type", "application/json")
 	resp, err := k.Client.Do(r)
 	if err != nil {
-		return "", ErrUnavailable
+		return Identity{}, ErrUnavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", ErrUnavailable
+		return Identity{}, ErrUnavailable
 	}
 	var result struct {
 		Status struct {
@@ -82,14 +68,14 @@ func (k *KubernetesReviewer) ReviewSubject(ctx context.Context, token string) (s
 		} `json:"status"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&result) != nil || result.Status.Error != "" {
-		return "", ErrUnavailable
+		return Identity{}, ErrUnavailable
 	}
 	if !result.Status.Authenticated {
-		return "", fail
+		return Identity{}, fail
 	}
-	subject := result.Status.User.Username
-	if subject == "" || len(subject) > 512 || strings.ContainsAny(subject, " \r\n\t") || subject == "system:anonymous" {
-		return "", fail
+	parts := strings.Split(result.Status.User.Username, ":")
+	if len(parts) != 4 || parts[0] != "system" || parts[1] != "serviceaccount" || parts[2] == "" || parts[3] == "" {
+		return Identity{}, fail
 	}
-	return subject, nil
+	return Identity{parts[2], parts[3]}, nil
 }

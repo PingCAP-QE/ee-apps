@@ -56,9 +56,20 @@ func (c *Controller) ReconcileAll(ctx context.Context) error {
 	var first error
 	pendingWithdrawals := map[string]bool{}
 	for id, record := range c.Store.Records {
+		if record.Lease != nil {
+			if record.ManagedGrant || record.State != Revoked {
+				pendingWithdrawals[record.Registration.Scope()] = true
+			}
+			continue
+		}
 		if !current[id] {
-			if err := c.withdraw(ctx, record, "registration_removed"); err != nil && first == nil {
-				first = err
+			if err := c.withdraw(ctx, record, "registration_removed"); err != nil {
+				if errors.Is(err, ErrLedgerPersistence) {
+					return err
+				}
+				if first == nil {
+					first = err
+				}
 			}
 			if record.ManagedGrant {
 				pendingWithdrawals[record.Registration.Scope()] = true
@@ -72,11 +83,16 @@ func (c *Controller) ReconcileAll(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := c.reconcile(ctx, r); err != nil && first == nil {
-			first = err
+		if err := c.reconcile(ctx, r); err != nil {
+			if errors.Is(err, ErrLedgerPersistence) {
+				return err
+			}
+			if first == nil {
+				first = err
+			}
 		}
 	}
-	return first
+	return errors.Join(first, c.discover(ctx))
 }
 
 func (c *Controller) change(record *Record, state State, reason string) error {
@@ -106,6 +122,23 @@ func (c *Controller) failure(record *Record, err error) error {
 }
 
 func (c *Controller) adminSnapshot(ctx context.Context, r Registration) (Advisory, error) {
+	a, err := c.advisorySnapshot(ctx, r)
+	if err != nil {
+		return Advisory{}, err
+	}
+	if !matchesDraft(a, r) {
+		return Advisory{}, errors.New("advisory_scope_unavailable")
+	}
+	return a, nil
+}
+
+func matchesDraft(a Advisory, r Registration) bool {
+	return a.State == "draft" && a.Fork != nil && a.Fork.ID == r.ForkID && a.Fork.FullName == r.Fork && a.Fork.Private
+}
+
+// Withdrawal still needs verified identities and the complete collaborator set
+// when publication or deletion has already removed the original fork.
+func (c *Controller) advisorySnapshot(ctx context.Context, r Registration) (Advisory, error) {
 	u, err := c.Admin.Identity(ctx)
 	if err != nil {
 		return Advisory{}, err
@@ -124,8 +157,7 @@ func (c *Controller) adminSnapshot(ctx context.Context, r Registration) (Advisor
 	if err != nil {
 		return a, err
 	}
-	if a.GHSA != r.GHSA || a.State != "draft" || a.Fork == nil || a.Fork.ID != r.ForkID ||
-		a.Fork.FullName != r.Fork || !a.Fork.Private || a.Users == nil {
+	if a.GHSA != r.GHSA || a.Users == nil {
 		return a, errors.New("advisory_scope_unavailable")
 	}
 	ids := map[int64]bool{}
@@ -195,7 +227,7 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 	if record.Fingerprint != r.Fingerprint() || record.BotID != c.Config.BotID {
 		return c.change(record, Blocked, "immutable_operation_changed")
 	}
-	if !r.Enabled || !c.Now().Before(r.ExpiresAt) {
+	if !r.Enabled || !c.Now().Before(record.deadline()) {
 		return c.withdraw(ctx, record, "registration_withdrawn_or_expired")
 	}
 	if r.ApprovedAt.After(c.Now().Add(30 * time.Second)) {
@@ -211,9 +243,18 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 		return nil
 	}
 	record.RetryAt = time.Time{}
-	a, err := c.adminSnapshot(ctx, r)
+	a, err := c.advisorySnapshot(ctx, r)
 	if err != nil {
 		return c.failure(record, err)
+	}
+	if a.State == "published" || a.State == "closed" {
+		if record.Lease != nil {
+			c.Store.Catalog[r.Scope()].Suppressed = a.State
+		}
+		return c.withdraw(ctx, record, a.State)
+	}
+	if !matchesDraft(a, r) {
+		return c.failure(record, errors.New("advisory_scope_unavailable"))
 	}
 	inviteUser, err := c.Inviter.Identity(ctx)
 	if err != nil {
@@ -247,6 +288,9 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 			a, member = fresh, true
 		} else {
 			a = fresh
+			if !c.Now().Before(record.deadline()) {
+				return c.withdraw(ctx, record, "approval_expired")
+			}
 			record.GrantAttemptAt, record.ManagedGrant = c.Now().UTC(), true
 			if err := c.change(record, Granting, ""); err != nil {
 				return err
@@ -295,6 +339,9 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 			return c.failure(record, err)
 		}
 		if record.State == AccessReady {
+			if record.Lease != nil {
+				return c.failure(record, err)
+			}
 			return c.change(record, Blocked, "source_access_lost")
 		}
 	}
@@ -331,7 +378,7 @@ func (c *Controller) reconcile(ctx context.Context, r Registration) error {
 		record.ManagedGrant = false
 		return c.change(record, Revoked, "collaborator_removed")
 	}
-	if !c.Now().Before(r.ExpiresAt) {
+	if !c.Now().Before(record.deadline()) {
 		return c.withdraw(ctx, record, "approval_expired")
 	}
 	receipt, err := c.Inviter.Accept(ctx, matches[0].ID)
@@ -359,7 +406,7 @@ func (c *Controller) probe(ctx context.Context, r Registration) error {
 	if err != nil {
 		return err
 	}
-	if a.GHSA != r.GHSA || a.State != "draft" || a.Fork == nil || a.Fork.ID != r.ForkID {
+	if a.GHSA != r.GHSA || !matchesDraft(a, r) || !hasBot(a, c.Config.BotID) {
 		return errors.New("source_advisory_mismatch")
 	}
 	fork, err := c.Source.Repo(ctx, r.Fork)
@@ -373,6 +420,12 @@ func (c *Controller) probe(ctx context.Context, r Registration) error {
 }
 
 func (c *Controller) withdraw(ctx context.Context, record *Record, reason string) error {
+	if record.State == Revoked && !record.ManagedGrant {
+		return nil
+	}
+	if record.BotID != c.Config.BotID || (record.Lease != nil && record.Lease.AdminID != c.Config.AdminID) {
+		return errors.New("withdrawal_identity_mismatch")
+	}
 	if err := c.change(record, Revoked, reason); err != nil {
 		return err
 	}
@@ -382,20 +435,34 @@ func (c *Controller) withdraw(ctx context.Context, record *Record, reason string
 	if c.Now().Before(record.RetryAt) {
 		return nil
 	}
-	a, err := c.adminSnapshot(ctx, record.Registration)
+	a, err := c.advisorySnapshot(ctx, record.Registration)
 	if err != nil {
 		return c.failure(record, err)
 	}
 	if !hasBot(a, record.BotID) {
+		// An operator can remove us just before expiry or a policy change.
+		// Never turn that observation into an immediate fresh grant.
+		if record.Lease != nil && !record.Lease.RemovalAttempted {
+			o := c.Store.Catalog[record.Registration.Scope()]
+			if o.Suppressed == "" {
+				o.Suppressed = "collaborator_removed"
+			}
+		}
 		record.ManagedGrant = false
 		return c.Store.Save()
+	}
+	if record.Lease != nil && !record.Lease.RemovalAttempted {
+		record.Lease.RemovalAttempted = true
+		if err := c.Store.Save(); err != nil {
+			return err
+		}
 	}
 	receipt, err := c.Admin.SetUsers(ctx, record.Registration, userNames(a, User{ID: record.BotID}, false))
 	record.Events = append(record.Events, Event{At: c.Now().UTC(), Action: "revoke_submitted", Status: receipt.Status, RequestID: receipt.RequestID})
 	if err != nil {
 		return c.failure(record, err)
 	}
-	after, err := c.adminSnapshot(ctx, record.Registration)
+	after, err := c.advisorySnapshot(ctx, record.Registration)
 	if err != nil {
 		return c.failure(record, err)
 	}

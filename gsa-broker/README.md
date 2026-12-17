@@ -1,15 +1,11 @@
 # GSA onboarding controller
 
-This first slice turns the validated non-owner bot onboarding flow into a
-configuration-driven, single-instance worker. An operator-approved registration
-binds an upstream repository ID, GHSA, private-fork ID, bot ID, approval window,
-and allowed invitation senders. Configuration is a trusted control-plane input;
-restrict it to security operators. There is no unauthenticated registration API.
-
-An opt-in authenticated registration API is available for review, disabled by
-default and not yet deployed. See [the delivery flow, API contract and migration
-design](docs/registration-api.md). It replaces per-advisory config edits with
-create/read/revoke operations while retaining the existing controller and ledger.
+The single-instance worker supports fixed registrations and optional
+[automatic discovery, authorization and renewable leases](docs/discovery-lifecycle.md).
+For each configured upstream it discovers draft advisories, follows the private
+fork binding, and lists PRs before onboarding the bot. The private ledger tracks
+policy, renewal and terminal cleanup. No registration API is served. Restrict
+configuration and ledger access to trusted operators.
 
 The worker preserves other collaborators, adds the bot to the advisory, accepts
 only a matching `write` repository invitation, and independently checks access
@@ -46,7 +42,7 @@ credential separation; isolated invitation/source token rollout and rotation
 remain deployment prerequisites. `repo:invite` is a candidate scope for the
 invitation credential and needs the target organization's canary validation.
 
-An approved registration has this shape (example IDs only):
+A fixed registration has this shape (example IDs only).
 
 ```json
 {
@@ -92,7 +88,7 @@ isolation are deferred. See [the current runtime contract](docs/runtime-contract
 Readiness also requires an empty `reason`, fresh `verified_at`, and an unexpired approval; an old ledger state is
 not a reusable authorization decision.
 
-Removing a registration, setting `enabled=false`, or expiring it marks its
+For fixed registrations, removing the entry, setting `enabled=false`, or expiring it marks its
 operation revoked. A bot grant made by this worker is then removed, preserving
 other users and teams. Pre-existing grants are left alone; their operation is
 locally revoked. Re-enabling the **same** operation does not reactivate it. A

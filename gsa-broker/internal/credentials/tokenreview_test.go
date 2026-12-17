@@ -98,28 +98,3 @@ func TestTokenReviewDependencyFailuresReturn503(t *testing.T) {
 		})
 	}
 }
-
-func TestManagementSubjectDoesNotBroadenSourceCallerIdentity(t *testing.T) {
-	for _, subject := range []string{"security-operator@example.com", "system:serviceaccount:ops:registration-client", "system:anonymous", "", "invalid subject"} {
-		t.Run(subject, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(map[string]any{"status": map[string]any{"authenticated": true, "user": map[string]string{"username": subject}}})
-			}))
-			defer server.Close()
-			token := filepath.Join(t.TempDir(), "reviewer-token")
-			if err := os.WriteFile(token, []byte("reviewer-proof"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			reviewer := &KubernetesReviewer{URL: server.URL, TokenFile: token, Client: server.Client()}
-			got, err := reviewer.ReviewSubject(context.Background(), "caller-proof")
-			valid := subject == "security-operator@example.com" || strings.HasPrefix(subject, "system:serviceaccount:")
-			if (err == nil) != valid || (valid && got != subject) {
-				t.Fatal("management subject authentication changed")
-			}
-			_, err = reviewer.Review(context.Background(), "caller-proof")
-			if (err == nil) != strings.HasPrefix(subject, "system:serviceaccount:") {
-				t.Fatal("source endpoint accepted a human identity")
-			}
-		})
-	}
-}

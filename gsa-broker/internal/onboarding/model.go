@@ -14,12 +14,13 @@ import (
 )
 
 type Config struct {
-	BotID               int64          `json:"bot_user_id"`
-	AdminID             int64          `json:"admin_user_id"`
-	AdminTokenFile      string         `json:"admin_token_file"`
-	InvitationTokenFile string         `json:"invitation_token_file"`
-	SourceTokenFile     string         `json:"source_token_file"`
-	Registrations       []Registration `json:"registrations"`
+	Discovery           []DiscoveryPolicy `json:"discovery,omitempty"`
+	BotID               int64             `json:"bot_user_id"`
+	AdminID             int64             `json:"admin_user_id"`
+	AdminTokenFile      string            `json:"admin_token_file"`
+	InvitationTokenFile string            `json:"invitation_token_file"`
+	SourceTokenFile     string            `json:"source_token_file"`
+	Registrations       []Registration    `json:"registrations"`
 }
 
 // Registration is an operator-approved input, never populated from an event
@@ -128,20 +129,6 @@ func uniqueJSONKeys(data []byte) error {
 	return nil
 }
 
-// DecodeStrictJSON rejects duplicate keys, unknown fields and trailing documents.
-// Errors are fixed codes suitable for trusted control-plane input validation.
-func DecodeStrictJSON(data []byte, target any) error {
-	if uniqueJSONKeys(data) != nil {
-		return errors.New("invalid_json")
-	}
-	d := json.NewDecoder(strings.NewReader(string(data)))
-	d.DisallowUnknownFields()
-	if d.Decode(target) != nil || d.Decode(new(any)) != io.EOF {
-		return errors.New("invalid_json")
-	}
-	return nil
-}
-
 func (cfg Config) Validate() error {
 	if cfg.BotID <= 0 || cfg.AdminID <= 0 || cfg.BotID == cfg.AdminID {
 		return errors.New("invalid_identity_policy")
@@ -152,6 +139,15 @@ func (cfg Config) Validate() error {
 			return errors.New("distinct_credential_files_required")
 		}
 		paths[path] = true
+	}
+	seen := map[int64]bool{}
+	names := map[string]bool{}
+	for _, p := range cfg.Discovery {
+		name := strings.ToLower(p.Upstream)
+		if !p.valid() || seen[p.UpstreamID] || names[name] {
+			return errors.New("invalid_discovery_policy")
+		}
+		seen[p.UpstreamID], names[name] = true, true
 	}
 	ops, scopes := map[string]bool{}, map[string]bool{}
 	for _, r := range cfg.Registrations {
@@ -201,6 +197,7 @@ type Event struct {
 }
 
 type Record struct {
+	Lease                       *Lease       `json:"lease,omitempty"`
 	Registration                Registration `json:"registration"`
 	Fingerprint                 string       `json:"fingerprint"`
 	BotID                       int64        `json:"bot_user_id"`
