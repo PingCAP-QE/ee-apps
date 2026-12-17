@@ -1,10 +1,10 @@
 import LayersOutlined from "@mui/icons-material/LayersOutlined";
-import { Alert, Button, LinearProgress } from "@mui/material";
+import { Alert, Button, Dialog, DialogContent, LinearProgress } from "@mui/material";
 import { useQueryClient } from "@tanstack/react-query";
 import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { Overview } from "../features/overview/Overview";
-import { AccountMenu } from "../features/tibuild/account/AccountMenu";
+import { AccountMenu, PortalLogout } from "../features/tibuild/account/AccountMenu";
 import { useAccount } from "../features/tibuild/account/useAccount";
 import { expireSession, useExpired } from "../shared/api/session";
 import { modules } from "./navigation";
@@ -25,20 +25,50 @@ export function Portal() {
   const expired = useExpired();
   const client = useQueryClient();
   useEffect(() => { if (expired) client.clear(); }, [expired, client]);
-  if (expired) return (
+  return expired ? <Reconnect /> : <Workspace />;
+}
+
+function Reconnect() {
+  const [connecting, setConnecting] = useState(false);
+  useEffect(() => {
+    if (!connecting) return;
+    // TiBuild has its own gateway login. Only retry a read when the user returns.
+    const controller = new AbortController();
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const response = await fetch("/tibuild/api/v2/me", {
+          redirect: "manual", cache: "no-store", signal: controller.signal,
+        });
+        if (response.ok && (await response.json()).email && !controller.signal.aborted) location.reload();
+      } catch { /* Keep the manual sign-in actions available. */ }
+    };
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [connecting]);
+  return (
     <main>
-      <h1>Session expired</h1>
-      <p>Sign in again and check your builds before resubmitting a request.</p>
-      <Button variant="contained" onClick={() => location.reload()}>Sign in again</Button>
+      <h1>Connect your TiBuild account</h1>
+      <p>Open TiBuild in a new tab, sign in with your work account and return here.
+        Check your builds before resubmitting a request.</p>
+      <Button variant="contained" href="/tibuild/web" target="_blank" rel="noopener noreferrer"
+        onClick={() => setConnecting(true)}>Sign in to TiBuild</Button>
+      <Button onClick={() => location.reload()}>Sign in again</Button>
+      <PortalLogout />
     </main>
   );
-  return <Workspace />;
 }
 
 function Workspace() {
   const { pathname } = useLocation();
   const { data, refetch } = useAccount();
   const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState(false);
   const identity = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -50,6 +80,7 @@ function Workspace() {
     identity.current = data.email;
   }, [data?.email]);
 
+  const retry = useRef<() => void>(() => {});
   useEffect(() => {
     // Hide MUI portals as well as the page while checking an inactive tab.
     let generation = 0;
@@ -57,14 +88,30 @@ function Workspace() {
       const current = ++generation;
       setChecking(true);
       if (document.hidden) return;
+      setFailed(false);
+      const portal = await fetch("/web", {method: "HEAD", redirect: "manual", cache: "no-store"}).catch(() => null);
+      if (current !== generation) return;
+      if (!portal || portal.status >= 500) {
+        setFailed(true);
+        return;
+      }
+      if (!portal.ok) {
+        expireSession();
+        return;
+      }
       const result = await refetch();
       if (current !== generation) return;
-      if (result.isError || (identity.current && result.data?.email !== identity.current)) {
+      if (result.isError) {
+        setFailed(true);
+        return;
+      }
+      if (identity.current && result.data?.email !== identity.current) {
         expireSession();
         return;
       }
       setChecking(false);
     };
+    retry.current = verify;
     const restore = (event: PageTransitionEvent) => { if (event.persisted) void verify(); };
     document.addEventListener("visibilitychange", verify);
     window.addEventListener("pageshow", restore);
@@ -77,6 +124,13 @@ function Workspace() {
 
   return (
     <>
+      <Dialog open={failed} aria-label="Account unavailable">
+        <DialogContent>
+          <p>Cannot verify your account right now. Your work is hidden until we can verify it.</p>
+          <Button onClick={() => retry.current()}>Retry account</Button>
+          <PortalLogout />
+        </DialogContent>
+      </Dialog>
       {checking && <LinearProgress className="session-check" aria-label="Checking account" />}
       <header className="app-header">
         <a href="#main-content" className="skip-link">Skip to content</a>

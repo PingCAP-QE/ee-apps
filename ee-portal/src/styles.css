@@ -339,7 +339,7 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
   .recent-row time { grid-column: 1 / -1; }
 }
 
-body:has(.session-check) :is(.app-header, main, .MuiModal-root) {
+body:has(.session-check) :is(.app-header, main, .MuiModal-root:not(.MuiDialog-root)) {
   visibility: hidden;
   pointer-events: none;
 }

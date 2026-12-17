@@ -132,7 +132,7 @@ test("shows the current account and filters by creator on the server", async ({ 
   await page.getByRole("button", { name: "Account: Alex Lin" }).click();
   const account = page.getByRole("menu");
   await expect(account.getByText(build.meta.createdBy)).toBeVisible();
-  await expect(account.getByRole("menuitem", { name: "Sign out" })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
+  await expect(account.getByRole("menuitem", { name: "Sign out of EE Portal" })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "All builds" }).click();
@@ -473,4 +473,19 @@ test("returns a sign-in action when a create request redirects", async ({ page }
   await dialog.getByRole("button", { name: "Create build", exact: true }).click();
   await expect(page.getByRole("button", { name: "Sign in again" })).toBeVisible();
   expect(posts).toBe(1);
+});
+
+test("offline create is never queued across account changes", async ({page,context}) => {
+  let posts = 0;
+  const dialog = await mockCreate(page, route => { posts++; return route.fulfill({json:build}); });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", {name:/Git ref/}).fill("master");
+  await context.setOffline(true);
+  await dialog.getByRole("button", {name:"Create build", exact:true}).click();
+  await expect(dialog.getByText("You are offline. No build request was sent.")).toBeVisible();
+  await page.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email:"other@example.org"}}));
+  await context.setOffline(false);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(dialog).toBeHidden();
+  expect(posts).toBe(0);
 });
