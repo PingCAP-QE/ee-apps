@@ -1,0 +1,10 @@
+apiVersion: skaffold/v4beta6
+kind: Config
+metadata:
+  name: ee-portal
+build:
+  platforms: ["linux/amd64", "linux/arm64"]
+  artifacts:
+    - image: ee-portal
+      docker:
+        dockerfile: Dockerfile
