@@ -116,6 +116,9 @@ func (PublishStep) Indexes() []ent.Index {
 		// sync queue in the sqlite-backed tests.
 		index.Fields("target", "state", "priority", "available_at", "id").
 			StorageKey("idx_publish_claim"),
+		// Lease reaping and starvation metrics filter by state across all targets.
+		index.Fields("state").
+			StorageKey("idx_publish_step_state"),
 		index.Fields("unit_id").
 			StorageKey("idx_unit"),
 		index.Fields("depends_on").

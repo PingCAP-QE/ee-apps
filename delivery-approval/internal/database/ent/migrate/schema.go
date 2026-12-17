@@ -74,6 +74,16 @@ var (
 				Unique:  false,
 				Columns: []*schema.Column{RequestsColumns[8]},
 			},
+			{
+				Name:    "idx_requests_status_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{RequestsColumns[5], RequestsColumns[8]},
+			},
+			{
+				Name:    "idx_requests_requester_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{RequestsColumns[1], RequestsColumns[7]},
+			},
 		},
 	}
 	// RequestEventsColumns holds the columns for the "request_events" table.
