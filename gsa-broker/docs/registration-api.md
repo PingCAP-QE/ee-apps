@@ -67,6 +67,12 @@ requires a new authenticated create; no update/renew endpoint silently changes
 immutable approval inputs. Reconciliation withdraws the older operation before
 granting the replacement.
 
+This is the current manual-registration contract. The confirmed follow-up target
+is [automatic discovery, authorization, renewable leases and lifecycle cleanup](discovery-lifecycle.md),
+which uses an explicit upstream policy instead of per-advisory human approvals.
+It requires a versioned lease model; this PR does not implement automatic renewal
+or convert existing fixed-expiry registrations.
+
 Read responses expose approved source metadata and observed state only, never
 PATs, token-file paths, credential fingerprints, raw ledger events or upstream
 error bodies. Revocation disables source issuance immediately after its durable
