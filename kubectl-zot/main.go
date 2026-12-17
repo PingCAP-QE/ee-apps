@@ -22,8 +22,8 @@ const cmName = "zot-projects"
 const key = "projects.yaml"
 
 type options struct {
-	op, name, user, role, visibility, ns, ctx, config string
-	public, dry, diff                                 bool
+	op, name, user, group, role, visibility, ns, ctx, config string
+	public, dry, diff                                        bool
 }
 type store interface {
 	Get(context.Context, string, meta.GetOptions) (*core.ConfigMap, error)
@@ -70,7 +70,11 @@ func (o options) run(ctx context.Context, s store, w io.Writer) error {
 				fmt.Fprintln(w, o.name, r.visibility())
 			}
 			for _, p := range r.Policies {
-				fmt.Fprintf(w, "%s\t%s\n", p.Users[0], p.role())
+				fmt.Fprintf(w, "%s\t%s", p.member(), p.role())
+				if len(p.Conditions) > 0 {
+					fmt.Fprint(w, "\tconditional")
+				}
+				fmt.Fprintln(w)
 			}
 			return nil
 		}
@@ -121,7 +125,7 @@ func root() *cobra.Command {
 	f.BoolVar(&o.dry, "dry-run", false, "display changes without writing")
 	f.BoolVar(&o.diff, "diff", false, "display unified diff")
 	projects := &cobra.Command{Use: "project", Short: "Manage project namespaces"}
-	members := &cobra.Command{Use: "member", Short: "Manage email-based project roles"}
+	members := &cobra.Command{Use: "member", Short: "Manage project users and groups"}
 	c.AddCommand(projects, members)
 	add := func(parent *cobra.Command, use, op string) *cobra.Command {
 		cmd := &cobra.Command{Use: use, Args: cobra.ExactArgs(len(strings.Fields(use)) - 1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -155,7 +159,10 @@ func root() *cobra.Command {
 	add(members, "list NAME", "members")
 	for _, op := range []string{"add", "remove", "set-role"} {
 		cmd := add(members, op+" NAME", op)
-		cmd.Flags().StringVar(&o.user, "user", "", "user email")
+		cmd.Flags().StringVar(&o.user, "user", "", "exact Zot username")
+		cmd.Flags().StringVar(&o.group, "group", "", "exact Zot group name")
+		cmd.MarkFlagsMutuallyExclusive("user", "group")
+		cmd.MarkFlagsOneRequired("user", "group")
 		if op != "remove" {
 			cmd.Flags().StringVar(&o.role, "role", "", "reader, writer or maintainer")
 		}
