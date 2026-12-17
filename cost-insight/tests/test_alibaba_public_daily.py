@@ -70,7 +70,7 @@ def daily_engine(request):
     return engine
 
 
-def run(engine, client, now=datetime(2026, 12, 4, 4, 50, tzinfo=UTC), **kwargs):
+def run(engine, client, now=datetime(2026, 12, 5, 4, 50, tzinfo=UTC), **kwargs):
     from cost_insight.jobs.sync_alibaba_public_daily import run_sync_alibaba_public_daily
 
     return run_sync_alibaba_public_daily(engine, client=client, account_id=ACCOUNT,
@@ -108,7 +108,7 @@ def test_cli_rejects_without_settings_or_clients(monkeypatch, enabled, account):
 def test_empty_or_failed_day_stops_and_next_run_catches_up_without_skipping(daily_engine):
     first, second, third = (date(2026, 12, n) for n in (1, 2, 3))
     client = BillingClient({first: [raw(first)], third: [raw(third)]})
-    now = datetime(2026, 12, 5, 4, 50, tzinfo=UTC)
+    now = datetime(2026, 12, 6, 4, 50, tzinfo=UTC)
     with pytest.raises(ValueError, match='empty'):
         run(daily_engine, client, now)
     assert client.reads == [first]
@@ -162,12 +162,12 @@ def test_pending_retains_original_binding_across_month_boundary(daily_engine):
     client = BillingClient({day: [raw(day), source_row(provider='alibaba', account_id=ACCOUNT,
         usage_date=day, billing_period=date(2027, 1, 1), resource_daily_cost_key='next-month',
         list_price_usd='-0.25')], next_day: [raw(next_day)]})
-    _pending(daily_engine, client, datetime(2027, 1, 2, tzinfo=UTC))
+    _pending(daily_engine, client, datetime(2027, 1, 3, tzinfo=UTC))
     before = _state(daily_engine, day)
     assert before['stage'] == 'pending'
     assert before['billing_periods'] == ['2026-12-01', '2027-01-01']
     client.rows[day].reverse()
-    result = run(daily_engine, client, datetime(2027, 1, 3, tzinfo=UTC))
+    result = run(daily_engine, client, datetime(2027, 1, 4, tzinfo=UTC))
     assert result['completed_usage_dates'] == ['2026-12-31', '2027-01-01']
     after = _state(daily_engine, day)
     assert after['stage'] == 'complete'
@@ -178,7 +178,7 @@ def test_pending_retains_original_binding_across_month_boundary(daily_engine):
 @pytest.mark.parametrize('change', ['input', 'period', 'lookup', 'owner', 'queue', 'damaged', 'status'])
 def test_pending_change_never_takes_over_or_writes_again(daily_engine, change):
     day = date(2026, 12, 1)
-    now = datetime(2026, 12, 3, 4, 50, tzinfo=UTC)
+    now = datetime(2026, 12, 4, 4, 50, tzinfo=UTC)
     client = BillingClient({day: [raw(day)]})
     _pending(daily_engine, client, now)
     before = _state(daily_engine, day)
@@ -200,7 +200,7 @@ def test_pending_change_never_takes_over_or_writes_again(daily_engine, change):
             else:
                 wm = dict(before, owner='another-owner')
                 if change == 'owner':
-                    from cost_insight.jobs.sync_alibaba_public_daily import _BINDING_KEYS
+                    from cost_insight.jobs.sync_public_billing_daily import _BINDING_KEYS
                     from cost_insight.sources.pub_ci_qa_billing_export import canonical_json
                     digest = hashlib.sha256(canonical_json({k: wm[k] for k in _BINDING_KEYS}).encode()).hexdigest()
                     wm.update(binding_digest=digest, materialization_version='pub_' + digest[:60])
@@ -244,13 +244,13 @@ def test_invalid_completed_state_or_hole_cannot_advance_progress(daily_engine, f
     assert _state(daily_engine, days[1])['stage'] == 'complete'
 
 
-def test_shanghai_midnight_controls_t_minus_two_without_os_zoneinfo(daily_engine):
+def test_shanghai_midnight_controls_t_minus_three_without_os_zoneinfo(daily_engine):
     day = date(2026, 12, 1)
     client = BillingClient({day: [raw(day)]})
-    assert run(daily_engine, client, datetime(2026, 12, 2, 15, 59, tzinfo=UTC))[
+    assert run(daily_engine, client, datetime(2026, 12, 3, 15, 59, tzinfo=UTC))[
         'target_usage_date'] == '2026-11-30'
     assert client.configs == []
-    assert run(daily_engine, client, datetime(2026, 12, 2, 16, tzinfo=UTC))[
+    assert run(daily_engine, client, datetime(2026, 12, 3, 16, tzinfo=UTC))[
         'completed_usage_dates'] == ['2026-12-01']
 
 
@@ -267,7 +267,7 @@ def test_cli_error_output_does_not_expose_sdk_or_configuration_payload(monkeypat
 def test_attribution_failure_never_logs_or_persists_error_parameters(daily_engine, caplog):
     day = date(2026, 12, 1)
     _pending(daily_engine, BillingClient({day: [raw(day)]}),
-             datetime(2026, 12, 3, tzinfo=UTC))
+             datetime(2026, 12, 4, tzinfo=UTC))
     with daily_engine.connect() as c:
         errors = c.execute(text('SELECT last_error FROM cost_job_state')).scalars().all()
     assert 'private attribution fault' not in caplog.text + repr(errors)
@@ -300,7 +300,7 @@ def test_incomplete_or_over_budget_source_never_writes_or_advances(daily_engine,
     day = date(2026, 12, 1)
     client = FaultyClient({day: [raw(day, list_price_usd='NaN')] if fault == 'invalid_amount' else [raw(day)]})
     with pytest.raises((ValueError, TypeError)):
-        run(daily_engine, client, datetime(2026, 12, 3, tzinfo=UTC))
+        run(daily_engine, client, datetime(2026, 12, 4, tzinfo=UTC))
     with daily_engine.connect() as c:
         assert c.execute(text('SELECT COUNT(*) FROM cost_job_state')).scalar_one() == 0
         assert c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily')).scalar_one() == 0
@@ -314,7 +314,7 @@ def test_shared_query_budget_stops_serial_catchup_then_next_run_resumes(daily_en
             return job
     days = [date(2026, 12, n) for n in (1, 2, 3)]
     client = CostlyClient({day: [raw(day)] for day in days})
-    now = datetime(2026, 12, 5, tzinfo=UTC)
+    now = datetime(2026, 12, 6, tzinfo=UTC)
     with pytest.raises(ValueError, match='budget exhausted'):
         run(daily_engine, client, now)
     assert client.reads == days[:2]
@@ -325,7 +325,7 @@ def test_shared_query_budget_stops_serial_catchup_then_next_run_resumes(daily_en
 def test_completed_noop_does_not_even_construct_bigquery_client(daily_engine):
     from cost_insight.jobs.sync_alibaba_public_daily import run_sync_alibaba_public_daily
     day = date(2026, 12, 1)
-    now = datetime(2026, 12, 3, tzinfo=UTC)
+    now = datetime(2026, 12, 4, tzinfo=UTC)
     run(daily_engine, BillingClient({day: [raw(day)]}), now)
     result = run_sync_alibaba_public_daily(daily_engine, account_id=ACCOUNT, enabled=True, now=now,
         client_factory=lambda: pytest.fail('no-op must not construct a BQ client'))
@@ -347,7 +347,7 @@ def test_orphan_queue_is_not_overwritten_by_first_daily_import(daily_engine):
     try:
         with pytest.raises(ValueError, match='queue'):
             run(daily_engine, BillingClient({day: [raw(day)]}),
-                datetime(2026, 12, 3, tzinfo=UTC))
+                datetime(2026, 12, 4, tzinfo=UTC))
     finally:
         event.remove(daily_engine, 'before_cursor_execute', observe)
     assert writes == []
@@ -375,7 +375,7 @@ def test_cli_publishes_and_closes_lazy_client_then_noop_never_builds_one(daily_e
     class Clock:
         @staticmethod
         def now(tz):
-            return datetime(2026, 12, 3, 4, 50, tzinfo=UTC)
+            return datetime(2026, 12, 4, 4, 50, tzinfo=UTC)
     monkeypatch.setattr(daily, 'datetime', Clock)
     settings = SimpleNamespace(log_level='WARNING', billing_bigquery=SimpleNamespace(
         project='warehouse-f80fbbe8e8', location='us-west1'))

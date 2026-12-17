@@ -46,34 +46,89 @@ still alert; ordinary/public Jobs cannot defer them as `processing`. A mistaken
 public registration reports `invalid_registry` even under exclusions or active
 Jobs; monitoring neither reads its public view nor auto-repairs its registration.
 
-## Alibaba incremental schedule (new days only)
+## Shanghai T-3 daily billing (new days only)
 
-After the Alibaba registry and historical migration are complete, the opt-in
-scheduled command is:
+After the exact public registry and historical migration are complete, schedule
+one explicit account per invocation:
 
 ```sh
-cost-insight sync-alibaba-public-daily --account-id 5028760335873601 --enable-pub-billing
+cost-insight sync-public-billing-daily --vendor gcp --account-id qa-kernel-test --enable-pub-billing
 ```
 
-At 12:50 Asia/Shanghai, import consecutive missing **usage dates** through the
-local calendar date minus two days, inclusive. With December 1–14 published,
-December 16 needs no source query; December 17 first reads December 15. Do not
-apply the legacy export lag or a rolling lookback. The command owns attribution
-and native publication as well as collection. Do not run a second refresh.
+The daily allowlist is narrower than the manual migration list above:
 
-This is a standing first-import policy for this one account, not permission to
-replace historical facts. T-2 is an operational cutoff, not a guarantee from the
-warehouse. Neither a successful query nor `billing_data_as_of` alone proves that
-a day is final. For each due usage date, a narrow query discovers the billing
-periods and their row counts. A second query reads those partitions and must
-match each count. These are not a single BigQuery snapshot: a changed count in a
-selected period stops the run, but a new period added after discovery is outside
-that run's scope. Such late additions require a separate reviewed correction.
-Blank, failed or incomplete reads must not advance progress.
-Stop at the first failure. On the next run resume an owned pending day only with
-its original verified binding; investigate changed inputs or conflicting state.
-Never clear a checkpoint to get past a failed day. Completed days are not fetched
-again. The manual manifest procedure below remains separate.
+| Vendor | Daily accounts |
+| --- | --- |
+| GCP | `pingcap-testing-account`, `qa-infra-dev`, `gcp-qa-system-testing-dev`, `qa-kernel-test`, `gcp-qa-dbaas-dev` |
+| AWS | `131464424160`, `676546228356`, `986330900858`, `380838443567` (**F04 only**) |
+| Azure | Dev `aaa5414d-7537-4e24-99bd-a7a841221810` only |
+| Alibaba | `5028760335873601` |
+
+Never discover all active accounts or include AWS `296171618728`/`946646677266`,
+Azure Prod or Tencent in this daily command. Both discovery and fact queries for
+F04 require the exact account and `tag_used_by=prod-us-west-2-f04`; conflicting
+usedby aliases still fail. Labels, GKE classification, TCMS rules and monetary
+semantics are unchanged: USD list, with effective/credit/net remaining NULL.
+
+All eleven accounts append consecutive missing **usage dates** from December 1,
+2026 through **Asia/Shanghai today minus three days**, inclusive. Completed manual
+historical bindings are accepted only with intact identity/digest, succeeded
+status, no queue and their exact active native pointer. Do not select dates from
+MAX(usage_date), replay completed days or use the legacy export overlap. With
+December 1–14 published, December 16 has target December 13 without regressing
+anything; December 17 has no due day; December 18 first imports December 15.
+A run with no due day does not even construct a BigQuery client. The application
+owns attribution and native publication; do not run a second generic refresh.
+
+`sync-alibaba-public-daily --account-id 5028760335873601 --enable-pub-billing`
+remains a compatibility command, now using the same T-3 cutoff. Its existing
+`alibaba-public-daily-t2-v1` owner/authorization identity deliberately remains
+unchanged: existing pending bindings resume without rewriting their digest,
+revision, queue generation or publication version. Other accounts use
+`public-billing-daily-t3-v1`. A foreign/manual pending binding is not adopted.
+
+Use existing configuration: `COST_INSIGHT_BILLING_BQ_PROJECT=warehouse-f80fbbe8e8`,
+`COST_INSIGHT_BILLING_BQ_LOCATION=us-west1`, existing workload identity and database
+secret. AWS/Azure must pass the existing `COST_INSIGHT_TCMS_ALLOCATION_TABLE`
+(default `tcms_cost.resource_allocation`); its identity and actual lookup content
+are bound and rechecked. Missing/invalid configuration or changed lookup input
+must fail, never silently fall back to generic attribution. No manifest or raw
+billing file is read or written by either daily command; errors print only their
+exception type, not SDK/SQL payloads.
+
+Discovery and facts share one per-invocation `QueryBudget`: **2 GiB total scan**,
+150,000 cumulative rows, 256 MiB canonical input, 100,000 rows per query/day and
+120 seconds per query. All queries retain dry-run admission, actual-byte/count
+validation and cancellation guards. Only F04 gets a **640 MiB/query** ceiling:
+its observed single-day dry scan of 535,328,568 bytes is too close to 512 MiB.
+Other accounts retain 512 MiB/query. Discovery consumes the same cumulative
+budget as facts, including during multi-day catch-up. Exhaustion fails the run;
+previously completed days stay complete and the next invocation resumes at the
+first unfinished day. A partial run is not whole-backlog success.
+
+This is standing first-import authority, not historical replacement authority.
+T-3 is an operational cutoff, not warehouse finality. Each due day discovers all
+currently visible billing months and counts, then reads those partitions and
+requires every count to match. These two queries are not one BigQuery snapshot;
+a new period added after discovery is outside that run's scope. Late historical
+additions need separate reviewed correction. Empty/failed/incomplete reads do
+not advance progress. The first failure stops the invocation; a matching owned
+pending day resumes under the original binding. Input/period/config/lookup,
+queue, owner, integrity or pointer drift stops instead of clearing checkpoints.
+
+For empty old days of **GCP pingcap-testing-account only**, after proving the
+serving domain is native-only, the MySQL path uses the existing group/date index
+for at most 127 non-NULL groups plus NULL. Ordered group enumeration is read-only;
+only existence checks for the exact vendor/account/usage_date acquire requested
+row locks. All native versions count as potential orphans. Excess domains fail
+closed. Other accounts, SQLite and unproven/mixed basis domains keep their prior
+checks; attribution/publication orphan rejection and registry/day writer fencing
+remain intact. There is no production SQL event hook or new index/table.
+
+Preparing this CLI does not enable schedules, release historical holds, clear
+legacy owners or change shared/automatic-recovery jobs. Merge, image publication
+and production rollout retain their separate approval and acceptance gates. The
+manual frozen-manifest procedure below remains separate.
 
 ## Explicit input and replacement authority
 

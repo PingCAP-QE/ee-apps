@@ -395,40 +395,50 @@ def fetch_billing_day(client, scope: BillingScope, *, budget: QueryBudget) -> Fr
 
 
 def fetch_alibaba_billing_day(client, usage_date: date, *, budget: QueryBudget) -> FrozenBillingDay:
-    """Discover every applicable month before reading the partitioned Alibaba view."""
+    """Compatibility reader; share the bounded public-view period discovery."""
+    return fetch_daily_billing_day(client, 'alibaba', '5028760335873601', usage_date, budget=budget)
+
+
+def fetch_daily_billing_day(client, vendor: str, account_id: str, usage_date: date, *,
+                            budget: QueryBudget) -> FrozenBillingDay:
+    """Discover all visible billing months, then verify each month's full row count."""
     try:
-        return _collect_alibaba_billing_day(client, usage_date, budget)
+        return _collect_daily_billing_day(client, vendor, account_id, usage_date, budget)
     except BaseException:
         budget.failed = True
         raise
 
 
-def _collect_alibaba_billing_day(client, usage_date, budget):
+def _collect_daily_billing_day(client, vendor, account, usage_date, budget):
     from google.cloud import bigquery
 
-    account = '5028760335873601'
-    table = f'{DATASET}.alibaba_resource_daily_cost'
+    validate_billing_account(vendor, account)
+    table = f'{DATASET}.{vendor}_resource_daily_cost'
+    f04 = ' AND tag_used_by = @used_by' if account == F04 else ''
+    parameters = [bigquery.ScalarQueryParameter('account_id', 'STRING', account),
+                  bigquery.ScalarQueryParameter('usage_date', 'DATE', usage_date)]
+    if account == F04:
+        parameters.append(bigquery.ScalarQueryParameter('used_by', 'STRING', F04_TAG))
     rows = _fetch_bounded_rows(client,
         f'SELECT billing_period, COUNT(*) AS source_rows FROM `{table}` '
-        'WHERE account_id = @account_id AND usage_date = @usage_date GROUP BY billing_period', [
-            bigquery.ScalarQueryParameter('account_id', 'STRING', account),
-            bigquery.ScalarQueryParameter('usage_date', 'DATE', usage_date),
-        ], budget)
+        'WHERE account_id = @account_id AND usage_date = @usage_date' + f04
+        + ' GROUP BY billing_period', parameters, budget)
     if not rows:
-        raise ValueError('Alibaba billing source day is empty')
-    scope = BillingScope('alibaba', account, usage_date,
+        raise ValueError('Public billing source day is empty')
+    scope = BillingScope(vendor, account, usage_date,
                          tuple(sorted(_day(row['billing_period']) for row in rows)))
     expected = {_day(row['billing_period']): row['source_rows'] for row in rows}
-    if any(type(count) is not int or count <= 0 for count in expected.values()):
-        raise ValueError('Alibaba billing period row count is invalid')
+    if (len(expected) != len(rows)
+            or any(type(count) is not int or count <= 0 for count in expected.values())):
+        raise ValueError('Public billing period row count is invalid')
     if sum(expected.values()) > min(100_000, budget.max_rows - budget.collected_rows):
-        raise ValueError('Alibaba billing day exceeds the row budget')
+        raise ValueError('Public billing day exceeds the row budget')
     frozen = fetch_billing_day(client, scope, budget=budget)
     actual = dict.fromkeys(scope.billing_periods, 0)
     for row in frozen.summaries:
         actual[row['export_partition_date']] += 1
     if actual != expected:
-        raise ValueError('Alibaba billing period row coverage changed')
+        raise ValueError('Public billing period row coverage changed')
     return frozen
 
 

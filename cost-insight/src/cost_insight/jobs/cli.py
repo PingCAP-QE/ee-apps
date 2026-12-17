@@ -119,8 +119,15 @@ def build_parser() -> argparse.ArgumentParser:
     public.add_argument('--usage-date', type=_parse_date, required=True)
     public.add_argument('--enable-pub-billing', action='store_true', default=False)
 
+    public_daily = subparsers.add_parser(
+        'sync-public-billing-daily', help='Publish missing approved account days through Shanghai T-3',
+    )
+    public_daily.add_argument('--vendor', choices=('gcp', 'aws', 'azure', 'alibaba'), required=True)
+    public_daily.add_argument('--account-id', required=True)
+    public_daily.add_argument('--enable-pub-billing', action='store_true', default=False)
+
     alibaba_daily = subparsers.add_parser(
-        'sync-alibaba-public-daily', help='Publish new Alibaba usage days serially through Shanghai T-2',
+        'sync-alibaba-public-daily', help='Compatibility alias for Alibaba Shanghai T-3 daily billing',
     )
     alibaba_daily.add_argument('--account-id', required=True)
     alibaba_daily.add_argument('--enable-pub-billing', action='store_true', default=False)
@@ -552,36 +559,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.enable_pub_billing:
             raise ValueError('Public billing requires explicit opt-in --enable-pub-billing')
         validate_billing_account(args.vendor, args.account_id)
-    if args.command == 'sync-alibaba-public-daily':
+    if args.command in ('sync-alibaba-public-daily', 'sync-public-billing-daily'):
         from functools import partial
 
-        from cost_insight.jobs.sync_alibaba_public_daily import (
-            ACCOUNT_ID,
-            run_sync_alibaba_public_daily,
+        from cost_insight.jobs.sync_alibaba_public_daily import run_sync_alibaba_public_daily
+        from cost_insight.jobs.sync_public_billing_daily import (
+            run_sync_public_billing_daily,
+            validate_daily_account,
         )
         from cost_insight.sources.pub_ci_qa_billing_export import LOCATION
 
+        legacy_alias = args.command == 'sync-alibaba-public-daily'
+        vendor = 'alibaba' if legacy_alias else args.vendor
         if not args.enable_pub_billing:
             raise ValueError('Public billing requires explicit opt-in --enable-pub-billing')
-        if args.account_id != ACCOUNT_ID:
-            raise ValueError('Alibaba daily policy requires its approved account')
+        validate_daily_account(vendor, args.account_id)
         try:
             settings = get_settings(require_database=True)
             configure_logging(settings.log_level)
             if (settings.billing_bigquery.project != 'warehouse-f80fbbe8e8'
                     or settings.billing_bigquery.location != LOCATION):
-                raise ValueError('Alibaba daily requires warehouse-f80fbbe8e8 and us-west1')
+                raise ValueError('Public daily requires warehouse-f80fbbe8e8 and us-west1')
             with ExitStack() as resources:
                 engine = build_engine(settings)
                 resources.callback(engine.dispose)
-                result = run_sync_alibaba_public_daily(
-                    engine, account_id=args.account_id, enabled=True,
-                    client_factory=partial(build_billing_bigquery_client, settings.billing_bigquery),
-                )
+                kwargs = {'account_id': args.account_id, 'enabled': True,
+                          'client_factory': partial(build_billing_bigquery_client, settings.billing_bigquery)}
+                if legacy_alias:
+                    result = run_sync_alibaba_public_daily(engine, **kwargs)
+                else:
+                    result = run_sync_public_billing_daily(engine, vendor=vendor,
+                        tcms_allocation_table=(settings.tcms_allocation.allocation_table
+                                               if vendor in ('aws', 'azure') else None), **kwargs)
             print(json.dumps(result, sort_keys=True))
             return 0
         except Exception as exc:  # noqa: BLE001 -- SDK/SQL details can contain billing or credentials.
-            print(json.dumps({'error': 'Alibaba public daily failed', 'error_type': type(exc).__name__},
+            print(json.dumps({'error': 'Public billing daily failed', 'error_type': type(exc).__name__},
                              sort_keys=True))
             return 1
     require_database = getattr(args, "require_database", True)

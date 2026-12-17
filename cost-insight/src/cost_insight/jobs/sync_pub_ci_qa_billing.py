@@ -205,6 +205,31 @@ def _guard(connection, frozen, binding, *, allow_complete=False):
     return current, active
 
 
+def _assert_no_native_orphans_by_group(connection, params, lock):
+    """Exact large-GCP account/day only; at most 127 non-NULL groups plus NULL."""
+    base = (f' FROM {SERVING} FORCE INDEX(idx_resource_serving_group_date) '
+            "WHERE basis_key='native' AND vendor=:vendor AND account_id=:account_id AND group_id")
+    last = None
+    for index in range(128):
+        # Enumeration must not lock historical rows. Registry/day fencing already
+        # excludes another protocol writer; only exact target-day checks lock rows.
+        after = ' IS NOT NULL' if last is None else '>:last'
+        group = connection.execute(text('SELECT group_id' + base + after
+            + ' ORDER BY group_id LIMIT 1'), {**params, 'last': last}).scalar_one_or_none()
+        if group is None:
+            if connection.execute(text('SELECT 1' + base
+                    + ' IS NULL AND usage_date=:usage_date LIMIT 1' + lock), params).first():
+                raise ValueError('Orphan billing output is not an empty legacy day')
+            return
+        if index == 127 or type(group) is not int or (last is not None and group <= last):
+            raise ValueError('Native orphan group read budget or ordering exceeded')
+        last = group
+        if connection.execute(text('SELECT 1' + base
+                + '=:group_id AND usage_date=:usage_date LIMIT 1' + lock),
+                {**params, 'group_id': group}).first():
+            raise ValueError('Orphan billing output is not an empty legacy day')
+
+
 def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
     params = {'vendor': scope.vendor, 'account_id': scope.account_id, 'usage_date': scope.usage_date}
     lock = ' FOR UPDATE' if for_update and connection.dialect.name != 'sqlite' else ''
@@ -229,6 +254,11 @@ def _stored_billing_rows(connection, scope, *, for_update=False, legacy=True):
                     f'ORDER BY basis_key {order} LIMIT 1'
                 )).scalar_one_or_none() for order in ('ASC', 'DESC')]
                 if edges == ['native', 'native']:
+                    if (connection.dialect.name == 'mysql' and scope.vendor == 'gcp'
+                            and scope.account_id == 'pingcap-testing-account'
+                            and scope.usage_date >= CUTOVER):
+                        _assert_no_native_orphans_by_group(connection, params, lock)
+                        continue
                     predicate += " AND basis_key='native'"
                     index = hint
             if connection.execute(text(
