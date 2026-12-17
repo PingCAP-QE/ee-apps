@@ -17,6 +17,7 @@ from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
+from cost_insight.jobs.resource_current_sources import fetched
 from cost_insight.jobs.sync_aws_billing_summary import (
     AWS_CUR_LEGACY_SCHEMA_VERSION,
     AWS_SPLIT_COST_SCHEMA_VERSION,
@@ -47,6 +48,7 @@ class SyncAwsUnmatchedResourcesSummary(SyncGcpUnmatchedResourcesSummary):
     pass
 
 
+@fetched('D')
 def run_sync_aws_unmatched_resources(
     engine: Engine,
     *,
@@ -230,6 +232,7 @@ def run_sync_aws_unmatched_resources(
                 end_date=usage_end_date,
                 vendor="aws",
                 account_id=account_id,
+                defer_until_attribution=True,
             )
 
         return SyncAwsUnmatchedResourcesSummary(

@@ -6,13 +6,15 @@ from datetime import date
 
 from sqlalchemy import inspect, text
 
+from cost_insight.jobs.resource_current_sources import SourceConnection
 from cost_insight.sources.pub_ci_qa_billing_export import PROFILE
 
 
 def assert_legacy_scope(connection, vendor: str, account_id: str,
                         start_date: date, end_date: date) -> None:
     # Older local schemas remain usable before applying the optional migration.
-    if not inspect(connection).has_table('cost_sources'):
+    metadata_connection = connection.connection if isinstance(connection, SourceConnection) else connection
+    if not inspect(metadata_connection).has_table('cost_sources'):
         return
     lock = ' FOR UPDATE' if connection.dialect.name != 'sqlite' else ''
     row = connection.execute(text(

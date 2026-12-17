@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, inspect, text
 
 from cost_insight.jobs.refresh_attribution_daily import _quote_table_identifier
 from cost_insight.jobs.sync_pub_ci_qa_billing import (
@@ -17,6 +17,7 @@ from cost_insight.jobs.sync_pub_ci_qa_billing import (
     _assert_registry,
     reference_digest,
     sync_billing_day,
+    validate_current_receipt,
 )
 from cost_insight.sources.pub_ci_qa_billing_export import (
     CUTOVER,
@@ -70,11 +71,22 @@ def _validate_state(row, day, vendor, account_id, tcms_allocation_table):
         raise ValueError('Public day input binding is invalid')
     periods = tuple(date.fromisoformat(p) for p in wm['billing_periods'])
     BillingScope(vendor, account_id, day, periods)
+    from cost_insight.jobs import resource_current as current
+    protocol = wm.get('serving_protocol', 'old')
+    if protocol not in ('old', 'current_v1'):
+        raise ValueError('Unknown public serving protocol')
+    if ((protocol == 'current_v1' and not current.enabled())
+            or (wm.get('stage') != 'complete' and (protocol == 'current_v1') != current.enabled())):
+        raise ValueError('Public serving protocol cannot change on recovery')
     policy = ALIBABA_POLICY if vendor == 'alibaba' else POLICY
     if wm.get('stage') == 'complete':
         # Completed manual historical bindings are valid predecessors for daily append.
+        if protocol == 'current_v1':
+            validate_current_receipt(current.window(vendor, account_id, day), wm,
+                                     row.get('current_control'), row.get('current_certificate'))
         if (row['last_status'] != 'succeeded' or row['queue_name'] is not None
-                or row['active_materialization_version'] != wm['materialization_version']):
+                or (wm.get('serving_protocol', 'old') == 'old'
+                    and row['active_materialization_version'] != wm['materialization_version'])):
             raise ValueError('Completed day publication/status changed')
     elif (wm.get('stage') != 'pending' or row['last_status'] not in ('running', 'failed')
           or wm['owner'] != policy or wm['run_id'] != day.isoformat()
@@ -117,23 +129,62 @@ def run_sync_public_billing_daily(engine, *, vendor: str, account_id: str, enabl
     if target < CUTOVER:
         return result
     prefix = f'pub_billing:{vendor}:{account_id}:'
+    queue_prefix = f'daily_attribution:{vendor}:{account_id}:'
+    from cost_insight.jobs import resource_current as current
     with engine.connect() as c:
         scope = BillingScope(vendor, account_id, CUTOVER, (CUTOVER,))
         _assert_registry(c, SimpleNamespace(scope=scope))
+        has_legacy = not current.enabled() or inspect(c).has_table('cost_resource_serving_publication')
+        pointer = 'p.active_materialization_version' if has_legacy else 'NULL AS active_materialization_version'
+        legacy_join = ('LEFT JOIN cost_resource_serving_publication p ON p.vendor=:vendor AND p.account_id=:account '
+            "AND p.usage_date=SUBSTR(s.job_name,LENGTH(:prefix)+1) AND p.basis_key='native' "
+            if has_legacy else '')
         rows = c.execute(text(
             'SELECT s.job_name,s.watermark_json,s.last_status,q.job_name AS queue_name,'
             'q.watermark_json AS queue_watermark,q.last_status AS queue_status,'
-            'p.active_materialization_version FROM cost_job_state s '
+            + pointer + ' FROM cost_job_state s '
             "LEFT JOIN cost_job_state q ON q.job_name=REPLACE(s.job_name,'pub_billing:','daily_attribution:') "
-            'LEFT JOIN cost_resource_serving_publication p ON p.vendor=:vendor AND p.account_id=:account '
-            "AND p.usage_date=SUBSTR(s.job_name,LENGTH(:prefix)+1) AND p.basis_key='native' "
+            + legacy_join +
             'WHERE s.job_name>=:first AND s.job_name<=:last ORDER BY s.job_name LIMIT :limit'
         ), {'vendor': vendor, 'account': account_id, 'prefix': prefix,
             'first': prefix + CUTOVER.isoformat(), 'last': prefix + target.isoformat(),
             'limit': MAX_STATE_ROWS + 1}).mappings().all()
-    if len(rows) > MAX_STATE_ROWS:
-        raise ValueError('Public daily state read budget exceeded')
-    states = {row['job_name']: row for row in rows}
+        if len(rows) > MAX_STATE_ROWS:
+            raise ValueError('Public daily state read budget exceeded')
+        states = {row['job_name']: dict(row) for row in rows}
+        queues = c.execute(text('SELECT job_name FROM cost_job_state WHERE job_name>=:first '
+            'AND job_name<=:last ORDER BY job_name LIMIT :limit'),
+            {'first': queue_prefix + CUTOVER.isoformat(), 'last': queue_prefix + target.isoformat(),
+             'limit': MAX_STATE_ROWS + 1}).scalars().all()
+        if len(queues) > MAX_STATE_ROWS:
+            raise ValueError('Public daily queue read budget exceeded')
+        if any(prefix + name[len(queue_prefix):] not in states for name in queues):
+            raise ValueError('First daily import conflicts with an existing attribution queue')
+        current_days = {}
+        for row in states.values():
+            wm = row['watermark_json']
+            wm = json.loads(wm) if isinstance(wm, str) else wm
+            if isinstance(wm, dict) and wm.get('serving_protocol') == 'current_v1':
+                day = date.fromisoformat(row['job_name'][len(prefix):])
+                current_days[current.job_name(current.window(vendor, account_id, day))] = row
+        if current_days:
+            names = list(current_days)
+            for offset in range(0, len(names), 500):
+                controls = c.execute(text('SELECT job_name,watermark_json FROM cost_job_state WHERE job_name IN :names')
+                    .bindparams(bindparam('names', expanding=True)), {'names': names[offset:offset+500]}).mappings()
+                for control in controls:
+                    wm = control['watermark_json']
+                    current_days[control['job_name']]['current_control'] = json.loads(wm) if isinstance(wm, str) else wm
+            certificates = c.execute(text(f'SELECT * FROM {current.PUBLICATION} WHERE vendor=:vendor '
+                'AND account_id=:account AND usage_date BETWEEN :first AND :last LIMIT :limit'),
+                {'vendor': vendor, 'account': account_id, 'first': CUTOVER, 'last': target,
+                 'limit': MAX_STATE_ROWS + 1}).mappings().all()
+            if len(certificates) > MAX_STATE_ROWS:
+                raise ValueError('Public daily certificate read budget exceeded')
+            for certificate in certificates:
+                row = states.get(prefix + str(certificate['usage_date']))
+                if row is not None:
+                    row['current_certificate'] = certificate
     budget = QueryBudget(**({'per_query_scan_bytes': F04_QUERY_SCAN_BYTES} if account_id == F04 else {}))
     policy = ALIBABA_POLICY if vendor == 'alibaba' else POLICY
     day = CUTOVER

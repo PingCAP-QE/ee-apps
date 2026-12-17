@@ -18,10 +18,11 @@ from sqlalchemy.exc import StatementError
 
 from cost_insight.common.config import TENCENT_CI_SOURCE
 from cost_insight.common.db_retry import replay_safe_transaction
-from cost_insight.jobs import state_store
+from cost_insight.jobs import resource_current, state_store
 from cost_insight.jobs.billing_cutover import assert_legacy_scope
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
+from cost_insight.jobs.resource_current_sources import attribution
 from cost_insight.jobs.sync_aws_billing_summary import AWS_SPLIT_COST_SCHEMA_VERSION
 from cost_insight.jobs.sync_gcp_billing_summary import _dump_spooled_row, _iter_spooled_rows
 
@@ -57,6 +58,7 @@ class RefreshAttributionSummary:
     summary_rows: int | None = None
 
 
+@attribution
 def run_refresh_cost_attribution_from_summary(
     engine: Engine,
     *,
@@ -203,7 +205,7 @@ def _watermark(*, vendor: str, account_id: str, start_date: date, end_date: date
 
 
 def _invalidate_resource_serving_publications(connection, params: dict[str, Any]) -> None:
-    if _table_exists(connection, "cost_resource_serving_publication"):
+    if not resource_current.enabled() and _table_exists(connection, "cost_resource_serving_publication"):
         connection.execute(_INVALIDATE_NATIVE_RESOURCE_SERVING_PUBLICATIONS, params)
 
 

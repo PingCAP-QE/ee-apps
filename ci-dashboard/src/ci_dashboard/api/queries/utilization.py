@@ -638,6 +638,13 @@ def get_machine_metadata(
                     WHERE p.vendor='aws' AND p.account_id=:account AND p.usage_date=:day AND p.basis_key='native'
                     AND d.resource_id=:machine AND d.representative_labels_json IS NOT NULL LIMIT 101
                 """)
+                from ci_dashboard.common.cost_serving import current_enabled
+                if current_enabled():
+                    query = text('''SELECT DISTINCT representative_labels_json
+                        FROM cost_resource_serving_current_daily
+                        WHERE vendor='aws' AND account_id=:account AND usage_date=:day
+                          AND resource_id=:machine
+                          AND representative_labels_json IS NOT NULL LIMIT 101''')
                 rows = connection.execute(query, params).scalars().all()
     except SQLAlchemyError as error:
         return _failure(error, account_id)

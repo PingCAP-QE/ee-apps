@@ -108,12 +108,25 @@ def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResul
     problems = []
     if (now.date() - day).days > _LOCAL_USAGE_MAX_AGE_DAYS:
         problems.append('Public billing day is stale')
-    pointer = c.execute(text(f'SELECT * FROM cost_resource_serving_publication WHERE {_SCOPE} '
-        "AND usage_date=:day AND basis_key='native'"), params).mappings().one_or_none()
-    version = pointer['active_materialization_version'] if pointer else None
+    from ci_dashboard.common.cost_serving import current_enabled, verify_completion
+    name = f'pub_billing:{vendor}:{account}:{day.isoformat()}'
+    raw = c.execute(text('SELECT watermark_json,last_status FROM cost_job_state WHERE job_name=:name'),
+                    {'name': name}).mappings().one_or_none()
+    wm = json.loads(raw['watermark_json']) if raw and isinstance(raw['watermark_json'], str) else (raw['watermark_json'] if raw else {})
+    if current_enabled():
+        pointer = verify_completion(c, vendor, account, day, public_watermark=wm)
+        version = wm.get('materialization_version')
+        serving = 'cost_resource_serving_current_daily'
+    else:
+        if wm.get('serving_protocol', 'old') != 'old':
+            raise ValueError('Current public completion cannot be accepted in old mode')
+        pointer = c.execute(text(f'SELECT * FROM cost_resource_serving_publication WHERE {_SCOPE} '
+            "AND usage_date=:day AND basis_key='native'"), params).mappings().one_or_none()
+        version = pointer['active_materialization_version'] if pointer else None
+        serving = 'cost_resource_serving_daily'
     params['version'] = version
     totals = {}
-    for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily', 'cost_resource_serving_daily'):
+    for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily', serving):
         extra = " AND basis_key='native' AND materialization_version=:version" if table == 'cost_resource_serving_daily' else ''
         checks = ''
         if table == 'cost_bq_export_summary_daily':
@@ -147,10 +160,6 @@ def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResul
             or int(pointer['source_row_count']) != summary['n']
             or abs(_amount(pointer['total_list_cost']) - _amount(summary['usd'])) > _QUANTUM):
         problems.append('Public publication count/currency/list metadata differs')
-    name = f'pub_billing:{vendor}:{account}:{day.isoformat()}'
-    raw = c.execute(text('SELECT watermark_json,last_status FROM cost_job_state WHERE job_name=:name'),
-                    {'name': name}).mappings().one_or_none()
-    wm = json.loads(raw['watermark_json']) if raw and isinstance(raw['watermark_json'], str) else (raw['watermark_json'] if raw else {})
     if (not raw or raw['last_status'] != 'succeeded' or wm.get('profile') != _PUB_PROFILE
             or wm.get('stage') != 'complete' or not wm.get('binding_digest') or not wm.get('input_digest')
             or wm.get('materialization_version') != version):
@@ -214,6 +223,20 @@ def _check(c: Connection, source: dict, now: datetime) -> LatestCostResult:
             delta = _amount(summary[currency][name]) - _amount(attribution[currency][name])
             if abs(delta) > _QUANTUM:
                 problems.append(f"{currency} {name} 差额 {delta}")
+    from ci_dashboard.common.cost_serving import current_enabled, verify_completion
+    if current_enabled():
+        publication = verify_completion(c,vendor,account,day)
+        currency = publication['currency']
+        if len(attribution)!=1 or currency not in attribution:
+            problems.append('Current completion currency differs from attribution')
+        else:
+            attr = attribution[currency]
+            if (abs(_amount(publication['total_list_cost'])-_amount(attr['native_list_cost']))>_QUANTUM
+                    or int(publication['source_row_count'])!=int(attr['logical_rows'])):
+                problems.append('Current completion amount/count differs from attribution')
+        result.status = 'inconsistent' if problems else 'ok'
+        result.detail = '；'.join(problems) if problems else '同日账单、归因及 current 完成证明一致'
+        return result
     publication = (
         c.execute(
             text(f"""

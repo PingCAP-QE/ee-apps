@@ -21,6 +21,8 @@ from ci_dashboard.api.queries.ci_cost_categories import (
     get_ci_weekly_cost_category_share,
 )
 
+from ci_dashboard.common.cost_serving import current_enabled, serving_tables
+
 COST_STACK_LIMIT = 8
 COST_STACK_OTHERS_DIMENSION = "__cost_stack_others__"
 VALID_COST_STACK_GROUPS = frozenset(
@@ -2690,13 +2692,17 @@ def _get_published_unmatched_resources(
     scope_dimension: str | None,
     scope_value: str | None,
 ) -> dict[str, Any]:
-    """Read only complete resource-serving publications for this request.
+    """Read the selected projection; current rows remain visible during refresh.
 
-    Publication validity is checked before the Top-resource and service reads.
-    A partial native rebuild is consequently a harmless 200/pending
-    response rather than a partial result or the retired raw-ledger join.
+    Old mode still requires a complete publication. In current mode completion
+    metadata only contributes pending-date hints, never a data-visibility gate.
     """
     requested_filters = filters
+    current = current_enabled()
+    daily_table, publication_table = serving_tables()
+    serving_join = '' if current else '''JOIN cost_resource_serving_publication p
+        ON p.basis_key=s.basis_key AND p.vendor=s.vendor AND p.account_id=s.account_id
+        AND p.usage_date=s.usage_date AND p.active_materialization_version=s.materialization_version'''
     if sort_by not in UNMATCHED_RESOURCE_SORTS:
         sort_by = "list_cost"
     if not 1 <= page_size <= RESOURCE_BREAKDOWN_MAX_PAGE_SIZE:
@@ -2748,12 +2754,21 @@ def _get_published_unmatched_resources(
             )
         }
         has_serving_tables = (
-            _table_exists(connection, "cost_resource_serving_daily")
-            and _table_exists(connection, "cost_resource_serving_publication")
-            and _table_has_column(connection, "cost_resource_serving_daily", "currency")
+            _table_exists(connection, daily_table)
+            and _table_exists(connection, publication_table)
+            and _table_has_column(connection, daily_table, "currency")
         )
         publication_rows: dict[tuple[str, str, date], Mapping[str, Any]] = {}
         if has_serving_tables and expected_dates:
+            publication_basis_clause = "1 = 1" if current else "p.basis_key = :basis_key"
+            serving_row_count = "p.output_row_count" if current else f"""CASE WHEN p.source_row_count = 0 THEN 0
+                WHEN EXISTS (
+                  SELECT /*+ NO_DECORRELATE() */ 1 FROM {daily_table} s
+                  WHERE s.basis_key = p.basis_key AND s.vendor = p.vendor
+                    AND s.account_id = p.account_id AND s.usage_date = p.usage_date
+                    AND s.materialization_version = p.active_materialization_version
+                  LIMIT 1
+                ) THEN 1 ELSE 0 END"""
             rows = connection.execute(
                 text(
                     f"""
@@ -2764,20 +2779,11 @@ def _get_published_unmatched_resources(
                         AND {source_filter_clause}
                     )
                     SELECT p.vendor, p.account_id, p.usage_date, p.source_row_count,
-                      CASE WHEN p.source_row_count = 0 THEN 0
-                        WHEN EXISTS (
-                          SELECT /*+ NO_DECORRELATE() */ 1
-                          FROM cost_resource_serving_daily s
-                          WHERE s.basis_key = p.basis_key AND s.vendor = p.vendor
-                            AND s.account_id = p.account_id AND s.usage_date = p.usage_date
-                            AND s.materialization_version = p.active_materialization_version
-                          LIMIT 1
-                        ) THEN 1 ELSE 0
-                      END AS serving_row_count
-                    FROM cost_resource_serving_publication p
+                      {serving_row_count} AS serving_row_count
+                    FROM {publication_table} p
                     JOIN scoped_sources scope
                       ON scope.vendor = p.vendor AND scope.account_id = p.account_id
-                    WHERE p.basis_key = :basis_key
+                    WHERE {publication_basis_clause}
                       AND p.usage_date BETWEEN :start_date AND :end_date
                     """
                 ),
@@ -2804,7 +2810,7 @@ def _get_published_unmatched_resources(
                 )
             }
         )
-        if pending_dates:
+        if pending_dates and not current:
             return _resource_serving_response(
                 items=[],
                 filters=filters,
@@ -2838,7 +2844,7 @@ def _get_published_unmatched_resources(
             scope_dimension == "project"
             or filters.project_include
             or filters.project_exclude
-        ) and not _table_has_column(connection, "cost_resource_serving_daily", "project"):
+        ) and not _table_has_column(connection, daily_table, "project"):
             return _resource_serving_response(
                 items=[], filters=filters, requested_filters=requested_filters,
                 selected_owner=selected_owner, service_name=service_filter_name, sort_by=sort_by,
@@ -2874,7 +2880,8 @@ def _get_published_unmatched_resources(
         }
         if filters.branch:
             params["branch"] = filters.branch
-        validity_clause = "s.basis_key = 'native'"
+        basis_clause = "1 = 1" if current else "s.basis_key = :basis_key"
+        validity_clause = "1 = 1" if current else "s.basis_key = 'native'"
         serving_list_cost_usd = _usd_cost_expr("s", "s.list_cost")
         serving_detail_cost_usd = _usd_cost_expr("s", "s.detail_list_cost")
         serving_fallback_cost_usd = _usd_cost_expr("s", "s.fallback_list_cost")
@@ -2882,13 +2889,10 @@ def _get_published_unmatched_resources(
             text(
                 f"""
                 SELECT DISTINCT COALESCE(NULLIF(s.service_name, ''), '(no service)') AS service_name
-                FROM cost_resource_serving_daily s
-                JOIN cost_resource_serving_publication p
-                  ON p.basis_key = s.basis_key AND p.vendor = s.vendor AND p.account_id = s.account_id
-                 AND p.usage_date = s.usage_date
-                 AND p.active_materialization_version = s.materialization_version
+                FROM {daily_table} s
+                {serving_join}
                 {team_filter_join}
-                WHERE s.basis_key = :basis_key AND ({scope_clause})
+                WHERE {basis_clause} AND ({scope_clause})
                   AND s.usage_date BETWEEN :start_date AND :end_date
                   AND ({source_clause})
                   AND {validity_clause} {branch_clause}
@@ -2921,13 +2925,10 @@ def _get_published_unmatched_resources(
                         {serving_detail_cost_usd} AS detail_list_cost,
                         {serving_fallback_cost_usd} AS fallback_list_cost,
                         s.usage_date, s.resource_key, s.target_branch
-                      FROM cost_resource_serving_daily s
-                      JOIN cost_resource_serving_publication p
-                        ON p.basis_key = s.basis_key AND p.vendor = s.vendor
-                       AND p.account_id = s.account_id AND p.usage_date = s.usage_date
-                       AND p.active_materialization_version = s.materialization_version
+                      FROM {daily_table} s
+                      {serving_join}
                       {team_filter_join}
-                      WHERE s.basis_key = :basis_key AND ({scope_clause})
+                      WHERE {basis_clause} AND ({scope_clause})
                         AND s.usage_date BETWEEN :start_date AND :end_date
                         AND ({source_clause})
                         AND (:service_name IS NULL OR s.service_name = :service_name)
@@ -2994,13 +2995,10 @@ def _get_published_unmatched_resources(
                         SUM({serving_detail_cost_usd}) AS detail_list_cost,
                         SUM({serving_fallback_cost_usd}) AS fallback_list_cost,
                         SUM({serving_list_cost_usd}) AS list_cost
-                      FROM cost_resource_serving_daily s
-                      JOIN cost_resource_serving_publication p
-                        ON p.basis_key = s.basis_key AND p.vendor = s.vendor
-                       AND p.account_id = s.account_id AND p.usage_date = s.usage_date
-                       AND p.active_materialization_version = s.materialization_version
+                      FROM {daily_table} s
+                      {serving_join}
                       {team_filter_join}
-                      WHERE s.basis_key = :basis_key AND ({scope_clause})
+                      WHERE {basis_clause} AND ({scope_clause})
                         AND s.usage_date BETWEEN :start_date AND :end_date
                         AND ({source_clause})
                         AND (:service_name IS NULL OR s.service_name = :service_name)
@@ -3056,7 +3054,7 @@ def _get_published_unmatched_resources(
     return _resource_serving_response(
         items=items, filters=filters, requested_filters=requested_filters,
         selected_owner=selected_owner, service_name=service_filter_name, sort_by=sort_by,
-        services=services, pending_dates=[],
+        services=services, pending_dates=pending_dates,
         detail_list_cost=float(detail_list_cost), total_list_cost=float(total_list_cost),
         resource_data_source=resource_data_source,
         scope_dimension=scope_dimension,
@@ -3352,6 +3350,7 @@ def _resource_serving_response(
             "resource_detail_coverage_pct": rate_pct(detail_list_cost, total_list_cost),
             "materialized": True,
             "pending_dates": pending_dates,
+            "serving_mode": "new" if current_enabled() else "old",
             "services": services,
         },
     }

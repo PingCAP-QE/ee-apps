@@ -936,6 +936,7 @@ def test_gcp_resource_sync_rematerializes_its_source_window(
                 "end_date": date(2026, 5, 19),
                 "vendor": "gcp",
                 "account_id": "pingcap-testing-account",
+                "defer_until_attribution": True,
             }
         ]
     finally:

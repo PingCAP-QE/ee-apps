@@ -2,22 +2,26 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import pickle
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import TENCENT_CI_SOURCE, TencentBillingSettings
-from cost_insight.jobs import state_store
+from cost_insight.jobs import resource_current, state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled
 from cost_insight.jobs.daily_attribution import enqueue_days
 from cost_insight.jobs.job_keys import source_job_name
+from cost_insight.jobs.resource_current_sources import SourceEngine
 from cost_insight.jobs.sync_gcp_billing_summary import (
     _normalize_summary_row,
     _write_summary_rows,
@@ -147,6 +151,9 @@ def run_sync_tencent_billing_summary(
                     "range_start": bill_day_start.isoformat(),
                     "range_end": bill_day_end.isoformat(),
                 }
+        current_source_owner=uuid4().hex if resource_current.enabled() else None
+        if current_source_owner is not None:
+            watermark[state_store.CURRENT_SOURCE_OWNER]=current_source_owner
         state_store.mark_job_started(connection, state_job_name, watermark)
 
     completed_days: list[date] = []
@@ -240,8 +247,13 @@ def run_sync_tencent_billing_summary(
             with engine.begin() as connection:
                 persisted = state_store.get_job_state(connection, state_job_name)
                 if persisted and persisted.last_status == "running":
+                    failed_watermark=dict(persisted.watermark)
+                    if current_source_owner is not None:
+                        # Preserve committed business progress, never inherit a
+                        # successor's authority from its persisted checkpoint.
+                        failed_watermark[state_store.CURRENT_SOURCE_OWNER]=current_source_owner
                     state_store.mark_job_failed(
-                        connection, state_job_name, persisted.watermark, repr(exc),
+                        connection, state_job_name, failed_watermark, repr(exc),
                     )
         except Exception:  # noqa: BLE001 - preserve the original sync error
             LOG.warning("Could not persist Tencent failure state; preserving original error")
@@ -353,6 +365,10 @@ def _import_bill_day(
     allow_empty: bool = False,
     queue_attribution: bool = False,
 ) -> tuple[dict[str, Any], tuple[date, ...]]:
+    if resource_current.enabled() and not isinstance(engine,SourceEngine):
+        return _current_import_bill_day(engine,state_job_name=state_job_name,watermark=watermark,
+            bill_day=bill_day,settings=settings,fetch_page=fetch_page,sleep=sleep,
+            completed_at=completed_at,allow_empty=allow_empty,queue_attribution=queue_attribution)
     while True:
         offset = int(watermark.get("next_offset") or 0)
         page = _fetch_with_retry(
@@ -432,6 +448,8 @@ def _import_bill_day(
                 for key in _INFLIGHT_KEYS:
                     watermark.pop(key, None)
             state_store.checkpoint_job_watermark(connection, state_job_name, watermark)
+            if final_page and isinstance(engine,SourceEngine):
+                connection.current_job_status(state_job_name,'succeeded')
 
         LOG.info(
             "Tencent billing page committed",
@@ -445,6 +463,49 @@ def _import_bill_day(
         )
         if final_page:
             return evidence, usage_dates
+
+
+def _current_import_bill_day(engine, **options):
+    # New-side input scope is frozen from a complete source fetch, not a resumed
+    # page suffix. Existing partition evidence and checkpoint checks still run.
+    source = SourceEngine(engine,'S',owner=options['watermark'].get(state_store.CURRENT_SOURCE_OWNER))
+    settings = options['settings']
+    day = options['bill_day']
+    windows = set()
+    with tempfile.TemporaryFile('w+b') as spool:
+        positions = {}
+        offset, context = 0,None
+        while True:
+            page = _fetch_with_retry(options['fetch_page'],bill_day=day,offset=offset,
+                limit=settings.page_size,context=context,need_record_num=offset==0,sleep=options['sleep'])
+            positions[offset] = spool.tell()
+            pickle.dump(page,spool)
+            for raw in expand_tencent_bill_details(page.details,expected_bill_day=day,account_id=settings.account_id):
+                normalized = _normalize_summary_row(raw,preserve_source_row_hash=True)
+                windows.add(normalized['usage_date'])
+            if len(page.details) < settings.page_size:
+                break
+            offset += len(page.details)
+            context = page.context
+        with engine.connect() as c:
+            windows.update(_partition_usage_dates(c,account_id=settings.account_id,bill_day=day))
+        if not windows:
+            raise ValueError('Tencent source has no proven usage-date scope')
+        source.register([resource_current.window(VENDOR,settings.account_id,d) for d in sorted(windows)],
+            scope={'bill_day':str(day),'account':settings.account_id},
+            detail_profile=({'profile':'tencent_ci','vendor':VENDOR,'account_id':settings.account_id,
+                'evidence':{'entrypoint':'sync_tencent_billing_summary','bill_day':str(day)}}
+                if settings.account_id==TENCENT_CI_SOURCE[1] else None))
+        source.name,source.eof,source.currency = options['state_job_name'],True,'CNY'
+        watermark = options['watermark']
+        watermark.update(next_offset=0,context=None,outer_rows_written=0,component_rows_written=0,expected_total=None)
+        def frozen_page(**request):
+            position = positions.get(request['offset'])
+            if position is None:
+                raise ValueError('Tencent replay asked for an unfrozen page')
+            spool.seek(position)
+            return pickle.load(spool)
+        return _import_bill_day(source,**{**options,'fetch_page':frozen_page})
 
 
 def _verify_pending_days(

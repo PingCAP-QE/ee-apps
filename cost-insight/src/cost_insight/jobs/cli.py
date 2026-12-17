@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
 
 from cost_insight.common.bigquery import build_billing_bigquery_client
 from cost_insight.common.config import (
@@ -131,6 +132,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     alibaba_daily.add_argument('--account-id', required=True)
     alibaba_daily.add_argument('--enable-pub-billing', action='store_true', default=False)
+
+    current = subparsers.add_parser('resource-current',help='Explicit-scope fenced recovery of current refresh jobs')
+    current.add_argument('--action',required=True,choices=('recover-writer','recover-input'))
+    current.add_argument('--windows',type=Path,required=True,help='Fixed JSON list of canonical W; no implicit all-history scope')
+    current.add_argument('--expected-run')
+    current.add_argument('--expected-epoch', type=_parse_positive_int,
+                         help='Exact writer epoch required to revoke an unresolved attempt')
+    current.add_argument('--input-kind',choices=('S','A','D'))
+    current.add_argument('--expected-token')
 
     warehouse = subparsers.add_parser(
         "sync-warehouse-billing-summary",
@@ -1440,6 +1450,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
             return 0 if result.passed else 1
+        finally:
+            engine.dispose()
+
+    if args.command == 'resource-current':
+        from cost_insight.jobs import resource_current as protocol
+        raw=json.loads(args.windows.read_text())
+        windows=[protocol.window(w['vendor'],w['account_id'],w['usage_date'],w.get('basis_key','native')) for w in raw]
+        if not windows or len({protocol.canonical(w) for w in windows})!=len(windows):
+            raise ValueError('Explicit distinct nonempty window manifest is required')
+        engine=build_engine(settings)
+        try:
+            if args.action=='recover-writer':
+                if not args.expected_run: raise ValueError('Recovery requires an exact expected run')
+                result=[protocol.recover_writer(engine,w,args.expected_run,args.expected_epoch) for w in windows]
+            else:
+                if not args.expected_token or not args.input_kind:
+                    raise ValueError('Input recovery requires kind and exact expected token')
+                result=[protocol.recover_input(engine,w,args.input_kind,args.expected_token) for w in windows]
+            print(protocol.canonical(result))
+            return 0
         finally:
             engine.dispose()
 

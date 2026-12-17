@@ -242,7 +242,7 @@ export default function CostPage({
     if (unmatchedResources.responseKey !== unmatchedResourceRequestKey) {
       return;
     }
-    if (unmatchedResources.data?.meta?.pending_dates?.length) {
+    if (unmatchedResources.data?.meta?.serving_mode !== "new" && unmatchedResources.data?.meta?.pending_dates?.length) {
       setResourceItems([]);
       return;
     }
@@ -417,7 +417,7 @@ export default function CostPage({
         }
       >
         {resourceBreakdownRequested ? (
-          unmatchedResources.data?.meta?.pending_dates?.length ? (
+          unmatchedResources.data?.meta?.serving_mode !== "new" && unmatchedResources.data?.meta?.pending_dates?.length ? (
             <div className="empty-state">
               Resource data is unavailable for {unmatchedResources.data.meta.pending_dates.join(", ")}.{" "}
               <a href="https://github.com/PingCAP-QE/ee-apps/tree/main/cost-insight#billing-summary-pipeline">

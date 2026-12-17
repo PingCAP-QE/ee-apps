@@ -12,6 +12,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
+
+from cost_insight.jobs.resource_current_sources import fetched
 from sqlalchemy.engine import Engine
 
 from cost_insight.common.config import AzureBillingSettings
@@ -54,6 +56,7 @@ class SyncAzureBillingSummaryResult:
     touched_usage_dates: tuple[date, ...] = ()
 
 
+@fetched('S')
 def run_sync_azure_billing_summary(
     engine: Engine,
     *,

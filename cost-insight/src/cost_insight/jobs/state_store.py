@@ -8,6 +8,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+CURRENT_SOURCE_OWNER = '_resource_current_source_owner'
+
 
 @dataclass(frozen=True)
 class JobState:
@@ -74,7 +76,16 @@ def checkpoint_job_watermark(
     connection: Connection,
     job_name: str,
     watermark: dict[str, Any],
+    *,
+    _current_control: bool = False,
 ) -> None:
+    if job_name.startswith('resource_current:') and not _current_control:
+        raise ValueError('Current control checkpoint requires its locked protocol merge')
+    if (hasattr(connection,'current_job_checkpoint')
+            and not connection.current_job_checkpoint(job_name,watermark)):
+        return
+    if not _current_source_owner_matches(connection,job_name,watermark):
+        return
     statement = (
         text(
             """
@@ -159,6 +170,19 @@ def _coerce_datetime(value: Any) -> datetime | None:
     raise ValueError(f"Unsupported datetime value: {value!r}")
 
 
+def _current_source_owner_matches(connection,job_name,watermark):
+    # Non-current/old jobs keep their original semantics. The nonce also covers
+    # a source fetch failing before its W manifest is known (no input token yet).
+    owner=watermark.get(CURRENT_SOURCE_OWNER)
+    if owner is None:
+        return True
+    from cost_insight.jobs import resource_current
+    if not resource_current.enabled():
+        return True
+    previous=get_job_state(connection,job_name,for_update=True)
+    return previous is None or previous.watermark.get(CURRENT_SOURCE_OWNER)==owner
+
+
 def _upsert_job_state(
     connection: Connection,
     *,
@@ -169,6 +193,13 @@ def _upsert_job_state(
     set_started: bool = False,
     set_succeeded: bool = False,
 ) -> None:
+    if job_name.startswith('resource_current:'):
+        raise ValueError('Current control rows must be merged under their W lock')
+    if (hasattr(connection, 'current_job_status')
+            and not connection.current_job_status(job_name,status,watermark)):
+        return
+    if not set_started and not _current_source_owner_matches(connection,job_name,watermark):
+        return
     connection.execute(
         _build_upsert_statement(connection),
         {

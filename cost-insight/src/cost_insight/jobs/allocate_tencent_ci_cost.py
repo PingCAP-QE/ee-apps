@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import TENCENT_CI_SOURCE
 from cost_insight.common.row_utils import bind_decimal_rows, tencent_ci_pool_key
+from cost_insight.jobs import resource_current
 from cost_insight.jobs.materialize_resource_serving import (
     MaterializeResourceServingSummary,
     run_materialize_resource_serving,
@@ -25,6 +26,7 @@ from cost_insight.jobs.refresh_attribution_daily import (
     _DELETE_ATTRIBUTION_DAILY,
     _INSERT_ATTRIBUTION_DAILY_FROM_SUMMARY,
 )
+from cost_insight.jobs.resource_current_sources import SourceEngine, dates
 
 VENDOR, ACCOUNT_ID = TENCENT_CI_SOURCE
 _PRODUCT_CODE_KEY = "__tencent_product_code"
@@ -55,6 +57,11 @@ def run_allocate_tencent_ci_cost(
     if start_date > end_date:
         raise ValueError("start_date must be before or equal to end_date")
 
+    current_source = None
+    if resource_current.enabled() and not dry_run:
+        current_source = SourceEngine(engine,'A')
+        current_source.register([resource_current.window(VENDOR,ACCOUNT_ID,d) for d in dates(start_date,end_date)],
+            scope={'job':'allocate-tencent-ci-cost','start':str(start_date),'end':str(end_date)})
     days_processed = 0
     rows_written = 0
     current = start_date
@@ -66,7 +73,13 @@ def run_allocate_tencent_ci_cost(
                 shared_rows = _shared_rows(connection, current, summary_rows, product_codes)
             rows_written += len(shared_rows)
         else:
-            with engine.begin() as connection:
+            day_engine = engine
+            if current_source:
+                day_engine = SourceEngine(engine,'A',owner=current_source.owner)
+                day_engine.attempt = {**current_source.attempt,'windows':[resource_current.window(VENDOR,ACCOUNT_ID,current)]}
+                day_engine.name = 'allocate-tencent-ci-cost'
+                day_engine.eof = True
+            with day_engine.begin() as connection:
                 summary_rows = _summary_rows(connection, current)
                 product_codes = _product_codes(summary_rows, current)
                 non_supernode_hashes = _non_supernode_hashes(summary_rows, product_codes)
@@ -85,6 +98,8 @@ def run_allocate_tencent_ci_cost(
                         if connection.dialect.name == "sqlite"
                         else shared_rows,
                     )
+                if current_source:
+                    connection.current_job_status(day_engine.name,'succeeded')
             publication = run_materialize_resource_serving(
                 engine,
                 start_date=current,

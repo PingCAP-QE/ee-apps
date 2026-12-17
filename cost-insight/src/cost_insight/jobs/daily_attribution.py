@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from cost_insight.jobs import resource_current
+
 LOG = logging.getLogger(__name__)
 
 
@@ -22,9 +24,14 @@ def enqueue_days(connection, vendor: str, account: str, days: Iterable[date]) ->
     # predecessor may not acknowledge the new work after it finishes publishing.
     prefix = _prefix(vendor, account)
     stamp = json.dumps({"generation": uuid4().hex})
-    rows = [{"name": prefix + day.isoformat(), "stamp": stamp} for day in sorted(set(days))]
+    days = sorted(set(days))
+    rows = [{"name": prefix + day.isoformat(), "stamp": stamp} for day in days]
     if not rows:
         return
+    if resource_current.enabled():
+        generation = json.loads(stamp)['generation']
+        for day in days:
+            resource_current.enqueue(connection, resource_current.window(vendor, account, day), generation)
     conflict = (
         "ON CONFLICT(job_name) DO UPDATE SET watermark_json=excluded.watermark_json"
         if connection.dialect.name == "sqlite"
@@ -82,6 +89,16 @@ def drain_days(
         try:
             result = refresh(day)
             expected_version = result if isinstance(result, str) else None
+            if resource_current.enabled():
+                w = resource_current.window(vendor, account, day)
+                with engine.connect() as connection:
+                    state = resource_current.load(connection, w)
+                    cert = connection.execute(text(f'SELECT * FROM {resource_current.PUBLICATION} WHERE '+resource_current.where()),w).mappings().one()
+                    request = {"W": w,"q": stamp,"s": state['inputs']['S']['generation'],
+                        "run": state['writer']['run'],"epoch": cert['refresh_epoch'],
+                        "r": cert['source_revision'],"output_digest": cert['output_digest']}
+                resource_current.acknowledge(engine,w,request)
+                continue
             with engine.begin() as connection:
                 generation = (
                     "json_extract(watermark_json, '$.generation')"

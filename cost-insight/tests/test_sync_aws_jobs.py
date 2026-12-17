@@ -1062,6 +1062,7 @@ def test_aws_resource_sync_rematerializes_its_source_window(
                 "end_date": date(2026, 5, 2),
                 "vendor": "aws",
                 "account_id": "946646677266",
+                "defer_until_attribution": True,
             }
         ]
     finally:

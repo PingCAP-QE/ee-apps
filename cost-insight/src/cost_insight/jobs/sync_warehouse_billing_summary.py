@@ -161,7 +161,7 @@ def _validate_registry(connection: Connection, vendor: str, account: str, projec
 
 
 def _table_totals(connection, table, vendor, account, day, *, partition=None, outside=None, version=None):
-    if table not in (SUMMARY, "cost_attribution_daily", "cost_resource_serving_daily"):
+    if table not in (SUMMARY, "cost_attribution_daily", "cost_resource_serving_daily", "cost_resource_serving_current_daily"):
         raise ValueError("Unsupported warehouse verification table")
     params = {"vendor": vendor, "account": account, "day": day}
     clause = ""
@@ -232,6 +232,17 @@ def _verify_publication(connection, vendor, account, day):
     if not summary["n"] or not attr["n"]:
         raise ValueError("Missing warehouse summary or attribution")
     _assert_money(summary, attr, "summary -> attribution")
+    from cost_insight.jobs import resource_current
+    if resource_current.enabled():
+        w = resource_current.window(vendor,account,day)
+        pointer = resource_current.verify_certificate(connection,w)
+        serving = _table_totals(connection,resource_current.DAILY,vendor,account,day)
+        if not serving['n']:
+            raise ValueError('Warehouse current completion has no authoritative nonempty source')
+        _assert_money(attr,serving,'attribution -> current native serving')
+        if pointer['currency'] != 'USD' or abs(_amount(pointer['total_list_cost'])-summary['list_cost']) > TOLERANCE:
+            raise ValueError('Current native completion total differs')
+        return
     pointer = connection.execute(text("""SELECT * FROM cost_resource_serving_publication
         WHERE basis_key='native' AND vendor=:vendor AND account_id=:account AND usage_date=:day"""),
         {"vendor": vendor, "account": account, "day": day}).mappings().one()
@@ -624,13 +635,20 @@ def run_sync_warehouse_billing_summary(
                             if _validate_registry(connection, vendor, account, project, window.start) != f04:
                                 raise ValueError("Warehouse source profile changed since preflight")
                             _verify_scopes(connection, plan, vendor, day, before=True)
+                        # Only these validated routes have no detail importer.
+                        # Ordinary AWS (including split) must retain its D duty.
+                        detail_profile=({'profile':AWS_TIDB_CLOUD_F04_SCHEMA_VERSION if f04 else 'azure_warehouse',
+                            'vendor':vendor,'account_id':account,'evidence':{
+                                'entrypoint':'sync_warehouse_billing_summary','source_table':source_table(vendor,project),
+                                'registry_profile':'f04' if f04 else 'ordinary_azure'}} if f04 or vendor=='azure' else None)
                         for (month, usage_day), rows in sorted(plan["groups"].items()):
                             if usage_day != day:
                                 continue
                             assert_snapshot(client, snapshots)
                             written = replace_summary_partition_usage_dates(
                                 engine, rows, vendor=vendor, account_id=account, export_partition_date=month,
-                                usage_start_date=day, usage_end_date=day, dry_run=False, batch_size=500)
+                                usage_start_date=day, usage_end_date=day, dry_run=False, batch_size=500,
+                                detail_profile=detail_profile)
                             _log("summary_scope_replaced", vendor=vendor, account_id=account,
                                  usage_date=str(day), billing_partition=str(month),
                                  rows_deleted=plan["before"][month, day]["n"], rows_inserted=written)

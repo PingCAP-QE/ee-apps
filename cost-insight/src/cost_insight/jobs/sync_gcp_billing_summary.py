@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, BinaryIO
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
 
 from cost_insight.common.config import AlibabaBillingSettings, GcpBillingSettings
@@ -25,11 +25,12 @@ from cost_insight.common.row_utils import (
     normalize_vendor_tags_json,
     nullable_text,
 )
-from cost_insight.jobs import state_store
+from cost_insight.jobs import resource_current, state_store
 from cost_insight.jobs.billing_cutover import assert_legacy_delete, assert_legacy_rows
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.daily_attribution import enqueue_days
 from cost_insight.jobs.job_keys import source_job_name
+from cost_insight.jobs.resource_current_sources import SourceEngine, fetched
 from cost_insight.sources.gcp_billing_export import (
     DEFAULT_COST_OWNER_AUTHOR,
     decimal_or_none,
@@ -61,6 +62,7 @@ class SyncGcpBillingSummaryResult:
     touched_usage_dates: tuple[date, ...] = ()
 
 
+@fetched('S')
 def run_sync_billing_summary(
     engine: Engine,
     *,
@@ -479,6 +481,8 @@ def _write_summary_rows(
         return
     if target_table == SUMMARY_TABLE:
         assert_legacy_rows(connection, rows, allow_public=allow_public)
+    if resource_current.enabled() and target_table == SUMMARY_TABLE and not hasattr(connection,'current_job_status'):
+        raise resource_current.CurrentConflict('Summary source write requires a fixed current input scope')
     if cleanup_superseded and target_table == SUMMARY_TABLE:
         _delete_legacy_summary_rows(connection, rows)
         _delete_superseded_summary_rows(connection, rows)
@@ -501,6 +505,7 @@ def replace_summary_partition_usage_dates(
     dry_run: bool,
     batch_size: int,
     target_table: str = SUMMARY_TABLE,
+    detail_profile: dict[str, Any] | None = None,
 ) -> int:
     """Replace one export partition within a bounded usage-date scope.
 
@@ -539,7 +544,7 @@ def replace_summary_partition_usage_dates(
             "export_partition_date": export_partition_date,
             "usage_start_date": usage_start_date, "usage_end_date": usage_end_date,
         },
-        batch_size=batch_size, target_table=target_table,
+        batch_size=batch_size, target_table=target_table,detail_profile=detail_profile,
     )
 
 
@@ -613,6 +618,7 @@ def _replay_summary_replacement(
     batch_size: int,
     target_table: str,
     on_replace: Callable[[Connection], None] | None = None,
+    detail_profile: dict[str, Any] | None = None,
 ) -> int:
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -628,6 +634,41 @@ def _replay_summary_replacement(
 
             def row_factory():
                 return _iter_spooled_rows(spool)
+
+        current_source = None
+        if resource_current.enabled() and target_table == SUMMARY_TABLE and not isinstance(engine,SourceEngine):
+            manifest = set()
+            for row in row_factory():
+                manifest.add(resource_current.canonical(resource_current.window(row['vendor'],row['account_id'],row['usage_date'])))
+            if 'usage_start_date' in delete_params:
+                from cost_insight.jobs.resource_current_sources import dates
+                manifest.update(resource_current.canonical(resource_current.window(delete_params['vendor'],delete_params['account_id'],day))
+                    for day in dates(delete_params['usage_start_date'],delete_params['usage_end_date']))
+            else:
+                raise resource_current.CurrentConflict('Partition replacement requires its complete source entry point')
+            current_source = SourceEngine(engine,'S')
+            current_source.register([json.loads(w) for w in sorted(manifest)],scope={'replacement':delete_params},
+                detail_profile=detail_profile)
+            current_source.name = 'fixed-summary-replacement'
+            current_source.eof = True
+            currencies = {row['currency'] for row in row_factory()}
+            current_source.currency = next(iter(currencies)) if len(currencies)==1 else None
+
+        active_source = current_source or engine
+        if resource_current.enabled() and target_table==SUMMARY_TABLE and isinstance(active_source,SourceEngine):
+            if 'usage_start_date' in delete_params:
+                from cost_insight.jobs.resource_current_sources import dates
+                active_source.require_windows([resource_current.window(delete_params['vendor'],delete_params['account_id'],day)
+                    for day in dates(delete_params['usage_start_date'],delete_params['usage_end_date'])])
+            else:
+                if active_source.attempt is None:
+                    raise resource_current.CurrentConflict('Partition replacement requires its fixed input manifest')
+                # Keep the partition predicate, but never delete a W discovered after the manifest froze.
+                manifest_dates = sorted({w['usage_date'] for w in active_source.attempt['windows']
+                    if (w['vendor'], w['account_id']) == (delete_params['vendor'], delete_params['account_id'])})
+                delete_statement = text(str(delete_statement) + ' AND usage_date IN :current_usage_dates').bindparams(
+                    bindparam('current_usage_dates', expanding=True))
+                delete_params = {**delete_params, 'current_usage_dates': manifest_dates}
 
         def replace(connection: Connection) -> int:
             rows_written = 0
@@ -650,9 +691,11 @@ def _replay_summary_replacement(
                 rows_written += len(batch)
             if on_replace is not None:
                 on_replace(connection)
+            if current_source:
+                connection.current_job_status(current_source.name,'succeeded')
             return rows_written
 
-        return replay_safe_transaction(engine, replace)
+        return replay_safe_transaction(current_source or engine, replace)
 
 
 def _bind_rows(connection: Connection, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
