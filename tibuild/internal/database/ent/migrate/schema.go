@@ -201,6 +201,11 @@ var (
 				Columns: []*schema.Column{PublishStepColumns[2], PublishStepColumns[5], PublishStepColumns[6], PublishStepColumns[12], PublishStepColumns[0]},
 			},
 			{
+				Name:    "idx_publish_step_state",
+				Unique:  false,
+				Columns: []*schema.Column{PublishStepColumns[5]},
+			},
+			{
 				Name:    "idx_unit",
 				Unique:  false,
 				Columns: []*schema.Column{PublishStepColumns[1]},

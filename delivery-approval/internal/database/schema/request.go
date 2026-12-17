@@ -85,6 +85,12 @@ func (Request) Indexes() []ent.Index {
 		index.Fields("status"),
 		index.Fields("requester_email"),
 		index.Fields("expires_at"),
+		// The expiry sweep checks pending and approved requests every minute.
+		index.Fields("status", "expires_at").
+			StorageKey("idx_requests_status_expires_at"),
+		// Support recent requests and the rolling 24-hour count per requester.
+		index.Fields("requester_email", "created_at").
+			StorageKey("idx_requests_requester_created_at"),
 	}
 }
 
