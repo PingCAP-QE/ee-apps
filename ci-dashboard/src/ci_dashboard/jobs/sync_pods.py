@@ -1459,7 +1459,11 @@ def _load_build_metadata_map(
             _load_direct_build_metadata_map(
                 connection,
                 pod_names=sorted(
-                    {str(row["pod_name"]) for row in prow_rows if row.get("pod_name")}
+                    {
+                        str(row["pod_name"])
+                        for row in prow_rows
+                        if row.get("pod_name") and not row.get("exact_prow_id")
+                    }
                 ),
                 cloud_phase=cloud,
                 source_prow_job_ids=sorted(
@@ -1637,34 +1641,38 @@ def _load_direct_build_metadata_map(
         return []
     rows = connection.execute(
         text(
-            f"""
-            SELECT
-              id,
-              pod_name,
-              source_prow_job_id,
-              normalized_build_url,
-              org,
-              repo,
-              repo_full_name,
-              job_name,
-              author,
-              build_system,
-              start_time
-            FROM ci_l1_builds
-            WHERE ({" OR ".join(conditions)})
-              AND cloud_phase = :cloud_phase
-              AND build_system = 'PROW_NATIVE'
-              AND normalized_build_url LIKE :controller_prefix
-            """
+            " UNION ALL ".join(
+                f"""
+                SELECT
+                  id,
+                  pod_name,
+                  source_prow_job_id,
+                  normalized_build_url,
+                  org,
+                  repo,
+                  repo_full_name,
+                  job_name,
+                  author,
+                  build_system,
+                  start_time
+                FROM ci_l1_builds
+                WHERE {condition}
+                  AND cloud_phase = :cloud_phase
+                  AND build_system = 'PROW_NATIVE'
+                  AND normalized_build_url LIKE :controller_prefix
+                """
+                for condition in conditions
+            )
         ),
         params,
     ).mappings()
 
-    return [
-        dict(row)
+    builds_by_id = {
+        row["id"]: dict(row)
         for row in rows
         if _url_in_scope(str(row["normalized_build_url"]), cloud_phase, "PROW_NATIVE")
-    ]
+    }
+    return list(builds_by_id.values())
 
 
 def _load_build_candidates_by_normalized_url(

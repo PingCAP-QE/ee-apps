@@ -4,8 +4,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
+from ci_dashboard.jobs import pod_watcher as watcher
 from ci_dashboard.jobs import sync_pods as pods
 
 GCP = "gcp-project"
@@ -328,6 +330,427 @@ def test_supplied_prefix_map_cannot_bypass_cloud_window_or_discovery(sqlite_engi
             connection, reference_time=NOW - timedelta(days=40)
         )
         assert _resolve(connection, _row(), prefixes=stale)["source_prow_job_id"] == "GCP"
+
+
+@pytest.fixture
+def prow_build_queries(sqlite_engine):
+    queries = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if "FROM ci_l1_builds" in statement and "pod_name" in statement:
+            queries.append((" ".join(statement.split()), context.compiled_parameters[0]))
+
+    event.listen(sqlite_engine, "before_cursor_execute", capture)
+    yield queries
+    event.remove(sqlite_engine, "before_cursor_execute", capture)
+
+
+def _prow_row(source=GCP, **fields):
+    return {**_row(source), "namespace_name": "prow-test-pods", **fields}
+
+
+def _prow_build(connection, prow_id, *, cloud="GCP", name="agent-123-new", **fields):
+    _build(
+        connection,
+        cloud=cloud,
+        prow_id=prow_id,
+        key=_url(cloud, f"/view/gs/bucket/job/{prow_id}/"),
+        name=name,
+        system="PROW_NATIVE",
+        **fields,
+    )
+
+
+def test_prow_mixed_batch_uses_one_union_and_only_idless_names(
+    sqlite_engine, prow_build_queries
+):
+    exact = _prow_row(pod_uid="exact", pod_name="only-id")
+    fallback = _prow_row(pod_uid="fallback", pod_name="by-name")
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact", name="different", start=NOW - timedelta(days=100))
+        _prow_build(connection, "fallback", name="by-name")
+        result = pods._load_build_metadata_map(
+            connection,
+            [exact, fallback],
+            pod_metadata_by_identity={
+                _identity(exact): _metadata(labels={"prow.k8s.io/id": "exact"})
+            },
+        )
+    assert result[_identity(exact)]["source_prow_job_id"] == "exact"
+    assert result[_identity(fallback)]["source_prow_job_id"] == "fallback"
+    assert len(prow_build_queries) == 1
+    sql, params = prow_build_queries[0]
+    assert sql.count("UNION ALL") == 1
+    assert " OR " not in sql
+    assert {value for key, value in params.items() if key.startswith("pod_name_")} == {
+        "by-name"
+    }
+    branches = [branch.split("WHERE", 1)[1] for branch in sql.split("UNION ALL")]
+    id_branch = next(branch for branch in branches if "source_prow_job_id IN" in branch)
+    assert "start_time" not in id_branch and "pod_name IN" not in id_branch
+    for branch in branches:
+        assert "cloud_phase =" in branch
+        assert "build_system = 'PROW_NATIVE'" in branch
+        assert "normalized_build_url LIKE" in branch
+
+
+@pytest.mark.parametrize("evidence", ["label", "saved"])
+@pytest.mark.parametrize("start", [None, NOW - timedelta(days=100), NOW + timedelta(days=100)])
+def test_prow_id_only_ignores_name_and_missing_or_distant_time(
+    sqlite_engine, prow_build_queries, evidence, start
+):
+    row = _prow_row(pod_name=None, scheduled_at=None)
+    if evidence == "saved":
+        row["source_prow_job_id"] = "exact"
+    metadata = _metadata(
+        labels={"prow.k8s.io/id": "exact"} if evidence == "label" else {}, created=None
+    )
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact", name="unrelated", start=start)
+        assert _resolve(connection, row, metadata)["source_prow_job_id"] == "exact"
+    assert len(prow_build_queries) == 1
+    sql, _ = prow_build_queries[0]
+    predicate = sql.split("WHERE", 1)[1]
+    assert "source_prow_job_id IN" in predicate
+    assert all(part not in predicate for part in ("pod_name", "start_time", "UNION", " OR "))
+
+
+@pytest.mark.parametrize("evidence", ["label", "saved"])
+def test_prow_id_miss_never_queries_or_matches_the_name(
+    sqlite_engine, prow_build_queries, evidence
+):
+    row = _prow_row()
+    if evidence == "saved":
+        row["source_prow_job_id"] = "missing"
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "name-match")
+        result = _resolve(
+            connection,
+            row,
+            _metadata(labels={"prow.k8s.io/id": "missing"} if evidence == "label" else {}),
+        )
+    assert result == {}
+    assert len(prow_build_queries) == 1
+    assert "pod_name IN" not in prow_build_queries[0][0]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql"])
+@pytest.mark.parametrize(
+    "names,ids,lower,upper,queries,union",
+    [
+        ([], [], NOW, NOW, 0, False),
+        (["by-name"], [], None, None, 0, False),
+        (["by-name"], [], NOW, None, 0, False),
+        (["by-name"], [], None, NOW, 0, False),
+        ([], ["exact"], None, None, 1, False),
+        (["by-name"], [], NOW, NOW, 1, False),
+        (["by-name"], ["exact"], NOW, NOW, 1, True),
+        (["by-name"], ["exact"], None, None, 1, False),
+    ],
+)
+def test_prow_loader_modes_return_complete_builds_once_by_primary_key(
+    sqlite_engine, prow_build_queries, dialect, names, ids, lower, upper, queries, union
+):
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact", name="by-name")
+        # Execute the MySQL branch's portable SELECTs against the same real local rows.
+        sql_connection = SimpleNamespace(
+            dialect=SimpleNamespace(name=dialect), execute=connection.execute
+        )
+        result = pods._load_direct_build_metadata_map(
+            sql_connection,
+            pod_names=names,
+            source_prow_job_ids=ids,
+            start_time_from=lower,
+            start_time_to=upper,
+        )
+    assert len(prow_build_queries) == queries
+    if not queries:
+        assert result == []
+        return
+    assert ("UNION ALL" in prow_build_queries[0][0]) is union
+    # The mixed lookup returns this Build from both branches, but only once to callers.
+    assert result == [{
+        "id": 1,
+        "pod_name": "by-name",
+        "source_prow_job_id": "exact",
+        "normalized_build_url": _url(path="/view/gs/bucket/job/exact/"),
+        "org": "pingcap",
+        "repo": "tidb",
+        "repo_full_name": "pingcap/tidb",
+        "job_name": "test",
+        "author": "alice",
+        "build_system": "PROW_NATIVE",
+        "start_time": "2026-04-21 12:00:00",
+    }]
+
+
+@pytest.mark.parametrize("cloud,source", [("GCP", GCP), ("TENCENT", TENCENT)])
+@pytest.mark.parametrize(
+    "offset,matched",
+    [(-86401, False), (-86400, True), (86400, True), (86401, False), (None, False)],
+)
+def test_prow_name_only_guard_is_closed_and_rejects_missing_start(
+    sqlite_engine, prow_build_queries, cloud, source, offset, matched
+):
+    with sqlite_engine.begin() as connection:
+        _prow_build(
+            connection,
+            "fallback",
+            cloud=cloud,
+            start=NOW + timedelta(seconds=offset) if offset is not None else None,
+        )
+        result = _resolve(connection, _prow_row(source))
+    assert bool(result.get("_matched_build")) is matched
+    assert len(prow_build_queries) == 1
+    sql, _ = prow_build_queries[0]
+    assert "UNION" not in sql and "source_prow_job_id IN" not in sql
+
+
+def test_prow_mixed_overlap_keeps_distinct_build_ambiguity_and_per_pod_time_guard(sqlite_engine):
+    exact = _prow_row(pod_uid="exact")
+    fallback = _prow_row(pod_uid="fallback")
+    timeless = _prow_row(pod_uid="timeless", scheduled_at=None)
+    later = _prow_row(pod_uid="later", scheduled_at=NOW + timedelta(days=4))
+    rows = [exact, fallback, timeless, later]
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact")
+        metadata = {_identity(exact): _metadata(labels={"prow.k8s.io/id": "exact"})}
+        result = pods._load_build_metadata_map(connection, rows, pod_metadata_by_identity=metadata)
+        assert [result.get(_identity(row), {}).get("source_prow_job_id") for row in rows] == [
+            "exact", "exact", None, None
+        ]
+        _prow_build(connection, "second")
+        result = pods._load_build_metadata_map(connection, rows, pod_metadata_by_identity=metadata)
+        assert result[_identity(exact)]["source_prow_job_id"] == "exact"
+        assert result[_identity(fallback)] == {"attribution_reason": "ambiguous_build_candidates"}
+
+
+def test_prow_name_match_can_return_a_build_without_a_prow_id(sqlite_engine):
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "name-only")
+        connection.execute(text("UPDATE ci_l1_builds SET source_prow_job_id = NULL"))
+        result = _resolve(connection, _prow_row())
+    assert result["_matched_build"]
+    assert result["source_prow_job_id"] is None
+    assert result["normalized_build_url"] == _url(path="/view/gs/bucket/job/name-only/")
+
+
+@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("cloud_phase", "TENCENT", "cross_scope_url_collision"),
+        ("build_system", "JENKINS", "cross_scope_url_collision"),
+        ("cloud_phase", "GCP", "ambiguous_build_key"),
+    ],
+)
+def test_prow_url_audit_is_independent_of_lookup_scope_and_time(
+    sqlite_engine, exact, field, value, reason
+):
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact")
+        _prow_build(connection, "duplicate", start=NOW - timedelta(days=100))
+        connection.execute(
+            text(f"UPDATE ci_l1_builds SET normalized_build_url = :url, {field} = :value "
+                 "WHERE source_prow_job_id = 'duplicate'"),
+            {"url": _url(path="/view/gs/bucket/job/exact/"), "value": value},
+        )
+        result = _resolve(
+            connection,
+            _prow_row(),
+            _metadata(labels={"prow.k8s.io/id": "exact"}) if exact else None,
+        )
+    assert result == {"attribution_reason": reason}
+
+
+@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("cloud_phase", "TENCENT"),
+        ("build_system", "JENKINS"),
+        ("normalized_build_url", None),
+        ("normalized_build_url", _url("TENCENT", "/view/gs/bucket/job/exact/")),
+        # SQLite LIKE accepts this; the independent Python controller guard must reject it.
+        ("normalized_build_url", "HTTPS://PROW.TIDB.NET/view/gs/bucket/job/exact/"),
+    ],
+)
+def test_prow_both_query_branches_keep_scope_guards(sqlite_engine, exact, field, value):
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact")
+        connection.execute(text(f"UPDATE ci_l1_builds SET {field} = :value"), {"value": value})
+        result = _resolve(
+            connection,
+            _prow_row(),
+            _metadata(labels={"prow.k8s.io/id": "exact"}) if exact else None,
+        )
+    assert result == {}
+
+
+@pytest.mark.parametrize(
+    "mode,reason",
+    [
+        ("consistent", None),
+        ("label-conflict", "conflicting_prow_ids"),
+        ("url-conflict", "contradictory_existing_link"),
+        ("missing", "unverified_existing_link"),
+    ],
+)
+def test_prow_saved_links_remain_authoritative(sqlite_engine, mode, reason):
+    saved_id = "missing" if mode == "missing" else "exact"
+    saved_url = _url(path=f"/view/gs/bucket/job/{'other' if mode == 'url-conflict' else saved_id}/")
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact", start=NOW - timedelta(days=100))
+        _save(
+            connection,
+            namespace_name="prow-test-pods",
+            build_system="PROW_NATIVE",
+            source_prow_job_id=saved_id,
+            normalized_build_url=saved_url,
+        )
+        result = _resolve(
+            connection,
+            _prow_row(),
+            _metadata(labels={"prow.k8s.io/id": "different"})
+            if mode == "label-conflict" else None,
+        )
+        if reason:
+            assert result == {"attribution_reason": reason}
+        else:
+            assert result["source_prow_job_id"] == saved_id
+        assert connection.execute(text(
+            "SELECT source_prow_job_id, normalized_build_url FROM ci_l1_pod_lifecycle"
+        )).one() == (saved_id, saved_url)
+
+
+@pytest.mark.parametrize("cloud,source", [("GCP", GCP), ("TENCENT", TENCENT)])
+@pytest.mark.parametrize(
+    "caller",
+    ["watch-snapshot", "watch-snapshot-with-events", "watch-event", "sync",
+     "reconcile-engine", "reconcile-connection"],
+)
+def test_mixed_prow_and_jenkins_batch_keeps_all_callers_linkage_semantics(
+    sqlite_engine, monkeypatch, prow_build_queries, cloud, source, caller
+):
+    settings = Settings(
+        database=DatabaseSettings(
+            url="sqlite+pysqlite:///:memory:", host=None, port=None, user=None,
+            password=None, database=None, ssl_ca=None,
+        ),
+        jobs=JobSettings(batch_size=100),
+        log_level="INFO",
+    )
+    rows = [
+        _prow_row(source, pod_uid="exact", pod_name="only-id"),
+        _prow_row(source, pod_uid="fallback", pod_name="by-name"),
+        _prow_row(source, pod_uid="miss", pod_name="tempting-name"),
+        _row(source),
+    ]
+    labels = [{"prow.k8s.io/id": "exact"}, {}, {"prow.k8s.io/id": "missing"}, {}]
+    snapshots = [
+        watcher.WatchedPodSnapshot(
+            source_project=source, cluster_name="cluster", location="region",
+            namespace_name=row["namespace_name"], pod_name=row["pod_name"],
+            pod_uid=row["pod_uid"],
+            snapshot=pods.PodMetadataSnapshot(
+                row["pod_uid"], label, {"runUrl": PATH} if index == 3 else {}, NOW, NOW
+            ),
+        )
+        for index, (row, label) in enumerate(zip(rows, labels))
+    ]
+    events = [
+        pods.NormalizedPodEvent(**{
+            **_event(index=index),
+            **{field: row[field] for field in (
+                "source_project", "namespace_name", "pod_name", "pod_uid"
+            )},
+        })
+        for index, row in enumerate(rows)
+    ]
+    with sqlite_engine.begin() as connection:
+        _prow_build(connection, "exact", cloud=cloud, start=NOW - timedelta(days=100))
+        _prow_build(connection, "fallback", cloud=cloud, name="by-name")
+        _prow_build(connection, "name-only", cloud=cloud, name="tempting-name")
+        _build(connection, cloud=cloud)
+        if caller not in {"watch-snapshot", "watch-snapshot-with-events"}:
+            for snapshot in snapshots:
+                _save(
+                    connection, source=source, uid=snapshot.pod_uid, name=snapshot.pod_name,
+                    namespace_name=snapshot.namespace_name,
+                    build_system=pods._infer_pod_build_system(snapshot.namespace_name),
+                    created=NOW, metadata_observed_at=NOW,
+                    pod_labels_json=pods._json_dumps_or_none(snapshot.snapshot.labels),
+                    pod_annotations_json=pods._json_dumps_or_none(snapshot.snapshot.annotations),
+                )
+        if caller == "watch-snapshot-with-events":
+            pods._upsert_pod_events(connection, [item.as_db_params() for item in events])
+    prow_build_queries.clear()
+    if caller.startswith("watch-snapshot"):
+        assert watcher._persist_pod_snapshots(sqlite_engine, settings, snapshots) == 4
+    elif caller == "watch-event":
+        assert watcher._persist_pod_events(sqlite_engine, settings, events) == (4, 4, 4)
+    elif caller == "sync":
+        monkeypatch.setenv("CI_DASHBOARD_KUBERNETES_API_URL", "https://kubernetes.invalid")
+        monkeypatch.setenv("CI_DASHBOARD_KUBERNETES_BEARER_TOKEN", "test-token")
+        monkeypatch.setattr(pods, "_list_namespace_pod_metadata", lambda **kwargs: {
+            snapshot.pod_name: snapshot.snapshot for snapshot in snapshots
+            if snapshot.namespace_name == kwargs["namespace_name"]
+        })
+        entries = [
+            {
+                "logName": f"projects/{source}/logs/events", "insertId": str(index),
+                "timestamp": "2026-04-21T12:00:00Z",
+                "resource": {"labels": {
+                    "project_id": source, "namespace_name": item.namespace_name,
+                    "pod_name": item.pod_name,
+                }},
+                "jsonPayload": {
+                    "reason": "Scheduled", "type": "Normal",
+                    "involvedObject": {
+                        "kind": "Pod", "namespace": item.namespace_name,
+                        "name": item.pod_name, "uid": item.pod_uid,
+                    },
+                    "firstTimestamp": "2026-04-21T12:00:00Z",
+                },
+            }
+            for index, item in enumerate(events)
+        ]
+        monkeypatch.setattr(pods, "_fetch_pod_event_entries", lambda **kwargs: entries)
+        summary = pods.run_sync_pods(sqlite_engine, settings)
+        assert summary.lifecycle_rows_upserted == summary.pods_touched == 4
+    else:
+        options = {
+            "start_time_from": NOW - timedelta(days=1),
+            "start_time_to": NOW + timedelta(days=1),
+        }
+        if caller == "reconcile-engine":
+            summary = pods.run_reconcile_pod_linkage_for_time_window(sqlite_engine, **options)
+            assert summary.reconciled_rows_updated == 3
+            assert summary.reconciled_rows_scanned == 4
+        else:
+            with sqlite_engine.begin() as connection:
+                assert pods._reconcile_lifecycle_rows_in_time_window(connection, **options) == 3
+    with sqlite_engine.connect() as connection:
+        saved = connection.execute(text(
+            "SELECT pod_uid, source_prow_job_id, normalized_build_url, repo_full_name, job_name "
+            "FROM ci_l1_pod_lifecycle ORDER BY pod_uid"
+        )).all()
+    assert saved == [
+        ("exact", "exact", _url(cloud, "/view/gs/bucket/job/exact/"),
+         "pingcap/tidb", "pingcap/tidb/test"),
+        ("fallback", "fallback", _url(cloud, "/view/gs/bucket/job/fallback/"),
+         "pingcap/tidb", "pingcap/tidb/test"),
+        ("miss", None, None, None, None),
+        ("uid", cloud, _url(cloud), "pingcap/tidb", "pingcap/tidb/test"),
+    ]
+    # Jenkins has separate URL/prefix queries; exactly one direct Prow query per batch.
+    direct = [(sql, params) for sql, params in prow_build_queries if "source_prow_job_id IN" in sql]
+    assert len(direct) == 1
+    assert direct[0][0].count("UNION ALL") == 1
+    assert {
+        value for key, value in direct[0][1].items() if key.startswith("pod_name_")
+    } == {"by-name"}
 
 
 @pytest.mark.parametrize("cloud,source", [("GCP", GCP), ("TENCENT", TENCENT)])
