@@ -385,7 +385,8 @@ def test_cli_refresh_build_derived_dispatch(monkeypatch) -> None:
     assert isinstance(called["summary"], RefreshBuildDerivedSummary)
 
 
-def test_cli_archive_error_logs_dispatch(monkeypatch) -> None:
+def test_cli_archive_error_logs_dispatch(monkeypatch, caplog) -> None:
+    caplog.set_level("INFO")
     called: dict[str, object] = {}
     monkeypatch.setattr(cli, "get_settings", _settings)
     monkeypatch.setattr(cli, "build_engine", lambda settings: called.setdefault("engine", "engine"))
@@ -406,6 +407,7 @@ def test_cli_archive_error_logs_dispatch(monkeypatch) -> None:
     assert cli.main() == 0
     assert called["engine"] == "engine"
     assert isinstance(called["summary"], ArchiveErrorLogsSummary)
+    assert "archived=1 skipped=0 failed=0" in caplog.text
 
 
 def test_cli_analyze_errors_dispatch(monkeypatch) -> None:

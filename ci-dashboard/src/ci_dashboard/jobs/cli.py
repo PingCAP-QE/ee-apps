@@ -375,7 +375,11 @@ def main() -> int:
             force=args.force,
         )
         logging.getLogger(__name__).info(
-            "archive-error-logs finished",
+            "archive-error-logs finished scanned=%d archived=%d skipped=%d failed=%d",
+            summary.builds_scanned,
+            summary.builds_archived,
+            summary.builds_skipped,
+            summary.builds_failed,
             extra={"summary": summary.__dict__},
         )
         return 0

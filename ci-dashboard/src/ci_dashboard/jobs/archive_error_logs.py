@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any, Mapping
 
+import httpx
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 
@@ -47,23 +48,12 @@ FETCH_CANDIDATE_BUILDS_SCAN = text(
     FROM ci_l1_builds
     WHERE build_system = 'JENKINS'
       AND state IN :failure_states
-      AND log_gcs_uri IS NULL
+      AND (:force = 1 OR log_gcs_uri IS NULL)
+      AND (:all_orgs = 1 OR org IN :scan_orgs)
     ORDER BY start_time DESC, id DESC
     LIMIT :limit_value
     """
-).bindparams(bindparam("failure_states", expanding=True))
-
-FETCH_CANDIDATE_BUILDS_SCAN_FORCE = text(
-    """
-    SELECT id, normalized_build_url, log_gcs_uri, state, build_system,
-           start_time, completion_time
-    FROM ci_l1_builds
-    WHERE build_system = 'JENKINS'
-      AND state IN :failure_states
-    ORDER BY start_time DESC, id DESC
-    LIMIT :limit_value
-    """
-).bindparams(bindparam("failure_states", expanding=True))
+).bindparams(bindparam("failure_states", expanding=True), bindparam("scan_orgs", expanding=True))
 
 UPDATE_ARCHIVE_FIELDS = text(
     """
@@ -147,10 +137,13 @@ def run_archive_error_logs(
         else:
             candidates = list(
                 connection.execute(
-                    FETCH_CANDIDATE_BUILDS_SCAN_FORCE if force else FETCH_CANDIDATE_BUILDS_SCAN,
+                    FETCH_CANDIDATE_BUILDS_SCAN,
                     {
                         "failure_states": FAILURE_LIKE_STATES,
                         "limit_value": resolved_limit,
+                        "force": int(force),
+                        "all_orgs": int(not settings.archive.scan_orgs),
+                        "scan_orgs": settings.archive.scan_orgs,
                     },
                 ).mappings()
             )
@@ -280,11 +273,18 @@ def _archive_single_build(
         build_url,
         max_bytes=settings.archive.log_tail_bytes,
     )
-    raw_log = _append_failed_node_logs(
-        raw_tail,
-        build_url=build_url,
-        fetcher=fetcher,
-    )
+    try:
+        raw_log = _append_failed_node_logs(raw_tail, build_url=build_url, fetcher=fetcher)
+    except httpx.HTTPStatusError as exc:
+        # Some Jenkins builds serve the console but not the optional workflow API.
+        # Never turn an empty tail or an authorization failure into an archive.
+        if exc.response.status_code not in (404, 500) or not raw_tail.strip():
+            raise
+        LOG.warning(
+            "Jenkins workflow logs unavailable for build %s (HTTP %s), using console tail",
+            build["id"], exc.response.status_code,
+        )
+        raw_log = raw_tail
     raw_log = _append_console_signal_excerpts(
         raw_log,
         build_url=build_url,
