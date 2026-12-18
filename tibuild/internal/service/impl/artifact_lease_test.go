@@ -351,3 +351,31 @@ func TestImageTargetKey(t *testing.T) {
 		require.Equal(t, want, imageTargetKey(image), image)
 	}
 }
+
+func TestReapOncePreservesLeaseRenewedAfterLookup(t *testing.T) {
+	ctx := context.Background()
+	db := serverlessTestDB(t)
+	svc := newLeaseTestService(t, db, config.Worker{ID: "worker-a"})
+	task := createLeaseTestTask(t, db, "docker.io", TaskStatusProcessing)
+	_, err := task.Update().SetClaimedBy("worker-b").SetLeaseUntil(time.Now().Add(-time.Minute)).Save(ctx)
+	require.NoError(t, err)
+
+	renewed := false
+	db.ImageSyncTask.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err == nil && !renewed {
+				renewed, err = svc.renewLease(ctx, task.ID, "worker-b", time.Minute)
+			}
+			return value, err
+		})
+	}))
+	count, err := svc.reapOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, renewed)
+	require.Zero(t, count)
+	live, err := db.ImageSyncTask.Get(ctx, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, TaskStatusProcessing, live.Status)
+	require.Equal(t, "worker-b", live.ClaimedBy)
+}
