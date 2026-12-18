@@ -18,7 +18,7 @@ import (
 )
 
 func TestStoreDriverRetriesTopLevelRead(t *testing.T) {
-	for _, err := range []error{mysql.ErrInvalidConn, context.DeadlineExceeded} {
+	for _, err := range []error{mysql.ErrInvalidConn, context.DeadlineExceeded, io.EOF} {
 		t.Run(err.Error(), func(t *testing.T) {
 			attempts := 0
 			var queryCtx context.Context
@@ -215,6 +215,25 @@ func TestWorkerReadSharesRetryBudgetWithDriver(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerReadRecoversFromConnectionEOF(t *testing.T) {
+	queries := 0
+	d := openTestStoreDriver(t, &testStoreConn{query: func(context.Context) (driver.Rows, error) {
+		queries++
+		if queries == 1 {
+			return nil, io.EOF
+		}
+		return &testStoreRows{}, nil
+	}})
+	db := ent.NewClient(ent.Driver(d))
+	count, err := retryWorkerRead(context.Background(), func(ctx context.Context) (int, error) {
+		return db.ImageSyncTask.Query().Count(ctx)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	// The second query ends normally with Rows.Next returning io.EOF.
+	require.Equal(t, 2, queries)
 }
 
 func TestWorkerReadRecoversAfterTimeoutThenLostConnection(t *testing.T) {

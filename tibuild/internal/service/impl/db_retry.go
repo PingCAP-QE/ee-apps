@@ -75,7 +75,9 @@ func retryStoreOperation[T any](ctx context.Context, attempts int, retryable fun
 
 func isStoreConnectionError(err error) bool {
 	var netErr net.Error
-	return isBadConnError(err) || errors.Is(err, context.DeadlineExceeded) ||
+	// A peer closing during the MySQL TLS handshake can return plain EOF.
+	// database/sql consumes the normal end of rows before this check.
+	return isBadConnError(err) || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &netErr) && netErr.Timeout())
 }
 
