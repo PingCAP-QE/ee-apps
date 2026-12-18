@@ -461,3 +461,17 @@ def test_load_github_auth_settings_tolerates_invalid_values() -> None:
         {"CI_DASHBOARD_GITHUB_BROKER_TIMEOUT_SECONDS": "0"}
     )
     assert zero_timeout.timeout_seconds == 10
+
+
+def test_app_authorization_unavailable_never_uses_fallback(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={
+            "name": "forbidden",
+            "message": "repository-scoped App authorization is unavailable",
+        })
+
+    broker = _broker(handler, settings=_settings(tmp_path, fallback_token="test-token"))
+    request = token_request_for_url("https://api.github.com/repos/outside/tidb/pulls/9")
+    assert request is not None
+    with pytest.raises(GitHubTokenError, match="authorization is unavailable"):
+        broker.token_for(request)

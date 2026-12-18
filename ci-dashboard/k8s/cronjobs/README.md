@@ -269,6 +269,12 @@ GitHub access goes through the in-cluster token broker: the CronJob runs as the
 installation tokens (`issues: write`, plus `pull_requests: read` for the PR
 fallback). No PAT secret is mounted.
 
+When the broker reports repository-scoped App authorization as unavailable
+for a linked PR outside the sync repositories, the job keeps the timeline
+link, counts a failed metadata fetch and continues. This response never
+triggers a PAT fallback. The same error for a tracked repository and other
+broker failures still fail the scheduled job.
+
 Render a CronJob manifest:
 
 ```bash
