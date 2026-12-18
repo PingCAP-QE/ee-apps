@@ -1,6 +1,14 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+)
 
 func TestValidateAgentIdentity(t *testing.T) {
 	t.Parallel()
@@ -105,5 +113,39 @@ func TestParseLabels(t *testing.T) {
 	empty, err := parseLabels(" , ")
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("expected no labels, got %#v (err=%v)", empty, err)
+	}
+}
+
+func TestInClusterLogSeverity(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	opts := logOptions()
+	var buf bytes.Buffer
+	opts.DestWriter = &buf
+	logger := zap.New(zap.UseFlagOptions(&opts))
+	logger.V(1).Info("refresh")
+	logger.Info("ready")
+	logger.Error(errors.New("failed"), "reconcile")
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected info and error only, got %s", buf.String())
+	}
+	for i, want := range []string{"INFO", "ERROR"} {
+		var record struct {
+			Severity string `json:"severity"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil || record.Severity != want {
+			t.Fatalf("want %s, got %s (decode error %v)", want, lines[i], err)
+		}
+	}
+}
+
+func TestOutsideClusterKeepsDebugLogging(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	opts := logOptions()
+	var buf bytes.Buffer
+	opts.DestWriter = &buf
+	zap.New(zap.UseFlagOptions(&opts)).V(1).Info("refresh")
+	if !strings.Contains(buf.String(), "refresh") {
+		t.Fatal("missing debug output")
 	}
 }
