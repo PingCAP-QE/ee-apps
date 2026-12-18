@@ -180,3 +180,38 @@ func (r *testStoreRows) Next(dest []driver.Value) error {
 	dest[0] = int64(1)
 	return nil
 }
+
+func TestWorkerReadSharesRetryBudgetWithDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		firstScanError bool
+	}{
+		{"lost rows", true},
+		{"unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			queries := 0
+			d := openTestStoreDriver(t, &testStoreConn{query: func(context.Context) (driver.Rows, error) {
+				queries++
+				if !tc.firstScanError {
+					return nil, mysql.ErrInvalidConn
+				}
+				if queries == 1 {
+					return &testStoreRows{nextErr: mysql.ErrInvalidConn}, nil
+				}
+				return &testStoreRows{}, nil
+			}})
+			db := ent.NewClient(ent.Driver(d))
+			count, err := retryWorkerRead(context.Background(), func(ctx context.Context) (int, error) {
+				return db.PublishUnit.Query().Count(ctx)
+			})
+			if tc.firstScanError {
+				require.NoError(t, err)
+				require.Equal(t, 1, count)
+			} else {
+				require.ErrorIs(t, err, mysql.ErrInvalidConn)
+			}
+			require.Equal(t, storeReadAttempts, queries)
+		})
+	}
+}

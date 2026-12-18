@@ -57,7 +57,9 @@ func (s *artifactsrvc) claimOne(ctx context.Context) (*ent.ImageSyncTask, error)
 			query = query.Where(entimagesynctask.TargetKeyIn(cfg.Targets...))
 		}
 
-		candidate, err := query.First(ctx)
+		candidate, err := retryWorkerRead(ctx, func(ctx context.Context) (*ent.ImageSyncTask, error) {
+			return query.Clone().First(ctx)
+		})
 		if ent.IsNotFound(err) {
 			return nil, nil
 		}
@@ -94,7 +96,7 @@ func (s *artifactsrvc) claimOne(ctx context.Context) (*ent.ImageSyncTask, error)
 			return nil, err
 		}
 		if updated == 1 {
-			return readClaim(ctx)
+			return retryWorkerRead(ctx, readClaim)
 		}
 	}
 
@@ -143,12 +145,21 @@ func (s *artifactsrvc) heartbeat(ctx context.Context, cancel context.CancelFunc,
 // reapOnce returns expired PROCESSING tasks to PENDING.
 func (s *artifactsrvc) reapOnce(ctx context.Context) (int, error) {
 	now := s.now()
+	expired := entimagesynctask.And(
+		entimagesynctask.Status(TaskStatusProcessing),
+		entimagesynctask.LeaseUntilNotNil(),
+		entimagesynctask.LeaseUntilLT(now),
+	)
+	// Idle polls need only a retryable read. Recheck the same predicate at
+	// update time so a lease renewed after the read remains untouched.
+	found, err := retryWorkerRead(ctx, func(ctx context.Context) (bool, error) {
+		return s.db.ImageSyncTask.Query().Where(expired).Exist(ctx)
+	})
+	if err != nil || !found {
+		return 0, err
+	}
 	return s.db.ImageSyncTask.Update().
-		Where(
-			entimagesynctask.Status(TaskStatusProcessing),
-			entimagesynctask.LeaseUntilNotNil(),
-			entimagesynctask.LeaseUntilLT(now),
-		).
+		Where(expired).
 		SetStatus(TaskStatusPending).
 		ClearClaimedBy().
 		ClearLeaseUntil().

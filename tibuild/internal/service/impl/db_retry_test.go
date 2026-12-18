@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 func TestIsBadConnError(t *testing.T) {
@@ -79,4 +80,70 @@ func loseStoreMutationResponse(next ent.Mutator) ent.Mutator {
 		}
 		return nil, mysql.ErrInvalidConn
 	})
+}
+
+// Interrupt the first completed read, after the SQL driver has returned rows.
+// This covers failures the low-level retry before Query returns cannot see.
+func loseFirstWorkerRead() ent.Interceptor {
+	lost := false
+	return ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if !lost && err == nil {
+				lost = true
+				return nil, mysql.ErrInvalidConn
+			}
+			return value, err
+		})
+	})
+}
+
+func TestWorkerReadsRecoverBeforeClaim(t *testing.T) {
+	ctx := context.Background()
+	t.Run("image sync", func(t *testing.T) {
+		db := serverlessTestDB(t)
+		svc := newLeaseTestService(t, db, config.Worker{ID: "worker-a", Targets: []string{"*"}})
+		task := createLeaseTestTask(t, db, "docker.io", TaskStatusPending)
+		db.ImageSyncTask.Intercept(loseFirstWorkerRead())
+		claimed, err := svc.claimOne(ctx)
+		require.NoError(t, err)
+		require.Equal(t, task.ID, claimed.ID)
+		require.Equal(t, 1, claimed.Attempts)
+	})
+	t.Run("publish", func(t *testing.T) {
+		const artifact = "example.com/hub/pingcap/widget/image:v8.5.0-enterprise"
+		svc := newPublishWorkerTestService(t, newRegistryStub(map[string]string{artifact: publishTestDigest}), nil)
+		unit := enqueue(t, svc, artifact)
+		svc.db.PublishStep.Intercept(loseFirstWorkerRead())
+		step, err := svc.claimStep(ctx)
+		require.NoError(t, err)
+		require.Equal(t, unit.Steps[0].ID, step.ID)
+		require.Equal(t, 1, step.Attempts)
+	})
+}
+
+func TestEmptyReaperDoesNotWrite(t *testing.T) {
+	db := serverlessTestDB(t)
+	svc := newLeaseTestService(t, db, config.Worker{ID: "worker-a"})
+	db.ImageSyncTask.Intercept(loseFirstWorkerRead())
+	db.ImageSyncTask.Use(func(ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(context.Context, ent.Mutation) (ent.Value, error) {
+			return nil, errors.New("unexpected lease update")
+		})
+	})
+	count, err := svc.reapOnce(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
+func TestEmptyPublishQueueSkipsUnitLookup(t *testing.T) {
+	svc := newPublishWorkerTestService(t, newRegistryStub(nil), nil)
+	svc.db.PublishUnit.Intercept(ent.InterceptFunc(func(ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(context.Context, ent.Query) (ent.Value, error) {
+			return nil, errors.New("unexpected publish unit lookup")
+		})
+	}))
+	step, err := svc.claimStep(context.Background())
+	require.NoError(t, err)
+	require.Nil(t, step)
 }

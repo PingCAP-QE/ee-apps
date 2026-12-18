@@ -98,7 +98,10 @@ func (d *storeDriver) Query(ctx context.Context, query string, args, dest any) e
 	// Ent marks its read builders with a query context. Limit replay to
 	// top-level SELECTs before handing any rows to the caller.
 	if entgo.QueryFromContext(ctx) != nil && strings.HasPrefix(query, "SELECT ") {
-		attempts, timeout = storeReadAttempts, d.readTimeout
+		timeout = d.readTimeout
+		if ctx.Value(workerReadKey{}) == nil {
+			attempts = storeReadAttempts
+		}
 	}
 	_, err := retryStoreOperation(ctx, attempts, isStoreConnectionError, func(ctx context.Context) (struct{}, error) {
 		attempt, stopAttempt := context.WithTimeout(ctx, timeout)

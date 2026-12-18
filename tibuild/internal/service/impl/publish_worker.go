@@ -165,11 +165,13 @@ func (s *publishsrvc) claimStep(ctx context.Context) (*ent.PublishStep, error) {
 			query = query.Where(entpublishstep.TargetIn(cfg.Targets...))
 		}
 
-		candidates, err := query.All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		candidates, err = s.claimableCandidates(ctx, candidates)
+		candidates, err := retryWorkerRead(ctx, func(ctx context.Context) ([]*ent.PublishStep, error) {
+			steps, err := query.Clone().All(ctx)
+			if err != nil || len(steps) == 0 {
+				return steps, err
+			}
+			return s.claimableCandidates(ctx, steps)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +219,7 @@ func (s *publishsrvc) claimStep(ctx context.Context) (*ent.PublishStep, error) {
 		if err := s.markUnitRunning(ctx, candidate.UnitID); err != nil {
 			s.logger.Err(err).Str("unit_id", candidate.UnitID).Msg("failed to mark the publish unit as running")
 		}
-		return readClaim(ctx)
+		return retryWorkerRead(ctx, readClaim)
 	}
 	return nil, nil
 }

@@ -36,6 +36,18 @@ func retryOnBadConn[T any](ctx context.Context, fn func(context.Context) (T, err
 	return retryStoreOperation(ctx, storeRetryAttempts, isBadConnError, fn)
 }
 
+type workerReadKey struct{}
+
+// retryWorkerRead retries a complete, read-only lookup, including errors from
+// scanning rows. Keep the driver's existing time and attempt budgets, with only
+// one layer responsible for retries. Never include a mutation in read.
+func retryWorkerRead[T any](ctx context.Context, read func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeOperationTimeout)
+	defer cancel()
+	ctx = context.WithValue(ctx, workerReadKey{}, true)
+	return retryStoreOperation(ctx, storeReadAttempts, isStoreConnectionError, read)
+}
+
 func retryStoreOperation[T any](ctx context.Context, attempts int, retryable func(error) bool, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	var err error
