@@ -580,3 +580,46 @@ def test_archive_retains_tail_if_optional_workflow_api_is_unavailable(
         assert f"HTTP {status}" in caplog.text
     else:
         assert not uploader.calls
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_scan_uses_jenkins_folder_and_skips_unstarted_builds_before_limit(
+    sqlite_engine, force: bool,
+) -> None:
+    # Public PR metadata may refer to a job in a different Jenkins folder.
+    root = "https://do.pingcap.net/jenkins/job/"
+    urls = {
+        901: root + "tikv/job/pd/job/build/20/",
+        902: root + "private/job/pingcap/job/build/2/",
+        903: root + "pingcap-private/job/tidb/job/build/4/",
+        904: root + "pingcap/job/tidb/job/build/0/",
+        905: "https://prow.tidb.net/jenkins/job/tikv/job/pd/job/build/0",
+    }
+    for build_id, url in urls.items():
+        _insert_build(sqlite_engine, build_id=build_id)
+        with sqlite_engine.begin() as connection:
+            connection.execute(
+                text("UPDATE ci_l1_builds SET normalized_build_url = :url WHERE id = :id"),
+                {"url": url, "id": build_id},
+            )
+    settings = _settings()
+    settings = replace(settings, archive=replace(settings.archive, scan_orgs=("pingcap", "tikv")))
+    fetcher = _FakeFetcher("console")
+    summary = run_archive_error_logs(
+        sqlite_engine, settings, limit=1, force=force, fetcher=fetcher, uploader=_FakeUploader(),
+    )
+    assert summary.builds_archived == summary.builds_scanned == 1
+    assert fetcher.calls == [(urls[901], settings.archive.log_tail_bytes)]
+
+
+def test_unscoped_scan_keeps_other_jenkins_folders(sqlite_engine) -> None:
+    _insert_build(sqlite_engine, build_id=999)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text(
+            "UPDATE ci_l1_builds SET org='private', normalized_build_url="
+            "'https://prow.tidb.net/jenkins/job/private/job/build/1/' WHERE id=999"
+        ))
+    summary = run_archive_error_logs(
+        sqlite_engine, _settings(), fetcher=_FakeFetcher("console"), uploader=_FakeUploader(),
+    )
+    assert summary.builds_archived == 1

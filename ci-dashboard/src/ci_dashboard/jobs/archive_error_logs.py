@@ -6,11 +6,16 @@ import re
 from typing import Any, Mapping
 
 import httpx
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, column, or_, select, table, text
 from sqlalchemy.engine import Engine
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.models import ArchiveErrorLogsSummary
+from ci_dashboard.jobs.build_url_matcher import (
+    CANONICAL_JENKINS_PATH_PREFIXES,
+    GCP_HOST,
+    TENCENT_HOST,
+)
 from ci_dashboard.jobs.gcs_client import GCSUploader, parse_gcs_uri
 from ci_dashboard.jobs.jenkins_client import JenkinsClient, extract_console_signal_excerpts
 
@@ -41,19 +46,11 @@ FETCH_CANDIDATE_BUILD_BY_ID_FORCE = text(
     """
 ).bindparams(bindparam("failure_states", expanding=True))
 
-FETCH_CANDIDATE_BUILDS_SCAN = text(
-    """
-    SELECT id, normalized_build_url, log_gcs_uri, state, build_system,
-           start_time, completion_time
-    FROM ci_l1_builds
-    WHERE build_system = 'JENKINS'
-      AND state IN :failure_states
-      AND (:force = 1 OR log_gcs_uri IS NULL)
-      AND (:all_orgs = 1 OR org IN :scan_orgs)
-    ORDER BY start_time DESC, id DESC
-    LIMIT :limit_value
-    """
-).bindparams(bindparam("failure_states", expanding=True), bindparam("scan_orgs", expanding=True))
+_BUILDS = table(
+    "ci_l1_builds",
+    column("id"), column("normalized_build_url"), column("log_gcs_uri"), column("state"),
+    column("build_system"), column("start_time"), column("completion_time"), column("org"),
+)
 
 UPDATE_ARCHIVE_FIELDS = text(
     """
@@ -110,6 +107,35 @@ REMOTING_SYMPTOM_RE = re.compile(
 )
 
 
+def _archive_scan(*, orgs: tuple[str, ...], force: bool, limit: int):
+    builds = _BUILDS.c
+    url = builds.normalized_build_url
+    # Prow can record zero before Jenkins has assigned a real build number.
+    # No console exists for such a placeholder.
+    query = select(_BUILDS).where(
+        builds.build_system == "JENKINS",
+        builds.state.in_(FAILURE_LIKE_STATES),
+        url.not_like("%/0/"),
+        url.not_like("%/0"),
+    )
+    if not force:
+        query = query.where(builds.log_gcs_uri.is_(None))
+    if orgs:
+        # A public repo can trigger a job in another controller folder. Match
+        # the top-level folder of the canonical URL before applying LIMIT.
+        prefixes = (
+            f"{host}{path}{org}/"
+            for host in (GCP_HOST, TENCENT_HOST)
+            for path in CANONICAL_JENKINS_PATH_PREFIXES
+            for org in orgs
+        )
+        query = query.where(
+            builds.org.in_(orgs),
+            or_(*(url.startswith(prefix, autoescape=True) for prefix in prefixes)),
+        )
+    return query.order_by(builds.start_time.desc(), builds.id.desc()).limit(limit)
+
+
 def run_archive_error_logs(
     engine: Engine,
     settings: Settings,
@@ -135,18 +161,10 @@ def run_archive_error_logs(
                 ).mappings()
             )
         else:
-            candidates = list(
-                connection.execute(
-                    FETCH_CANDIDATE_BUILDS_SCAN,
-                    {
-                        "failure_states": FAILURE_LIKE_STATES,
-                        "limit_value": resolved_limit,
-                        "force": int(force),
-                        "all_orgs": int(not settings.archive.scan_orgs),
-                        "scan_orgs": settings.archive.scan_orgs,
-                    },
-                ).mappings()
+            query = _archive_scan(
+                orgs=settings.archive.scan_orgs, force=force, limit=resolved_limit,
             )
+            candidates = list(connection.execute(query).mappings())
 
     if not candidates:
         return summary

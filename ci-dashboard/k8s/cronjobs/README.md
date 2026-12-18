@@ -323,8 +323,10 @@ uploads one effective artifact to GCS.
 Set `CI_DASHBOARD_ARCHIVE_SCAN_ORGS` to a comma-separated list of organizations
 readable by the Jenkins identity used by the CronJob. For example, use
 `pingcap,tikv` for anonymous scans of the public folders. The SQL query applies
-this filter before the batch limit, including forced scans. Leaving it unset
-scans all organizations. A targeted `--build-id` request still selects that
+this filter to both the repository organization and the top-level Jenkins
+folder before the batch limit, including forced scans. Leaving it unset scans
+all organizations. Scans skip placeholder build number zero, which has no
+console. A targeted `--build-id` request still selects that
 build and requires the usual Jenkins permissions.
 
 If the optional workflow API returns HTTP 404 or 500 after a successful,
