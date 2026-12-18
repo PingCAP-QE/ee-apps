@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +32,7 @@ def test_load_settings_supports_db_url() -> None:
             "CI_DASHBOARD_JENKINS_HTTP_TIMEOUT_SECONDS": "45",
             "CI_DASHBOARD_JENKINS_PROGRESSIVE_PROBE_START": "999999",
             "CI_DASHBOARD_ARCHIVE_BUILD_LIMIT": "77",
+            "CI_DASHBOARD_ARCHIVE_SCAN_ORGS": "pingcap, tikv",
             "CI_DASHBOARD_ARCHIVE_LOG_TAIL_BYTES": "65536",
             "CI_DASHBOARD_GCS_BUCKET": "ci-dashboard-prod",
             "CI_DASHBOARD_GCS_PREFIX": "ci-dashboard/custom-prefix",
@@ -56,6 +61,7 @@ def test_load_settings_supports_db_url() -> None:
     assert settings.jenkins.http_timeout_seconds == 45
     assert settings.jenkins.progressive_probe_start == 999999
     assert settings.archive.build_limit == 77
+    assert settings.archive.scan_orgs == ("pingcap", "tikv")
     assert settings.archive.log_tail_bytes == 65536
     assert settings.archive.gcs_bucket == "ci-dashboard-prod"
     assert settings.archive.gcs_prefix == "ci-dashboard/custom-prefix"
@@ -325,3 +331,26 @@ def test_get_settings_reads_environment_cache(monkeypatch: pytest.MonkeyPatch) -
     settings = get_settings()
     assert settings.database.url == "sqlite+pysqlite:///:memory:"
     get_settings.cache_clear()
+
+
+def test_kubernetes_job_logs_preserve_severity() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import logging\n"
+            "from ci_dashboard.common.logging import configure_logging\n"
+            "configure_logging()\n"
+            "logging.info('archive started')\n"
+            "logging.warning('limited evidence')\n"
+            "logging.error('archive failed')\n",
+        ],
+        env={**os.environ, "KUBERNETES_SERVICE_HOST": "localhost"},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [record["severity"] for record in records] == ["INFO", "WARNING", "ERROR"]
+    assert records[-1]["message"] == "archive failed"
+    assert result.stderr == ""

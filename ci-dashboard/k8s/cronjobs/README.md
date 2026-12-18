@@ -320,6 +320,18 @@ Notes:
 bounded log tail through Jenkins progressive text, redacts it in memory, and
 uploads one effective artifact to GCS.
 
+Set `CI_DASHBOARD_ARCHIVE_SCAN_ORGS` to a comma-separated list of organizations
+readable by the Jenkins identity used by the CronJob. For example, use
+`pingcap,tikv` for anonymous scans of the public folders. The SQL query applies
+this filter before the batch limit, including forced scans. Leaving it unset
+scans all organizations. A targeted `--build-id` request still selects that
+build and requires the usual Jenkins permissions.
+
+If the optional workflow API returns HTTP 404 or 500 after a successful,
+non-empty console read, the job logs a warning and archives the redacted
+console without node details. Use `--build-id` with `--force` to refresh
+the artifact after the workflow API recovers.
+
 Render a CronJob manifest:
 
 ```bash

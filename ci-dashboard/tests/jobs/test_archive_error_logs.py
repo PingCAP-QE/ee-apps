@@ -526,3 +526,57 @@ def test_build_archive_object_ref_supports_optional_prefix(sqlite_engine) -> Non
         "ci-dashboard-test",
         "ci-dashboard/jenkins/2604/501.log",
     )
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_scan_selects_readable_organizations_before_limit(sqlite_engine, force: bool) -> None:
+    _insert_build(sqlite_engine, build_id=801)
+    _insert_build(sqlite_engine, build_id=802)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("UPDATE ci_l1_builds SET org = 'restricted' WHERE id = 802"))
+
+    settings = _settings()
+    settings = replace(settings, archive=replace(settings.archive, scan_orgs=("pingcap", "tikv")))
+    fetcher = _FakeFetcher("console")
+    summary = run_archive_error_logs(
+        sqlite_engine, settings, limit=1, force=force, fetcher=fetcher, uploader=_FakeUploader(),
+    )
+    assert summary.builds_archived == summary.builds_scanned == 1
+    assert len(fetcher.calls) == 1
+    assert fetcher.calls[0][0].endswith("/801/")
+
+    # The scan filter must not prevent targeted backfills with suitable credentials.
+    single = run_archive_error_logs(
+        sqlite_engine, settings, build_id=802, fetcher=fetcher, uploader=_FakeUploader(),
+    )
+    assert single.builds_archived == 1
+    assert fetcher.calls[-1][0].endswith("/802/")
+
+
+@pytest.mark.parametrize("status,archived", [(500, True), (404, True), (403, False)])
+def test_archive_retains_tail_if_optional_workflow_api_is_unavailable(
+    sqlite_engine, caplog, status: int, archived: bool,
+) -> None:
+    _insert_build(sqlite_engine, build_id=901)
+    uploader = _FakeUploader()
+    console = "build failed\ntoken=fake-secret\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/logText/progressiveText"):
+            return httpx.Response(200, text=console, headers={"X-Text-Size": str(len(console))})
+        assert request.url.path.endswith("/wfapi/describe")
+        return httpx.Response(status)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        summary = run_archive_error_logs(
+            sqlite_engine, _settings(), fetcher=JenkinsClient(_settings().jenkins, client),
+            uploader=uploader,
+        )
+    assert summary.builds_archived == int(archived)
+    assert summary.builds_failed == int(not archived)
+    if archived:
+        assert "build failed" in uploader.calls[0][2]
+        assert "fake-secret" not in uploader.calls[0][2]
+        assert f"HTTP {status}" in caplog.text
+    else:
+        assert not uploader.calls

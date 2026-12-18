@@ -106,6 +106,7 @@ class ArchiveSettings:
     log_tail_bytes: int = 524288
     gcs_bucket: str | None = None
     gcs_prefix: str = ""
+    scan_orgs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -316,6 +317,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         ),
         archive=ArchiveSettings(
             build_limit=_read_int(env, "CI_DASHBOARD_ARCHIVE_BUILD_LIMIT", 100),
+            scan_orgs=_read_csv(env, "CI_DASHBOARD_ARCHIVE_SCAN_ORGS", ()),
             log_tail_bytes=_read_int(env, "CI_DASHBOARD_ARCHIVE_LOG_TAIL_BYTES", 524288),
             gcs_bucket=env.get("CI_DASHBOARD_GCS_BUCKET") or None,
             gcs_prefix=(env.get("CI_DASHBOARD_GCS_PREFIX") or "").strip("/"),
