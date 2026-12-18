@@ -26,6 +26,13 @@ cherry_pick_invite:
   # Optional broker fallback. The broker scopes administration: write to the
   # ti-chi-bot fork repositories.
   github_token: "ghp_xxx"
+  # Administrative role gate for the command. off (default) keeps the previous
+  # behaviour, observe allows the command and logs who would have been denied,
+  # enforce refuses anyone missing from allowed_users.
+  mode: "off"
+  # Lark email addresses or open IDs allowed to run /cherry-pick-invite. An
+  # empty list allows nobody once mode is enforce: the gate is fail-closed.
+  allowed_users: []
 
 # Ask command configuration
 ask:

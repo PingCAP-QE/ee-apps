@@ -29,6 +29,15 @@ type Config struct {
 		// administration: write, which is still pending a governance review, so
 		// this command keeps using a PAT.
 		GithubToken string `yaml:"github_token" json:"github_token"`
+
+		// Mode controls the administrative role gate: "off" (default, the
+		// pre-existing behaviour), "observe" (allow and log what would be
+		// denied) or "enforce" (deny).
+		Mode string `yaml:"mode" json:"mode"`
+		// AllowedUsers lists the people allowed to run the command, as Lark
+		// email addresses or open IDs. An empty list allows nobody once the
+		// mode is "enforce".
+		AllowedUsers []string `yaml:"allowed_users" json:"allowed_users"`
 	} `yaml:"cherry_pick_invite" json:"cherry_pick_invite"`
 
 	// Ask command configuration
