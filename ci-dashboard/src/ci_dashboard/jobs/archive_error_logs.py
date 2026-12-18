@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Mapping
@@ -107,7 +107,9 @@ REMOTING_SYMPTOM_RE = re.compile(
 )
 
 
-def _archive_scan(*, orgs: tuple[str, ...], force: bool, limit: int):
+def _archive_scan(
+    *, orgs: tuple[str, ...], force: bool, limit: int, lookback_days: int | None = None,
+):
     builds = _BUILDS.c
     url = builds.normalized_build_url
     # Prow can record zero before Jenkins has assigned a real build number.
@@ -118,6 +120,11 @@ def _archive_scan(*, orgs: tuple[str, ...], force: bool, limit: int):
         url.not_like("%/0/"),
         url.not_like("%/0"),
     )
+    if lookback_days is not None:
+        # Jenkins rotates logs by build age. Keep the indexed UTC column
+        # unmodified so TiDB can limit the range before checking URLs.
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_days)
+        query = query.where(builds.start_time >= cutoff)
     if not force:
         query = query.where(builds.log_gcs_uri.is_(None))
     if orgs:
@@ -163,6 +170,7 @@ def run_archive_error_logs(
         else:
             query = _archive_scan(
                 orgs=settings.archive.scan_orgs, force=force, limit=resolved_limit,
+                lookback_days=settings.archive.scan_lookback_days,
             )
             candidates = list(connection.execute(query).mappings())
 

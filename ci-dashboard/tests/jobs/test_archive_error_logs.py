@@ -623,3 +623,37 @@ def test_unscoped_scan_keeps_other_jenkins_folders(sqlite_engine) -> None:
         sqlite_engine, _settings(), fetcher=_FakeFetcher("console"), uploader=_FakeUploader(),
     )
     assert summary.builds_archived == 1
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_scan_respects_jenkins_retention_but_build_id_remains_available(
+    sqlite_engine, force: bool,
+) -> None:
+    from ci_dashboard.common.config import load_settings
+
+    settings = load_settings({
+        "CI_DASHBOARD_DB_URL": "sqlite+pysqlite:///:memory:",
+        "CI_DASHBOARD_GCS_BUCKET": "test-bucket",
+        "CI_DASHBOARD_ARCHIVE_SCAN_ORGS": "pingcap,tikv",
+        "CI_DASHBOARD_ARCHIVE_SCAN_LOOKBACK_DAYS": "30",
+    })
+    for build_id in (801, 802):
+        _insert_build(sqlite_engine, build_id=build_id)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text(
+            "UPDATE ci_l1_builds SET start_time = datetime('now', '-31 days') WHERE id = 801"
+        ))
+        connection.execute(text(
+            "UPDATE ci_l1_builds SET start_time = datetime('now', '-29 days') WHERE id = 802"
+        ))
+    fetcher = _FakeFetcher("console")
+    summary = run_archive_error_logs(
+        sqlite_engine, settings, force=force, fetcher=fetcher, uploader=_FakeUploader(),
+    )
+    assert summary.builds_scanned == summary.builds_archived == 1
+    assert fetcher.calls[0][0].endswith("/802/")
+    targeted = run_archive_error_logs(
+        sqlite_engine, settings, build_id=801, fetcher=fetcher, uploader=_FakeUploader(),
+    )
+    assert targeted.builds_archived == 1
+    assert fetcher.calls[-1][0].endswith("/801/")
