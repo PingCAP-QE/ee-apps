@@ -33,17 +33,30 @@ type ociRepoProvider interface {
 	GetTargetRepo(repo string) (*remote.Repository, error)
 }
 
+// Goa emits request and response records separately. GKE treats plain
+// stderr as ERROR, so only server failure responses belong there.
+type accessLog struct {
+	info, failures middleware.Logger
+}
+
+func accessLogger(info, failures *log.Logger) middleware.Logger {
+	return accessLog{middleware.NewLogger(info), middleware.NewLogger(failures)}
+}
+
+func (l accessLog) Log(fields ...any) error {
+	for i := 0; i+1 < len(fields); i += 2 {
+		if fields[i] == "status" {
+			if code, ok := fields[i+1].(int); ok && code >= http.StatusInternalServerError {
+				return l.failures.Log(fields...)
+			}
+		}
+	}
+	return l.info.Log(fields...)
+}
+
 // handleHTTPServer starts configures and starts a HTTP server on the given
 // URL. It shuts down the server if any error is received in the error channel.
 func handleHTTPServer(ctx context.Context, u *url.URL, ociEndpoints *oci.Endpoints, gcsEndpoints *gcs.Endpoints, wg *sync.WaitGroup, errc chan error, logger *log.Logger, debug bool, ociSvc oci.Service) {
-
-	// Setup goa log adapter.
-	var (
-		adapter middleware.Logger
-	)
-	{
-		adapter = middleware.NewLogger(logger)
-	}
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -97,7 +110,8 @@ func handleHTTPServer(ctx context.Context, u *url.URL, ociEndpoints *oci.Endpoin
 		if provider, ok := ociSvc.(ociRepoProvider); ok {
 			handler = headOCIMiddleware(provider, logger)(handler)
 		}
-		handler = httpmdlwr.Log(adapter)(handler)
+		access := log.New(os.Stdout, logger.Prefix(), logger.Flags())
+		handler = httpmdlwr.Log(accessLogger(access, logger))(handler)
 		handler = httpmdlwr.RequestID()(handler)
 	}
 
