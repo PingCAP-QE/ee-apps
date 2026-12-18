@@ -335,6 +335,12 @@ all organizations. Scans skip placeholder build number zero, which has no
 console. A targeted `--build-id` request still selects that
 build and requires the usual Jenkins permissions.
 
+Set `CI_DASHBOARD_ARCHIVE_SCAN_LOOKBACK_DAYS` to the Jenkins log retention
+period in days to avoid repeatedly requesting deleted builds. The positive
+integer limits normal and forced scans by UTC build start time before the
+batch limit. Leaving it unset preserves the full history. Explicit
+`--build-id` requests can still recover an older retained build.
+
 If the optional workflow API returns HTTP 404 or 500 after a successful,
 non-empty console read, the job logs a warning and archives the redacted
 console without node details. Use `--build-id` with `--force` to refresh

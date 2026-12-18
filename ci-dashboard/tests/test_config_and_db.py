@@ -354,3 +354,13 @@ def test_kubernetes_job_logs_preserve_severity() -> None:
     assert [record["severity"] for record in records] == ["INFO", "WARNING", "ERROR"]
     assert records[-1]["message"] == "archive failed"
     assert result.stderr == ""
+
+
+def test_archive_scan_lookback_is_optional_and_positive() -> None:
+    env = {"CI_DASHBOARD_DB_URL": "sqlite+pysqlite:///:memory:"}
+    assert load_settings(env).archive.scan_lookback_days is None
+    env["CI_DASHBOARD_ARCHIVE_SCAN_LOOKBACK_DAYS"] = "14"
+    assert load_settings(env).archive.scan_lookback_days == 14
+    env["CI_DASHBOARD_ARCHIVE_SCAN_LOOKBACK_DAYS"] = "0"
+    with pytest.raises(ValueError, match="CI_DASHBOARD_ARCHIVE_SCAN_LOOKBACK_DAYS"):
+        load_settings(env)
