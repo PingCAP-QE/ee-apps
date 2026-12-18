@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.github_auth import (
+    GitHubAppAuthorizationUnavailable,
     GitHubTokenBroker,
     GitHubTokenError,
     GitHubTokenNotInstalled,
@@ -885,6 +886,13 @@ def _fetch_linked_pr_metadata_rows(
                     pr_number=pr_number,
                 )
             )
+        except GitHubAppAuthorizationUnavailable:
+            # The link is backed by the issue timeline. Only enrichment for
+            # repositories outside the sync scope may be unavailable.
+            if pr_repo.casefold() in DEFAULT_FLAKY_ISSUE_REPOS:
+                raise
+            failed += 1
+            LOG.warning("App authorization unavailable for external linked PR %s#%s", pr_repo, pr_number)
         except GitHubTokenNotInstalled as exc:
             failed += 1
             LOG.warning("skipping linked flaky PR %s#%s: %s", pr_repo, pr_number, exc)

@@ -2099,3 +2099,62 @@ def test_linked_pr_metadata_propagates_broker_failures(
 
     with sqlite_engine.begin() as connection, pytest.raises(GitHubTokenError):
         _fetch_linked_pr_metadata_rows(connection, link_rows)
+
+
+@pytest.mark.parametrize(
+    ("target", "reason", "optional"),
+    [
+        ("outside/tidb", "repository-scoped App authorization is unavailable", True),
+        ("pingcap/tidb", "repository-scoped App authorization is unavailable", False),
+        ("outside/tidb", "permission is not allowed", False),
+    ],
+)
+def test_sync_handles_unavailable_app_for_external_link_only(
+    sqlite_engine, monkeypatch, tmp_path, target: str, reason: str, optional: bool,
+) -> None:
+    import httpx
+
+    from ci_dashboard.common.github_auth import GitHubAuthSettings, GitHubTokenBroker
+
+    _insert_issue_ticket(
+        sqlite_engine, ticket_id=42, repo="pingcap/tidb", number=42,
+        title="Flaky test: TestExample", body="- Branch: master\n", state="open",
+        created_at="2026-04-10T08:00:00Z", updated_at="2026-04-15T09:00:00Z",
+        timeline=[{
+            "event": "cross-referenced", "created_at": "2026-04-14T10:11:26Z",
+            "source": {"type": "issue", "issue": {
+                "number": 43, "title": "Fix a flaky test", "repository": {"full_name": target},
+                "pull_request": {},
+            }},
+        }],
+    )
+    calls = []
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content)["repo"])
+        return httpx.Response(403, json={"name": "forbidden", "message": reason})
+
+    caller = tmp_path / "token"
+    caller.write_text("test-caller")
+    broker = GitHubTokenBroker(
+        GitHubAuthSettings(broker_url="https://broker.test", token_file=str(caller)),
+        transport=httpx.MockTransport(unavailable),
+    )
+    monkeypatch.setattr("ci_dashboard.jobs.sync_flaky_issues._get_github_token_broker", lambda: broker)
+    monkeypatch.setattr(
+        "ci_dashboard.jobs.sync_flaky_issues.urllib_request.urlopen",
+        lambda *a, **kw: pytest.fail("broker refusal must not issue a GitHub request"),
+    )
+    if not optional:
+        with pytest.raises(GitHubTokenError):
+            run_sync_flaky_issues(sqlite_engine, _settings())
+    else:
+        summary = run_sync_flaky_issues(sqlite_engine, _settings())
+        assert summary.rows_written == summary.issue_pr_links_written == 1
+        assert summary.linked_pr_fetch_attempted == summary.linked_pr_fetch_failed == 1
+        assert summary.linked_pr_rows_written == 0
+        with sqlite_engine.connect() as connection:
+            assert connection.execute(text(
+                "SELECT pr_repo, pr_number FROM ci_l1_flaky_issue_pr_links"
+            )).one() == (target, 43)
+    assert calls == [target]

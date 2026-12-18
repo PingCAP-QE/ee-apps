@@ -37,6 +37,13 @@ class GitHubTokenError(RuntimeError):
     """Raised when the token broker cannot mint a token."""
 
 
+class GitHubAppAuthorizationUnavailable(GitHubTokenError):
+    """The broker cannot authorize this repository through the App.
+
+    The same response covers missing installations and upstream errors.
+    """
+
+
 class GitHubTokenNotInstalled(GitHubTokenError):
     """Raised when the GitHub App has no installation for the repository owner.
 
@@ -140,6 +147,9 @@ class GitHubTokenBroker:
 
         try:
             minted = self._mint(request, caller_token)
+        except GitHubAppAuthorizationUnavailable:
+            # This broker response is terminal, including for external forks.
+            raise
         except GitHubTokenError as exc:
             if self._settings.fallback_token:
                 LOG.warning(
@@ -230,6 +240,19 @@ class GitHubTokenBroker:
                 else:
                     if response.status_code == httpx.codes.OK:
                         return self._parse_minted_token(response)
+                    if response.status_code == httpx.codes.FORBIDDEN:
+                        try:
+                            error = response.json()
+                        except ValueError:
+                            error = None
+                        if (
+                            isinstance(error, dict)
+                            and error.get("name") == "forbidden"
+                            and error.get("message") == "repository-scoped App authorization is unavailable"
+                        ):
+                            raise GitHubAppAuthorizationUnavailable(
+                                f"repository-scoped App authorization is unavailable for {request.repo}"
+                            )
                     body = response.text.strip()[:MAX_ERROR_BODY_CHARS]
                     last_error = f"HTTP {response.status_code}: {body}"
                     last_status = response.status_code
