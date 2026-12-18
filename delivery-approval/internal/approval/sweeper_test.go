@@ -255,8 +255,8 @@ func TestSweepReservesTimeForSecondRead(t *testing.T) {
 		st := &stalledExpiryRead{fakeStore: &fakeStore{expired: []*store.Request{{ID: "pending", Status: store.StatusPending}}}}
 		start := time.Now()
 		NewSweeper(st, nil, nil).sweep(context.Background())
-		if len(st.transitions) != 1 || time.Since(start) >= 10*time.Second {
-			t.Fatalf("expected recovery within read budget, transitions=%v elapsed=%v", st.transitions, time.Since(start))
+		if st.calls != 2 || len(st.transitions) != 1 || time.Since(start) >= 10*time.Second {
+			t.Fatalf("expected recovery within read budget, calls=%d transitions=%v elapsed=%v", st.calls, st.transitions, time.Since(start))
 		}
 	})
 }
@@ -267,8 +267,8 @@ func TestSweepDoesNotRetryExpiredParent(t *testing.T) {
 		defer cancel()
 		st := &stalledExpiryRead{fakeStore: &fakeStore{}}
 		NewSweeper(st, nil, nil).sweep(ctx)
-		if st.lists != 0 {
-			t.Fatal("read retried after parent deadline")
+		if st.calls != 1 {
+			t.Fatalf("expected one call before parent deadline, got %d", st.calls)
 		}
 	})
 }
