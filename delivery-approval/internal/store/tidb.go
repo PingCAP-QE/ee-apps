@@ -44,7 +44,9 @@ func Open(ctx context.Context, dsn string) (*TiDB, error) {
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(4)
-	db.SetConnMaxLifetime(30 * time.Minute)
+	// Retire idle connections before the next minute's expiry sweep.
+	db.SetConnMaxIdleTime(30 * time.Second)
+	db.SetConnMaxLifetime(3 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, errors.New("approval database unavailable")

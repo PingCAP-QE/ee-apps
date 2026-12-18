@@ -100,8 +100,8 @@ digest and keep only the link line; a missing or malformed digest is logged
 ### Expiry
 
 A sweeper runs every 60s (batch 100) and moves `pending` **and** `approved`
-requests whose `expires_at` has passed to `expired`. A disconnected listing gets
-one retry within the same 10s read deadline. This retry cannot repeat a share
+requests whose `expires_at` has passed to `expired`. A disconnected or timed-out listing gets
+one retry within the same 10s read deadline. The first attempt has up to 5s. This retry cannot repeat a share
 revocation, state change or notification. For an `approved` request
 it also revokes every issued `dl` share, records the transition, DMs the
 requester (saying the links no longer work only when the request had been
