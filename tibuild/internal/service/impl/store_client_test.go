@@ -254,3 +254,65 @@ func TestWorkerReadHonorsCancellationBetweenAttempts(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 2, attempts)
 }
+
+func TestMySQLSchemaDriverRecoversMetadataBeforeReturningRows(t *testing.T) {
+	queries := 0
+	raw := openTestStoreDriver(t, &testStoreConn{query: func(context.Context) (driver.Rows, error) {
+		queries++
+		if queries == 1 {
+			return nil, mysql.ErrInvalidConn
+		}
+		return &testStoreRows{}, nil
+	}})
+	d := &mysqlSchemaDriver{Driver: raw.Driver}
+	var rows entsql.Rows
+	// Atlas emits a multiline SELECT when inspecting table foreign keys.
+	query := "\nSELECT\n t1.TABLE_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS t1"
+	require.NoError(t, d.Query(context.Background(), query, []any{}, &rows))
+	defer rows.Close()
+	require.True(t, rows.Next())
+	require.Equal(t, 2, queries)
+}
+
+func TestMySQLSchemaDriverLimitsRetriesToMetadata(t *testing.T) {
+	var queries, writes int
+	raw := openTestStoreDriver(t, &testStoreConn{
+		query: func(context.Context) (driver.Rows, error) {
+			queries++
+			return nil, mysql.ErrInvalidConn
+		},
+		exec: func(context.Context) (driver.Result, error) {
+			writes++
+			return nil, mysql.ErrInvalidConn
+		},
+	})
+	d := &mysqlSchemaDriver{Driver: raw.Driver}
+	ctx := context.Background()
+	var rows entsql.Rows
+	const metadata = "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
+	require.ErrorIs(t, d.Query(ctx, metadata, []any{}, &rows), mysql.ErrInvalidConn)
+	require.Equal(t, 2, queries)
+	require.ErrorIs(t, d.Query(ctx, "SELECT 1", []any{}, &rows), mysql.ErrInvalidConn)
+	require.Equal(t, 3, queries)
+	require.ErrorIs(t, d.Exec(ctx, "CREATE TABLE x (id INT)", []any{}, nil), mysql.ErrInvalidConn)
+	require.Equal(t, 1, writes)
+	tx, err := d.Tx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.ErrorIs(t, tx.Query(ctx, metadata, []any{}, &rows), mysql.ErrInvalidConn)
+	require.Equal(t, 4, queries)
+}
+
+func TestMySQLSchemaDriverReturnsNonConnectionErrors(t *testing.T) {
+	failure := &mysql.MySQLError{Number: 1142, Message: "SELECT command denied"}
+	queries := 0
+	raw := openTestStoreDriver(t, &testStoreConn{query: func(context.Context) (driver.Rows, error) {
+		queries++
+		return nil, failure
+	}})
+	d := &mysqlSchemaDriver{Driver: raw.Driver}
+	var rows entsql.Rows
+	err := d.Query(context.Background(), "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES", []any{}, &rows)
+	require.ErrorIs(t, err, failure)
+	require.Equal(t, 1, queries)
+}

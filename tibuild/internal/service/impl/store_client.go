@@ -52,7 +52,11 @@ func newStoreClient(cfg config.Store) (*ent.Client, error) {
 	}
 
 	// Schema migration uses the socket limits and its own retry policy.
-	client := ent.NewClient(ent.Driver(drv))
+	var schemaDriver dialect.Driver = drv
+	if cfg.Driver == dialect.MySQL {
+		schemaDriver = &mysqlSchemaDriver{Driver: drv}
+	}
+	client := ent.NewClient(ent.Driver(schemaDriver))
 	if err := createSchema(context.Background(), client); err != nil {
 		_ = client.Close()
 		return nil, err
@@ -84,6 +88,23 @@ func mysqlStoreConnector(dsn string) (driver.Connector, error) {
 		cfg.WriteTimeout = storeWriteTimeout
 	}
 	return mysql.NewConnector(cfg)
+}
+
+// mysqlSchemaDriver wraps only the startup migration client. Atlas inspects
+// INFORMATION_SCHEMA before opening the transaction that applies its plan.
+// Retry a failed metadata read before any rows escape. Exec and Tx continue
+// to use the underlying driver directly.
+type mysqlSchemaDriver struct{ dialect.Driver }
+
+func (d *mysqlSchemaDriver) Query(ctx context.Context, query string, args, dest any) error {
+	fields := strings.Fields(query)
+	if len(fields) == 0 || fields[0] != "SELECT" || !strings.Contains(query, "INFORMATION_SCHEMA.") {
+		return d.Driver.Query(ctx, query, args, dest)
+	}
+	_, err := retryStoreOperation(ctx, storeReadAttempts, isStoreConnectionError, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, d.Driver.Query(ctx, query, args, dest)
+	})
+	return err
 }
 
 type storeDriver struct {
