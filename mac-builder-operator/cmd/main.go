@@ -32,6 +32,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"go.uber.org/zap/zapcore"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -70,6 +71,20 @@ func init() {
 	// Register Tekton types so the manager can watch CustomRun objects.
 	utilruntime.Must(tektonv1beta1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
+}
+
+func logOptions() zap.Options {
+	// Keep the console defaults for external macOS agents and local runs.
+	if os.Getenv("KUBERNETES_SERVICE_HOST") == "" {
+		return zap.Options{Development: true}
+	}
+	// GKE classifies stderr as ERROR unless a JSON record supplies severity.
+	return zap.Options{
+		EncoderConfigOptions: []zap.EncoderConfigOption{func(cfg *zapcore.EncoderConfig) {
+			cfg.LevelKey = "severity"
+			cfg.EncodeLevel = zapcore.CapitalLevelEncoder
+		}},
+	}
 }
 
 // nolint:gocyclo
@@ -205,9 +220,7 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := logOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 

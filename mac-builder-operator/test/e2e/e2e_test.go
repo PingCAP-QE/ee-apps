@@ -207,8 +207,16 @@ var _ = Describe("Manager", Ordered, func() {
 				cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
 				output, err := utils.Run(cmd)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(ContainSubstring("controller-runtime.metrics\tServing metrics server"),
-					"Metrics server not yet started")
+				var severity string
+				for _, line := range strings.Split(output, "\n") {
+					var entry struct{ Logger, Msg, Severity string }
+					if json.Unmarshal([]byte(line), &entry) == nil &&
+						entry.Logger == "controller-runtime.metrics" && entry.Msg == "Serving metrics server" {
+						severity = entry.Severity
+						break
+					}
+				}
+				g.Expect(severity).To(Equal("INFO"), "Expected an INFO event from the metrics server")
 			}
 			Eventually(verifyMetricsServerStarted).Should(Succeed())
 
