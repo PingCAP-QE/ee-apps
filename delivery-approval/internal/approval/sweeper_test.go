@@ -1,10 +1,16 @@
 package approval
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/store"
 )
@@ -13,6 +19,8 @@ type fakeStore struct {
 	expired       []*store.Request
 	transitions   []string
 	listErr       error
+	firstListErr  error
+	lists         int
 	transitionErr error
 }
 
@@ -29,6 +37,10 @@ func (f *fakeStore) CountRequestsSince(context.Context, string, time.Time) (int,
 	return 0, nil
 }
 func (f *fakeStore) ListExpired(context.Context, time.Time, int) ([]*store.Request, error) {
+	f.lists++
+	if f.lists == 1 && f.firstListErr != nil {
+		return nil, f.firstListErr
+	}
 	return f.expired, f.listErr
 }
 func (f *fakeStore) ListPending(context.Context, int) ([]*store.Request, error) { return nil, nil }
@@ -165,5 +177,57 @@ func TestSweepSurvivesNotificationFailure(t *testing.T) {
 
 	if len(st.transitions) != 1 {
 		t.Fatalf("transitions = %v, want the request expired anyway", st.transitions)
+	}
+}
+
+func TestSweepRetriesDisconnectedReadBeforeSideEffects(t *testing.T) {
+	st := &fakeStore{
+		firstListErr: fmt.Errorf("read: %w", mysql.ErrInvalidConn),
+		expired: []*store.Request{{
+			ID: "one", Status: store.StatusApproved, Files: []store.File{{ShareID: "share-1"}},
+		}},
+	}
+	revoker := &fakeRevoker{}
+	notifier := &fakeNotifier{}
+	s := NewSweeper(st, revoker, nil)
+	s.Notifier = notifier
+	s.sweep(context.Background())
+	if st.lists != 2 || len(st.transitions) != 1 || len(revoker.shares) != 1 || len(notifier.requests) != 1 {
+		t.Fatalf("reads=%d transitions=%v revocations=%v notifications=%v", st.lists, st.transitions, revoker.shares, notifier.requests)
+	}
+}
+
+func TestSweepBoundsReadRetriesAndRedactsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reads  int
+		reason string
+	}{
+		{"disconnected", fmt.Errorf("private data: %w", mysql.ErrInvalidConn), 2, "connection"},
+		{"permanent", errors.New("private data"), 1, "query"},
+		{"timeout", context.DeadlineExceeded, 1, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeStore{listErr: tc.err}
+			var buf bytes.Buffer
+			NewSweeper(st, nil, log.New(&buf, "", 0)).sweep(context.Background())
+			if st.lists != tc.reads || len(st.transitions) != 0 {
+				t.Fatalf("reads=%d transitions=%v", st.lists, st.transitions)
+			}
+			if !strings.Contains(buf.String(), "reason="+tc.reason) || strings.Contains(buf.String(), "private data") {
+				t.Fatalf("unexpected log %q", buf.String())
+			}
+		})
+	}
+}
+
+func TestSweepDoesNotRetryAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	st := &fakeStore{listErr: mysql.ErrInvalidConn}
+	NewSweeper(st, nil, nil).sweep(ctx)
+	if st.lists > 1 {
+		t.Fatalf("retried after cancellation, reads=%d", st.lists)
 	}
 }

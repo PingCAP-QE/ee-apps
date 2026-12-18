@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -171,6 +173,13 @@ func (s *TiDB) CountRequestsSince(ctx context.Context, email string, since time.
 	return s.client.Request.Query().
 		Where(request.RequesterEmailEQ(email), request.CreatedAtGTE(since)).
 		Count(ctx)
+}
+
+// IsDisconnect identifies reads interrupted by a lost database connection.
+// The MySQL driver logs unexpected EOF and returns ErrInvalidConn.
+func IsDisconnect(err error) bool {
+	return errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
 func (s *TiDB) ListExpired(ctx context.Context, before time.Time, limit int) ([]*Request, error) {
