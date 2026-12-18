@@ -208,10 +208,49 @@ func TestWorkerReadSharesRetryBudgetWithDriver(t *testing.T) {
 			if tc.firstScanError {
 				require.NoError(t, err)
 				require.Equal(t, 1, count)
+				require.Equal(t, 2, queries)
 			} else {
 				require.ErrorIs(t, err, mysql.ErrInvalidConn)
+				require.Equal(t, storeRetryAttempts, queries)
 			}
-			require.Equal(t, storeReadAttempts, queries)
 		})
 	}
+}
+
+func TestWorkerReadRecoversAfterTimeoutThenLostConnection(t *testing.T) {
+	queries := 0
+	d := openTestStoreDriver(t, &testStoreConn{query: func(ctx context.Context) (driver.Rows, error) {
+		queries++
+		switch queries {
+		case 1:
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case 2:
+			return &testStoreRows{nextErr: mysql.ErrInvalidConn}, nil
+		default:
+			return &testStoreRows{}, nil
+		}
+	}})
+	db := ent.NewClient(ent.Driver(d))
+	count, err := retryWorkerRead(context.Background(), func(ctx context.Context) (int, error) {
+		return db.PublishUnit.Query().Count(ctx)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, 3, queries)
+}
+
+func TestWorkerReadHonorsCancellationBetweenAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	attempts := 0
+	_, err := retryWorkerRead(ctx, func(context.Context) (int, error) {
+		attempts++
+		if attempts == 2 {
+			cancel()
+		}
+		return 0, mysql.ErrInvalidConn
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, attempts)
 }
