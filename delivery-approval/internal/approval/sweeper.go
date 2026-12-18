@@ -76,10 +76,12 @@ func (s *Sweeper) batch() int {
 func (s *Sweeper) sweep(ctx context.Context) {
 	now := time.Now().UTC()
 	// Only replay the read, before any revocations, transitions or notifications.
-	// Both attempts share a deadline shorter than the normal sweep interval.
+	// Reserve half of the budget for a fresh connection if the first read stalls.
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	expired, err := s.Store.ListExpired(readCtx, now, s.batch())
-	if store.IsDisconnect(err) && readCtx.Err() == nil {
+	first, stopFirst := context.WithTimeout(readCtx, 5*time.Second)
+	expired, err := s.Store.ListExpired(first, now, s.batch())
+	stopFirst()
+	if (store.IsDisconnect(err) || errors.Is(err, context.DeadlineExceeded)) && readCtx.Err() == nil {
 		expired, err = s.Store.ListExpired(readCtx, now, s.batch())
 	}
 	cancel()

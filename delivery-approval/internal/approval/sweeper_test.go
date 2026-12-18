@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -206,7 +207,7 @@ func TestSweepBoundsReadRetriesAndRedactsFailure(t *testing.T) {
 	}{
 		{"disconnected", fmt.Errorf("private data: %w", mysql.ErrInvalidConn), 2, "connection"},
 		{"permanent", errors.New("private data"), 1, "query"},
-		{"timeout", context.DeadlineExceeded, 1, "timeout"},
+		{"timeout", context.DeadlineExceeded, 2, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &fakeStore{listErr: tc.err}
@@ -230,4 +231,44 @@ func TestSweepDoesNotRetryAfterCancellation(t *testing.T) {
 	if st.lists > 1 {
 		t.Fatalf("retried after cancellation, reads=%d", st.lists)
 	}
+}
+
+type stalledExpiryRead struct {
+	*fakeStore
+	calls int
+}
+
+func (f *stalledExpiryRead) ListExpired(ctx context.Context, before time.Time, batch int) ([]*store.Request, error) {
+	f.calls++
+	if f.calls == 1 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.fakeStore.ListExpired(ctx, before, batch)
+}
+
+func TestSweepReservesTimeForSecondRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &stalledExpiryRead{fakeStore: &fakeStore{expired: []*store.Request{{ID: "pending", Status: store.StatusPending}}}}
+		start := time.Now()
+		NewSweeper(st, nil, nil).sweep(context.Background())
+		if st.calls != 2 || len(st.transitions) != 1 || time.Since(start) >= 10*time.Second {
+			t.Fatalf("expected recovery within read budget, calls=%d transitions=%v elapsed=%v", st.calls, st.transitions, time.Since(start))
+		}
+	})
+}
+
+func TestSweepDoesNotRetryExpiredParent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		st := &stalledExpiryRead{fakeStore: &fakeStore{}}
+		NewSweeper(st, nil, nil).sweep(ctx)
+		if st.calls != 1 {
+			t.Fatalf("expected one call before parent deadline, got %d", st.calls)
+		}
+	})
 }
