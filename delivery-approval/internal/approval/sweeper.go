@@ -3,6 +3,7 @@ package approval
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -74,9 +75,26 @@ func (s *Sweeper) batch() int {
 
 func (s *Sweeper) sweep(ctx context.Context) {
 	now := time.Now().UTC()
-	expired, err := s.Store.ListExpired(ctx, now, s.batch())
+	// Only replay the read, before any revocations, transitions or notifications.
+	// Both attempts share a deadline shorter than the normal sweep interval.
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	expired, err := s.Store.ListExpired(readCtx, now, s.batch())
+	if store.IsDisconnect(err) && readCtx.Err() == nil {
+		expired, err = s.Store.ListExpired(readCtx, now, s.batch())
+	}
+	cancel()
 	if err != nil {
-		s.Logger.Print("approval expiry sweep failed")
+		// Driver errors may include private data. Only log the category.
+		reason := "query"
+		switch {
+		case errors.Is(err, context.Canceled):
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			reason = "timeout"
+		case store.IsDisconnect(err):
+			reason = "connection"
+		}
+		s.Logger.Printf("approval expiry sweep failed reason=%s", reason)
 		return
 	}
 	for _, req := range expired {

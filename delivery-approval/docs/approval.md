@@ -100,7 +100,9 @@ digest and keep only the link line; a missing or malformed digest is logged
 ### Expiry
 
 A sweeper runs every 60s (batch 100) and moves `pending` **and** `approved`
-requests whose `expires_at` has passed to `expired`. For an `approved` request
+requests whose `expires_at` has passed to `expired`. A disconnected listing gets
+one retry within the same 10s read deadline. This retry cannot repeat a share
+revocation, state change or notification. For an `approved` request
 it also revokes every issued `dl` share, records the transition, DMs the
 requester (saying the links no longer work only when the request had been
 approved), and finally patches the approval cards. Revocation, notification and
@@ -226,6 +228,7 @@ token or secret is ever logged — messages name a `request=` id at most.
 | `delivery share revoke failed request=… share=…` | `DELETE` on a share failed; the share still works until its TTL |
 | `delivery status update failed request=…` | DB write failed during delivery |
 | `delivery ciphertext cleanup failed request=…` | a sealed URL outlived its delivery |
+| `approval expiry sweep failed reason=…` | listing failed (connection, timeout or query). The next sweep runs as scheduled. |
 | `approval expiry transition failed request=…` | sweeper could not update the row; it retries next minute |
 | `approval expiry notification failed request=…` | expiry DM failed; the request still expired |
 
