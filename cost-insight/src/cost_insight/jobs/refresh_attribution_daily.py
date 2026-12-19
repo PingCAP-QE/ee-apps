@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import tempfile
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, localcontext
 from functools import partial
@@ -127,18 +128,40 @@ def run_refresh_cost_attribution_from_summary(
                     engine, params, quoted_table, inputs, spool, count, job_name, watermark,
                 )
         else:
+            candidate = None
+            if transaction_guard and _aws8728_source(source) and start_date == end_date:
+                def calculate(connection):
+                    _consistent_reads(connection)
+                    return calculate_aws8728_day(connection, source=source, usage_date=start_date,
+                                                  tcms_allocation_table=tcms_allocation_table)
+                candidate = replay_safe_transaction(engine, calculate)
+
             def refresh(connection):
+                if candidate is not None:
+                    _consistent_reads(connection)
                 if transaction_guard:
                     transaction_guard(connection)
                 else:
                     assert_legacy_scope(connection, source.vendor, source.account_id, start_date, end_date)
+                if candidate is not None:
+                    from cost_insight.jobs.sync_pub_ci_qa_billing import reference_digest
+                    if (reference_digest(connection, source, tcms_allocation_table) != candidate.lookup_digest
+                            or _aws8728_summaries(connection, params)[0] != candidate.summary_digest):
+                        raise ValueError('AWS8728 calculation inputs changed before write')
                 delete_result = connection.execute(_DELETE_ATTRIBUTION_DAILY, params)
-                rows_inserted = sum(
-                    _positive_rowcount(connection.execute(statement, params).rowcount)
-                    for statement in _summary_insert_statements(
-                        source=source, tcms_allocation_table=tcms_allocation_table,
+                if candidate is not None:
+                    rows_inserted = 0
+                    for offset in range(0, len(candidate.rows), 500):
+                        batch = list(candidate.rows[offset:offset + 500])
+                        connection.execute(_INSERT_SPLIT_VALUES, batch)
+                        rows_inserted += len(batch)
+                else:
+                    rows_inserted = sum(
+                        _positive_rowcount(connection.execute(statement, params).rowcount)
+                        for statement in _summary_insert_statements(
+                            source=source, tcms_allocation_table=tcms_allocation_table,
+                        )
                     )
-                )
                 _invalidate_resource_serving_publications(connection, params)
                 state_store.mark_job_succeeded(connection, job_name, watermark)
                 return _positive_rowcount(delete_result.rowcount), rows_inserted
@@ -452,6 +475,102 @@ def _publish_split_day(engine, params, quoted_table, inputs, spool, count, job_n
         return rows_deleted, written
 
     return replay_safe_transaction(engine, publish)
+
+
+@dataclass(frozen=True, repr=False)
+class Aws8728DayCalculation:
+    """Private in-memory candidate; never serialize billing projections to disk."""
+
+    source: CostAttributionSource
+    usage_date: date
+    summary_digest: str
+    lookup_digest: str
+    rows: tuple[dict, ...] = field(repr=False)
+
+
+def _aws8728_source(source):
+    return (source.vendor, source.account_id, source.schema_version) == (
+        'aws', '296171618728', 'pub_ci_qa_usd_v1')
+
+
+def _aws8728_summaries(connection, params):
+    digest, summaries = hashlib.sha256(), []
+    with connection.execute(text('SELECT * FROM cost_bq_export_summary_daily '
+            'WHERE vendor=:vendor AND account_id=:account_id AND usage_date=:start_date '
+            'ORDER BY id').execution_options(yield_per=1000), params) as result:
+        for row in result:
+            digest.update(_row_digest(row))
+            summaries.append(dict(row._mapping))
+    return digest.hexdigest(), summaries
+
+
+def calculate_aws8728_day(connection, *, source: CostAttributionSource, usage_date: date,
+                          tcms_allocation_table: str) -> Aws8728DayCalculation:
+    """SELECT-only calculation in the caller's single RR snapshot; no guard/write/commit.
+
+    Caller opens the consistent transaction before calling (also for read-only live
+    verification). This function neither starts a transaction nor owns its lifetime.
+    Candidate rows stay in RAM. A later write must independently guard and recheck
+    both full summary facts and the public reference digest in its own transaction.
+    """
+    from cost_insight.jobs.sync_pub_ci_qa_billing import reference_digest
+
+    if not _aws8728_source(source) or type(usage_date) is not date or not connection.in_transaction():
+        raise ValueError('AWS8728 L4 single-day consistent transaction required')
+    if connection.dialect.name != 'sqlite' and connection.get_isolation_level() != 'REPEATABLE READ':
+        raise ValueError('AWS8728 calculation requires REPEATABLE READ')
+    quoted = _quote_table_identifier(tcms_allocation_table)
+    params = {'vendor': source.vendor, 'account_id': source.account_id,
+              'start_date': usage_date, 'end_date': usage_date}
+    lookup = reference_digest(connection, source, tcms_allocation_table)
+    fingerprint, summaries = _aws8728_summaries(connection, params)
+    expected, indexed = {}, []
+    for row in summaries:
+        lineage = row['source_row_hash']
+        if (row['source_schema_version'] != source.schema_version or not lineage or lineage in expected
+                or row['currency'] != 'USD' or row['list_cost'] is None
+                or any(row[k] is not None for k in ('effective_cost', 'credit_amount', 'net_cost'))):
+            raise ValueError('AWS8728 summary profile/lineage/USD/NULL contract changed')
+        tags = json.loads(row['vendor_tags_json']) if row['vendor_tags_json'] else {}
+        if not isinstance(tags, dict) or (tags.get('shared_pool') is not None
+                                        and not isinstance(tags['shared_pool'], str)):
+            raise ValueError('AWS8728 summary shared_pool is not canonical')
+        indexed.append((tags.get('shared_pool'), row['id']))
+        expected[lineage] = row
+    if not expected:
+        raise ValueError('AWS8728 calculation requires nonempty complete day')
+    pools = defaultdict(list)
+    rules = text(f'SELECT id,{_ALLOCATION_MATCH_TAGS_JSON} AS tags FROM {quoted} allocation_raw '
+                 'WHERE vendor=:vendor AND (account_id IS NULL OR account_id=:account_id)')
+    for row in connection.execute(rules, params):
+        tags = json.loads(row.tags) if row.tags is not None else None
+        key = tags.get('shared_pool') if isinstance(tags, dict) else None
+        # Non-string/absent rule pools cannot safely be pruned.
+        pools[key if isinstance(key, str) else None].append(row.id)
+    indexed.sort(key=lambda pair: (pair[0] is not None, pair[0] or '', pair[1]))
+    select = _build_tcms_select(quoted, batch_by_id=True, aws8728=True)
+    output = []
+    stable = ('usage_date', 'vendor', 'account_id', 'service_name', 'sku_name', 'usage_type',
+              'cost_driver_key', 'region', 'org', 'repo', 'target_branch', 'resource_name',
+              'vendor_tags_json', 'namespace', 'workload_name', 'workload_type', 'author')
+    for offset in range(0, len(indexed), 1000):
+        batch = indexed[offset:offset + 1000]
+        keys = {key for key, _ in batch} | {None}
+        rule_ids = sorted(rule for key in keys for rule in pools[key])
+        rows = connection.execute(select, {**params, 'summary_ids': [i for _, i in batch],
+                                           'rule_ids': rule_ids}).mappings()
+        for row in rows:
+            original = expected.pop(row['source_summary_row_hash'], None)
+            if (original is None or row['source_rows'] != 1 or row['currency'] != 'USD'
+                    or any(row[k] is not None for k in ('effective_cost', 'credit_amount', 'net_cost'))
+                    or Decimal(str(row['list_cost'])) != Decimal(str(original['list_cost']))
+                    or any(row[k] != original[k] for k in stable)
+                    or row['source_allocation_scope'] != (original['source_allocation_scope'] or 'direct')):
+                raise ValueError('AWS8728 output projection/lineage/q9/NULL mismatch')
+            output.append(dict(row))
+    if expected:
+        raise ValueError('AWS8728 output omits summary lineage')
+    return Aws8728DayCalculation(source, usage_date, fingerprint, lookup, tuple(output))
 
 
 def _quote_table_identifier(table_name: str) -> str:
@@ -1023,8 +1142,34 @@ def _build_insert_attribution_daily_from_summary_with_tcms(tcms_table: str):
     return text(f"{_INSERT_TCMS}{_build_tcms_select(tcms_table).text}")
 
 
-def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
+def _build_tcms_select(tcms_table: str, *, batch_by_id=False, aws8728=False):
     id_filter = "AND summary.id IN :summary_ids" if batch_by_id else ""
+    rule_filter = "WHERE allocation_raw.id IN :rule_ids" if aws8728 else ""
+    account_allocation = f"""
+              SELECT DISTINCT summary.id AS summary_id
+              FROM cost_bq_export_summary_daily summary
+              JOIN {tcms_table} allocation_raw
+                ON allocation_raw.vendor = summary.vendor
+               AND allocation_raw.account_id = summary.account_id
+               AND allocation_raw.icost_owner_email IS NOT NULL
+               AND summary.usage_date >= COALESCE(allocation_raw.valid_from, '1900-01-01')
+               AND summary.usage_date <= COALESCE(allocation_raw.valid_to, '9999-12-31')
+              WHERE summary.usage_date BETWEEN :start_date AND :end_date
+                AND summary.vendor = :vendor
+                AND summary.account_id = :account_id
+                {id_filter}
+            ) account_allocation
+              ON account_allocation.summary_id = summary.id"""
+    if aws8728:
+        # Only the exact single account/day caller may use this constant existence.
+        # Do not prune this query: even a nonmatching pool disables author fallback.
+        account_allocation = f"""
+              SELECT 1 AS summary_id FROM {tcms_table} allocation_raw
+              WHERE vendor=:vendor AND account_id=:account_id
+                AND icost_owner_email IS NOT NULL
+                AND :start_date BETWEEN COALESCE(valid_from, '1900-01-01')
+                                    AND COALESCE(valid_to, '9999-12-31') LIMIT 1
+            ) account_allocation ON 1=1"""
     statement = text(
         f"""
         SELECT
@@ -1353,6 +1498,7 @@ def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
                     {_ALLOCATION_MATCH_TAGS_JSON} AS match_tags_json,
                     {_ALLOCATION_MATCH_TENANT} AS match_tenant
                   FROM {tcms_table} allocation_raw
+                  {rule_filter}
                 ) allocation
                   ON allocation.vendor = summary.vendor
                  AND (allocation.account_id IS NULL OR allocation.account_id = summary.account_id)
@@ -1389,20 +1535,7 @@ def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
             ) allocation
               ON allocation.summary_id = summary.id
             LEFT JOIN (
-              SELECT DISTINCT summary.id AS summary_id
-              FROM cost_bq_export_summary_daily summary
-              JOIN {tcms_table} allocation_raw
-                ON allocation_raw.vendor = summary.vendor
-               AND allocation_raw.account_id = summary.account_id
-               AND allocation_raw.icost_owner_email IS NOT NULL
-               AND summary.usage_date >= COALESCE(allocation_raw.valid_from, '1900-01-01')
-               AND summary.usage_date <= COALESCE(allocation_raw.valid_to, '9999-12-31')
-              WHERE summary.usage_date BETWEEN :start_date AND :end_date
-                AND summary.vendor = :vendor
-                AND summary.account_id = :account_id
-                {id_filter}
-            ) account_allocation
-              ON account_allocation.summary_id = summary.id
+              {account_allocation}
             WHERE summary.usage_date BETWEEN :start_date AND :end_date
               AND summary.vendor = :vendor
               AND summary.account_id = :account_id
@@ -1487,4 +1620,6 @@ def _build_tcms_select(tcms_table: str, *, batch_by_id=False):
           attributed.source_summary_row_hash
         """
     )
+    if aws8728:
+        statement = statement.bindparams(bindparam("rule_ids", expanding=True))
     return statement.bindparams(bindparam("summary_ids", expanding=True)) if batch_by_id else statement
