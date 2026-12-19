@@ -16,7 +16,7 @@ from ci_dashboard.jobs.build_url_matcher import (
     GCP_HOST,
     TENCENT_HOST,
 )
-from ci_dashboard.jobs.error_candidates import read_error_candidates
+from ci_dashboard.jobs.job_reads import read_job_snapshot
 from ci_dashboard.jobs.gcs_client import GCSUploader, parse_gcs_uri
 from ci_dashboard.jobs.jenkins_client import JenkinsClient, extract_console_signal_excerpts
 
@@ -174,7 +174,7 @@ def run_archive_error_logs(
         )
         return list(connection.execute(query).mappings())
 
-    candidates = read_error_candidates(engine, load_candidates)
+    candidates = read_job_snapshot(engine, load_candidates)
 
     if not candidates:
         return summary

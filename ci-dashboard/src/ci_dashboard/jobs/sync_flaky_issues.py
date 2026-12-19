@@ -28,7 +28,7 @@ from ci_dashboard.common.models import (
     SyncFlakyIssuesSummary,
 )
 from ci_dashboard.common.sql_helpers import chunked
-from ci_dashboard.jobs.error_candidates import read_error_candidates
+from ci_dashboard.jobs.job_reads import read_job_snapshot
 from ci_dashboard.jobs.state_store import (
     get_job_state,
     mark_job_failed,
@@ -125,7 +125,7 @@ def run_sync_flaky_issues(engine: Engine, settings: Settings) -> SyncFlakyIssues
     summary = SyncFlakyIssuesSummary()
 
     try:
-        source_rows, existing_rows = read_error_candidates(engine, _read_issue_snapshot)
+        source_rows, existing_rows = read_job_snapshot(engine, _read_issue_snapshot)
 
         summary.source_rows_scanned = len(source_rows)
         source_issue_keys = sorted({(str(row["repo"]), int(row["number"])) for row in source_rows})

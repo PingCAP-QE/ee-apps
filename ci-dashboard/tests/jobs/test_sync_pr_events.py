@@ -4,7 +4,9 @@ import json
 from datetime import datetime
 
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
 from ci_dashboard.jobs.state_store import get_job_state
@@ -534,3 +536,54 @@ def test_sync_pr_events_time_window_is_repeatable(sqlite_engine) -> None:
 
     assert count == 3
     assert state is None
+
+
+@pytest.mark.parametrize("fail_at", ["builds", "tracked", "progress", "ticket", "persistent", "write"])
+def test_pr_sync_restarts_only_the_interrupted_read(sqlite_engine, fail_at):
+    _insert_build(sqlite_engine)
+    _insert_ticket(sqlite_engine)
+    steps = {
+        "builds": "SELECT DISTINCT b.repo_full_name",
+        "tracked": "SELECT g.repo, g.number",
+        "progress": "SELECT COALESCE(MAX(source_prow_row_id)",
+        "ticket": "SELECT repo, number, created_at",
+        "write": "INSERT INTO ci_l1_pr_events",
+    }
+    seen = {key: [] for key in steps}
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect(conn, clause, multiparams, params, options):
+        sql = str(clause).lstrip()
+        for key, prefix in steps.items():
+            if not sql.startswith(prefix):
+                continue
+            seen[key].append(conn)
+            if (key == fail_at and len(seen[key]) == 1) or (fail_at == "persistent" and key == "progress"):
+                conn.invalidate()
+                raise OperationalError(
+                    sql, params, MySQLError(2013, "read timed out"), connection_invalidated=True,
+                )
+
+    if fail_at in {"persistent", "write"}:
+        with pytest.raises(OperationalError):
+            run_sync_pr_events(sqlite_engine, _settings())
+        assert len(seen["builds"]) == (2 if fail_at == "persistent" else 1)
+        assert len(seen["write"]) == (0 if fail_at == "persistent" else 1)
+        with sqlite_engine.connect() as conn:
+            state = get_job_state(conn, "ci-sync-pr-events")
+            assert state.last_status == "failed"
+            assert state.watermark["last_build_source_prow_row_id_seen"] == 0
+            assert conn.scalar(text("SELECT count(*) FROM ci_l1_pr_events")) == 0
+        return
+
+    summary = run_sync_pr_events(sqlite_engine, _settings())
+    assert summary.events_written == summary.batches_processed == len(seen["write"]) == 1
+    assert len(seen[fail_at]) == 2
+    assert seen[fail_at][0] is not seen[fail_at][1]
+    assert len(seen["builds"]) == (1 if fail_at == "ticket" else 2)
+    assert seen["builds"][-1] is seen["tracked"][-1] is seen["progress"][-1]
+    assert seen["ticket"][-1] is seen["write"][0]
+    with sqlite_engine.connect() as conn:
+        state = get_job_state(conn, "ci-sync-pr-events")
+        assert state.last_status == "succeeded"
+        assert state.watermark["last_build_source_prow_row_id_seen"] == 1

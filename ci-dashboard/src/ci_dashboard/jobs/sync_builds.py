@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Any, Mapping
 
 from sqlalchemy import text
@@ -17,6 +18,7 @@ from ci_dashboard.jobs.build_url_matcher import (
     classify_cloud_phase,
     normalize_build_url,
 )
+from ci_dashboard.jobs.job_reads import read_job_batch
 from ci_dashboard.jobs.state_store import (
     get_job_state,
     mark_job_failed,
@@ -370,16 +372,16 @@ def run_sync_builds(
     now: datetime | None = None,
 ) -> SyncBuildsSummary:
     summary = SyncBuildsSummary()
-    watermark = 0
 
-    with engine.begin() as connection:
-        watermark = load_watermark(connection)
+    with read_job_batch(engine, load_watermark) as (connection, watermark):
         mark_job_started(connection, JOB_NAME, {"last_source_prow_row_id": watermark})
 
     try:
         while True:
-            with engine.begin() as connection:
-                source_rows = fetch_source_rows(connection, watermark, settings.jobs.batch_size)
+            load_rows = partial(
+                fetch_source_rows, after_id=watermark, batch_size=settings.jobs.batch_size,
+            )
+            with read_job_batch(engine, load_rows) as (connection, source_rows):
                 if not source_rows:
                     break
                 build_rows, skipped_rows = normalize_build_batch(source_rows)
@@ -429,11 +431,13 @@ def run_sync_builds(
             mark_job_succeeded(connection, JOB_NAME, {"last_source_prow_row_id": watermark})
         return summary
     except Exception as exc:
-        with engine.begin() as connection:
+        # The local position can be ahead of a rolled-back batch. Read the
+        # committed position even when the outcome of COMMIT was ambiguous.
+        with read_job_batch(engine, load_watermark) as (connection, committed):
             mark_job_failed(
                 connection,
                 JOB_NAME,
-                {"last_source_prow_row_id": watermark},
+                {"last_source_prow_row_id": committed},
                 str(exc),
             )
         raise

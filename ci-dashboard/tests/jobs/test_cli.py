@@ -170,7 +170,8 @@ def test_cli_sync_builds_dispatch(monkeypatch) -> None:
     called: dict[str, object] = {}
 
     monkeypatch.setattr(cli, "get_settings", _settings)
-    monkeypatch.setattr(cli, "build_engine", lambda settings: "engine")
+    build_engine = Mock(return_value="engine")
+    monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(
         cli,
         "run_sync_builds",
@@ -180,6 +181,7 @@ def test_cli_sync_builds_dispatch(monkeypatch) -> None:
     monkeypatch.setattr("sys.argv", ["ci-dashboard", "sync-builds"])
 
     assert cli.main() == 0
+    build_engine.assert_called_once_with(_settings(), retry_connect_timeout=True)
     assert called["log_level"] == "INFO"
     assert isinstance(called["summary"], SyncBuildsSummary)
 
@@ -256,7 +258,8 @@ def test_cli_backfill_jenkins_timings_dispatch(monkeypatch) -> None:
 def test_cli_sync_pr_events_dispatch(monkeypatch) -> None:
     called: dict[str, object] = {}
     monkeypatch.setattr(cli, "get_settings", _settings)
-    monkeypatch.setattr(cli, "build_engine", lambda settings: called.setdefault("engine", "engine"))
+    build_engine = Mock(return_value="engine")
+    monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(cli, "configure_logging", lambda level: None)
     monkeypatch.setattr(
         cli,
@@ -266,7 +269,7 @@ def test_cli_sync_pr_events_dispatch(monkeypatch) -> None:
     monkeypatch.setattr("sys.argv", ["ci-dashboard", "sync-pr-events"])
 
     assert cli.main() == 0
-    assert called["engine"] == "engine"
+    build_engine.assert_called_once_with(_settings(), retry_connect_timeout=True)
     assert isinstance(called["summary"], SyncPrEventsSummary)
 
 
@@ -369,7 +372,8 @@ def test_cli_repair_job_names_dispatch(monkeypatch) -> None:
 def test_cli_refresh_build_derived_dispatch(monkeypatch) -> None:
     called: dict[str, object] = {}
     monkeypatch.setattr(cli, "get_settings", _settings)
-    monkeypatch.setattr(cli, "build_engine", lambda settings: called.setdefault("engine", "engine"))
+    build_engine = Mock(return_value="engine")
+    monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(cli, "configure_logging", lambda level: None)
     monkeypatch.setattr(
         cli,
@@ -382,7 +386,7 @@ def test_cli_refresh_build_derived_dispatch(monkeypatch) -> None:
     monkeypatch.setattr("sys.argv", ["ci-dashboard", "refresh-build-derived"])
 
     assert cli.main() == 0
-    assert called["engine"] == "engine"
+    build_engine.assert_called_once_with(_settings(), retry_connect_timeout=True)
     assert isinstance(called["summary"], RefreshBuildDerivedSummary)
 
 

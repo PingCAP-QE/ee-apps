@@ -2,7 +2,9 @@ import json
 from datetime import datetime
 
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
 from ci_dashboard.jobs.state_store import get_job_state
@@ -843,3 +845,80 @@ def test_sync_builds_helper_branches() -> None:
 
     with pytest.raises(ValueError, match="Unsupported JSON object"):
         _parse_json_object("[]")
+
+
+def _sync_settings(batch_size: int = 10) -> Settings:
+    return Settings(
+        database=DatabaseSettings(
+            url="sqlite+pysqlite:///:memory:", host=None, port=None, user=None, password=None,
+            database=None, ssl_ca=None,
+        ),
+        jobs=JobSettings(batch_size=batch_size),
+        log_level="INFO",
+    )
+
+
+@pytest.mark.parametrize("source", ["FROM ci_job_state", "FROM prow_jobs"])
+def test_sync_builds_reconnects_before_processing(sqlite_engine, source):
+    settings = _sync_settings()
+    reads = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect(conn, clause, multiparams, params, options):
+        if source in str(clause):
+            reads.append(conn)
+            if len(reads) == 1:
+                conn.invalidate()
+                raise OperationalError(
+                    str(clause), params, MySQLError(2006, "disconnected"), connection_invalidated=True,
+                )
+
+    assert run_sync_builds(sqlite_engine, settings).rows_written == 0
+    assert len(reads) == 2
+    assert reads[0] is not reads[1]
+
+
+@pytest.mark.parametrize("commit_applied", [False, True])
+def test_sync_failure_reports_only_committed_progress(sqlite_engine, monkeypatch, commit_applied):
+    with sqlite_engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO prow_jobs (
+                  id, prowJobId, namespace, jobName, type, state, org, repo, url, startTime
+                ) VALUES (
+                  :id, :job, 'prow', 'unit', 'periodic', 'success', 'a', 'b', :url, '2026-04-10 00:00:00'
+                )
+            """),
+            [{"id": n, "job": f"job-{n}", "url": f"https://example.test/{n}"} for n in (1, 2)],
+        )
+    attempts = []
+    commit = sqlite_engine.dialect.do_commit
+
+    def lose_acknowledgement(dbapi_connection):
+        commit(dbapi_connection)
+        monkeypatch.setattr(sqlite_engine.dialect, "do_commit", commit)
+        raise OperationalError(None, {}, MySQLError(2013, "lost commit response"), connection_invalidated=True)
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect(conn, clause, multiparams, params, options):
+        if "INSERT INTO ci_job_state" in str(clause) and params["last_status"] == "running":
+            position = json.loads(params["watermark_json"])["last_source_prow_row_id"]
+            attempts.append(position)
+            if position == 2 and commit_applied:
+                monkeypatch.setattr(sqlite_engine.dialect, "do_commit", lose_acknowledgement)
+            elif position == 2:
+                conn.invalidate()
+                raise OperationalError(
+                    str(clause), params, MySQLError(2013, "disconnected"), connection_invalidated=True,
+                )
+
+    with pytest.raises(OperationalError):
+        run_sync_builds(sqlite_engine, _sync_settings(batch_size=1))
+
+    assert attempts == [0, 1, 2]
+    with sqlite_engine.connect() as conn:
+        state = get_job_state(conn, "ci-sync-builds")
+        assert state.last_status == "failed"
+        expected = [1, 2] if commit_applied else [1]
+        assert conn.scalars(text("SELECT source_prow_row_id FROM ci_l1_builds ORDER BY 1")).all() == expected
+        assert state.watermark == {"last_source_prow_row_id": expected[-1]}
