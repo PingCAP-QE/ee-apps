@@ -7,7 +7,7 @@ from typing import Any, Mapping
 
 import httpx
 from sqlalchemy import bindparam, column, or_, select, table, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.models import ArchiveErrorLogsSummary
@@ -16,6 +16,7 @@ from ci_dashboard.jobs.build_url_matcher import (
     GCP_HOST,
     TENCENT_HOST,
 )
+from ci_dashboard.jobs.error_candidates import read_error_candidates
 from ci_dashboard.jobs.gcs_client import GCSUploader, parse_gcs_uri
 from ci_dashboard.jobs.jenkins_client import JenkinsClient, extract_console_signal_excerpts
 
@@ -156,9 +157,9 @@ def run_archive_error_logs(
     summary = ArchiveErrorLogsSummary()
     resolved_limit = limit or settings.archive.build_limit
 
-    with engine.begin() as connection:
+    def load_candidates(connection: Connection):
         if build_id is not None:
-            candidates = list(
+            return list(
                 connection.execute(
                     FETCH_CANDIDATE_BUILD_BY_ID_FORCE if force else FETCH_CANDIDATE_BUILD_BY_ID,
                     {
@@ -167,12 +168,13 @@ def run_archive_error_logs(
                     },
                 ).mappings()
             )
-        else:
-            query = _archive_scan(
-                orgs=settings.archive.scan_orgs, force=force, limit=resolved_limit,
-                lookback_days=settings.archive.scan_lookback_days,
-            )
-            candidates = list(connection.execute(query).mappings())
+        query = _archive_scan(
+            orgs=settings.archive.scan_orgs, force=force, limit=resolved_limit,
+            lookback_days=settings.archive.scan_lookback_days,
+        )
+        return list(connection.execute(query).mappings())
+
+    candidates = read_error_candidates(engine, load_candidates)
 
     if not candidates:
         return summary

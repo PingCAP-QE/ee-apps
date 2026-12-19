@@ -5,10 +5,11 @@ import logging
 from typing import Any, Mapping
 
 from sqlalchemy import bindparam, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.models import AnalyzeErrorsSummary, ErrorClassification, ReviewErrorSummary
+from ci_dashboard.jobs.error_candidates import read_error_candidates
 from ci_dashboard.jobs.gcs_client import GCSReader, parse_gcs_uri
 from ci_dashboard.jobs.jenkins_client import JenkinsClient
 from ci_dashboard.jobs.llm_classifier import LLMClassifier, build_llm_classifier
@@ -279,7 +280,7 @@ def run_analyze_errors(
     resolved_limit = limit or settings.archive.build_limit
     pending_updates: list[dict[str, Any]] = []
 
-    with engine.begin() as connection:
+    def load_candidates(connection: Connection):
         if build_id is not None:
             candidates = list(
                 connection.execute(
@@ -297,7 +298,9 @@ def run_analyze_errors(
                 limit=resolved_limit,
                 force=force,
             )
-        pod_evidence_by_build_id = _load_pod_evidence_by_build_id(connection, candidates)
+        return candidates, _load_pod_evidence_by_build_id(connection, candidates)
+
+    candidates, pod_evidence_by_build_id = read_error_candidates(engine, load_candidates)
 
     if not candidates:
         return summary

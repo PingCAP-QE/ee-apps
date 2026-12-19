@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from unittest.mock import Mock
 
 import pytest
 
@@ -389,7 +390,8 @@ def test_cli_archive_error_logs_dispatch(monkeypatch, caplog) -> None:
     caplog.set_level("INFO")
     called: dict[str, object] = {}
     monkeypatch.setattr(cli, "get_settings", _settings)
-    monkeypatch.setattr(cli, "build_engine", lambda settings: called.setdefault("engine", "engine"))
+    build_engine = Mock(return_value="engine")
+    monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(cli, "configure_logging", lambda level: None)
     monkeypatch.setattr(
         cli,
@@ -405,7 +407,7 @@ def test_cli_archive_error_logs_dispatch(monkeypatch, caplog) -> None:
     )
 
     assert cli.main() == 0
-    assert called["engine"] == "engine"
+    build_engine.assert_called_once_with(_settings(), retry_connect_timeout=True)
     assert isinstance(called["summary"], ArchiveErrorLogsSummary)
     assert "archived=1 skipped=0 failed=0" in caplog.text
 
@@ -413,7 +415,8 @@ def test_cli_archive_error_logs_dispatch(monkeypatch, caplog) -> None:
 def test_cli_analyze_errors_dispatch(monkeypatch) -> None:
     called: dict[str, object] = {}
     monkeypatch.setattr(cli, "get_settings", _settings)
-    monkeypatch.setattr(cli, "build_engine", lambda settings: called.setdefault("engine", "engine"))
+    build_engine = Mock(return_value="engine")
+    monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(cli, "configure_logging", lambda level: None)
     monkeypatch.setattr(
         cli,
@@ -429,7 +432,7 @@ def test_cli_analyze_errors_dispatch(monkeypatch) -> None:
     )
 
     assert cli.main() == 0
-    assert called["engine"] == "engine"
+    build_engine.assert_called_once_with(_settings(), retry_connect_timeout=True)
     assert isinstance(called["summary"], AnalyzeErrorsSummary)
 
 
