@@ -1,8 +1,9 @@
-"""Read the input to the log archive and error analysis jobs."""
+"""Read candidates for log archival, error analysis and flaky issue sync."""
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable
 from typing import TypeVar
@@ -31,7 +32,7 @@ def read_error_candidates(engine: Engine, load: Callable[[Connection], _T]) -> _
         if (
             not exc.connection_invalidated
             or code not in (2006, 2013)
-            or not (exc.statement or "").lstrip().upper().startswith("SELECT ")
+            or not re.match(r"\s*SELECT\s", exc.statement or "", re.IGNORECASE)
         ):
             raise
         LOG.warning("Retrying error candidate scan after MySQL disconnect (errno=%s)", code)

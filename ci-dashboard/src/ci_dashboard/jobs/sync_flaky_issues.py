@@ -28,6 +28,7 @@ from ci_dashboard.common.models import (
     SyncFlakyIssuesSummary,
 )
 from ci_dashboard.common.sql_helpers import chunked
+from ci_dashboard.jobs.error_candidates import read_error_candidates
 from ci_dashboard.jobs.state_store import (
     get_job_state,
     mark_job_failed,
@@ -124,9 +125,7 @@ def run_sync_flaky_issues(engine: Engine, settings: Settings) -> SyncFlakyIssues
     summary = SyncFlakyIssuesSummary()
 
     try:
-        with engine.begin() as connection:
-            source_rows = _fetch_source_issue_rows(connection, DEFAULT_FLAKY_ISSUE_REPOS)
-            existing_rows = _load_existing_issue_rows(connection)
+        source_rows, existing_rows = read_error_candidates(engine, _read_issue_snapshot)
 
         summary.source_rows_scanned = len(source_rows)
         source_issue_keys = sorted({(str(row["repo"]), int(row["number"])) for row in source_rows})
@@ -507,6 +506,14 @@ def _load_watermark(connection: Connection) -> dict[str, Any]:
     }
 
 
+def _read_issue_snapshot(
+    connection: Connection,
+) -> tuple[list[dict[str, Any]], dict[tuple[str, int], dict[str, Any]]]:
+    # Stale cleanup compares these two sets. Discard both if either read fails.
+    source = _fetch_source_issue_rows(connection, DEFAULT_FLAKY_ISSUE_REPOS)
+    return source, _load_existing_issue_rows(connection)
+
+
 def _fetch_source_issue_rows(
     connection: Connection,
     repos: tuple[str, ...],
@@ -523,7 +530,6 @@ def _fetch_source_issue_rows(
               gt.number,
               gt.title,
               gt.body,
-              gt.comments,
               gt.state,
               gt.created_at,
               gt.updated_at,

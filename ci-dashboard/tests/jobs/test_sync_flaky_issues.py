@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from urllib import error as urllib_error
 
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
 from ci_dashboard.common.github_auth import (
@@ -2158,3 +2160,92 @@ def test_sync_handles_unavailable_app_for_external_link_only(
                 "SELECT pr_repo, pr_number FROM ci_l1_flaky_issue_pr_links"
             )).one() == (target, 43)
     assert calls == [target]
+
+
+@pytest.mark.parametrize("failure", ["source", "existing", "persistent", "write"])
+def test_sync_restarts_only_the_flaky_issue_snapshot(sqlite_engine, failure):
+    _insert_issue_ticket(
+        sqlite_engine, ticket_id=1, repo="pingcap/tidb", number=42,
+        title="Flaky test: TestSnapshot", state="open",
+        created_at="2026-04-10T12:00:00Z", updated_at="2026-04-11T12:00:00Z",
+        comments=[{"body": "unused"}], timeline=[],
+    )
+    sources, existing, writes = [], [], []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect(conn, clause, multiparams, params, options):
+        sql = str(clause)
+        if "FROM github_tickets gt" in sql:
+            sources.append((conn, sql))
+            should_fail = failure == "persistent" or (failure == "source" and len(sources) == 1)
+        elif "SELECT repo, issue_number, issue_branch" in sql:
+            existing.append(conn)
+            should_fail = failure == "existing" and len(existing) == 1
+        elif "INSERT INTO ci_l1_flaky_issues" in sql:
+            writes.append(conn)
+            should_fail = failure == "write" and len(writes) == 1
+        else:
+            return
+        if should_fail:
+            conn.invalidate()
+            raise OperationalError(
+                sql, params, MySQLError(2013, "read timed out"), connection_invalidated=True,
+            )
+
+    if failure in ("write", "persistent"):
+        with pytest.raises(OperationalError):
+            run_sync_flaky_issues(sqlite_engine, _settings())
+        assert len(writes) == (1 if failure == "write" else 0)
+    else:
+        result = run_sync_flaky_issues(sqlite_engine, _settings())
+        assert result.source_rows_scanned == result.rows_written == len(writes) == 1
+        assert sources[-1][0] is existing[-1]
+
+    assert len(sources) == (1 if failure == "write" else 2)
+    if len(sources) == 2:
+        assert sources[0][0] is not sources[1][0]
+    with sqlite_engine.connect() as conn:
+        state = get_job_state(conn, "ci-sync-flaky-issues")
+        count = conn.scalar(text("SELECT count(*) FROM ci_l1_flaky_issues"))
+    if failure in ("write", "persistent"):
+        assert state.last_status == "failed"
+        assert not state.watermark.get("last_ticket_updated_at")
+        assert count == 0
+    else:
+        assert state.last_status == "succeeded"
+        assert state.watermark == {"last_ticket_updated_at": "2026-04-11T12:00:00Z"}
+        assert count == 1
+    assert "gt.comments" not in sources[-1][1]
+
+
+def test_lost_snapshot_preserves_flaky_issues_and_watermark(sqlite_engine):
+    for number in (1, 2):
+        _insert_issue_ticket(
+            sqlite_engine, ticket_id=number, repo="pingcap/tidb", number=number,
+            title=f"Flaky test: TestCase{number}", state="open",
+            created_at="2026-04-10T12:00:00Z", updated_at=f"2026-04-1{number}T12:00:00Z",
+            timeline=[],
+        )
+    run_sync_flaky_issues(sqlite_engine, _settings())
+    with sqlite_engine.begin() as conn:
+        conn.execute(text("DELETE FROM github_tickets WHERE number = 2"))
+
+    attempts = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def lose_existing_rows(conn, clause, multiparams, params, options):
+        if "SELECT repo, issue_number, issue_branch" in str(clause):
+            attempts.append(conn)
+            conn.invalidate()
+            raise OperationalError(
+                str(clause), params, MySQLError(2013, "disconnected"), connection_invalidated=True,
+            )
+
+    with pytest.raises(OperationalError):
+        run_sync_flaky_issues(sqlite_engine, _settings(force_flaky_stale_cleanup=True))
+    assert len(attempts) == 2
+    with sqlite_engine.connect() as conn:
+        state = get_job_state(conn, "ci-sync-flaky-issues")
+        assert state.last_status == "failed"
+        assert state.watermark == {"last_ticket_updated_at": "2026-04-12T12:00:00Z"}
+        assert conn.scalar(text("SELECT count(*) FROM ci_l1_flaky_issues")) == 2
