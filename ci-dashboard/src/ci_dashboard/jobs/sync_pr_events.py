@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Mapping
 
 from sqlalchemy import text
@@ -12,6 +13,7 @@ from sqlalchemy.engine import Connection, Engine
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.models import SyncPrEventsSummary
 from ci_dashboard.common.sql_helpers import chunked
+from ci_dashboard.jobs.job_reads import read_job_batch, read_job_snapshot
 from ci_dashboard.jobs.retest_parser import is_supported_retest_command
 from ci_dashboard.jobs.state_store import (
     get_job_state,
@@ -80,18 +82,20 @@ def run_sync_pr_events(engine: Engine, settings: Settings) -> SyncPrEventsSummar
 
     summary = SyncPrEventsSummary()
 
+    def load_candidates(connection: Connection) -> tuple[set[tuple[str, int]], int]:
+        # Keep the build position and both candidate queries in one snapshot.
+        return _get_candidate_prs(connection, watermark), _load_build_watermark(connection)
+
     try:
-        with engine.begin() as connection:
-            candidate_prs = _get_candidate_prs(connection, watermark)
-            build_watermark = _load_build_watermark(connection)
+        candidate_prs, build_watermark = read_job_snapshot(engine, load_candidates)
 
         summary.candidate_prs = len(candidate_prs)
         summary.last_build_source_prow_row_id_seen = build_watermark
         max_ticket_updated_at = watermark.get("last_ticket_updated_at")
 
         for batch in chunked(sorted(candidate_prs), settings.jobs.batch_size):
-            with engine.begin() as connection:
-                tickets = _fetch_ticket_rows(connection, batch)
+            load_tickets = partial(_fetch_ticket_rows, pr_keys=batch)
+            with read_job_batch(engine, load_tickets) as (connection, tickets):
                 summary.batches_processed += 1
                 summary.ticket_rows_fetched += len(tickets)
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import DatabaseSettings, JobSettings, Settings
 from ci_dashboard.jobs import refresh_build_derived
@@ -962,3 +964,23 @@ def test_refresh_flaky_signals_time_window_skips_branch_and_case_phases(sqlite_e
     assert rows[0]["failure_category"] == "FLAKY_TEST"
     assert rows[1]["target_branch"] is None
     assert rows[1]["is_flaky"] == 1
+
+
+def test_impacted_group_read_recovers_only_interrupted_chunk(sqlite_engine):
+    ids = [_insert_build(sqlite_engine, source_prow_job_id=f"test-{n}", pr_number=n) for n in (1, 2)]
+    reads = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect(conn, clause, multiparams, params, options):
+        if "SELECT DISTINCT repo_full_name, pr_number, job_name" in str(clause):
+            reads.append(conn)
+            if len(reads) == 2:
+                conn.invalidate()
+                raise OperationalError(
+                    str(clause), params, MySQLError(2013, "disconnected"), connection_invalidated=True,
+                )
+
+    groups = refresh_build_derived._collect_impacted_groups(sqlite_engine, ids, chunk_size=1)
+    assert [g["pr_number"] for g in groups] == [1, 2]
+    assert len(reads) == 3
+    assert reads[1] is not reads[2]

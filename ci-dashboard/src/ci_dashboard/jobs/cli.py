@@ -259,7 +259,7 @@ def main() -> int:
     configure_logging(settings.log_level)
 
     if args.command == "sync-builds":
-        engine = build_engine(settings)
+        engine = build_engine(settings, retry_connect_timeout=True)
         summary = run_sync_builds(engine, settings)
         logging.getLogger(__name__).info("sync-builds finished", extra={"summary": summary.__dict__})
         return 0
@@ -300,7 +300,7 @@ def main() -> int:
         return 0
 
     if args.command == "sync-pr-events":
-        engine = build_engine(settings)
+        engine = build_engine(settings, retry_connect_timeout=True)
         summary = run_sync_pr_events(engine, settings)
         logging.getLogger(__name__).info("sync-pr-events finished", extra={"summary": summary.__dict__})
         return 0
@@ -353,7 +353,7 @@ def main() -> int:
         return 0
 
     if args.command == "refresh-build-derived":
-        engine = build_engine(settings)
+        engine = build_engine(settings, retry_connect_timeout=True)
         summary = run_refresh_build_derived(engine, settings)
         logging.getLogger(__name__).info(
             "refresh-build-derived finished",

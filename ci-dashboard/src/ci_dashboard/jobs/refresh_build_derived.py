@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import logging
+from functools import partial
 from typing import Any, Mapping
 
 from sqlalchemy import text
@@ -13,6 +14,7 @@ from ci_dashboard.common.models import RefreshBuildDerivedSummary
 from ci_dashboard.common.sql_helpers import chunked
 from ci_dashboard.jobs.build_url_matcher import classify_cloud_phase, normalize_build_url
 from ci_dashboard.jobs.flaky import BuildAttempt, compute_group_flags, parse_datetime
+from ci_dashboard.jobs.job_reads import read_job_snapshot
 from ci_dashboard.jobs.state_store import (
     get_job_state,
     mark_job_failed,
@@ -521,9 +523,8 @@ def _collect_impacted_groups(
     seen_group_keys: set[tuple[str, int, str]] = set()
     groups: list[dict[str, Any]] = []
     for build_id_chunk in chunked(impacted_build_ids, chunk_size):
-        with engine.begin() as connection:
-            rows = list(_fetch_impacted_groups(connection, build_id_chunk))
-        for row in rows:
+        load_groups = partial(_fetch_impacted_groups, impacted_build_ids=build_id_chunk)
+        for row in read_job_snapshot(engine, load_groups):
             group = _normalize_group(row)
             group_key = _group_key(group)
             if group_key in seen_group_keys:
@@ -1096,7 +1097,7 @@ def _fetch_impacted_groups(connection: Connection, impacted_build_ids: list[int]
             """
         ),
         _build_id_params(impacted_build_ids, "group_id"),
-    ).mappings()
+    ).mappings().all()
 
 
 def _fetch_group_builds_for_groups(
