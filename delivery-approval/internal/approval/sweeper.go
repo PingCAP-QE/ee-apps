@@ -73,18 +73,38 @@ func (s *Sweeper) batch() int {
 	return s.Batch
 }
 
+// listExpired retries only the read, before any revocations or notifications.
+func (s *Sweeper) listExpired(ctx context.Context, now time.Time) ([]*store.Request, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	batch := s.batch()
+	first, stopFirst := context.WithTimeout(ctx, 5*time.Second)
+	expired, err := s.Store.ListExpired(first, now, batch)
+	stopFirst()
+	timedOut := errors.Is(err, context.DeadlineExceeded)
+	if ctx.Err() != nil || (!timedOut && !store.IsDisconnect(err)) {
+		return expired, err
+	}
+	expired, err = s.Store.ListExpired(ctx, now, batch)
+	if !timedOut || !store.IsDisconnect(err) {
+		return expired, err
+	}
+	// A stalled first read can be followed by a dead pooled connection.
+	// Give the pool a moment before one last read within the same deadline.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.Store.ListExpired(ctx, now, batch)
+}
+
 func (s *Sweeper) sweep(ctx context.Context) {
 	now := time.Now().UTC()
-	// Only replay the read, before any revocations, transitions or notifications.
-	// Reserve half of the budget for a fresh connection if the first read stalls.
-	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	first, stopFirst := context.WithTimeout(readCtx, 5*time.Second)
-	expired, err := s.Store.ListExpired(first, now, s.batch())
-	stopFirst()
-	if (store.IsDisconnect(err) || errors.Is(err, context.DeadlineExceeded)) && readCtx.Err() == nil {
-		expired, err = s.Store.ListExpired(readCtx, now, s.batch())
-	}
-	cancel()
+	expired, err := s.listExpired(ctx, now)
 	if err != nil {
 		// Driver errors may include private data. Only log the category.
 		reason := "query"
