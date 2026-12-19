@@ -6404,6 +6404,287 @@ def test_ci_weekly_cost_sections_only_query_requested_panels(
         }
 
 
+def test_ci_weekly_cost_overview_checks_public_lineage_once(
+    sqlite_engine,
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 19))
+    _insert_ci_weekly_cost_budget(
+        sqlite_engine,
+        vendor="gcp",
+        account_id="pingcap-testing-account",
+        budget_name="CI overview active plan",
+    )
+    reads = []
+
+    def capture(_connection, _cursor, statement, _parameters, context, _executemany):
+        if "FROM cost_attribution_daily c" in statement:
+            reads.append((statement, context.compiled_parameters))
+
+    event.listen(sqlite_engine, "before_cursor_execute", capture)
+    try:
+        response = api_client.get("/api/v1/pages/ci-weekly-cost", params={"section": "overview"})
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", capture)
+
+    assert response.status_code == 200
+    assert len(reads) == 1  # Both overview panels still share one daily-cost query.
+    statement, parameters = reads[0]
+    assert statement.count("FROM cost_bq_export_summary_daily") == 1
+    assert statement.count("c.usage_date BETWEEN") == 2
+    base, correction = statement.split("UNION ALL")
+    assert "cost_bq_export_summary_daily" not in base
+    assert "WHERE c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account'" in correction
+    assert "c.sku_name LIKE 'Compute Flexible Committed Use Discounts%'" in correction
+    assert parameters == [{"start_date": date(2026, 9, 1), "end_date": date(2026, 12, 19)}]
+    payload = response.json()
+    assert payload["meta"]["calendar_timezone"] == "UTC"
+    assert payload["last_complete_week"] == {
+        "start_date": "2026-12-06", "end_date": "2026-12-12",
+    }
+    assert payload["last_complete_month"] == {
+        "start_date": "2026-11-01", "end_date": "2026-11-30",
+    }
+    assert payload["budget_period_cost"]["accounts"][0]["period"] == {
+        "start_date": "2026-09-01", "end_date": "2026-12-19",
+    }
+
+
+def _insert_ci_overview_facts(sqlite_engine, facts, sources=()) -> None:
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("""
+            INSERT INTO cost_attribution_daily (
+                usage_date, vendor, account_id, sku_name, list_cost, net_cost, currency,
+                source_summary_row_hash, dimension_hash, attribution_source, attribution_status
+            ) VALUES (
+                :usage_date, :vendor, :account_id, :sku_name, :list_cost, :net_cost, :currency,
+                :source_summary_row_hash, :dimension_hash, 'fixture', 'matched'
+            )
+        """), [
+            {
+                "usage_date": "2026-12-10", "vendor": "gcp",
+                "account_id": "pingcap-testing-account",
+                "sku_name": "Compute Flexible Committed Use Discounts test",
+                "list_cost": 13, "net_cost": 6.5, "currency": "USD",
+                "source_summary_row_hash": "lineage", "dimension_hash": f"overview-{index}",
+                **fact,
+            }
+            for index, fact in enumerate(facts)
+        ])
+        if sources:
+            connection.execute(text("""
+                INSERT INTO cost_bq_export_summary_daily (
+                    vendor, account_id, usage_date, export_partition_date,
+                    source_row_hash, source_schema_version
+                ) VALUES (
+                    :vendor, :account_id, :usage_date, :export_partition_date,
+                    :source_row_hash, :source_schema_version
+                )
+            """), [
+                {
+                    "vendor": "gcp", "account_id": "pingcap-testing-account",
+                    "usage_date": "2026-12-10", "export_partition_date": "2026-12-11",
+                    "source_row_hash": "lineage", "source_schema_version": "pub_ci_qa_usd_v1",
+                    **source,
+                }
+                for source in sources
+            ])
+
+
+@pytest.mark.parametrize(
+    ("fact", "sources", "expected_list", "expected_net"),
+    [
+        pytest.param({}, [], 0, 6.5, id="legacy-cud-keeps-net"),
+        pytest.param({}, [{}], 13, 6.5, id="public-cud"),
+        pytest.param({}, [{}, {"export_partition_date": "2026-12-12"}], 13, 6.5,
+                     id="duplicate-export-does-not-multiply"),
+        pytest.param({}, [{"usage_date": "2026-12-09"}], 0, 6.5, id="same-hash-wrong-day"),
+        pytest.param({}, [{"account_id": "other"}], 0, 6.5, id="same-hash-wrong-account"),
+        pytest.param({}, [{"vendor": "aws"}], 0, 6.5, id="same-hash-wrong-vendor"),
+        pytest.param({}, [{"source_schema_version": "legacy"}], 0, 6.5, id="wrong-profile"),
+        pytest.param({}, [{"source_row_hash": "unrelated"}], 0, 6.5, id="wrong-hash"),
+        pytest.param({"source_summary_row_hash": None}, [{"source_row_hash": ""}], 0, 6.5,
+                     id="null-lineage-does-not-match-empty"),
+        pytest.param({"sku_name": None}, [], 13, 6.5, id="null-sku-is-not-cud"),
+        pytest.param({"sku_name": "Compute Flexible Committed Use Discount"}, [], 13, 6.5,
+                     id="similar-sku-is-not-cud"),
+        pytest.param({"currency": "CNY"}, [{}], 2, 1, id="public-cud-cny"),
+        pytest.param({"currency": "CNY"}, [], 0, 1, id="legacy-cud-cny"),
+        pytest.param({"list_cost": None, "net_cost": None}, [{}], 0, 0, id="null-amounts"),
+        pytest.param({"list_cost": None}, [{}], 0, 6.5, id="null-list-keeps-net"),
+        pytest.param({"net_cost": None}, [{}], 13, 0, id="null-net-keeps-list"),
+        pytest.param({"list_cost": -13, "net_cost": -6.5, "currency": "CNY"}, [{}], -2, -1,
+                     id="negative-public-cud-cny"),
+        pytest.param({"list_cost": -13, "net_cost": -6.5, "sku_name": "adjustment"}, [],
+                     -13, -6.5, id="negative-ordinary-adjustment"),
+        pytest.param({"vendor": "tencent", "account_id": "100050658403", "currency": "CNY"},
+                     [], 2, 1, id="tencent-does-not-exclude-cud-names"),
+        pytest.param({"account_id": "other"}, [{"account_id": "other"}], 0, 0,
+                     id="foreign-gcp-account"),
+        pytest.param({"account_id": "100050658403"}, [], 0, 0, id="wrong-vendor-account-pair"),
+        pytest.param({"vendor": "tencent"}, [], 0, 0, id="wrong-tencent-account"),
+        pytest.param({"vendor": "aws"}, [], 0, 0, id="foreign-vendor"),
+    ],
+)
+def test_ci_weekly_overview_lineage_amounts_match_shared_reports(
+    sqlite_engine, api_client, monkeypatch, fact, sources, expected_list, expected_net
+):
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 19))
+    for vendor, account_id, basis in [
+        ("gcp", "pingcap-testing-account", "list_cost"),
+        ("tencent", "100050658403", "net_cost"),
+    ]:
+        _insert_cost_source(sqlite_engine, vendor=vendor, account_id=account_id, purpose="QA")
+        _insert_ci_weekly_cost_budget(
+            sqlite_engine, vendor=vendor, account_id=account_id,
+            budget_name=f"CI {vendor} lineage plan", cost_basis=basis,
+        )
+    _insert_ci_overview_facts(sqlite_engine, [fact], sources)
+
+    response = api_client.get("/api/v1/pages/ci-weekly-cost", params={"section": "overview"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    history = {
+        (series["cost_source"], series["cost_metric"]): series["points"][-1]["cost"]
+        for series in payload["weekly_cost_history"]["series"]
+    }
+    is_tencent = fact.get("vendor") == "tencent"
+    assert history == {
+        ("gcp:pingcap-testing-account", "list_cost"): 0 if is_tencent else expected_list,
+        ("gcp:pingcap-testing-account", "net_cost"): 0 if is_tencent else expected_net,
+        ("tencent:100050658403", "list_cost"): expected_list if is_tencent else 0,
+        ("tencent:100050658403", "net_cost"): expected_net if is_tencent else 0,
+    }
+    expected_basis = [0 if is_tencent else expected_list, expected_net if is_tencent else 0]
+    assert [a["last_complete_week"]["actual_cost"] for a in payload["accounts"]] == expected_basis
+    assert [a["points"][-1]["cumulative_budget_basis_cost"]
+            for a in payload["budget_period_cost"]["accounts"]] == expected_basis
+
+    full = api_client.get("/api/v1/pages/ci-weekly-cost")
+    qa = api_client.get("/api/v1/pages/weekly-cost")
+    cost = api_client.get("/api/v1/pages/cost-trend", params={
+        "start_date": "2026-12-06", "end_date": "2026-12-12", "granularity": "day",
+        "cost_source": "gcp:pingcap-testing-account,tencent:100050658403",
+    })
+    assert full.status_code == qa.status_code == cost.status_code == 200
+    for key, value in payload.items():
+        assert full.json()[key] == value
+    assert [a["total_cost"] for a in full.json()["last_week_category_share"]["accounts"]] == (
+        expected_basis
+    )
+    assert qa.json()["summary"]["last_week_cost"] == expected_list
+    assert cost.json()["meta"]["summary"]["list_cost"] == expected_list
+    assert cost.json()["meta"]["summary"]["net_cost"] == expected_net
+
+
+def test_ci_weekly_overview_converts_each_row_before_adding_public_cud(
+    sqlite_engine, api_client, monkeypatch
+):
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 19))
+    for vendor, account_id, basis in [
+        ("gcp", "pingcap-testing-account", "list_cost"),
+        ("tencent", "100050658403", "net_cost"),
+    ]:
+        _insert_ci_weekly_cost_budget(
+            sqlite_engine, vendor=vendor, account_id=account_id,
+            budget_name=f"CI {vendor} mixed currency plan", cost_basis=basis,
+        )
+    _insert_ci_overview_facts(sqlite_engine, [
+        {"sku_name": "ordinary", "list_cost": 10, "net_cost": 8},
+        {"currency": "CNY", "list_cost": 65, "net_cost": -13},
+        {"sku_name": None, "currency": "CNY", "list_cost": 13, "net_cost": 6.5},
+        {"list_cost": 100, "net_cost": -5, "source_summary_row_hash": "legacy"},
+        {"list_cost": -1, "net_cost": -1},  # A second allocation of the same public lineage.
+        {"sku_name": None, "list_cost": None, "net_cost": None},
+        {"vendor": "tencent", "account_id": "100050658403", "list_cost": 5, "net_cost": 4},
+        {"vendor": "tencent", "account_id": "100050658403", "currency": "CNY",
+         "list_cost": 65, "net_cost": 32.5},
+    ], [{}, {"export_partition_date": "2026-12-12"}])
+
+    response = api_client.get("/api/v1/pages/ci-weekly-cost", params={"section": "overview"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    # GCP list=10+65/6.5+13/6.5-1; net=8-13/6.5+6.5/6.5-5-1.
+    # Tencent list=5+65/6.5; net=4+32.5/6.5. Duplicate exports never duplicate allocations.
+    assert {
+        (s["cost_source"], s["cost_metric"]): s["points"][-1]["cost"]
+        for s in payload["weekly_cost_history"]["series"]
+    } == {
+        ("gcp:pingcap-testing-account", "list_cost"): 21,
+        ("gcp:pingcap-testing-account", "net_cost"): 1,
+        ("tencent:100050658403", "list_cost"): 15,
+        ("tencent:100050658403", "net_cost"): 9,
+    }
+    assert [a["last_complete_week"]["actual_cost"] for a in payload["accounts"]] == [21, 9]
+    assert [a["points"][-1]["cumulative_budget_basis_cost"]
+            for a in payload["budget_period_cost"]["accounts"]] == [21, 9]
+
+
+def test_ci_weekly_overview_public_cud_keeps_calendar_and_plan_boundaries(
+    sqlite_engine, api_client, monkeypatch
+):
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 19))
+    dates_and_amounts = [
+        ("2026-08-31", 1000), ("2026-09-01", 10), ("2026-10-31", 20),
+        ("2026-11-01", 30), ("2026-11-30", 40), ("2026-12-05", 50),
+        ("2026-12-06", 60), ("2026-12-12", 70), ("2026-12-13", 80),
+        ("2026-12-19", 90), ("2026-12-20", 2000),
+    ]
+    facts, sources = [], []
+    for vendor, account_id, basis in [
+        ("gcp", "pingcap-testing-account", "list_cost"),
+        ("tencent", "100050658403", "net_cost"),
+    ]:
+        _insert_ci_weekly_cost_budget(
+            sqlite_engine, vendor=vendor, account_id=account_id,
+            budget_name=f"CI {vendor} boundary plan", cost_basis=basis,
+        )
+        for usage_date, amount in dates_and_amounts:
+            facts.append({
+                "vendor": vendor, "account_id": account_id, "usage_date": usage_date,
+                "list_cost": amount if vendor == "gcp" else amount * 13,
+                "net_cost": amount * 2 if vendor == "gcp" else amount * 6.5,
+                "currency": "USD" if vendor == "gcp" else "CNY",
+            })
+            if vendor == "gcp":
+                sources.append({"usage_date": usage_date, "export_partition_date": usage_date})
+    _insert_ci_overview_facts(sqlite_engine, facts, sources)
+
+    response = api_client.get("/api/v1/pages/ci-weekly-cost", params={"section": "overview"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    # Independent dollar totals: last week=60+70, November=30+40, plan-to-today=10+...+90.
+    for account in payload["accounts"]:
+        assert account["last_complete_week"] == {
+            "actual_cost": 130, "period_budget": 700, "utilization_pct": 18.57,
+        }
+        assert account["week_wow_pct"] == 44.44
+        assert account["last_complete_month"] == {
+            "actual_cost": 70, "period_budget": 3000, "utilization_pct": 2.33,
+        }
+    for account in payload["budget_period_cost"]["accounts"]:
+        assert account["period"] == {"start_date": "2026-09-01", "end_date": "2026-12-19"}
+        assert account["points"][0]["budget_basis_cost"] == 10
+        assert account["points"][-1] == {
+            "week_start": "2026-12-13", "budget_basis_cost": 170,
+            "cumulative_budget_basis_cost": 450,
+        }
+    for series in payload["weekly_cost_history"]["series"]:
+        multiplier = 1 if (
+            (series["cost_source"], series["cost_metric"]) in {
+                ("gcp:pingcap-testing-account", "list_cost"),
+                ("tencent:100050658403", "net_cost"),
+            }
+        ) else 2
+        assert [p["cost"] for p in series["points"]] == [
+            value * multiplier for value in [0, 20, 30, 0, 0, 0, 90, 130]
+        ]
+
+
 def test_ci_weekly_cost_report_uses_each_plan_budget_basis(
     sqlite_engine,
     api_client: TestClient,
