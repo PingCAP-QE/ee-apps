@@ -179,7 +179,7 @@ func (s *artifactsrvc) canEvaluateAlerts() bool {
 }
 
 func (s *artifactsrvc) refreshMetricsAndAlerts(ctx context.Context) {
-	stats, err := s.collectTaskStats(ctx)
+	stats, err := retryWorkerRead(ctx, s.collectTaskStats)
 	if err != nil {
 		s.logger.Err(err).Msg("failed to collect image sync task metrics")
 		return

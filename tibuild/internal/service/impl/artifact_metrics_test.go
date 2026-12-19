@@ -69,6 +69,20 @@ func TestMetricsExposeTargetLabels(t *testing.T) {
 	require.Contains(t, body, "publish_task_lease_expired_total 2")
 }
 
+func TestMetricsRefreshRecoversInterruptedTaskRead(t *testing.T) {
+	db := serverlessTestDB(t)
+	s := newLeaseTestService(t, db, config.Worker{ID: "worker-a"})
+	createLeaseTestTask(t, db, "docker.io", TaskStatusPending)
+	createLeaseTestTask(t, db, "gcr.io", TaskStatusProcessing)
+	db.ImageSyncTask.Intercept(loseFirstWorkerRead())
+
+	s.refreshMetricsAndAlerts(context.Background())
+
+	body := scrapeMetrics(t, s)
+	require.Contains(t, body, `publish_task_backlog{target="docker.io"} 1`)
+	require.Contains(t, body, `publish_task_inflight{target="gcr.io"} 1`)
+}
+
 func TestAlertsFireAfterThresholdsAndDedupe(t *testing.T) {
 	now := time.Now()
 	logger := zerolog.Nop()
