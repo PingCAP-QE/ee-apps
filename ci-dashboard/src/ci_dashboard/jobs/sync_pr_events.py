@@ -26,20 +26,34 @@ LOG = logging.getLogger(__name__)
 
 JOB_NAME = "ci-sync-pr-events"
 
+# Check once per PR, including Jenkins-only builds whose source IDs are NULL.
+# A new Prow build always triggers a lookup. For missing snapshots, wait until
+# a pull ticket exists. Every run rechecks those keys even after the build
+# watermark advances.
 SELECT_NEW_BUILD_LINKED_PRS = text(
     """
-    SELECT DISTINCT b.repo_full_name, b.pr_number
-    FROM ci_l1_builds b
-    WHERE b.is_pr_build = 1
-      AND b.pr_number IS NOT NULL
-      AND (
-        b.source_prow_row_id > :last_build_source_prow_row_id_seen
-        OR NOT EXISTS (
+    SELECT b.repo_full_name, b.pr_number
+    FROM (
+      SELECT repo_full_name, pr_number, MAX(source_prow_row_id) AS latest_source_id
+      FROM ci_l1_builds
+      WHERE is_pr_build = 1 AND pr_number IS NOT NULL
+      GROUP BY repo_full_name, pr_number
+    ) b
+    WHERE b.latest_source_id > :last_build_source_prow_row_id_seen
+      OR (
+        NOT EXISTS (
           SELECT 1
           FROM ci_l1_pr_events e
           WHERE e.repo = b.repo_full_name
             AND e.pr_number = b.pr_number
             AND e.event_key = 'pr_snapshot'
+        )
+        AND EXISTS (
+          SELECT 1
+          FROM github_tickets g
+          WHERE g.repo = b.repo_full_name
+            AND g.number = b.pr_number
+            AND g.type = 'pull'
         )
       )
     """

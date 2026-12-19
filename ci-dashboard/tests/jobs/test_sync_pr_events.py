@@ -341,6 +341,13 @@ def test_sync_pr_events_recovers_late_ticket_without_new_build(
             text("SELECT repo, pr_number FROM ci_l1_pr_events")
         ).all() == [("pingcap/tiflash", 101)]
 
+    # Another repository already has ticket 101. Wait for this repository's
+    # pull request without issuing an empty batch on every run.
+    waiting = run_sync_pr_events(sqlite_engine, _settings())
+    assert waiting.candidate_prs == waiting.batches_processed == 0
+    assert waiting.last_build_source_prow_row_id_seen == 10
+    assert waiting.last_ticket_updated_at == first_summary.last_ticket_updated_at
+
     _insert_ticket(
         sqlite_engine,
         updated_at=ticket_updated_at,
@@ -538,12 +545,34 @@ def test_sync_pr_events_time_window_is_repeatable(sqlite_engine) -> None:
     assert state is None
 
 
+def test_new_builds_still_trigger_one_fetch_but_non_pull_tickets_do_not_trigger_backfill(sqlite_engine):
+    _insert_build(sqlite_engine)
+    _insert_build(sqlite_engine, source_prow_row_id=2, source_prow_job_id="second")
+    _insert_ticket(sqlite_engine)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("UPDATE github_tickets SET type = 'issue'"))
+    _insert_ticket(sqlite_engine, number=102)
+
+    first = run_sync_pr_events(sqlite_engine, _settings(batch_size=1))
+    assert first.candidate_prs == first.batches_processed == 1
+    assert first.ticket_rows_fetched == first.events_written == 0
+    assert first.last_build_source_prow_row_id_seen == 2
+
+    waiting = run_sync_pr_events(sqlite_engine, _settings())
+    assert waiting.candidate_prs == waiting.batches_processed == 0
+
+    _insert_build(sqlite_engine, source_prow_row_id=3, source_prow_job_id="third")
+    latest = run_sync_pr_events(sqlite_engine, _settings())
+    assert latest.candidate_prs == latest.batches_processed == 1
+    assert latest.last_build_source_prow_row_id_seen == 3
+
+
 @pytest.mark.parametrize("fail_at", ["builds", "tracked", "progress", "ticket", "persistent", "write"])
 def test_pr_sync_restarts_only_the_interrupted_read(sqlite_engine, fail_at):
     _insert_build(sqlite_engine)
     _insert_ticket(sqlite_engine)
     steps = {
-        "builds": "SELECT DISTINCT b.repo_full_name",
+        "builds": "SELECT b.repo_full_name",
         "tracked": "SELECT g.repo, g.number",
         "progress": "SELECT COALESCE(MAX(source_prow_row_id)",
         "ticket": "SELECT repo, number, created_at",

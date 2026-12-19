@@ -55,7 +55,7 @@ Watermarks:
 
 Candidate PR set:
 
-1. newly seen build-linked PRs from `ci_l1_builds`, plus build-linked PRs still missing a snapshot
+1. PRs linked to newly seen Prow builds in `ci_l1_builds`, plus build-linked PRs that have a pull ticket and lack a snapshot. Every run rechecks ticket availability independently of the build watermark, including for Jenkins-only builds.
 2. already tracked PRs whose `github_tickets.updated_at` is newer than that PR's `pr_snapshot.event_time` after parsing both as UTC-naive timestamps and truncating to whole seconds, regardless of the global ticket timestamp; this catches updates published late by another repository's import batch
 
 Execution model:
