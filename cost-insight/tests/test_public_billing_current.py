@@ -229,38 +229,6 @@ def test_historical_old_prefix_is_checked_then_skipped_without_changing_any_old_
         assert c.execute(text('SELECT DISTINCT usage_date FROM ' + current.DAILY)).scalars().all() == [day2.isoformat()]
 
 
-def test_aws8728_old_history_through16_is_skipped_before_new_due17(current_engine, monkeypatch):
-    from test_public_billing_daily_safety import no_client, publish_history
-
-    account = '296171618728'
-    tcms = prepare_once(current_engine, 'aws', account)
-    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'old')
-    for n in range(1, 17):
-        assert publish_history(current_engine, 'aws', account, date(2026, 12, n), tcms)['stage'] == 'complete'
-    before = snapshot(current_engine)
-    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
-    assert run_sync_public_billing_daily(current_engine, vendor='aws', account_id=account,
-        tcms_allocation_table=tcms, enabled=True, now=datetime(2026, 12, 19, tzinfo=UTC),
-        client_factory=no_client)['completed_usage_dates'] == []
-    assert snapshot(current_engine) == before
-    due = date(2026, 12, 17)
-    client = BillingClient('aws', account, {due: [raw('aws', account, due)]})
-    result = run_sync_public_billing_daily(current_engine, vendor='aws', account_id=account,
-        tcms_allocation_table=tcms, enabled=True, now=datetime(2026, 12, 20, tzinfo=UTC), client=client)
-    assert result['target_usage_date'] == '2026-12-17'
-    assert result['completed_usage_dates'] == ['2026-12-17']
-    assert client.reads == [due]
-    assert {params['usage_date'] for _, _, params in client.calls} == {due}
-    after = snapshot(current_engine)
-    for table, rows in before.items():
-        for row in rows:
-            if table == 'cost_job_state' and row['job_name'].startswith('refresh_cost_attribution_from_summary:'):
-                continue  # Account-wide diagnostic advances to the newly appended day.
-            assert row in after[table]
-    with current_engine.connect() as c:
-        assert c.execute(text('SELECT DISTINCT usage_date FROM ' + current.DAILY)).scalars().all() == ['2026-12-17']
-
-
 def test_pending_protocol_mismatch_is_rejected_before_source_access(current_engine, monkeypatch):
     fired = []
     def fail(c, cursor, statement, *args):

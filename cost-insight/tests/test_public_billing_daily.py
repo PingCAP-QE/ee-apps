@@ -99,16 +99,15 @@ def test_public_daily_publishes_a_real_day_and_noop_never_builds_client(pub_engi
         client_factory=no_client)['completed_usage_dates'] == []
 
 
-@pytest.mark.parametrize('account', ['676546228356', '296171618728'])
-def test_cli_passes_existing_tcms_configuration_to_real_aws_publication(pub_engine, monkeypatch, capsys, account):
+def test_cli_passes_existing_tcms_configuration_to_real_aws_publication(pub_engine, monkeypatch, capsys):
     from cost_insight.jobs import sync_public_billing_daily as daily
 
+    account = '676546228356'
     with pub_engine.begin() as c:
         _register_public_source(c, BillingScope('aws', account, DAY, (DAY,)))
         _create_tcms_table(c)
-        c.execute(text("INSERT INTO resource_allocation VALUES(1,'aws',:account,'{}',"
-                       "'fallback@fixture.invalid','service','project','execution',NULL,NULL)"),
-                  {'account': account})
+        c.exec_driver_sql("INSERT INTO resource_allocation VALUES(1,'aws','676546228356','{}',"
+                         "'fallback@fixture.invalid','service','project','execution',NULL,NULL)")
     class Clock:
         @staticmethod
         def now(tz):

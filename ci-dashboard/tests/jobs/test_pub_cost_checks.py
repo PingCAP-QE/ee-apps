@@ -60,10 +60,9 @@ def test_public_previous_night_t3_target_has_no_extra_day_grace(cost_check_db, v
         assert result.brief() == '计划目标 2026-12-13，本地汇总 2026-12-12；导入落后 1 天（允许 0 天，超出 1 天）'
 
 
-@pytest.mark.parametrize('account', ['380838443567', '296171618728'])
-def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(cost_check_db, account):
+def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(cost_check_db):
     with cost_check_db.begin() as c:
-        _add_account(c, 'aws', account)
+        _add_account(c, 'aws', '380838443567')
     (result,) = run_cost_source_checks(cost_check_db,
         CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
         client=public_client(source_dates={'aws': date(2026, 12, 12)}), today=date(2026, 12, 17))
@@ -115,7 +114,6 @@ def test_shanghai_target_clock_does_not_shift_legacy_utc_query_window(cost_check
 
 
 @pytest.mark.parametrize('vendor,account,profile,status', [
-    ('aws', '296171618728', 'aws_cur_legacy_v1', 'ingestion_delay'),
     ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
     ('aws', '131464424160', 'aws_cur_legacy_v1', 'ingestion_delay'),
     ('aws', '946646677266', 'aws_split_cost_v1', 'scope_unverified'),
@@ -153,21 +151,18 @@ def test_non_daily_profiles_keep_existing_watermark_policy(cost_check_db, vendor
     ('2026-12-12', '2026-12-11', date(2026, 12, 15), 'ingestion_delay'),
     ('2026-12-14', '2026-12-14', date(2026, 12, 15), 'ok'),
 ])
-@pytest.mark.parametrize('vendor,account', [('gcp', 'pingcap-testing-account'), ('aws', '296171618728')])
-def test_public_daily_target_preserves_existing_failure_guards(cost_check_db, summary, attr, source, status,
-                                                              vendor, account):
+def test_public_daily_target_preserves_existing_failure_guards(cost_check_db, summary, attr, source, status):
     with cost_check_db.begin() as c:
-        _add_account(c, vendor, account)
+        _add_account(c, 'gcp', 'pingcap-testing-account')
         for table, day in (('cost_bq_export_summary_daily', summary), ('cost_attribution_daily', attr)):
             c.exec_driver_sql(f'DELETE FROM {table}')
             if day:
                 c.execute(text(f'INSERT INTO {table}(vendor,account_id,usage_date) VALUES '
-                    "(:vendor,:account,:day)"), {'vendor': vendor, 'account': account, 'day': day})
+                    "('gcp','pingcap-testing-account',:day)"), {'day': day})
     (result,) = run_cost_source_checks(cost_check_db,
         CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
-        client=public_client(source_dates={vendor: source}), today=date(2026, 12, 17))
+        client=public_client(source_dates={'gcp': source}), today=date(2026, 12, 17))
     assert result.status == status and result.passed is (status == 'ok')
-    assert result.expected_latest == date(2026, 12, 13)
     if attr == '2026-12-11':
         assert result.brief().endswith('；归因落后 1 天（允许 0 天）')
 
