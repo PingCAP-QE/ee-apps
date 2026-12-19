@@ -98,7 +98,7 @@ it triggers an alert and a nonzero CLI exit.
 
 ### Eligibility and the existing morning schedule
 
-The check runs at **09:10 Asia/Shanghai**. For the eleven accounts in the
+The check runs at **09:10 Asia/Shanghai**. For the twelve accounts in the
 [public daily importer](../../cost-insight/docs/pub-ci-qa-billing-operations.md#shanghai-t-3-daily-billing-new-days-only),
 require a valid `pub_ci_qa_usd_v1` registration. The previous Shanghai night's
 T-3 run should have reached `expected_latest = Shanghai check date − 4 days`.
@@ -111,8 +111,10 @@ December 13 but the summary stops on December 12, report `ingestion_delay`
 with no extra grace day. If the source itself has not reached the target,
 report `source_not_ready` unless an existing failure such as missing data,
 stale source or attribution mismatch applies. These are latest-date checks,
-not proof of continuity. AWS 8728, Azure Prod, AWS Split Cost, Tencent and
-legacy registrations do not acquire this target.
+not proof of continuity. AWS `296171618728` uses this same daily target: a
+December 21 morning check expects December 17 after the December 20 T-3 run.
+Azure Prod, AWS Split Cost, Tencent and legacy registrations do not acquire this
+target.
 
 For the existing legacy export schedules, use the previous UTC calendar day
 as the last scheduled importer day, then apply its export lag:

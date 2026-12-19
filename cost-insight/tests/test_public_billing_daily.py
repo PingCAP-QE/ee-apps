@@ -20,7 +20,7 @@ APPROVED = [('gcp', account) for account in (
     'pingcap-testing-account', 'qa-infra-dev', 'gcp-qa-system-testing-dev',
     'qa-kernel-test', 'gcp-qa-dbaas-dev',
 )] + [('aws', account) for account in (
-    '131464424160', '380838443567', '676546228356', '986330900858',
+    '131464424160', '296171618728', '380838443567', '676546228356', '986330900858',
 )] + [('azure', 'aaa5414d-7537-4e24-99bd-a7a841221810'), ('alibaba', '5028760335873601')]
 
 

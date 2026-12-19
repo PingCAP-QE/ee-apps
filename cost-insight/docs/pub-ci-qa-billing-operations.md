@@ -60,23 +60,27 @@ The daily allowlist is narrower than the manual migration list above:
 | Vendor | Daily accounts |
 | --- | --- |
 | GCP | `pingcap-testing-account`, `qa-infra-dev`, `gcp-qa-system-testing-dev`, `qa-kernel-test`, `gcp-qa-dbaas-dev` |
-| AWS | `131464424160`, `676546228356`, `986330900858`, `380838443567` (**F04 only**) |
+| AWS | `131464424160`, `296171618728`, `676546228356`, `986330900858`, `380838443567` (**F04 only**) |
 | Azure | Dev `aaa5414d-7537-4e24-99bd-a7a841221810` only |
 | Alibaba | `5028760335873601` |
 
-Never discover all active accounts or include AWS `296171618728`/`946646677266`,
+Never discover all active accounts or include AWS `946646677266`,
 Azure Prod or Tencent in this daily command. Both discovery and fact queries for
 F04 require the exact account and `tag_used_by=prod-us-west-2-f04`; conflicting
 usedby aliases still fail. Labels, GKE classification, TCMS rules and monetary
 semantics are unchanged: USD list, with effective/credit/net remaining NULL.
 
-All eleven accounts append consecutive missing **usage dates** from December 1,
+All twelve accounts append consecutive missing **usage dates** from December 1,
 2026 through **Asia/Shanghai today minus three days**, inclusive. Completed manual
 historical bindings are accepted only with intact identity/digest, succeeded
 status, no queue and their exact active native pointer. Do not select dates from
 MAX(usage_date), replay completed days or use the legacy export overlap. With
 December 1–14 published, December 16 has target December 13 without regressing
 anything; December 17 has no due day; December 18 first imports December 15.
+AWS `296171618728` follows the ordinary AWS route and existing policy: with
+December 1–16 complete, December 19 has no due day and December 20 first imports
+December 17, without replaying or handing off historical bindings. Its next-morning
+check uses Shanghai check date minus four days, like the other daily accounts.
 A run with no due day does not even construct a BigQuery client. The application
 owns attribution and native publication; do not run a second generic refresh.
 
@@ -134,7 +138,7 @@ manual frozen-manifest procedure below remains separate.
 
 `COST_RESOURCE_SERVING_MODE` still defaults to `old`. In explicit `new` mode,
 public daily and frozen-manifest imports may publish **new empty account-days**
-through the current protocol. The 11-account Shanghai T-3 daily policy, 13-account
+through the current protocol. The 12-account Shanghai T-3 daily policy, 13-account
 manual allowlist, Alibaba compatibility owner, F04 tag restriction, TCMS inputs,
 cutover and shared query budgets above are unchanged. This is not a rollout flag
 recommendation or permission to migrate historical data.

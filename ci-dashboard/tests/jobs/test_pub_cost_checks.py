@@ -21,7 +21,7 @@ APPROVED_ACCOUNTS = [
 
 
 DAILY_ACCOUNTS = [key for key in APPROVED_ACCOUNTS if key not in {
-    ('aws', '296171618728'), ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'),
+    ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'),
 }]
 
 
@@ -71,11 +71,11 @@ def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(c
     assert result.brief() == '源数据最新 2026-12-12，尚未达到计划目标 2026-12-13；本地汇总 2026-12-11，不能确认导入延迟'
 
 
-def test_daily_scope_is_exactly_eleven_approved_accounts():
+def test_daily_scope_is_exactly_twelve_approved_accounts():
     from ci_dashboard.jobs.cost_source_freshness import _PUB_DAILY_ACCOUNTS
 
     assert {(v, a) for v, accounts in _PUB_DAILY_ACCOUNTS.items() for a in accounts} == set(DAILY_ACCOUNTS)
-    assert len(DAILY_ACCOUNTS) == 11
+    assert len(DAILY_ACCOUNTS) == 12
 
 
 @pytest.mark.parametrize('clock,target', [
@@ -114,7 +114,6 @@ def test_shanghai_target_clock_does_not_shift_legacy_utc_query_window(cost_check
 
 
 @pytest.mark.parametrize('vendor,account,profile,status', [
-    ('aws', '296171618728', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
     ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
     ('aws', '131464424160', 'aws_cur_legacy_v1', 'ingestion_delay'),
     ('aws', '946646677266', 'aws_split_cost_v1', 'scope_unverified'),
