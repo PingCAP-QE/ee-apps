@@ -6435,8 +6435,20 @@ def test_ci_weekly_cost_overview_checks_public_lineage_once(
     assert statement.count("c.usage_date BETWEEN") == 2
     base, correction = statement.split("UNION ALL")
     assert "cost_bq_export_summary_daily" not in base
+    assert "INL_JOIN" not in base and "QB_NAME" not in base
+    correction_sql = " ".join(correction.split())
+    assert correction_sql.startswith("SELECT /*+ INL_JOIN(pub_source@pub) */ c.vendor,")
+    assert statement.count("/*+ INL_JOIN(") == statement.count("/*+ QB_NAME(") == 1
+    exists_sql = correction_sql.split("AND EXISTS (", 1)[1].lstrip()
+    assert exists_sql.startswith(
+        "SELECT /*+ QB_NAME(pub) */ 1 FROM cost_bq_export_summary_daily pub_source "
+    )
     assert "WHERE c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account'" in correction
-    assert "c.sku_name LIKE 'Compute Flexible Committed Use Discounts%'" in correction
+    assert (
+        "AND CASE WHEN (c.sku_name LIKE 'Compute Flexible Committed Use Discounts%') "
+        "THEN 1 ELSE 0 END = 1"
+    ) in correction_sql
+    assert "AND c.list_cost <> 0" in correction_sql
     assert parameters == [{"start_date": date(2026, 9, 1), "end_date": date(2026, 12, 19)}]
     payload = response.json()
     assert payload["meta"]["calendar_timezone"] == "UTC"
@@ -6595,6 +6607,10 @@ def test_ci_weekly_overview_lineage_amounts_match_shared_reports(
         pytest.param(
             {"currency": "CNY", "list_cost": 1, "net_cost": -1}, [{}], 2,
             "0.3076923076924", "-0.3076923076924", id="public-cud-correction-row-scale",
+        ),
+        pytest.param(
+            {"currency": "CNY", "list_cost": 0, "net_cost": 1}, [{}], 2,
+            "0", "0.3076923076924", id="zero-only-public-day-keeps-all-net",
         ),
         pytest.param(
             {"currency": "CNY", "list_cost": 1, "net_cost": -1}, [], 2,

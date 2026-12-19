@@ -1168,6 +1168,8 @@ def _ci_weekly_cost_values(
         "AND c.sku_name LIKE 'Compute Flexible Committed Use Discounts%' "
         f"THEN 0 ELSE {list_cost_expr} END"
     )
+    # Keep the supplemental CASE and pub-scoped INL_JOIN paired: without
+    # the hint, the date-pushdown shape chose a full source scan on TiDB.
     rows = connection.execute(
         text(
             f"""
@@ -1187,15 +1189,16 @@ def _ci_weekly_cost_values(
 
                 UNION ALL
 
-                SELECT c.vendor, c.account_id, c.usage_date,
+                SELECT /*+ INL_JOIN(pub_source@pub) */ c.vendor, c.account_id, c.usage_date,
                        SUM(COALESCE({list_cost_expr}, 0)) AS list_cost,
                        0 AS net_cost
                 FROM cost_attribution_daily c
                 WHERE c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account'
                   AND c.usage_date BETWEEN :start_date AND :end_date
-                  AND c.sku_name LIKE 'Compute Flexible Committed Use Discounts%'
+                  AND CASE WHEN (c.sku_name LIKE 'Compute Flexible Committed Use Discounts%') THEN 1 ELSE 0 END = 1
+                  AND c.list_cost <> 0
                   AND EXISTS (
-                      SELECT 1 FROM cost_bq_export_summary_daily pub_source
+                      SELECT /*+ QB_NAME(pub) */ 1 FROM cost_bq_export_summary_daily pub_source
                       WHERE pub_source.vendor = c.vendor
                         AND pub_source.account_id = c.account_id
                         AND pub_source.usage_date = c.usage_date
