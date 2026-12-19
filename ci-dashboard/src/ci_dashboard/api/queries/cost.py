@@ -1152,21 +1152,62 @@ def _ci_weekly_cost_values(
     start_date: date,
     end_date: date,
 ) -> dict[tuple[tuple[str, str], date], dict[str, Decimal]]:
-    list_cost_expr = _billing_report_list_cost_expr("c")
-    net_cost_expr = _usd_cost_expr("c", "c.net_cost")
+    # Pin the native DECIMAL(16,9) / 6.5 scale (9 + 4) before aggregation:
+    # TiKV partial SUM can otherwise retain extra division digits.
+    list_cost_expr = (
+        f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.list_cost / {CNY_PER_USD}, 13) "
+        "ELSE c.list_cost END"
+    )
+    net_cost_expr = (
+        f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.net_cost / {CNY_PER_USD}, 13) "
+        "ELSE c.net_cost END"
+    )
+    # Keep lineage probes out of the main aggregate so it can run in TiFlash.
+    base_list_cost_expr = (
+        "CASE WHEN c.vendor = 'gcp' "
+        "AND c.sku_name LIKE 'Compute Flexible Committed Use Discounts%' "
+        f"THEN 0 ELSE {list_cost_expr} END"
+    )
+    # Keep the supplemental CASE and pub-scoped INL_JOIN paired: without
+    # the hint, the date-pushdown shape chose a full source scan on TiDB.
     rows = connection.execute(
         text(
             f"""
-            SELECT c.vendor, c.account_id, c.usage_date,
-                   SUM(COALESCE({list_cost_expr}, 0)) AS list_cost,
-                   SUM(COALESCE({net_cost_expr}, 0)) AS net_cost
-            FROM cost_attribution_daily c
-            WHERE (
-                (c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account')
-                OR (c.vendor = 'tencent' AND c.account_id = '100050658403')
-            )
-              AND c.usage_date BETWEEN :start_date AND :end_date
-            GROUP BY c.vendor, c.account_id, c.usage_date
+            SELECT vendor, account_id, usage_date,
+                   SUM(list_cost) AS list_cost, SUM(net_cost) AS net_cost
+            FROM (
+                SELECT c.vendor, c.account_id, c.usage_date,
+                       SUM(COALESCE({base_list_cost_expr}, 0)) AS list_cost,
+                       SUM(COALESCE({net_cost_expr}, 0)) AS net_cost
+                FROM cost_attribution_daily c
+                WHERE (
+                    (c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account')
+                    OR (c.vendor = 'tencent' AND c.account_id = '100050658403')
+                )
+                  AND c.usage_date BETWEEN :start_date AND :end_date
+                GROUP BY c.vendor, c.account_id, c.usage_date
+
+                UNION ALL
+
+                SELECT /*+ INL_JOIN(pub_source@pub) */ c.vendor, c.account_id, c.usage_date,
+                       SUM(COALESCE({list_cost_expr}, 0)) AS list_cost,
+                       0 AS net_cost
+                FROM cost_attribution_daily c
+                WHERE c.vendor = 'gcp' AND c.account_id = 'pingcap-testing-account'
+                  AND c.usage_date BETWEEN :start_date AND :end_date
+                  AND CASE WHEN (c.sku_name LIKE 'Compute Flexible Committed Use Discounts%') THEN 1 ELSE 0 END = 1
+                  AND c.list_cost <> 0
+                  AND EXISTS (
+                      SELECT /*+ QB_NAME(pub) */ 1 FROM cost_bq_export_summary_daily pub_source
+                      WHERE pub_source.vendor = c.vendor
+                        AND pub_source.account_id = c.account_id
+                        AND pub_source.usage_date = c.usage_date
+                        AND pub_source.source_row_hash = c.source_summary_row_hash
+                        AND pub_source.source_schema_version = 'pub_ci_qa_usd_v1'
+                  )
+                GROUP BY c.vendor, c.account_id, c.usage_date
+            ) combined
+            GROUP BY vendor, account_id, usage_date
             """
         ),
         {"start_date": start_date, "end_date": end_date},
