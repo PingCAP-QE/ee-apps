@@ -6579,6 +6579,72 @@ def test_ci_weekly_overview_lineage_amounts_match_shared_reports(
     assert cost.json()["meta"]["summary"]["net_cost"] == expected_net
 
 
+@pytest.mark.parametrize(
+    ("fact", "sources", "row_count", "expected_list", "expected_net"),
+    [
+        pytest.param(
+            {"vendor": "tencent", "account_id": "100050658403", "currency": "CNY",
+             "list_cost": 1, "net_cost": -1}, [], 2,
+            "0.3076923076924", "-0.3076923076924", id="tencent-row-scale-before-sum",
+        ),
+        pytest.param(
+            {"vendor": "tencent", "account_id": "100050658403", "currency": "CNY",
+             "list_cost": 0.000000001, "net_cost": -0.000000001}, [], 2,
+            "0.0000000003076", "-0.0000000003076", id="tiny-native-nine-place-input",
+        ),
+        pytest.param(
+            {"currency": "CNY", "list_cost": 1, "net_cost": -1}, [{}], 2,
+            "0.3076923076924", "-0.3076923076924", id="public-cud-correction-row-scale",
+        ),
+        pytest.param(
+            {"currency": "CNY", "list_cost": 1, "net_cost": -1}, [], 2,
+            "0", "-0.3076923076924", id="legacy-cud-keeps-row-scale-net",
+        ),
+        pytest.param(
+            {"currency": "CNY", "sku_name": None, "list_cost": 1, "net_cost": -1}, [], 2,
+            "0.3076923076924", "-0.3076923076924", id="null-sku-base-row-scale",
+        ),
+        pytest.param(
+            {"currency": "CNY", "list_cost": None, "net_cost": None}, [{}], 2,
+            "0", "0", id="null-cny-values-stay-zero",
+        ),
+        pytest.param(
+            {"currency": "USD", "sku_name": None,
+             "list_cost": 1.234567891, "net_cost": -1.000000001}, [], 1,
+            "1.234567891", "-1.000000001", id="non-cny-native-amount-unchanged",
+        ),
+    ],
+)
+def test_ci_weekly_overview_materializes_native_cny_row_scale_before_sum(
+    sqlite_engine, api_client, monkeypatch, fact, sources, row_count, expected_list, expected_net
+):
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 19))
+    _insert_ci_overview_facts(sqlite_engine, [fact] * row_count, sources)
+    observed_rows = []
+
+    def observe_daily_rows(_connection, cursor, _statement, _parameters, _context, _executemany):
+        columns = [column[0] for column in cursor.description or ()]
+        if columns != ["vendor", "account_id", "usage_date", "list_cost", "net_cost"]:
+            return
+
+        def record_row(_cursor, row):
+            observed_rows.append((Decimal(str(row[3])), Decimal(str(row[4]))))
+            return row  # Observe the exact rows consumed by the API, without changing them.
+
+        cursor.row_factory = record_row
+
+    event.listen(sqlite_engine, "after_cursor_execute", observe_daily_rows)
+    try:
+        response = api_client.get("/api/v1/pages/ci-weekly-cost", params={"section": "overview"})
+    finally:
+        event.remove(sqlite_engine, "after_cursor_execute", observe_daily_rows)
+
+    assert response.status_code == 200
+    # JSON hides this bug at cents. Two native13 quotients sum to .3076923076924,
+    # whereas rounding only their aggregate quotient gives .3076923076923.
+    assert observed_rows == [(Decimal(expected_list), Decimal(expected_net))]
+
+
 def test_ci_weekly_overview_converts_each_row_before_adding_public_cud(
     sqlite_engine, api_client, monkeypatch
 ):

@@ -1152,8 +1152,16 @@ def _ci_weekly_cost_values(
     start_date: date,
     end_date: date,
 ) -> dict[tuple[tuple[str, str], date], dict[str, Decimal]]:
-    list_cost_expr = _usd_cost_expr("c", "c.list_cost")
-    net_cost_expr = _usd_cost_expr("c", "c.net_cost")
+    # Pin the native DECIMAL(16,9) / 6.5 scale (9 + 4) before aggregation:
+    # TiKV partial SUM can otherwise retain extra division digits.
+    list_cost_expr = (
+        f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.list_cost / {CNY_PER_USD}, 13) "
+        "ELSE c.list_cost END"
+    )
+    net_cost_expr = (
+        f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.net_cost / {CNY_PER_USD}, 13) "
+        "ELSE c.net_cost END"
+    )
     # Keep lineage probes out of the main aggregate so it can run in TiFlash.
     base_list_cost_expr = (
         "CASE WHEN c.vendor = 'gcp' "
