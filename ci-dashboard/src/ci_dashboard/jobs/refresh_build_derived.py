@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 import logging
 from functools import partial
 from typing import Any, Mapping
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.sql.elements import TextClause
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.models import RefreshBuildDerivedSummary
@@ -790,9 +792,9 @@ def _phase_a_branch_enrichment(
     if not payload:
         return 0
 
-    _execute_statement_in_batches(
+    _update_builds_in_batches(
         connection,
-        text("UPDATE ci_l1_builds SET target_branch = :target_branch WHERE id = :id"),
+        text("UPDATE ci_l1_builds SET target_branch = :target_branch WHERE id IN :ids"),
         payload,
         batch_size=write_batch_size,
     )
@@ -852,14 +854,14 @@ def _phase_b_flaky_flags_for_groups(
             updated_build_ids.add(build_id)
 
     if payload:
-        _execute_statement_in_batches(
+        _update_builds_in_batches(
             connection,
             text(
                 """
                 UPDATE ci_l1_builds
                 SET is_flaky = :is_flaky,
                     is_retry_loop = :is_retry_loop
-                WHERE id = :id
+                WHERE id IN :ids
                 """
             ),
             payload,
@@ -884,41 +886,19 @@ def _phase_c_case_evidence(
     matched_rows = connection.execute(_case_match_query(connection, impacted_build_ids), params).mappings()
     matched_build_ids = {int(row["id"]) for row in matched_rows}
 
-    reset_payload = [{"id": build_id, "has_flaky_case_match": 0} for build_id in impacted_build_ids]
-    if reset_payload:
-        _execute_statement_in_batches(
+    update = text("UPDATE ci_l1_builds SET has_flaky_case_match = :has_flaky_case_match WHERE id IN :ids")
+    # Keep the reset and match passes separate, including for builds that
+    # already had a match before this refresh.
+    for value, ids in ((0, impacted_build_ids), (1, sorted(matched_build_ids))):
+        _update_builds_in_batches(
             connection,
-            text(
-                """
-                UPDATE ci_l1_builds
-                SET has_flaky_case_match = :has_flaky_case_match
-                WHERE id = :id
-                """
-            ),
-            reset_payload,
+            update,
+            [{"id": build_id, "has_flaky_case_match": value} for build_id in ids],
             batch_size=write_batch_size,
         )
 
-    match_payload = [
-        {"id": build_id, "has_flaky_case_match": 1}
-        for build_id in sorted(matched_build_ids)
-    ]
-    if match_payload:
-        _execute_statement_in_batches(
-            connection,
-            text(
-                """
-                UPDATE ci_l1_builds
-                SET has_flaky_case_match = :has_flaky_case_match
-                WHERE id = :id
-                """
-            ),
-            match_payload,
-            batch_size=write_batch_size,
-        )
-
-    LOG.info("case evidence updated %s matched rows", len(match_payload))
-    return len(match_payload)
+    LOG.info("case evidence updated %s matched rows", len(matched_build_ids))
+    return len(matched_build_ids)
 
 
 def _phase_d_failure_category(
@@ -1291,6 +1271,26 @@ def _build_in_filter(
 
 def _build_id_params(ids: list[int], prefix: str) -> dict[str, int]:
     return {f"{prefix}_{index}": build_id for index, build_id in enumerate(ids)}
+
+
+def _update_builds_in_batches(
+    connection: Connection,
+    statement: TextClause,
+    payload: Iterable[Mapping[str, str | int]],
+    *,
+    batch_size: int,
+) -> None:
+    """Apply one assignment per build ID, bounded by the existing write batch size."""
+    # PyMySQL executes UPDATE executemany one row at a time. Combine IDs
+    # only when every assigned value matches and keep all values bound.
+    update = statement.bindparams(bindparam("ids", expanding=True))
+    for batch in chunked(payload, batch_size):
+        groups: dict[tuple[tuple[str, str | int], ...], list[int]] = {}
+        for row in batch:
+            values = tuple((key, value) for key, value in row.items() if key != "id")
+            groups.setdefault(values, []).append(int(row["id"]))
+        for values, ids in groups.items():
+            connection.execute(update, {**dict(values), "ids": ids})
 
 
 def _execute_statement_in_batches(
