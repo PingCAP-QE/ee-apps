@@ -4,7 +4,9 @@ from dataclasses import replace
 
 import httpx
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import (
     ArchiveSettings,
@@ -657,3 +659,27 @@ def test_scan_respects_jenkins_retention_but_build_id_remains_available(
     )
     assert targeted.builds_archived == 1
     assert fetcher.calls[-1][0].endswith("/801/")
+
+
+def test_archive_reconnects_before_fetch_and_upload(sqlite_engine) -> None:
+    _insert_build(sqlite_engine, build_id=101)
+    fetcher = _FakeFetcher("build failed")
+    uploader = _FakeUploader()
+    connections = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect_once(conn, clause, multiparams, params, options):
+        statement = str(clause)
+        if statement.lstrip().startswith("SELECT"):
+            connections.append(conn)
+            if len(connections) == 1:
+                conn.invalidate()
+                raise OperationalError(
+                    statement, params, MySQLError(2013, "lost connection"),
+                    connection_invalidated=True,
+                )
+
+    summary = run_archive_error_logs(sqlite_engine, _settings(), fetcher=fetcher, uploader=uploader)
+    assert len(connections) == 2
+    assert connections[0] is not connections[1]
+    assert summary.builds_archived == len(fetcher.calls) == len(uploader.calls) == 1

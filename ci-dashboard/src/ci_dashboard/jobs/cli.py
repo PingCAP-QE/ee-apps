@@ -366,7 +366,7 @@ def main() -> int:
             parser.error("--limit must be positive")
         if args.build_id is not None and args.build_id <= 0:
             parser.error("--build-id must be positive")
-        engine = build_engine(settings)
+        engine = build_engine(settings, retry_connect_timeout=True)
         summary = run_archive_error_logs(
             engine,
             settings,
@@ -389,7 +389,7 @@ def main() -> int:
             parser.error("--limit must be positive")
         if args.build_id is not None and args.build_id <= 0:
             parser.error("--build-id must be positive")
-        engine = build_engine(settings)
+        engine = build_engine(settings, retry_connect_timeout=True)
         summary = run_analyze_errors(
             engine,
             settings,

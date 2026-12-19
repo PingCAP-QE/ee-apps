@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from sqlalchemy import text
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 from ci_dashboard.common.config import (
     ArchiveSettings,
@@ -1332,3 +1334,61 @@ def test_append_live_signal_excerpts_handles_missing_fetcher_url_and_signal() ->
         )
         == "tail"
     )
+
+
+@pytest.mark.parametrize("disconnect_at", ["superseded", "write"])
+def test_analyze_restarts_only_candidate_reads(sqlite_engine, disconnect_at) -> None:
+    _insert_build(
+        sqlite_engine, build_id=101, job_name="ghpr_check2",
+        log_gcs_uri="gcs://ci-dashboard-test/2604/101.log",
+    )
+    reader = _FakeReader({("ci-dashboard-test", "2604/101.log"): "fatal: dial tcp: i/o timeout"})
+    first_queries = []
+    writes = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def disconnect_once(conn, clause, multiparams, params, options):
+        statement = str(clause)
+        if "WHERE b.state =" in statement and params.get("failure_state") == "failure":
+            first_queries.append(conn)
+        if statement.lstrip().startswith("UPDATE"):
+            writes.append(conn)
+        if (disconnect_at == "superseded" and "FROM prow_jobs pj" in statement
+                and len(first_queries) == 1) or (disconnect_at == "write" and len(writes) == 1):
+            conn.invalidate()
+            raise OperationalError(
+                statement, params, MySQLError(2013, "lost connection"), connection_invalidated=True,
+            )
+
+    if disconnect_at == "write":
+        with pytest.raises(OperationalError):
+            run_analyze_errors(sqlite_engine, _settings(), reader=reader)
+        assert len(first_queries) == 1
+    else:
+        result = run_analyze_errors(sqlite_engine, _settings(), reader=reader)
+        assert result.builds_classified == 1
+        assert len(first_queries) == 2
+        assert first_queries[0] is not first_queries[1]
+    assert len(reader.calls) == len(writes) == 1
+
+
+@pytest.mark.parametrize(("code", "invalidated", "attempts"), [
+    (2013, True, 2), (2006, True, 2), (2013, False, 1), (3024, True, 1), (1045, False, 1),
+])
+def test_analyze_limits_retries_to_one_disconnect(sqlite_engine, code, invalidated, attempts):
+    errors = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def fail(conn, clause, multiparams, params, options):
+        statement = str(clause)
+        if invalidated:
+            conn.invalidate()
+        errors.append(OperationalError(
+            statement, params, MySQLError(code, "query failed"), connection_invalidated=invalidated,
+        ))
+        raise errors[-1]
+
+    with pytest.raises(OperationalError) as exc:
+        run_analyze_errors(sqlite_engine, _settings())
+    assert len(errors) == attempts
+    assert exc.value is errors[-1]
