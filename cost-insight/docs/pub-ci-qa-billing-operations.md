@@ -317,3 +317,87 @@ Local tests do not establish full-period completeness, independent public prices
 real employee coverage, production restore safety, TiKV/HA, historical scale or
 accepted rounding residuals. Missing-net display remains deferred; never invent
 net values to hide it.
+
+### AWS 296171618728: bounded attribution and explicit old-pending handoff
+
+Only a guarded `pub_ci_qa_usd_v1` single day for this exact AWS account uses the
+optimized calculation. Split 7266, other accounts, unguarded calls, daily discovery
+and the old/current publication protocols are unchanged. Ordinary public imports
+still cannot replace a pending binding.
+
+Read-only verification needs no CLI or configuration. In one caller-owned RR
+snapshot, call `refresh_attribution_daily.calculate_aws8728_day(connection,
+source=CostAttributionSource('aws', '296171618728', 'pub_ci_qa_usd_v1'),
+usage_date=day, tcms_allocation_table=table)`. It executes only SELECTs and returns
+an in-memory `Aws8728DayCalculation` (`rows`: all 38 business columns;
+`summary_digest`, `lookup_digest`). Do not print or persist those rows. Matching
+uses the real TCMS SELECT, canonical pool candidates including pool-less rules,
+and unpruned single-day account-owner existence. All 1,000-ID batches share the
+same snapshot; every lineage, q9 cost and USD/NULL contract must reconcile.
+
+The sole pending-rebind exception is the **old-protocol 2026-12-07** day, preserving
+December 1–6 and the original owner/run/input/revision/periods. In a caller-owned
+RR snapshot, `aws8728_pending.inspect_aws8728_pending(connection, frozen)` rebuilds
+the original private input and verifies every persisted summary/detail projection
+while computing full-column multiset `{count, digest}` evidence, once per table.
+It is nonlocking SELECT-only, not approval. JSON formatting is normalized and
+only `source_export_time` follows deployed TiDB DATETIME(0) rounding; input_digest
+still covers original precision. Use the returned `facts` directly, not a second
+verification/read. Neither read-only entry point manages the caller's transaction.
+
+Approve that snapshot separately, then explicitly call
+`handoff_aws8728_pending(engine, frozen, old_binding=..., authority=...,
+lookup_digest=..., approved_snapshot=..., permit=...)` or `resume_aws8728_pending`
+with the same arguments. The permit binds distinct authority/lookup, old snapshot,
+exact successor and external writer-quiescence attestation. Ordinary sync never
+performs this handoff.
+
+Any associated current control/output/certificate or any publication basis blocks
+initial handoff. Empty serving keeps the original permit/path. The sole nonempty
+exception is the four exact version SHA-256 identities/counts fixed in
+`aws8728_pending.RETIRED_SERVING_COUNTS` (6,719 + 3 × 6,718 rows), with the fixed
+previous-version SHA proved by the original state. No prefix or timestamp grants
+admission. Inspection additionally returns `retired_serving_versions`, mapping
+SHA-256 of each UTF-8 version identifier to its `{count, digest}`; each digest uses
+the same sorted, full-column row-hash multiset as `facts`. Independently approve
+these fresh complete summaries as part of `approved_snapshot` and explicitly add
+`permit['retired_serving_cleanup'] = 'delete_on_complete'`. Aggregate amounts or
+version counts alone are not full-content approval; do not persist original rows.
+
+Serving reads first prove a native-only basis domain using index endpoints, then
+use the existing account index; an unknown basis domain fails closed. A full-row
+state/queue CAS and one insert-only `cost_job_state` audit record commit atomically,
+without fact writes. Reentry reuses the audit's original generation; no audit
+upsert, schema, background job, generic recovery switch or old-binding rollback exists.
+Every pending guard verifies the entire approved old set using TiDB current
+`FOR UPDATE` reads; publication/current candidate checks also use locking reads.
+Only after final output/lineage/currency/pointer checks, completion rechecks and
+locks the old full contents, deletes each approved exact version in this account/day
+with its exact row count, and commits all four deletions with pointer, queue ACK
+and completion. No generic non-successor DELETE is used for this exception.
+Failures roll back together; committed completion (including lost ACK reentry)
+requires all old versions absent. Recoverable backups and external writer drain
+remain separate mandatory operational approvals.
+
+Subsequent real guards (including ordinary replay and completion) verify the
+immutable audit, original full input facts, generation and authorized output
+version. Computed attribution is rechecked against current inputs under guard,
+then replaced with 500-row VALUES batches in one transaction; existing retries,
+materialization and publication remain in charge. A later legitimate **completed**
+correction retains the original explicit predecessor contract, may have new input
+and revision, and leaves the old handoff audit unchanged. It never uses the new
+projection as proof of the old facts.
+
+Before any separately approved production recovery, prove all old/unguarded
+writers and transactions are stopped and acquire fresh complete input, registry,
+lookup, state/queue and all-version candidate evidence. RR checks protect the
+visible snapshot, not arbitrary concurrent unguarded writers or changes after a
+check. Unknown protocol/ownership/input/output drift must stop; do not clear a
+queue/state, rewrite hashes, delete a candidate or change serving mode to proceed.
+
+Default pytest runs the in-memory handoff/audit/drift/correction regressions without
+TiDB. SQL/concurrency checks require `COST_TEST_AWS8728_TIDB=1`; linked Split checks
+use `COST_TEST_LOCAL_TIDB=1` and retain their optimistic transaction setup. Both
+spawn private TiDB 8.5.3 via the existing TiUP home convention, or an explicit
+`COST_TEST_TIDB_BINARY` when a runner isolates HOME. Missing binaries fail an
+explicit opt-in run; tests never download a server or accept a production DSN.

@@ -231,6 +231,8 @@ def _guard(connection, frozen, binding, *, allow_complete=False):
         raise ValueError('Public binding is already complete; refusing another write phase')
     if state.watermark.get('serving_protocol', 'old') != (CURRENT_PROTOCOL if current.enabled() else 'old'):
         raise ValueError('Public serving protocol cannot change on replay or recovery')
+    from cost_insight.jobs.aws8728_pending import verify_handoff
+    verify_handoff(connection, frozen, binding, state)
     queue = state_store.get_job_state(connection, _queue_name(frozen), for_update=True)
     if current.enabled():
         control = current.load(connection, _window(frozen))
@@ -493,6 +495,13 @@ def _write_day(connection, frozen, binding, *, require_empty_first_day=False):
     connection.execute(text("INSERT INTO cost_job_state(job_name,watermark_json,last_status) "
                             "VALUES(:name,'{}','never') " + conflict), {'name': name})
     state = _locked_state(connection, frozen)
+    from cost_insight.jobs.aws8728_pending import verify_handoff
+    replacing_handoff = (state.watermark.get('handoff_id')
+                         and state.watermark.get('binding_digest') != binding['binding_digest'])
+    prior_binding = {k: state.watermark.get(k) for k in binding} if replacing_handoff else binding
+    # A completed predecessor has different private input: verify its immutable
+    # original fact hashes, never compare the correction's new projection to it.
+    verify_handoff(connection, frozen, prior_binding, state, replacing_complete=bool(replacing_handoff))
     previous = state.watermark
     if ((require_empty_first_day or use_current) and not previous
             and state_store.get_job_state(connection, _queue_name(frozen), for_update=True)):
@@ -618,9 +627,12 @@ def _complete(connection, frozen, binding):
     if state.watermark.get('stage') != 'complete':
         connection.execute(text('DELETE FROM cost_job_state WHERE job_name=:name'), {'name': _queue_name(frozen)})
         state_store.mark_job_succeeded(connection, _state_name(frozen), {**state.watermark, 'stage': 'complete'})
-        # Old net remains only in the separately required backup, not inactive online versions.
-        connection.execute(text(f"DELETE FROM {SERVING} WHERE {SCOPE} AND basis_key='native' "
-                                'AND materialization_version<>:version'), {**params, 'version': pointer})
+        from cost_insight.jobs.aws8728_pending import cleanup_handoff_serving
+        # The exact four-version handoff must not use the generic inactive cleanup.
+        if not cleanup_handoff_serving(connection, frozen, binding, state):
+            # Old net remains only in the separately required backup, not inactive online versions.
+            connection.execute(text(f"DELETE FROM {SERVING} WHERE {SCOPE} AND basis_key='native' "
+                                    'AND materialization_version<>:version'), {**params, 'version': pointer})
 
 
 def sync_billing_day(engine, frozen: FrozenBillingDay, *, owner: str, run_id: str,

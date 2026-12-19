@@ -1402,7 +1402,8 @@ def pub_engine():
                     'kubernetes_cost_class', 'kubernetes_residual_type', 'kubernetes_cost_component',
                 }}
             fields = ','.join('"'+k+'" '+('NUMERIC' if k.endswith('_cost') or k == 'credit_amount'
-                                         else 'TEXT') for k in columns)
+                else "TEXT NOT NULL DEFAULT 'USD'" if name == 'cost_unmatched_resource_daily' and k == 'currency'
+                else 'TEXT') for k in columns)
             c.exec_driver_sql(f'CREATE TABLE {name}(id INTEGER PRIMARY KEY, {fields}, '
                               'created_at TEXT, updated_at TEXT, '
                               'UNIQUE(vendor,account_id,export_partition_date,source_row_hash))')

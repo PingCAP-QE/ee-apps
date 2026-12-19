@@ -11,8 +11,8 @@ import os
 import re
 import socket
 import subprocess
-import tempfile
 import time
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -46,65 +46,52 @@ def _free_port():
         return sock.getsockname()[1]
 
 
-@pytest.fixture
-def tidb():
-    binary = Path.home() / ".tiup/components/tidb/v8.5.3/tidb-server"
-    # Use a short, private path (macOS limits Unix socket paths to 103 bytes).
-    with tempfile.TemporaryDirectory(prefix="split-tidb-", dir="/tmp") as tmp:
-        sock = f"{tmp}/mysql.sock"
-        engine = create_engine(
-            URL.create(
-                "mysql+pymysql", username="root", database="test", query={"unix_socket": sock}
-            ),
-            connect_args={
-                "init_command": "SET tidb_txn_mode='optimistic', tidb_retry_limit=0, innodb_lock_wait_timeout=3",
-            },
-        )
-        log = Path(tmp, "server.log")
-        with log.open("w") as output:
-            server = subprocess.Popen(
-                [
-                    binary,
-                    "--store=unistore",
-                    f"--path={tmp}/store",
-                    f"--temp-dir={tmp}/temp",
-                    "--host=127.0.0.1",
-                    "--advertise-address=127.0.0.1",
-                    f"-P={_free_port()}",
-                    "--status-host=127.0.0.1",
-                    "--report-status=false",
-                    f"--socket={sock}",
-                    "-L=warn",
-                ],
-                cwd=tmp,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-            )
-            try:
-                deadline = time.monotonic() + 60
-                while server.poll() is None and time.monotonic() < deadline:
-                    try:
-                        with engine.connect() as conn:
-                            assert (
-                                "TiDB-v8.5.3"
-                                in conn.exec_driver_sql("SELECT VERSION()").scalar_one()
-                            )
-                        break
-                    except OperationalError as exc:
-                        if exc.orig.args[0] != 2003:
-                            raise
-                        time.sleep(0.1)
-                else:
-                    pytest.fail(f"private TiDB did not start: {log.read_text()[-4000:]}")
-                yield engine
-            finally:
-                engine.dispose()
-                server.terminate()
+@contextmanager
+def _private_tidb(tmp, *, txn_mode):
+    binary = Path(os.environ.get('COST_TEST_TIDB_BINARY',
+        Path.home() / '.tiup/components/tidb/v8.5.3/tidb-server'))
+    if not binary.is_file():
+        pytest.fail(f'TiDB v8.5.3 binary not found: {binary}; install locally or set COST_TEST_TIDB_BINARY')
+    # Both callers chdir to their private directory: the short relative socket
+    # avoids macOS sun_path limits without moving artifacts outside pytest's tmp.
+    engine = create_engine(URL.create('mysql+pymysql', username='root', database='test',
+        query={'unix_socket': 'mysql.sock'}), connect_args={'init_command':
+            f"SET tidb_txn_mode='{txn_mode}', tidb_retry_limit=0, innodb_lock_wait_timeout=3"})
+    log = tmp / 'server.log'
+    with log.open('w') as output:
+        server = subprocess.Popen([str(binary), '--store=unistore', '--path=store', '--temp-dir=temp',
+            '--host=127.0.0.1', '--advertise-address=127.0.0.1', f'-P={_free_port()}',
+            '--status-host=127.0.0.1', '--report-status=false', '--socket=mysql.sock', '-L=warn'],
+            cwd=tmp, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 60
+            while server.poll() is None and time.monotonic() < deadline:
                 try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
+                    with engine.connect() as conn:
+                        assert 'TiDB-v8.5.3' in conn.exec_driver_sql('SELECT VERSION()').scalar_one()
+                    break
+                except OperationalError as exc:
+                    if exc.orig.args[0] != 2003:
+                        raise
+                    time.sleep(0.1)
+            else:
+                pytest.fail(f'private TiDB did not start: {log.read_text()[-4000:]}')
+            yield engine
+        finally:
+            engine.dispose()
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+@pytest.fixture
+def tidb(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with _private_tidb(tmp_path, txn_mode='optimistic') as engine:
+        yield engine
 
 
 def _create_tables(conn, *, extra_tables=()):
@@ -127,6 +114,8 @@ def _create_tables(conn, *, extra_tables=()):
         sql = "\n".join(
             line for line in path.read_text().splitlines() if not line.lstrip().startswith("--")
         )
+        # Column COMMENT text may contain semicolons (032); it is not SQL syntax.
+        sql = re.sub(r"\bCOMMENT\s+'(?:''|[^'])*'", "", sql, flags=re.IGNORECASE)
         for stmt in sql.split(";"):
             if ddl.match(stmt.strip()):
                 # TiDB 8.5.3 can't position a column AFTER another introduced by
