@@ -235,12 +235,13 @@ func TestSweepDoesNotRetryAfterCancellation(t *testing.T) {
 
 type stalledExpiryRead struct {
 	*fakeStore
-	calls int
+	calls      int
+	stallFinal bool
 }
 
 func (f *stalledExpiryRead) ListExpired(ctx context.Context, before time.Time, batch int) ([]*store.Request, error) {
 	f.calls++
-	if f.calls == 1 {
+	if f.calls == 1 || (f.stallFinal && f.calls == 3) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -269,6 +270,65 @@ func TestSweepDoesNotRetryExpiredParent(t *testing.T) {
 		NewSweeper(st, nil, nil).sweep(ctx)
 		if st.calls != 1 {
 			t.Fatalf("expected one call before parent deadline, got %d", st.calls)
+		}
+	})
+}
+
+func TestSweepTimeoutThenDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		timeout   time.Duration
+		secondErr error
+		finalErr  error
+		calls     int
+		actions   int
+	}{
+		{"recovers", time.Minute, fmt.Errorf("read: %w", mysql.ErrInvalidConn), nil, 3, 1},
+		{"still disconnected", time.Minute, mysql.ErrInvalidConn, mysql.ErrInvalidConn, 3, 0},
+		{"parent expires during backoff", 5100 * time.Millisecond, mysql.ErrInvalidConn, nil, 2, 0},
+		{"query error", time.Minute, errors.New("query failed"), nil, 2, 0},
+		{"second timeout", time.Minute, context.DeadlineExceeded, nil, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+				defer cancel()
+				st := &stalledExpiryRead{fakeStore: &fakeStore{
+					firstListErr: tc.secondErr, listErr: tc.finalErr,
+					expired: []*store.Request{{
+						ID: "one", Status: store.StatusApproved, Files: []store.File{{ShareID: "share-1"}},
+					}},
+				}}
+				revoker, notifier := &fakeRevoker{}, &fakeNotifier{}
+				s := NewSweeper(st, revoker, nil)
+				s.Notifier = notifier
+				start := time.Now()
+				s.sweep(ctx)
+				if st.calls != tc.calls || len(st.transitions) != tc.actions ||
+					len(revoker.shares) != tc.actions || len(notifier.requests) != tc.actions {
+					t.Fatalf("reads=%d transitions=%v revocations=%v notifications=%v",
+						st.calls, st.transitions, revoker.shares, notifier.requests)
+				}
+				elapsed := time.Since(start)
+				if elapsed > tc.timeout || elapsed > 10*time.Second || (st.calls == 3 && elapsed <= 5*time.Second) {
+					t.Fatalf("unexpected read duration %s", elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestSweepFinalReadSharesOriginalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &stalledExpiryRead{
+			fakeStore:  &fakeStore{firstListErr: mysql.ErrInvalidConn},
+			stallFinal: true,
+		}
+		start := time.Now()
+		var buf bytes.Buffer
+		NewSweeper(st, nil, log.New(&buf, "", 0)).sweep(context.Background())
+		if st.calls != 3 || time.Since(start) != 10*time.Second || !strings.Contains(buf.String(), "reason=timeout") {
+			t.Fatalf("reads=%d duration=%s log=%q", st.calls, time.Since(start), buf.String())
 		}
 	})
 }
