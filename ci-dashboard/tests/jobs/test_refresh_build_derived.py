@@ -984,3 +984,74 @@ def test_impacted_group_read_recovers_only_interrupted_chunk(sqlite_engine):
     assert [g["pr_number"] for g in groups] == [1, 2]
     assert len(reads) == 3
     assert reads[1] is not reads[2]
+
+
+def test_derived_writes_group_equal_values_within_the_batch_limit(sqlite_engine):
+    ids = [
+        _insert_build(sqlite_engine, source_prow_job_id=f"job-{n}", state="success")
+        for n in range(1, 8)
+    ]
+    outside = _insert_build(sqlite_engine, source_prow_job_id="job-8", pr_number=102)
+    _insert_pr_snapshot(sqlite_engine, target_branch="test/with'quote")
+    for n in (1, 7):
+        _insert_problem_case_run(
+            sqlite_engine,
+            build_url=f"https://prow.tidb.net/jenkins/job/job-{n}/display/redirect",
+            report_time="2026-04-13 10:15:00",
+        )
+
+    statements = []
+
+    def count_updates(sql):
+        if sql.lstrip().startswith("UPDATE ci_l1_builds"):
+            statements.append(sql)
+
+    with sqlite_engine.begin() as conn:
+        conn.execute(text("UPDATE ci_l1_builds SET is_flaky=1, is_retry_loop=1, has_flaky_case_match=1"))
+        raw = conn.connection.driver_connection
+        raw.set_trace_callback(count_updates)
+        try:
+            branches = refresh_build_derived._phase_a_branch_enrichment(conn, ids, write_batch_size=3)
+            flags = refresh_build_derived._phase_b_flaky_flags_for_groups(
+                conn,
+                [{"repo_full_name": "pingcap/tidb", "pr_number": 101, "job_name": "unit-test"}],
+                write_batch_size=3,
+            )
+            matches = refresh_build_derived._phase_c_case_evidence(conn, ids, write_batch_size=3)
+        finally:
+            raw.set_trace_callback(None)
+        rows = conn.execute(text("""
+            SELECT id, target_branch, is_flaky, is_retry_loop, has_flaky_case_match
+            FROM ci_l1_builds ORDER BY id
+        """)).all()
+
+    assert branches == flags["rows_updated"] == 7
+    assert flags["updated_build_ids"] == ids
+    assert matches == 2
+    assert rows[:-1] == [(n, "test/with'quote", 0, 0, int(n in (ids[0], ids[-1]))) for n in ids]
+    assert rows[-1] == (outside, None, 1, 1, 1)
+    # Three bounded chunks each for branch, flags and reset, then one for matches.
+    assert len(statements) == 3 * 3 + 1
+
+
+def test_derived_batch_disconnect_rolls_back_without_replay(sqlite_engine):
+    ids = [_insert_build(sqlite_engine, source_prow_job_id=f"job-{n}") for n in range(1, 5)]
+    _insert_pr_snapshot(sqlite_engine)
+    writes = []
+
+    @event.listens_for(sqlite_engine, "before_execute")
+    def fail_second_update(conn, clause, multiparams, params, options):
+        if str(clause).lstrip().startswith("UPDATE ci_l1_builds"):
+            writes.append(conn)
+            if len(writes) == 2:
+                conn.invalidate()
+                raise OperationalError(
+                    str(clause), params, MySQLError(2013, "disconnected"), connection_invalidated=True,
+                )
+
+    with pytest.raises(OperationalError), sqlite_engine.begin() as conn:
+        refresh_build_derived._phase_a_branch_enrichment(conn, ids, write_batch_size=2)
+
+    assert len(writes) == 2
+    with sqlite_engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(target_branch) FROM ci_l1_builds")) == 0
