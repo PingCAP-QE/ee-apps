@@ -344,6 +344,9 @@ def _validate_classification(
 ) -> ErrorClassification:
     l1_category = str(payload.get("l1") or "").strip().upper()
     l2_subcategory = str(payload.get("l2") or "").strip().upper()
+    # The prompt lists L1/L2 pairs. Some responses repeat that exact pair
+    # in l2. Strip only the supplied parent and still validate the full pair.
+    l2_subcategory = l2_subcategory.removeprefix(f"{l1_category}/")
     candidate = (l1_category, l2_subcategory)
     if candidate not in set(allowed_classifications):
         raise ValueError(f"LLM returned unsupported classification {candidate!r}")

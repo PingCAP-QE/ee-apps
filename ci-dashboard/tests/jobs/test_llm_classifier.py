@@ -28,6 +28,39 @@ from ci_dashboard.jobs.llm_classifier import (
 )
 
 
+@pytest.mark.parametrize("l1, l2", [
+    ("OTHERS", "UNCLASSIFIED"),
+    ("OTHERS", "ABORT_BY_ADMIN"),
+    ("BUILD", "DEPENDENCY"),
+    ("IT", "TEST_FAILURE"),
+])
+def test_llm_accepts_known_subcategory_qualified_by_its_parent(l1, l2) -> None:
+    classification = _validate_classification(
+        {"l1": l1, "l2": f" {l1.lower()}/{l2.lower()} "},
+        allowed_classifications=RuleEngine.from_file().allowed_classifications,
+        provider_name="test",
+    )
+    assert (classification.l1_category, classification.l2_subcategory) == (l1, l2)
+    assert classification.source == "llm:test"
+
+
+@pytest.mark.parametrize("l1, l2", [
+    ("IT", "UT/TEST_FAILURE"),
+    ("OTHERS", "OTHERS/NEW_LABEL"),
+    ("IT", "IT/IT/TEST_FAILURE"),
+    ("BUILD", "BUILD/UNCLASSIFIED"),
+    ("", "BUILD/DEPENDENCY"),
+    ("IT", "IT/"),
+])
+def test_llm_rejects_invalid_qualified_subcategories(l1, l2) -> None:
+    with pytest.raises(ValueError, match="unsupported classification"):
+        _validate_classification(
+            {"l1": l1, "l2": l2},
+            allowed_classifications=RuleEngine.from_file().allowed_classifications,
+            provider_name="test",
+        )
+
+
 def test_llm_accepts_zot_network_category_from_shared_taxonomy() -> None:
     classification = _validate_classification(
         {"l1": "INFRA", "l2": "ZOT_NETWORK"},
