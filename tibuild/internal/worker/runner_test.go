@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -98,4 +99,74 @@ func TestRunnerWithoutConsumerReturnsOnCancel(t *testing.T) {
 func newTestLogger() *zerolog.Logger {
 	logger := zerolog.Nop()
 	return &logger
+}
+
+func TestRunnerStaggersSlotsAndKeepsEachPollInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		const slots = 4
+		type poll struct {
+			slot int
+			at   time.Duration
+		}
+		polls := make(chan poll, 2*slots)
+		for slot := range slots {
+			r := &Runner{
+				PollInterval: 8 * time.Second,
+				Consume: func(context.Context) {
+					polls <- poll{slot, time.Since(start)}
+				},
+			}
+			go r.RunSlot(ctx, slot, slots)
+		}
+		time.Sleep(23 * time.Second)
+		synctest.Wait()
+		require.Len(t, polls, 2*slots)
+		for i := range 2 * slots {
+			require.Equal(t, poll{i % slots, time.Duration(8+2*i) * time.Second}, <-polls)
+		}
+	})
+}
+
+func TestRunnerCanStopDuringInitialDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := &Runner{Consume: func(context.Context) { t.Error("unexpected poll") }}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.RunSlot(ctx, 3, 4)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("runner did not stop during its initial delay")
+		}
+	})
+}
+
+func TestRunnerSlowPollDoesNotBlockOtherSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var active atomic.Int32
+		r := &Runner{Consume: func(ctx context.Context) {
+			active.Add(1)
+			defer active.Add(-1)
+			<-ctx.Done()
+		}}
+		for slot := range 4 {
+			go r.RunSlot(ctx, slot, 4)
+		}
+		time.Sleep(DefaultPollInterval + time.Millisecond)
+		require.EqualValues(t, 1, active.Load())
+		time.Sleep(DefaultPollInterval)
+		require.EqualValues(t, 4, active.Load())
+	})
 }

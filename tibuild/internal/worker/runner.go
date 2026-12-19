@@ -17,8 +17,7 @@ const DefaultPollInterval = 10 * time.Second
 type ConsumeFunc func(ctx context.Context)
 
 // Runner drives a ConsumeFunc on a fixed interval until the context is
-// cancelled. It does not run the consumer immediately; the first call happens
-// after one PollInterval, matching the legacy image-sync worker behavior.
+// cancelled. The first call waits at least one PollInterval.
 type Runner struct {
 	// Logger is optional.
 	Logger       *zerolog.Logger
@@ -28,6 +27,13 @@ type Runner struct {
 
 // Run blocks until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) {
+	r.RunSlot(ctx, 0, 1)
+}
+
+// RunSlot spreads parallel consumers across one poll interval. Slot zero
+// starts on the usual first tick. Each slot keeps its own ticker so slow
+// work in one slot never delays another.
+func (r *Runner) RunSlot(ctx context.Context, slot, slots int) {
 	interval := r.PollInterval
 	if interval <= 0 {
 		interval = DefaultPollInterval
@@ -37,6 +43,16 @@ func (r *Runner) Run(ctx context.Context) {
 		r.log().Info().Dur("poll_interval", interval).Msg("no consumer configured, worker runner is idle")
 		<-ctx.Done()
 		return
+	}
+
+	// Avoid opening a connection per idle consumer on the same tick.
+	if slot > 0 && slot < slots {
+		offset := interval / time.Duration(slots) * time.Duration(slot)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(offset):
+		}
 	}
 
 	ticker := time.NewTicker(interval)

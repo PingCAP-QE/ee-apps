@@ -42,7 +42,7 @@ func (s *artifactsrvc) Start(ctx context.Context) {
 				PollInterval: pollingRate,
 				Consume:      s.pollOnce,
 			}
-			runner.Run(ctx)
+			runner.RunSlot(ctx, i, cfg.Concurrency)
 		}()
 	}
 	wg.Wait()
