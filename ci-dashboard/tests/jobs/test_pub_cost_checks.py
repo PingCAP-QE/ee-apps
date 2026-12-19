@@ -21,7 +21,7 @@ APPROVED_ACCOUNTS = [
 
 
 DAILY_ACCOUNTS = [key for key in APPROVED_ACCOUNTS if key not in {
-    ('aws', '296171618728'), ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'),
+    ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'),
 }]
 
 
@@ -60,9 +60,10 @@ def test_public_previous_night_t3_target_has_no_extra_day_grace(cost_check_db, v
         assert result.brief() == '计划目标 2026-12-13，本地汇总 2026-12-12；导入落后 1 天（允许 0 天，超出 1 天）'
 
 
-def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(cost_check_db):
+@pytest.mark.parametrize('account', ['380838443567', '296171618728'])
+def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(cost_check_db, account):
     with cost_check_db.begin() as c:
-        _add_account(c, 'aws', '380838443567')
+        _add_account(c, 'aws', account)
     (result,) = run_cost_source_checks(cost_check_db,
         CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
         client=public_client(source_dates={'aws': date(2026, 12, 12)}), today=date(2026, 12, 17))
@@ -71,11 +72,11 @@ def test_public_source_below_target_fails_as_source_not_ready_not_import_delay(c
     assert result.brief() == '源数据最新 2026-12-12，尚未达到计划目标 2026-12-13；本地汇总 2026-12-11，不能确认导入延迟'
 
 
-def test_daily_scope_is_exactly_eleven_approved_accounts():
+def test_daily_scope_is_exactly_twelve_approved_accounts():
     from ci_dashboard.jobs.cost_source_freshness import _PUB_DAILY_ACCOUNTS
 
     assert {(v, a) for v, accounts in _PUB_DAILY_ACCOUNTS.items() for a in accounts} == set(DAILY_ACCOUNTS)
-    assert len(DAILY_ACCOUNTS) == 11
+    assert len(DAILY_ACCOUNTS) == 12
 
 
 @pytest.mark.parametrize('clock,target', [
@@ -114,7 +115,7 @@ def test_shanghai_target_clock_does_not_shift_legacy_utc_query_window(cost_check
 
 
 @pytest.mark.parametrize('vendor,account,profile,status', [
-    ('aws', '296171618728', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
+    ('aws', '296171618728', 'aws_cur_legacy_v1', 'ingestion_delay'),
     ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe', 'pub_ci_qa_usd_v1', 'ingestion_delay'),
     ('aws', '131464424160', 'aws_cur_legacy_v1', 'ingestion_delay'),
     ('aws', '946646677266', 'aws_split_cost_v1', 'scope_unverified'),
@@ -152,18 +153,21 @@ def test_non_daily_profiles_keep_existing_watermark_policy(cost_check_db, vendor
     ('2026-12-12', '2026-12-11', date(2026, 12, 15), 'ingestion_delay'),
     ('2026-12-14', '2026-12-14', date(2026, 12, 15), 'ok'),
 ])
-def test_public_daily_target_preserves_existing_failure_guards(cost_check_db, summary, attr, source, status):
+@pytest.mark.parametrize('vendor,account', [('gcp', 'pingcap-testing-account'), ('aws', '296171618728')])
+def test_public_daily_target_preserves_existing_failure_guards(cost_check_db, summary, attr, source, status,
+                                                              vendor, account):
     with cost_check_db.begin() as c:
-        _add_account(c, 'gcp', 'pingcap-testing-account')
+        _add_account(c, vendor, account)
         for table, day in (('cost_bq_export_summary_daily', summary), ('cost_attribution_daily', attr)):
             c.exec_driver_sql(f'DELETE FROM {table}')
             if day:
                 c.execute(text(f'INSERT INTO {table}(vendor,account_id,usage_date) VALUES '
-                    "('gcp','pingcap-testing-account',:day)"), {'day': day})
+                    "(:vendor,:account,:day)"), {'vendor': vendor, 'account': account, 'day': day})
     (result,) = run_cost_source_checks(cost_check_db,
         CostFreshnessSettings(enabled=True, project='warehouse-f80fbbe8e8'),
-        client=public_client(source_dates={'gcp': source}), today=date(2026, 12, 17))
+        client=public_client(source_dates={vendor: source}), today=date(2026, 12, 17))
     assert result.status == status and result.passed is (status == 'ok')
+    assert result.expected_latest == date(2026, 12, 13)
     if attr == '2026-12-11':
         assert result.brief().endswith('；归因落后 1 天（允许 0 天）')
 

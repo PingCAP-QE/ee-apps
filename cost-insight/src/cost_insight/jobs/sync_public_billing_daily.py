@@ -32,7 +32,8 @@ from cost_insight.sources.pub_ci_qa_billing_export import (
 DAILY_ACCOUNTS = {
     'gcp': frozenset(('pingcap-testing-account', 'qa-infra-dev', 'gcp-qa-system-testing-dev',
                       'qa-kernel-test', 'gcp-qa-dbaas-dev')),
-    'aws': frozenset(('131464424160', '380838443567', '676546228356', '986330900858')),
+    'aws': frozenset(('131464424160', '296171618728', '380838443567', '676546228356',
+                      '986330900858')),
     'azure': frozenset(('aaa5414d-7537-4e24-99bd-a7a841221810',)),
     'alibaba': frozenset(('5028760335873601',)),
 }

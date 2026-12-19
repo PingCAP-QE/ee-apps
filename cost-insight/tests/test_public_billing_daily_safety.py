@@ -196,7 +196,7 @@ def test_pending_drift_and_foreign_owner_refuse_without_dml(pub_engine, vendor, 
     assert writes == []
 
 
-@pytest.mark.parametrize('vendor,account', [('aws', '296171618728'), ('aws', '946646677266'),
+@pytest.mark.parametrize('vendor,account', [('aws', '946646677266'),
     ('azure', 'abd27163-b965-4217-8cba-2a4c799579fe'), ('tencent', '100050658403'),
     ('alibaba', GCP), ('gcp', 'unknown')])
 def test_daily_cli_rejects_excluded_accounts_before_settings(monkeypatch, vendor, account):

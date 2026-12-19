@@ -67,11 +67,16 @@ def test_7266_only_legacy_split_writers_can_defer(operation, expected):
 
 
 @pytest.mark.parametrize('case,expected', [('due', True), ('too_recent', False), ('pre_cutover', False),
-    ('missing_day', False), ('no_enable', False), ('manual_only_account', False), ('alibaba_alias', True)])
+    ('missing_day', False), ('no_enable', False), ('aws8728', True),
+    ('manual_only_account', False), ('split_account', False), ('alibaba_alias', True)])
 def test_public_daily_activity_is_only_exact_enabled_due_account_day(case, expected):
     vendor, account, day = 'gcp', 'pingcap-testing-account', date(2026, 12, 4)
-    if case == 'manual_only_account':
+    if case == 'aws8728':
         vendor, account = 'aws', '296171618728'
+    elif case == 'manual_only_account':
+        vendor, account = 'azure', 'abd27163-b965-4217-8cba-2a4c799579fe'
+    elif case == 'split_account':
+        vendor, account = 'aws', '946646677266'
     if case == 'alibaba_alias':
         vendor, account = 'alibaba', '5028760335873601'
     args = ['sync-public-billing-daily', '--vendor', vendor, '--account-id', account, '--enable-pub-billing']

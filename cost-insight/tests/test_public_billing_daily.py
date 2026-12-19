@@ -20,7 +20,7 @@ APPROVED = [('gcp', account) for account in (
     'pingcap-testing-account', 'qa-infra-dev', 'gcp-qa-system-testing-dev',
     'qa-kernel-test', 'gcp-qa-dbaas-dev',
 )] + [('aws', account) for account in (
-    '131464424160', '380838443567', '676546228356', '986330900858',
+    '131464424160', '296171618728', '380838443567', '676546228356', '986330900858',
 )] + [('azure', 'aaa5414d-7537-4e24-99bd-a7a841221810'), ('alibaba', '5028760335873601')]
 
 
@@ -99,15 +99,16 @@ def test_public_daily_publishes_a_real_day_and_noop_never_builds_client(pub_engi
         client_factory=no_client)['completed_usage_dates'] == []
 
 
-def test_cli_passes_existing_tcms_configuration_to_real_aws_publication(pub_engine, monkeypatch, capsys):
+@pytest.mark.parametrize('account', ['676546228356', '296171618728'])
+def test_cli_passes_existing_tcms_configuration_to_real_aws_publication(pub_engine, monkeypatch, capsys, account):
     from cost_insight.jobs import sync_public_billing_daily as daily
 
-    account = '676546228356'
     with pub_engine.begin() as c:
         _register_public_source(c, BillingScope('aws', account, DAY, (DAY,)))
         _create_tcms_table(c)
-        c.exec_driver_sql("INSERT INTO resource_allocation VALUES(1,'aws','676546228356','{}',"
-                         "'fallback@fixture.invalid','service','project','execution',NULL,NULL)")
+        c.execute(text("INSERT INTO resource_allocation VALUES(1,'aws',:account,'{}',"
+                       "'fallback@fixture.invalid','service','project','execution',NULL,NULL)"),
+                  {'account': account})
     class Clock:
         @staticmethod
         def now(tz):
