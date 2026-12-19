@@ -100,7 +100,7 @@ func (s *publishsrvc) Start(ctx context.Context) {
 					PollInterval: cfg.PollEvery(),
 					Consume:      s.consumePublishSteps,
 				}
-				runner.Run(ctx)
+				runner.RunSlot(ctx, i, cfg.Concurrency)
 			}()
 		}
 	}
