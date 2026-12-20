@@ -226,9 +226,15 @@ Existing upstream-delay and legacy failure checks remain independent.
 - Read local summary and attribution dates per vendor/account in a bounded
   window. Reuse existing source/date indexes; do not hold the DB connection
   across ADC or BigQuery requests.
-- Batch account IDs into at most four vendor BigQuery queries. Bind account
-  arrays and date parameters; warehouse relation names are fixed, with a
-  validated project ID.
+- Batch account IDs in the existing vendor/public-scope groups. Each group
+  uses one BigQuery execution, except AWS public: first query the latest three
+  usage days, then query only missing accounts over the non-overlapping
+  remainder of the configured lookback (at most two executions). Both usage
+  windows retain the original full-lookback billing-month bounds: billing month
+  is independent of usage day. A recent MAX is newer than every date in the
+  remaining window, so it needs no older scan.
+  Bind account arrays and date parameters; warehouse relation names are fixed,
+  with a validated project ID.
 - GCP uses ingestion partition bounds, AWS uses monthly billing partitions,
   and Azure/Alibaba use explicit numeric suffix ranges. No `LIMIT` is used as
   a substitute for scan control.
@@ -236,9 +242,15 @@ Existing upstream-delay and legacy failure checks remain independent.
   execution never automatically increases it. An unknown/oversized estimate
   is a failed result. Each query/result operation has a deadline and no
   unbounded SDK retry; successful queries may use BigQuery's valid cache.
-- Default lookback: 14 usage days. Default cap: **2 GiB per vendor query**
-  (at most 8 GiB/run before cache savings). The minimal GCP 14-day/5-project
-  query was dry-run at 1,118,126,285 bytes on October 28, just over 1 GiB;
+- Default lookback: 14 usage days. Default cap remains **2 GiB per existing
+  vendor/scope group**. AWS public shares this cap across both windows: reserve
+  each execution's server cap from the dry estimate rounded up to MiB, with a
+  10 MiB minimum, and deduct that entire reservation before considering another
+  query. The server caps sum to no more than the configured group cap, including
+  cached queries and failures with unknown actual cost. Unknown/invalid estimates
+  or insufficient remaining budget fail closed. Other groups retain their
+  existing single-query caps. The minimal GCP 14-day/5-project query was dry-run
+  at 1,118,126,285 bytes on October 28, just over 1 GiB;
   therefore the default is a measured bound rather than an always-failing
   1 GiB configuration. This is not permission to increase it on failure.
 
