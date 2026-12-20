@@ -231,9 +231,45 @@ def _source_sql(vendor: str, project: str, *, public: bool = False) -> str:
 
 
 def _query_source(client, vendor, accounts, settings, start, today, *, public=False):
+    billing_months = (start.replace(day=1), today.replace(day=1))
+    if not (public and vendor == 'aws'):
+        rows, _ = _query_source_window(
+            client, vendor, accounts, settings, start, today, public=public, budget=None,
+            billing_months=billing_months,
+        )
+        return {
+            str(row['account_id']): (_date(row['source_latest']), _date(row['eligible_latest']))
+            for row in rows
+        }
+    recent_start = max(start, today - timedelta(days=2))
+    pending, latest, remaining = accounts, {}, settings.maximum_bytes_billed
+    for window_start, window_end in ((recent_start, today), (start, recent_start - timedelta(days=1))):
+        if not pending or window_start > window_end:
+            break
+        rows, reserved = _query_source_window(
+            client, vendor, pending, settings, window_start, window_end, public=True, budget=remaining,
+            billing_months=billing_months,
+        )
+        remaining -= reserved  # Reserve the full server cap, even for a cache hit or unknown actual cost.
+        for row in rows:
+            account, source, eligible = row['account_id'], row['source_latest'], row['eligible_latest']
+            if (not isinstance(account, str) or account not in pending or account in latest
+                    or type(source) is not date or type(eligible) is not date or source != eligible
+                    or not max(window_start, date(2026, 12, 1)) <= source <= window_end):
+                raise ValueError('AWS public watermark row has invalid account/date scope')
+            latest[account] = (source, eligible)
+        # Any older date is below a recent MAX; only missing accounts need the remaining window.
+        pending = [account for account in pending if account not in latest]
+    return latest
+
+
+def _query_source_window(client, vendor, accounts, settings, start, today, *, public, budget, billing_months):
     from google.cloud import bigquery
 
-    month_start, month_end = start.replace(day=1), today.replace(day=1)
+    if budget is not None and budget < 10 * 1024**2:
+        raise ValueError('AWS public query has insufficient remaining byte budget')
+    # Billing month and usage day are independent; keep the original monthly predicate in both windows.
+    month_start, month_end = billing_months
     export_start = start
     if vendor == "alibaba":
         export_start = max(
@@ -268,7 +304,7 @@ def _query_source(client, vendor, accounts, settings, start, today, *, public=Fa
         for name, value in values.items()
         if name in used
     )
-    cap = settings.maximum_bytes_billed
+    cap = settings.maximum_bytes_billed if budget is None else budget
     kwargs = {
         "location": settings.location,
         "timeout": settings.timeout_seconds,
@@ -285,8 +321,16 @@ def _query_source(client, vendor, accounts, settings, start, today, *, public=Fa
         ),
         **kwargs,
     )
-    if dry.total_bytes_processed is None or dry.total_bytes_processed > cap:
-        raise ValueError(f"dry-run estimate {dry.total_bytes_processed} exceeds/unknown cap {cap}")
+    estimate = dry.total_bytes_processed
+    if budget is not None:
+        if type(estimate) is not int or estimate < 0:
+            raise ValueError('AWS public dry-run byte estimate is unknown or invalid')
+        mib = 1024**2
+        cap = max(10 * mib, ((estimate + mib - 1) // mib) * mib)
+        if cap > budget:
+            raise ValueError('AWS public dry-run reservation exceeds remaining byte budget')
+    if estimate is None or estimate > cap:
+        raise ValueError(f"dry-run estimate {estimate} exceeds/unknown cap {cap}")
     job = client.query(
         sql,
         job_config=bigquery.QueryJobConfig(
@@ -296,10 +340,7 @@ def _query_source(client, vendor, accounts, settings, start, today, *, public=Fa
         ),
         **kwargs,
     )
-    return {
-        str(row["account_id"]): (_date(row["source_latest"]), _date(row["eligible_latest"]))
-        for row in job.result(timeout=settings.timeout_seconds, retry=None, job_retry=None)
-    }
+    return job.result(timeout=settings.timeout_seconds, retry=None, job_retry=None), cap
 
 
 def _classify(result: CostSourceResult, today: date) -> None:
