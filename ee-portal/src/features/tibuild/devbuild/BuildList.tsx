@@ -39,7 +39,7 @@ export function BuildList({ creating }: { creating: boolean }) {
     queryFn: ({ signal }) => getBuildCapabilities(signal),
     enabled: !account.isPending,
   });
-  const products = choices.data?.products ?? [];
+  const products = choices.isError ? [] : choices.data?.products ?? [];
   const labels = new Map(products.map(({ id, label }) => [id, label]));
   const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
   if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
@@ -118,7 +118,10 @@ export function BuildList({ creating }: { creating: boolean }) {
         <h1>Development builds</h1>
         <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>
       </div>
-      {creating && <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild} />}
+      {creating && (
+        <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
+          optionsError={choices.error} retryOptions={() => void choices.refetch()} />
+      )}
       <BuildSuccessRate rows={accountRequired || builds.isError ? undefined : builds.data} />
       <div className="build-toolbar">
         <ToggleButtonGroup
@@ -175,7 +178,7 @@ export function BuildList({ creating }: { creating: boolean }) {
           />
           {builds.isPending && <LinearProgress aria-label="Loading builds" />}
           {builds.isError && <LoadError error={builds.error} retry={() => void builds.refetch()} />}
-          {builds.data && (
+          {builds.isSuccess && (
             <>
               {rows.length ? (
                 <ul className="mobile-cards">

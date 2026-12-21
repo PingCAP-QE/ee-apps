@@ -59,6 +59,9 @@ go run ./cmd/tibuild
 
 ### DevBuild web UI
 
+Use [EE Portal](../ee-portal/README.md) for new UI development. The following
+commands exercise the legacy entry during the pilot.
+
 Run the Go service on port 8080. In a second terminal, run the following from
 the Tibuild directory with Node.js 24 installed.
 
