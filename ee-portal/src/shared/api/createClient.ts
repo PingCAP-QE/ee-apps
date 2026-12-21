@@ -21,6 +21,11 @@ export function createAPI<Paths extends object>(prefix: "/tibuild") {
         expireSession();
         throw new APIError(401, "Session expired.");
       }
+      if (response.status === 403 && request.method === "POST" &&
+          response.headers.get("content-type")?.startsWith("text/plain") &&
+          (await response.clone().text()).trim() === "Invalid origin") {
+        throw new APIError(403, "The gateway rejected the request origin. Reload EE Portal before trying again.");
+      }
       if (response.ok && response.status !== 204 && !response.headers.get("content-type")?.includes("json")) {
         const id = response.headers.get("x-request-id");
         const reason = "Unexpected API response.";
