@@ -286,3 +286,22 @@ Before rollout, review the cleanup query cost against production volumes and
 check outstanding failed or revoked grants. Existing quota checks are soft
 limits for simultaneous distinct submissions across replicas. An identical
 idempotency key still resolves to one request at the quota boundary.
+
+### Migrating historical links
+
+Enable `portal_api` only after deploying compatible binaries. The authenticated
+`GET /dl/grants/login` lands on the Portal request list so a second tab can
+complete independent login without the old HTML form. Once Portal is ready,
+set `portal_url` to the exact same HTTPS origin as `public_url` followed by
+`/web/delivery`. Keep `public_url` unchanged for the API and old forms.
+
+1. Enable `portal_cards` to point newly created and updated Lark buttons at
+   `/web/delivery/requests/{id}`. Check a previously sent button as well.
+2. Separately enable `portal_redirect` to redirect historical GET and HEAD
+   links, including the old form prefill. These redirects are not cached.
+   Current forms can still POST. The API, callback and logout do not move.
+3. To restore HTML, turn off redirects first and then the card switch. Keep
+   Portal and the API available for already-issued direct Portal links.
+   Do not remove legacy POST handling until the observation window ends.
+
+Both switches default to false. Neither flag changes who can approve a request.

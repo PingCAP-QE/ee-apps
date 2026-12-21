@@ -60,7 +60,7 @@ func NewDefault(appID, appSecret, chatID string, cfg *config.Manager, buzz bool,
 // cards it created, so they can be patched once the request is decided.
 // Approval itself happens in the browser; no download token is ever included.
 func (c *Client) NotifyApproval(ctx context.Context, req *store.Request) ([]store.ApprovalCard, error) {
-	card := pendingCard(c.config.Current().PublicURL, req)
+	card := pendingCard(c.config.Current().CardURL(), req)
 	content, err := json.Marshal(card)
 	if err != nil {
 		return nil, err
@@ -124,7 +124,7 @@ func (c *Client) UpdateApprovalCards(ctx context.Context, req *store.Request, ca
 	if len(cards) == 0 {
 		return nil
 	}
-	content, err := json.Marshal(decidedCard(c.config.Current().PublicURL, req, outcome, actor, note))
+	content, err := json.Marshal(decidedCard(c.config.Current().CardURL(), req, outcome, actor, note))
 	if err != nil {
 		return err
 	}
