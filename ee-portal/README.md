@@ -47,14 +47,15 @@ and TiBuild's OpenFGA create permission apply separately.
 ## Login and account recovery
 
 Portal and TiBuild share a Google session on `prow.pingcap.net` while
-retaining separate authorization checks. Either logout link can end both
-sessions on this host. If the policies are separated again, the recovery
+retaining separate authorization checks. One action at `/web/logout` ends both
+sessions on this host. It leaves independent sessions such as Delivery
+Approval and Dashboard alone. Before withdrawing sharing, restore the
+previous dual-action bundle and verify both logout endpoints. The recovery
 link opens the read-only TiBuild account endpoint in a new tab. After
 Google login, close the account JSON tab and return to the original page.
 No legacy HTML or assets are required for recovery.
 
-The account menu identifies the TiBuild account and provides separate
-sign-out actions. An offline create fails immediately. A return to the tab
+The account menu identifies the active TiBuild account. An offline create fails immediately. A return to the tab
 rechecks access before displaying a draft. Immediately before a build
 submission, Portal rechecks its own access and the active TiBuild account.
 A failed check sends no POST. TiBuild still authorizes every write.

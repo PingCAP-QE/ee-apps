@@ -131,8 +131,9 @@ test("shows the current account and filters by creator on the server", async ({ 
   await expect(page.getByRole("button", { name: "My builds" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Account: Alex Lin" }).click();
   const account = page.getByRole("menu");
+  await expect(account.getByRole("menuitem")).toHaveCount(1);
   await expect(account.getByText(build.meta.createdBy)).toBeVisible();
-  await expect(account.getByRole("menuitem", { name: "Sign out of EE Portal" })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
+  await expect(account.getByRole("menuitem", { name: "Sign out of EE Portal and TiBuild" })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "All builds" }).click();

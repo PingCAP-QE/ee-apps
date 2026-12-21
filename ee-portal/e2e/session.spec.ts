@@ -16,7 +16,7 @@ test("session changes remove old cached builds across tabs", async ({context, pa
   await other.goto("/web/");
   await other.route("**/web/logout", r => r.fulfill({body:"signed out"}));
   await other.getByRole("button", {name:/Account:/}).click();
-  await other.getByRole("menuitem", {name:"Sign out of EE Portal"}).click();
+  await other.getByRole("menuitem", {name:"Sign out of EE Portal and TiBuild"}).click();
   await page.bringToFront();
   await expect(page.getByRole("button", {name:"Sign in again"})).toBeVisible();
   await expect(page.getByText("No builds yet")).toHaveCount(0);
@@ -60,7 +60,7 @@ test("connects an independent TiBuild session and returns to the original deep l
   await expect(page).toHaveURL(/\/web\/tibuild\?q=branch$/);
   expect(legacyRequests).toEqual([]);
   await page.getByRole("button", {name:/Account:/}).click();
-  await expect(page.getByRole("menuitem", {name:"Sign out of TiBuild"})).toHaveAttribute("href", "/tibuild/logout");
+  await expect(page.getByRole("menuitem", {name:"Sign out of EE Portal and TiBuild"})).toHaveAttribute("href", "/web/logout");
 });
 
 test("account outages conceal stale content, allow logout and recover without losing the draft", async ({page}) => {
@@ -72,7 +72,7 @@ test("account outages conceal stale content, allow logout and recover without lo
   await input.fill("release-9");
   unavailable = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByRole("link", {name:"Sign out of EE Portal"})).toBeVisible();
+  await expect(page.getByRole("link", {name:"Sign out of EE Portal and TiBuild"})).toBeVisible();
   await expect(input).toBeHidden();
   unavailable = false;
   await page.getByRole("button", {name:"Retry account"}).click();
