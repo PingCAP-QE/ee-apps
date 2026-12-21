@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const shared = process.env.VITE_DELIVERY_SHARED === "true";
 const email = "owner@example.com";
 const file = { repository: "registry.example.com/team/pd", tag: "master", filename: "pd.tar.gz" };
 const request = {
@@ -117,6 +118,7 @@ test.describe("Delivery", () => {
   });
 
   test("mismatched accounts and independent login keep approval data hidden", async ({ page }) => {
+    test.skip(shared, "independent login only");
     await setup(page);
     let reads = 0;
     page.on("request", (r) => {
@@ -124,12 +126,14 @@ test.describe("Delivery", () => {
     });
     await page.route("**" + api + "/me", (r) => r.fulfill({ json: { email: "another@example.com" } }));
     await page.goto("/web/delivery/requests");
-    await expect(page.getByText(/different account/i)).toBeVisible();
+    await expect(
+      page.getByText(shared ? /Check your Delivery Approval account/ : /different account/i),
+    ).toBeVisible();
     await page.route("**" + api + "/me", (r) => r.fulfill({ status: 302, headers: { location: "/login" } }));
     await page.reload();
     await expect(page.getByRole("link", { name: "Sign in to Delivery Approval" })).toHaveAttribute(
       "href",
-      "/dl/grants",
+      "/dl/grants/login",
     );
     expect(reads).toBe(0);
   });
@@ -147,7 +151,9 @@ test.describe("Delivery safeguards", () => {
     await expect(note).toHaveValue("unsent");
     await page.route("**" + api + "/me", (r) => r.fulfill({ json: { email: "different@example.com" } }));
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(page.getByText(/different account/i)).toBeVisible();
+    await expect(
+      page.getByText(shared ? /Check your Delivery Approval account/ : /different account/i),
+    ).toBeVisible();
     await expect(note).toHaveCount(0);
   });
 
@@ -259,6 +265,7 @@ for (const kind of ["create", "approve"]) {
 for (const lost of ["delivery", "workspace"]) {
   test("preflight hides data if " + lost + " identity changes", async ({ page }) => {
     test.skip(process.env.VITE_DELIVERY !== "true", "opt-in release");
+    test.skip(shared && lost === "workspace", "one shared identity");
     await setup(page);
     await page.goto("/web/delivery/new");
     await page.getByRole("textbox", { name: "Files" }).fill("r t f");
@@ -268,7 +275,13 @@ for (const lost of ["delivery", "workspace"]) {
     await page.getByRole("button", { name: "Submit request" }).click();
     await expect(page.getByRole("textbox", { name: "Files" })).toHaveCount(0);
     await expect(
-      page.getByText(lost === "delivery" ? /different account/i : /Connect your TiBuild account/),
+      page.getByText(
+        shared
+          ? /Check your Delivery Approval account/
+          : lost === "delivery"
+            ? /different account/i
+            : /Connect your TiBuild account/,
+      ),
     ).toBeVisible();
   });
 }
@@ -284,4 +297,72 @@ test("revoked approvals distinguish unconfirmed link cleanup", async ({ page }) 
   await page.goto("/web/delivery/requests/aa01");
   await expect(page.getByText(/Links may still work/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+});
+
+test.describe("historical delivery links", () => {
+  test.skip(process.env.VITE_DELIVERY !== "true", "preview only");
+  test("prefills a reviewable draft without accepting action, account or TTL", async ({ page }) => {
+    await setup(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST") writes.push(r.url());
+    });
+    await page.goto(
+      "/web/delivery/new?repository=r.example.org%2Fpd&tag=v1&file=a.tar.gz&file=b&files=b%2Cc%0Ad&note=Check+%26+confirm&ttl=1&approve=true&email=other",
+    );
+    await expect(page.getByRole("textbox", { name: "Files" })).toHaveValue(
+      ["a.tar.gz", "b", "c", "d"].map((n) => "r.example.org/pd v1 " + n).join("\n"),
+    );
+    await expect(page.getByLabel("Note")).toHaveValue("Check & confirm");
+    await expect(page.getByRole("spinbutton")).toHaveValue("3600");
+    await expect(page.getByText(/Requested by owner@example.com/)).toBeVisible();
+    expect(writes).toEqual([]);
+  });
+  test("rejects ambiguous, unsafe and oversized prefill without partial targets", async ({ page }) => {
+    await setup(page);
+    for (const invalid of [
+      "../key",
+      "a&tag=v2",
+      "a&buildId=42",
+      "x%20y",
+      "a%0A..",
+      "a&file=" + Array.from({ length: 30 }, (_, i) => i).join(","),
+    ]) {
+      await page.goto("/web/delivery/new?repository=r.example.org/pd&tag=v1&file=" + invalid);
+      await expect(page.getByText(/Invalid delivery link/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Submit request" })).toHaveCount(0);
+    }
+  });
+  test("a shared-session card opens and approves with TiBuild unavailable", async ({ page }) => {
+    test.skip(process.env.VITE_DELIVERY_SHARED !== "true", "after E7 only");
+    await setup(page, true);
+    let builds = 0,
+      posts = 0;
+    await page.route("**/tibuild/api/v2/**", (r) => {
+      builds++;
+      return r.fulfill({ status: 503 });
+    });
+    await page.route("**" + api + "/requests/aa01", (r) =>
+      r.fulfill({
+        json: {
+          ...request,
+          requester: "different@example.com",
+          canDecide: !posts,
+          status: posts ? "approved" : "pending",
+        },
+      }),
+    );
+    await page.route("**" + api + "/requests/aa01/approve", (r) => {
+      posts++;
+      return r.fulfill({ json: { id: "aa01" } });
+    });
+    await page.goto("/web/delivery/requests/aa01");
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm approval" }).click();
+    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    expect(posts).toBe(1);
+    expect(builds).toBe(0);
+  });
 });

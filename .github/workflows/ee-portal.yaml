@@ -58,6 +58,12 @@ jobs:
         env:
           VITE_DELIVERY: 'true'
         run: npm run build && bash test-image.sh
+      - name: Test Delivery with a shared gateway session
+        if: github.event_name == 'pull_request'
+        env:
+          VITE_DELIVERY: 'true'
+          VITE_DELIVERY_SHARED: 'true'
+        run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal
   publish:
     needs: test

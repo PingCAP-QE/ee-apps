@@ -5,7 +5,7 @@ import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { formatTimestamp } from "../tibuild/devbuild/display";
 import { Access } from "./access";
-import { detail, list, write, type Account, type Delivery } from "./api";
+import { sharedDelivery, detail, list, write, type Account, type Delivery } from "./api";
 import { NewRequest } from "./NewRequest";
 import "./delivery.css";
 
@@ -14,9 +14,11 @@ export default function DeliveryPage() {
     <section className="delivery">
       <div className="page-heading">
         <h1>Delivery</h1>
-        <Button component="a" href="/dl/grants" target="_blank" rel="noreferrer">
-          Open original form
-        </Button>
+        {!sharedDelivery && (
+          <Button component="a" href="/dl/grants" target="_blank" rel="noreferrer">
+            Open original form
+          </Button>
+        )}
       </div>
       <Access>
         {(me) => (

@@ -8,6 +8,11 @@ export type Account = Schema["Account"];
 export type Target = Schema["Target"];
 export type Delivery = Schema["Request"];
 export type Submission = Schema["Submission"];
+// Enable only after the gateway binds Portal and Approval to the same
+// verified session. Never fall back to shared mode on a failed identity check.
+export const sharedDelivery =
+  import.meta.env.VITE_DELIVERY === "true" && import.meta.env.VITE_DELIVERY_SHARED === "true";
+export const sharedAccountKey = ["approval-account", "shared"] as const;
 const base = "/dl/grants/api/v1";
 
 export const approvalChanged = new EventTarget();
@@ -76,7 +81,11 @@ async function json<T>(
   return response.json();
 }
 
-export const account = (signal: AbortSignal) => json<Account>("/me", signal);
+export async function account(signal: AbortSignal) {
+  const profile = await json<Account>("/me", signal);
+  if (!profile?.email) throw new Error("No approval profile returned.");
+  return { ...profile, name: undefined };
+}
 export const list = (email: string, pending: boolean, signal: AbortSignal) =>
   json<Delivery[]>(pending ? "/pending" : "/requests", signal, email);
 export const detail = (email: string, id: string, signal: AbortSignal) =>
@@ -92,17 +101,18 @@ export async function write(
   const signal = AbortSignal.timeout(15000);
   const [portal, build, actor] = await Promise.all([
     fetch("/web", { method: "HEAD", redirect: "manual", cache: "no-store", signal }),
-    fetch("/tibuild/api/v2/me", { redirect: "manual", cache: "no-store", signal }),
+    sharedDelivery ? null : fetch("/tibuild/api/v2/me", { redirect: "manual", cache: "no-store", signal }),
     account(signal).catch((error) => {
       approvalChanged.dispatchEvent(new Event("change"));
       throw error;
     }),
   ]);
-  if (!portal.ok || !build.ok || (await build.json()).email !== email) {
+  if (!portal.ok || (build && (!build.ok || (await build.json()).email !== email))) {
     expireSession();
     throw new APIError(403, "Workspace account changed.");
   }
   if (actor.email !== email) {
+    if (sharedDelivery) expireSession();
     approvalChanged.dispatchEvent(new Event("change"));
     throw new APIError(403, "Delivery account changed.");
   }
