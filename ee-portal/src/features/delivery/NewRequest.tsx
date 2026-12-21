@@ -1,0 +1,174 @@
+import { Alert, Button, Checkbox, FormControlLabel, LinearProgress, Paper, TextField } from "@mui/material";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { APIError } from "../../shared/api/createClient";
+import { requireOnline, loadTargets, write, type Account, type Target } from "./api";
+
+const keyOf = (item: Target) => JSON.stringify(item);
+
+export function NewRequest({ me }: { me: Account }) {
+  const [params] = useSearchParams();
+  const ref = params.get("buildId");
+  const id = Number(ref);
+  const source = useQuery({
+    queryKey: ["delivery", me.email, "artifacts", id],
+    enabled: !!ref && /^\d+$/.test(ref) && Number.isSafeInteger(id) && id > 0,
+    queryFn: ({ signal }) => loadTargets(id, signal),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  if (ref === null) return <Form me={me} />;
+  if (!source.isEnabled || source.isError || source.data?.length === 0)
+    return (
+      <Alert severity="warning">
+        No eligible files are available. <Link to="/tibuild">Choose a completed build</Link>
+      </Alert>
+    );
+  if (source.isPending) return <LinearProgress />;
+  return <Form key={ref} me={me} buildId={id} options={source.data} />;
+}
+
+function Form({ me, buildId, options }: { me: Account; buildId?: number; options?: Target[] }) {
+  const navigate = useNavigate();
+  const [selection, setSelection] = useState<string[]>([]);
+  const [raw, setRaw] = useState("");
+  const [ttl, setTTL] = useState(String(me.defaultTTLSeconds));
+  const [note, setNote] = useState("");
+  const [changed, setChanged] = useState(false);
+  const lines = raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const files = options
+    ? options.filter((item) => selection.includes(keyOf(item)))
+    : lines.map((line) => {
+        const [repository, tag, filename] = line.split(/\s+/);
+        return { repository, tag, filename };
+      });
+  const invalid =
+    files.length > 30 ||
+    lines.some((line) => line.split(/\s+/).length !== 3) ||
+    new Set(files.map(keyOf)).size !== files.length;
+  const submit = useMutation({
+    retry: false,
+    networkMode: "always",
+    mutationFn: async () => {
+      requireOnline();
+      if (buildId) {
+        const fresh = await loadTargets(buildId, AbortSignal.timeout(10000));
+        if (files.some((file) => !fresh.some((item) => keyOf(item) === keyOf(file)))) {
+          setChanged(true);
+          throw new Error("The build changed.");
+        }
+      }
+      const result = await write(
+        me.email,
+        "",
+        { files, note, purpose: "customer-delivery", ttlSeconds: Number(ttl) },
+        crypto.randomUUID(),
+      );
+      if (!result.id) throw new Error("Missing receipt.");
+      return result;
+    },
+    onSuccess: (receipt) => navigate("/delivery/requests/" + encodeURIComponent(receipt.id), { replace: true }),
+  });
+  const uncertain =
+    submit.isError &&
+    (!(submit.error instanceof APIError) || submit.error.status >= 500 || submit.error.status === 409);
+  return (
+    <Paper
+      component="form"
+      variant="outlined"
+      className="delivery-panel"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!submit.isPending && !uncertain && files.length && !invalid) submit.mutate();
+      }}
+    >
+      <h2>New delivery request</h2>
+      <div>Customer delivery · Requested by {me.email}</div>
+      {options ? (
+        <fieldset disabled={submit.isPending}>
+          <legend>
+            Files from build #{buildId} · {files.length} selected
+          </legend>
+          {options.map((item) => (
+            <FormControlLabel
+              key={keyOf(item)}
+              control={
+                <Checkbox
+                  checked={selection.includes(keyOf(item))}
+                  onChange={(_, checked) =>
+                    setSelection((old) =>
+                      checked ? [...old, keyOf(item)] : old.filter((key) => key !== keyOf(item)),
+                    )
+                  }
+                />
+              }
+              label={
+                <div className="delivery-target">
+                  <strong>{item.filename}</strong>
+                  <code>
+                    {item.repository}:{item.tag}
+                  </code>
+                </div>
+              }
+            />
+          ))}
+        </fieldset>
+      ) : (
+        <TextField
+          label="Files"
+          multiline
+          minRows={4}
+          required
+          value={raw}
+          helperText="One repository, tag and filename per line, separated by spaces. Up to 30 files."
+          placeholder="registry.example.com/team/pd master pd.tar.gz"
+          onChange={(e) => setRaw(e.target.value)}
+        />
+      )}
+      {invalid && <Alert severity="warning">Provide up to 30 unique files with three fields each.</Alert>}
+      <TextField
+        label="Lifetime in seconds"
+        type="number"
+        required
+        value={ttl}
+        slotProps={{ htmlInput: { min: 1, max: me.maxTTLSeconds, step: 1 } }}
+        helperText={"Maximum " + me.maxTTLSeconds + " seconds"}
+        onChange={(e) => setTTL(e.target.value)}
+      />
+      <TextField
+        label="Note"
+        multiline
+        minRows={2}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        slotProps={{ htmlInput: { maxLength: 1024 } }}
+      />
+      {submit.isError && (
+        <Alert severity="error">
+          {changed
+            ? "The selected files changed. Reload the build and confirm your selection again."
+            : uncertain
+              ? "Submission could not be confirmed. Check My requests before submitting again."
+              : submit.error.message}
+        </Alert>
+      )}
+      <div>
+        <Button
+          type="submit"
+          variant="contained"
+          disabled={invalid || !files.length || submit.isPending || uncertain}
+        >
+          Submit request
+        </Button>
+        <Button component={Link} to="/delivery/requests">
+          My requests
+        </Button>
+      </div>
+    </Paper>
+  );
+}

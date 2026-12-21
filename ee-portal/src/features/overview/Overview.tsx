@@ -1,3 +1,5 @@
+import { deliveryEnabled } from "../../app/navigation";
+import { InboxLink } from "../delivery/access";
 import AddRounded from "@mui/icons-material/AddRounded";
 import { Button, LinearProgress, Paper } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
@@ -36,6 +38,7 @@ export function Overview() {
           ))}
         <Button component={Link} to="/tibuild">Browse builds →</Button>
       </Paper>
+      {deliveryEnabled && <InboxLink />}
     </section>
   );
 }
