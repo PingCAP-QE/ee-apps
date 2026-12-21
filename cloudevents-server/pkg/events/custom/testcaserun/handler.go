@@ -3,12 +3,16 @@ package testcaserun
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/cloudevents-server/ent"
 	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/config"
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/cloudevents/sdk-go/v2/types"
+	"github.com/go-sql-driver/mysql"
+	"github.com/rs/zerolog/log"
 )
 
 type Handler struct {
@@ -30,21 +34,59 @@ func (h *Handler) SupportEventTypes() []string {
 
 // Handle for test case run events
 func (h *Handler) Handle(event cloudevents.Event) cloudevents.Result {
+	return h.HandleContext(context.Background(), event)
+}
+
+// HandleContext bounds all writes and retry waits and honors consumer shutdown.
+func (h *Handler) HandleContext(ctx context.Context, event cloudevents.Event) cloudevents.Result {
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+
 	caseData := make(map[string]ProblemCasesFromBazel)
 	if err := event.DataAs(&caseData); err != nil {
-		return cloudevents.NewReceipt(false, "invalid data: %v", err)
+		// SDK decoding errors include the event payload; do not expose them.
+		log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Msg("invalid test case report data")
+		return cloudevents.NewReceipt(false, "invalid test case report data")
 	}
 
 	buildURL, _ := types.ToString(event.Extensions()["buildurl"])
 	repo, _ := types.ToString(event.Extensions()["repo"])
 	branch, _ := types.ToString(event.Extensions()["branch"])
 
-	// Insert records
-	if err := h.addRecords(context.Background(), caseData, repo, branch, buildURL); err != nil {
-		return cloudevents.NewReceipt(true, "insert database records failed: %v", err)
+	delays := [...]time.Duration{time.Second, 3 * time.Second, 5 * time.Second}
+	for attempt := 0; ; attempt++ {
+		if ctx.Err() != nil {
+			log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt).Msg("test case report canceled")
+			return cloudevents.NewReceipt(false, "test case report canceled")
+		}
+		writeCtx, writeCancel := context.WithTimeout(ctx, 10*time.Second)
+		err := h.addRecords(writeCtx, caseData, repo, branch, buildURL)
+		writeExpired := writeCtx.Err() != nil
+		writeCancel()
+		if err == nil {
+			return cloudevents.ResultACK
+		}
+		if attempt == len(delays) || writeExpired || !knownUnwritten(err) || ctx.Err() != nil {
+			// SQL errors may contain connection details or record values.
+			log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt+1).Msg("insert database records failed")
+			return cloudevents.NewReceipt(false, "insert database records failed")
+		}
+		log.Warn().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt+1).Dur("retry-delay", delays[attempt]).Msg("retrying explicitly unwritten test case report")
+		timer := time.NewTimer(delays[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
+}
 
-	return cloudevents.ResultACK
+// This handler issues one INSERT. Deadlock 1213 rolls it back; ErrBadConn is
+// the SQL driver's guarantee that execution did not occur. EOF, timeouts and
+// other connection errors do not establish that and must never be retried here.
+func knownUnwritten(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.Is(err, driver.ErrBadConn) || errors.As(err, &mysqlErr) && mysqlErr.Number == 1213
 }
 
 func (h *Handler) addRecords(ctx context.Context, caseData map[string]ProblemCasesFromBazel, repo, branch, buildURL string) error {

@@ -10,6 +10,7 @@ import (
 	kafka "github.com/segmentio/kafka-go"
 
 	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/config"
+	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/events/custom/testcaserun"
 	skakfa "github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/kafka"
 )
 
@@ -37,6 +38,17 @@ func NewEventConsumer(cfg config.Kafka, topic string, hander EventHandler, fault
 		handler:    hander,
 		writer:     faultWriter,
 		faultTopic: cfg.Consumer.DeadLetterTopic,
+		// Share connection configuration, not the legacy writer's async state.
+		testCaseFaultWriter: &kafka.Writer{
+			Addr:         faultWriter.Addr,
+			Transport:    faultWriter.Transport,
+			Balancer:     faultWriter.Balancer,
+			RequiredAcks: kafka.RequireAll,
+			MaxAttempts:  1,
+			BatchSize:    1,
+			WriteTimeout: 5 * time.Second,
+			ReadTimeout:  5 * time.Second,
+		},
 	}, nil
 }
 
@@ -124,11 +136,22 @@ func (ecs EventConsumerGroup) Start(ctx context.Context, wg *sync.WaitGroup) {
 	}
 }
 
+type eventReader interface {
+	ReadMessage(context.Context) (kafka.Message, error)
+	Close() error
+}
+
+type eventWriter interface {
+	WriteMessages(context.Context, ...kafka.Message) error
+	Close() error
+}
+
 type EventConsumer struct {
-	reader     *kafka.Reader
-	writer     *kafka.Writer // used for ack and put into dead letter queue.
-	handler    EventHandler
-	faultTopic string // dead letter topic
+	reader              eventReader
+	writer              eventWriter // legacy asynchronous dead letters
+	testCaseFaultWriter eventWriter // synchronous, bounded testcase dead letters
+	handler             EventHandler
+	faultTopic          string
 }
 
 // consumer workers
@@ -152,11 +175,22 @@ func (ec *EventConsumer) Start(ctx context.Context, wg *sync.WaitGroup) {
 
 				var event cloudevents.Event
 				if err := event.UnmarshalJSON(msg.Value); err != nil {
-					log.Err(err).Msg("Error unmarshaling CloudEvent")
+					// Decoder errors can embed the raw envelope. Its event type is
+					// untrusted here; retain the legacy skip with Kafka correlation.
+					log.Error().Str("topic", msg.Topic).Int("partition", msg.Partition).Int64("offset", msg.Offset).Msg("invalid CloudEvent envelope")
 					continue
 				}
 
 				log.Debug().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Msg("received cloud event")
+
+				if event.Type() == testcaserun.EventTypeTestCaseRunReport {
+					// Keep ReadMessage's precommit. No requeue or retry of unknown
+					// outcomes: only the testcase handler retries known unwritten SQL.
+					if result := handleSafely(ctx, ec.handler, event); !cloudevents.IsACK(result) {
+						ec.writeTestCaseDeadLetter(ctx, msg, event)
+					}
+					continue
+				}
 
 				result := ec.handler.Handle(event)
 				if !cloudevents.IsACK(result) {
@@ -168,9 +202,24 @@ func (ec *EventConsumer) Start(ctx context.Context, wg *sync.WaitGroup) {
 	}()
 }
 
+func (ec *EventConsumer) writeTestCaseDeadLetter(ctx context.Context, msg kafka.Message, event cloudevents.Event) {
+	logger := log.With().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Str("topic", msg.Topic).Int("partition", msg.Partition).Int64("offset", msg.Offset).Logger()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := ec.testCaseFaultWriter.WriteMessages(ctx, kafka.Message{Topic: ec.faultTopic, Key: msg.Key, Value: msg.Value}); err != nil {
+		// Transport errors can contain credentials or payloads; never log raw errors.
+		logger.Error().Msg("test case dead letter write failed; continuing after precommit")
+		return
+	}
+	logger.Error().Msg("test case report handling failed; written to existing dead letter")
+}
+
 func (ec *EventConsumer) Close() {
 	if ec.reader != nil {
 		ec.reader.Close()
+	}
+	if ec.testCaseFaultWriter != nil {
+		ec.testCaseFaultWriter.Close()
 	}
 	if ec.writer != nil {
 		ec.writer.Close()

@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"context"
+
+	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/events/custom/testcaserun"
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog/log"
@@ -23,6 +26,10 @@ func (h *CompositeEventHandler) SupportEventTypes() []string {
 
 // Handle handles the given event.
 func (h *CompositeEventHandler) Handle(event cloudevents.Event) cloudevents.Result {
+	return h.HandleContext(context.Background(), event)
+}
+
+func (h *CompositeEventHandler) HandleContext(ctx context.Context, event cloudevents.Event) cloudevents.Result {
 	handlers, ok := h.handleMap[event.Type()]
 	if !ok {
 		log.Warn().Str("ce-type", event.Type()).Msg("no handlers registered for the event")
@@ -38,7 +45,7 @@ func (h *CompositeEventHandler) Handle(event cloudevents.Event) cloudevents.Resu
 	// Recover per handler and turn it into a failed receipt, which the consumer
 	// records and moves past.
 	for _, eh := range handlers {
-		handlerResult := handleSafely(eh, event)
+		handlerResult := handleSafely(ctx, eh, event)
 		if !cloudevents.IsACK(handlerResult) {
 			// Accumulate errors from each handler.
 			results = append(results, handlerResult)
@@ -50,9 +57,14 @@ func (h *CompositeEventHandler) Handle(event cloudevents.Event) cloudevents.Resu
 }
 
 // handleSafely runs one handler and converts a panic into a failed receipt.
-func handleSafely(eh EventHandler, event cloudevents.Event) (result cloudevents.Result) {
+func handleSafely(ctx context.Context, eh EventHandler, event cloudevents.Event) (result cloudevents.Result) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if event.Type() == testcaserun.EventTypeTestCaseRunReport {
+				log.Error().Str("ce-type", event.Type()).Str("ce-id", event.ID()).Msg("test case report handler panicked")
+				result = cloudevents.NewReceipt(false, "test case report handler panicked")
+				return
+			}
 			log.Error().
 				Interface("panic", recovered).
 				Str("ce-type", event.Type()).
@@ -61,6 +73,9 @@ func handleSafely(eh EventHandler, event cloudevents.Event) (result cloudevents.
 			result = cloudevents.NewReceipt(false, "event handler panicked: %v", recovered)
 		}
 	}()
+	if contextual, ok := eh.(contextEventHandler); ok {
+		return contextual.HandleContext(ctx, event)
+	}
 	return eh.Handle(event)
 }
 
