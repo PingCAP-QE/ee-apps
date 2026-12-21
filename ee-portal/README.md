@@ -2,7 +2,7 @@
 
 A static React workspace at `https://prow.pingcap.net/web`. The home page lists
 recent builds. `/web/tibuild`, `/web/tibuild/new` and `/web/tibuild/<id>` use
-the existing TiBuild browser API. The old `/tibuild/web` stays available.
+the TiBuild browser API.
 
 ## Local development
 
@@ -38,8 +38,7 @@ The dedicated workflow is [ee-portal.yaml](../.github/workflows/ee-portal.yaml).
 
 Publish [Development builds](https://prow.pingcap.net/web/tibuild) directly
 to the PingCAP Workspace. Use `/web/tibuild/<id>` for detail links and
-`/web/tibuild/new` to open the create form. Existing `/tibuild/web` links
-continue to serve the standalone app on each Prow host.
+`/web/tibuild/new` to open the create form.
 
 Develop new DevBuild UI features in `src/features/tibuild`. Portal uses the
 existing TiBuild browser API. Google Workspace admission at the Gateway
@@ -78,4 +77,4 @@ A failed check sends no POST. TiBuild still authorizes every write.
 
 If the UI regresses, restore the matching stage image to retain both sets
 of assets. If access regresses, revert the Workspace policy and its matching
-guard. The standalone page remains available at `/tibuild/web`.
+guard.

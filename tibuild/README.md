@@ -59,41 +59,11 @@ go run ./cmd/tibuild
 
 ### DevBuild web UI
 
-Use [EE Portal](../ee-portal/README.md) for new UI development. The following
-commands exercise the legacy entry during the pilot.
-
-Run the Go service on port 8080. In a second terminal, run the following from
-the Tibuild directory with Node.js 24 installed.
-
-```sh
-cd web
-npm ci
-npm run dev
-```
-
-Open [the Vite development server](http://127.0.0.1:5173/tibuild/web). Vite
-proxies DevBuild API reads to the local service. Set `TIBUILD_API_TARGET` if
-the service uses a different address.
-
-To test the production bundle directly on the Go service, run these commands
-from the Tibuild directory.
-
-```sh
-(cd web && npm ci && npm run build:ko)
-KO_DATA_PATH="$PWD/cmd/tibuild/kodata" go run ./cmd/tibuild
-```
-
-Open [the Go-served app](http://127.0.0.1:8080/web). The list and detail share
-this entry point, for example `/web?build=42`. Skaffold packages the bundle
-into the Tibuild server image.
-
-Behind the Gateway, the browser derives the public folder from the page URL.
-For example, `/tibuild/web` calls `/tibuild/api/v2/devbuilds`. The Gateway
-strips the folder prefix to reach Go's `/web` and `/api/v2/devbuilds`.
-The same bundle also works under a different Gateway prefix. Set
-`TIBUILD_WEB_BASE_PATH` when starting Vite to test a different folder locally.
-Browser authentication for build creation, reruns, and an ownership-filtered
-list is pending.
+EE Portal serves the [DevBuild pages](https://prow.pingcap.net/web/tibuild).
+TiBuild serves the API used by those pages. For local UI development, start
+the Go service and follow the [EE Portal setup](../ee-portal/README.md#local-development).
+The Vite development server proxies requests to TiBuild at
+`http://127.0.0.1:8080` by default.
 
 ## Worker deployment model
 

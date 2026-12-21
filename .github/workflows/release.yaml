@@ -13,7 +13,6 @@ on:
       - .github/workflows/build-dashboards.yaml
       - "ci-dashboard/**"
       - "cost-insight/**"
-      - "tibuild/web/**"
       - "**/Dockerfile*"
       - "**/skaffold.yaml"
       - "**/skaffold.yml"
@@ -130,13 +129,6 @@ jobs:
         working-directory: roster
         run: |
           skaffold build --default-repo ghcr.io/pingcap-qe/ee-apps
-      - name: Set up Node for Tibuild
-        if: steps.changes.outputs.tibuild-v2 == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: tibuild/web/package-lock.json
       - name: Publish image - tibuild-v2
         if: steps.changes.outputs.tibuild-v2 == 'true'
         working-directory: tibuild
