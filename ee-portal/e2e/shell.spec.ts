@@ -23,7 +23,9 @@ test("static server only falls back for known pages", async ({request}) => {
     expect(result.status(),path).toBe(200);
     expect(result.headers()["content-security-policy"]).toContain("script-src 'self'");
     expect(result.headers()["cache-control"]).toContain("no-cache");
-    expect((await request.head(path)).status()).toBe(200);
+    const probe = await request.head(path, {maxRedirects:0});
+    expect(probe.status()).toBe(200);
+    expect(probe.headers()["x-ee-portal"]).toBe("tibuild-v1");
   }
   for (const path of ["/web/assets/missing.js", "/web/api/test", "/ee", "/web/not-found", "/web/oauth2/callback", "/tibuild/api/v2/me"]) {
     expect((await request.get(path)).status(),path).toBe(404);

@@ -38,8 +38,9 @@ The dedicated workflow is [ee-portal.yaml](../.github/workflows/ee-portal.yaml).
 
 Develop new DevBuild UI features in `src/features/tibuild`. Keep
 [`tibuild/web`](../tibuild/web/README.md) available for existing users and
-independent sign-in. Limit changes there to compatibility and critical fixes.
-Leave the legacy redirect disabled until the Portal audience covers those users.
+rollback. Limit changes there to compatibility and critical fixes.
+Keep the legacy redirect disabled during Workspace expansion and verify
+existing reader coverage before a separate cutover.
 
 | Area | Portal behavior and coverage |
 | --- | --- |
@@ -54,24 +55,24 @@ allowlist or replace pilot checks with real accounts.
 
 ## Rollout
 
-The gateway owns Google sign-in and pilot access. The static server only
+The gateway owns Google sign-in and Workspace access. The static server only
 serves the listed paths and hashed assets. It has no business credentials,
 API access or server-side session. Each API independently authorizes the
 browser session. Never grant Portal Pods direct access to TiBuild.
 
-Keep the existing API and legacy page during the pilot. Test guest, denied
-and allowed sessions on the gateway before switching links. No automatic
-write replay is allowed after login. Roll back by withdrawing the Portal
-route or pinning a previous compatible image. Before a subsequent release,
-stage both asset sets ahead of the HTML switch and keep the old assets for
-active tabs. Missing chunks prompt a manual reload.
+Follow the [TiBuild cutover and rollback runbook](tibuild-cutover.md).
+Keep the existing API and legacy page during the pilot. No automatic write
+replay is allowed after login.
 
-## Independent login and rollout
+## Shared login and independent recovery
 
-The gateway currently scopes login to each policy. Keep both sign-out
-links through the transition. When the gateway shares a session, either
-link signs the browser out of both applications on this host. If TiBuild needs login, open its
-existing browser entry from the prompt and return to the Portal tab.
+Portal and TiBuild share a Google session on `prow.pingcap.net` while
+retaining separate authorization checks. Either logout link can end both
+sessions on this host. If the policies are separated again, the recovery
+link opens the read-only TiBuild account endpoint in a new tab. After
+Google login, close the account JSON tab and return to the original page.
+No legacy HTML or assets are required for recovery.
+
 The account menu identifies the TiBuild account and provides separate
 sign-out actions. An offline create fails immediately. A return to the tab
 rechecks access before displaying a draft. Immediately before a build

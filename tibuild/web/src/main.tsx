@@ -6,7 +6,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useSearchParams } from "react-router-dom";
 import { AccountMenu } from "./account/AccountMenu";
 import { APIError } from "./api/client";
-import { portalTarget } from "./portal";
+import { accessiblePortalTarget } from "./portal";
 import { mountPath } from "./base";
 import { BuildDetail } from "./devbuild/BuildDetail";
 import { BuildList } from "./devbuild/BuildList";
@@ -57,31 +57,37 @@ function DevBuildPage() {
   return build === null ? <BuildList /> : <BuildDetail buildID={build} />;
 }
 
-const target = portalTarget(new URL(window.location.href), import.meta.env.VITE_EE_PORTAL_REDIRECT);
-if (target) window.location.replace(target);
-else ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ThemeProvider theme={theme}>
-      <CssBaseline />
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter basename={mountPath}>
-          <header className="app-header">
-            <a href="#main-content" className="skip-link">Skip to content</a>
-            <Link to="/web" className="brand">
-              <span className="brand-mark"><LayersOutlined fontSize="small" aria-hidden="true" /></span>
-              TiBuild
-            </Link>
-            <nav aria-label="Main navigation"><Link className="app-nav-link" to="/web">DevBuilds</Link></nav>
-            <AccountMenu />
-          </header>
-          <main id="main-content">
-            <Routes>
-              <Route path="web" element={<DevBuildPage />} />
-              <Route path="*" element={<><h1>Page not found</h1><Link to="/web">Development builds</Link></>} />
-            </Routes>
-          </main>
-        </BrowserRouter>
-      </QueryClientProvider>
-    </ThemeProvider>
-  </React.StrictMode>,
-);
+void accessiblePortalTarget(new URL(window.location.href), import.meta.env.VITE_EE_PORTAL_REDIRECT)
+  .then(target => {
+    if (target) window.location.replace(target);
+    else renderLegacy();
+  });
+
+function renderLegacy() {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <ThemeProvider theme={theme}>
+        <CssBaseline />
+        <QueryClientProvider client={queryClient}>
+          <BrowserRouter basename={mountPath}>
+            <header className="app-header">
+              <a href="#main-content" className="skip-link">Skip to content</a>
+              <Link to="/web" className="brand">
+                <span className="brand-mark"><LayersOutlined fontSize="small" aria-hidden="true" /></span>
+                TiBuild
+              </Link>
+              <nav aria-label="Main navigation"><Link className="app-nav-link" to="/web">DevBuilds</Link></nav>
+              <AccountMenu />
+            </header>
+            <main id="main-content">
+              <Routes>
+                <Route path="web" element={<DevBuildPage />} />
+                <Route path="*" element={<><h1>Page not found</h1><Link to="/web">Development builds</Link></>} />
+              </Routes>
+            </main>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </React.StrictMode>,
+  );
+}
