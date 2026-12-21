@@ -141,7 +141,13 @@ func (c *Client) RevokeShare(ctx context.Context, shareID string) error {
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, handle func(*http.Response) error) error {
 	var last error
-	for attempt := 0; attempt <= c.retries; attempt++ {
+	// Only DELETE is replay-safe. A failed response to POST may already
+	// have created a capability, including a truncated 201 response.
+	retries := c.retries
+	if method == http.MethodPost {
+		retries = 0
+	}
+	for attempt := 0; attempt <= retries; attempt++ {
 		if attempt > 0 {
 			c.sleep(c.backoff * time.Duration(attempt))
 		}

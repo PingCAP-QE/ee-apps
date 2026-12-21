@@ -1,6 +1,4 @@
-// Package web implements the OIDC-protected request form and detail pages.
-// It is deliberately plain net/http + html/template: the surface is HTML, not
-// a machine API, and every response is rendered server-side without scripts.
+// Package web serves the HTML forms and the opt-in Portal API behind the same OIDC boundary.
 package web
 
 import (
@@ -127,18 +125,36 @@ func New(opts Options) http.Handler {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	secureHeaders(w)
+	api := strings.HasPrefix(r.URL.Path, "/api/v1/")
+	if api && !h.config.Current().PortalAPI {
+		http.NotFound(w, r)
+		return
+	}
 	identity, err := h.authenticate(r)
 	if err != nil {
+		if api {
+			h.deny()
+			status := http.StatusUnauthorized
+			if errors.Is(err, auth.ErrForbidden) {
+				status = http.StatusForbidden
+			}
+			h.apiError(w, status)
+			return
+		}
 		if errors.Is(err, auth.ErrForbidden) {
-			h.deny(w)
+			h.deny()
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		h.deny(w)
+		h.deny()
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	r = r.WithContext(auth.WithIdentity(r.Context(), identity))
+	if api {
+		h.serveAPI(w, r, identity)
+		return
+	}
 	h.mux.ServeHTTP(w, r)
 }
 
@@ -309,7 +325,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validCSRF(r) {
-		h.deny(w)
+		h.deny()
 		http.Error(w, "invalid form", http.StatusForbidden)
 		return
 	}
@@ -328,62 +344,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := h.config.Current()
-	ctx := r.Context()
-	pending, err := h.store.CountPendingByRequester(ctx, identity.Email)
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if pending >= cfg.MaxPendingPerRequester {
-		h.deny(w)
-		http.Error(w, "too many pending requests", http.StatusTooManyRequests)
-		return
-	}
-	recent, err := h.store.CountRequestsSince(ctx, identity.Email, now().Add(-24*time.Hour))
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if recent >= cfg.MaxRequestsPerDay {
-		h.deny(w)
-		http.Error(w, "daily request limit reached", http.StatusTooManyRequests)
-		return
-	}
-
-	req := &store.Request{
-		RequesterEmail: identity.Email,
-		RequesterSub:   identity.Subject,
-		Purpose:        "customer-delivery",
-		Note:           values.Note,
-		Status:         store.StatusPending,
-		TTLSeconds:     ttl,
-		Files:          targets,
-	}
-	if err := h.store.CreateRequest(ctx, req); err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if h.metrics != nil {
-		h.metrics.Created.Add(1)
-	}
-	if h.approvalNotifier != nil {
-		go func(req *store.Request) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			cards, err := h.approvalNotifier.NotifyApproval(ctx, req)
-			if err != nil {
-				h.logger.Printf("approval notification failed request=%s", req.ID)
-			}
-			if len(cards) == 0 {
-				return
-			}
-			if err := h.store.SaveApprovalCards(ctx, req.ID, cards); err != nil {
-				h.logger.Printf("approval card persist failed request=%s", req.ID)
-			}
-		}(req)
-	}
-	http.Redirect(w, r, h.basePath()+"/requests/"+req.ID, http.StatusSeeOther)
+	h.finishForm(w, r, h.submit(r.Context(), identity, values.Note, ttl, targets, ""))
 }
 
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {
@@ -444,7 +405,7 @@ func (h *handler) detail(w http.ResponseWriter, r *http.Request) {
 func (h *handler) pending(w http.ResponseWriter, r *http.Request) {
 	identity, _ := auth.IdentityFrom(r.Context())
 	if !h.config.IsApprover(identity.Email) {
-		h.deny(w)
+		h.deny()
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -472,84 +433,11 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, to store.Status
 		return
 	}
 	if !validCSRF(r) {
-		h.deny(w)
+		h.deny()
 		http.Error(w, "invalid form", http.StatusForbidden)
 		return
 	}
-	if !h.config.IsApprover(identity.Email) {
-		h.deny(w)
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	req, err := h.store.GetRequest(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if req.RequesterEmail == identity.Email {
-		h.deny(w)
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	if req.Status != store.StatusPending {
-		// Another approver (or a double submit) already decided it. Send the
-		// caller to the detail page so they see the outcome instead of a raw
-		// conflict page.
-		h.deny(w)
-		http.Redirect(w, r, h.basePath()+"/requests/"+req.ID+"?notice=already-decided", http.StatusSeeOther)
-		return
-	}
-	note := strings.TrimSpace(r.PostFormValue("note"))
-	if utf8.RuneCountInString(note) > maxNote {
-		http.Error(w, "note is too long", http.StatusBadRequest)
-		return
-	}
-	decidedAt := now()
-	ok, err := h.store.Transition(r.Context(), req.ID, store.StatusPending, to, identity.Email, note, decidedAt)
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !ok {
-		h.deny(w)
-		http.Error(w, "request was already decided", http.StatusConflict)
-		return
-	}
-	req.Status = to
-	req.DecidedAt = &decidedAt
-	req.ApproverEmail = identity.Email
-	req.DecisionNote = note
-	h.updateCards(req, string(to), identity.Email, note)
-	if h.metrics != nil {
-		if to == store.StatusApproved {
-			h.metrics.Approved.Add(1)
-		} else {
-			h.metrics.Rejected.Add(1)
-		}
-	}
-	if to == store.StatusRejected && h.decisionNotifier != nil {
-		go func(req *store.Request) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := h.decisionNotifier.NotifyDecision(ctx, req, "rejected", note); err != nil {
-				h.logger.Printf("rejection notification failed request=%s", req.ID)
-			}
-		}(req)
-	}
-	if to == store.StatusApproved && h.delivery != nil {
-		go func(id string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			if err := h.delivery.Deliver(ctx, id); err != nil {
-				h.logger.Printf("delivery failed request=%s", id)
-			}
-		}(req.ID)
-	}
-	http.Redirect(w, r, h.basePath()+"/requests/"+req.ID, http.StatusSeeOther)
+	h.finishForm(w, r, h.applyDecision(r.Context(), identity, r.PathValue("id"), to, strings.TrimSpace(r.PostFormValue("note"))))
 }
 
 func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
@@ -560,65 +448,11 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validCSRF(r) {
-		h.deny(w)
+		h.deny()
 		http.Error(w, "invalid form", http.StatusForbidden)
 		return
 	}
-	req, err := h.store.GetRequest(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	approver := h.config.IsApprover(identity.Email)
-	if req.RequesterEmail != identity.Email && !approver {
-		http.NotFound(w, r)
-		return
-	}
-	if req.Status != store.StatusPending && req.Status != store.StatusApproved {
-		h.deny(w)
-		http.Redirect(w, r, h.basePath()+"/requests/"+req.ID+"?notice=not-revocable", http.StatusSeeOther)
-		return
-	}
-	wasApproved := req.Status == store.StatusApproved
-	decidedAt := now()
-	ok, err := h.store.Transition(r.Context(), req.ID, req.Status, store.StatusRevoked, identity.Email, "", decidedAt)
-	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !ok {
-		h.deny(w)
-		http.Error(w, "request was already decided", http.StatusConflict)
-		return
-	}
-	req.Status = store.StatusRevoked
-	req.DecidedAt = &decidedAt
-	req.ApproverEmail = identity.Email
-	h.updateCards(req, string(store.StatusRevoked), identity.Email, "")
-	if wasApproved && h.revoker != nil {
-		for _, file := range req.Files {
-			if file.ShareID == "" {
-				continue
-			}
-			if err := h.revoker.RevokeShare(r.Context(), file.ShareID); err != nil {
-				h.logger.Printf("approval share revoke failed request=%s", req.ID)
-			}
-		}
-	}
-	if h.decisionNotifier != nil {
-		go func(req *store.Request) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := h.decisionNotifier.NotifyDecision(ctx, req, "revoked", ""); err != nil {
-				h.logger.Printf("revoke notification failed request=%s", req.ID)
-			}
-		}(req)
-	}
-	http.Redirect(w, r, h.basePath()+"/requests/"+req.ID, http.StatusSeeOther)
+	h.finishForm(w, r, h.withdraw(r.Context(), identity, r.PathValue("id"), store.Status(r.PostFormValue("expectedStatus"))))
 }
 
 // updateCards patches the cards that announced the request. It runs in the
@@ -672,7 +506,7 @@ func (h *handler) basePath() string {
 	return base
 }
 
-func (h *handler) deny(w http.ResponseWriter) {
+func (h *handler) deny() {
 	if h.metrics != nil {
 		h.metrics.Denied.Add(1)
 	}
