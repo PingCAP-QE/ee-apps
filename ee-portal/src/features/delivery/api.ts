@@ -60,8 +60,10 @@ async function json<T>(
       response.headers.get("X-Approval-Account-Changed") === "true")
   )
     approvalChanged.dispatchEvent(new Event("change"));
-  if (response.type === "opaqueredirect" || response.status === 401)
+  if (response.type === "opaqueredirect" || response.status === 401) {
+    if (sharedDelivery) expireSession();
     throw new APIError(401, "Sign in to Delivery Approval.");
+  }
   if (!response.ok) {
     const id = response.headers.get("x-request-id");
     const message =

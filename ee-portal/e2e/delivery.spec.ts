@@ -366,3 +366,13 @@ test.describe("historical delivery links", () => {
     expect(builds).toBe(0);
   });
 });
+
+test("expired shared login keeps the approval link and offers one reauthentication", async ({ page }) => {
+  test.skip(!shared, "shared login only");
+  await setup(page);
+  await page.route("**" + api + "/me", (r) => r.fulfill({ status: 401 }));
+  await page.goto("/web/delivery/requests/aa01");
+  await expect(page.getByRole("button", { name: "Sign in again" })).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "Sign in to Delivery Approval" })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/delivery\/requests\/aa01$/);
+});

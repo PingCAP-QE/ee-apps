@@ -10,6 +10,10 @@ on:
         description: Enable Delivery Approval with independent sign-in (requires the live approval API)
         type: boolean
         default: false
+      delivery_shared:
+        description: Enable Delivery Approval with shared sign-in (requires the shared gateway policy)
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -35,7 +39,8 @@ concurrency:
 
 # Test the same configuration we publish. A push never activates Delivery.
 env:
-  VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery && 'true' || 'false' }}
+  VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && (inputs.delivery || inputs.delivery_shared) && 'true' || 'false' }}
+  VITE_DELIVERY_SHARED: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery_shared && 'true' || 'false' }}
 
 defaults:
   run:
