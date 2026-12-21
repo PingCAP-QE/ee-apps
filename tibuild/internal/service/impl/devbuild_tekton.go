@@ -122,7 +122,12 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	}
 
 	// The existing HMAC authenticates the JSON body, not CloudEvent headers.
-	// Carry only the normalized scene; CI owns its registry configuration.
+	// Create and rerun validate the override before dispatch. Omit it when
+	// the component configuration selects the builder.
+	metadata := map[string]string{"scenario": scenario}
+	if record.BuilderImg != "" {
+		metadata["builderImage"] = record.BuilderImg
+	}
 	data, err := json.Marshal(eventData)
 	if err != nil {
 		return nil, err
@@ -131,7 +136,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
 	}
-	payload["tibuild"], err = json.Marshal(map[string]string{"scenario": scenario})
+	payload["tibuild"], err = json.Marshal(metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +162,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 		event.SetExtension("paramGithubRepo", record.GithubRepo)
 	}
 	if record.BuilderImg != "" {
+		// Keep the legacy header until all Tekton triggers read the signed body.
 		event.SetExtension("paramBuilderImage", record.BuilderImg)
 	}
 	if platform != "" {

@@ -23,7 +23,13 @@ change adds the enum column but does **not** bulk-backfill historical data or
 rewrite rows during reads. Reruns write a new row with the normalized scene and
 original SHA. List requests also retain the legacy `hotfix=true` filter.
 
-Tibuild sends only `tibuild.scenario` in the HMAC-protected CloudEvent body. It
+TiBuild sends `tibuild.scenario` and, for a validated override, `tibuild.builderImage`
+in the HMAC-protected CloudEvent body on create and rerun. An absent field selects
+the component default. During migration the producer also emits the legacy
+`ce-paramBuilderImage` header for old triggers. Deploy the producer first.
+Updated consumers must use the verified body alone and ignore that header.
+
+TiBuild
 has no scene-to-GAR configuration, registry default, destination column or
 registry event field. CI resolves destinations using its own trusted deployment
 configuration; reruns retain source/scene while destination selection remains
