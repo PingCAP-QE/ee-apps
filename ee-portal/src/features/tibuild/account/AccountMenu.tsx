@@ -48,6 +48,9 @@ export function AccountMenu() {
           <div>{name && <strong>{name}</strong>}<span>{email}</span></div>
         </ListSubheader>
         <Divider component="li" />
+        <ListSubheader disableSticky sx={{ maxWidth: 300, whiteSpace: "normal", lineHeight: 1.45, py: 1 }}>
+          If EE Portal and TiBuild share a session, either action signs you out of both.
+        </ListSubheader>
         <MenuItem component="a" href="/tibuild/logout" onClick={() => expireSession(true)}>
           Sign out of TiBuild
         </MenuItem>

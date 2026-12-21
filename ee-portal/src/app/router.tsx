@@ -32,7 +32,7 @@ function Reconnect() {
   const [connecting, setConnecting] = useState(false);
   useEffect(() => {
     if (!connecting) return;
-    // TiBuild has its own gateway login. Only retry a read when the user returns.
+    // Independent sessions can still require a separate login. Only retry a read.
     const controller = new AbortController();
     const check = async () => {
       if (document.hidden) return;
@@ -54,8 +54,9 @@ function Reconnect() {
   return (
     <main>
       <h1>Connect your TiBuild account</h1>
-      <p>Open TiBuild in a new tab, sign in with your work account and return here.
-        Check your builds before resubmitting a request.</p>
+      <p>Sign in again to refresh this page. If TiBuild still needs a separate login,
+        open it in a new tab and return here. Check your builds before resubmitting a request.</p>
+      <p>Signing out of a shared session signs you out of both EE Portal and TiBuild.</p>
       <Button variant="contained" href="/tibuild/web" target="_blank" rel="noopener noreferrer"
         onClick={() => setConnecting(true)}>Sign in to TiBuild</Button>
       <Button onClick={() => location.reload()}>Sign in again</Button>
