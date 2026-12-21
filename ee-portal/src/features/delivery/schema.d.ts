@@ -190,6 +190,8 @@ export interface components {
             decisionNote: string;
             files: components["schemas"]["File"][];
             canDecide: boolean;
+            /** @description Detail only. A share is still awaiting confirmed revocation. */
+            cleanupPending?: boolean;
             canRevoke: boolean;
         };
         Requests: components["schemas"]["Request"][];
