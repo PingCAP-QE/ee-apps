@@ -12,6 +12,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
@@ -36,6 +37,11 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 	scenario, err := normalizeBuildScenario(p.Request.Scenario, p.Request.IsHotfix)
 	if err != nil {
 		return nil, gitRefInfo{}, err
+	}
+	if scenario == config.ScenarioGSA {
+		if err := validateGSAVersion(derefString(p.Request.Version)); err != nil {
+			return nil, gitRefInfo{}, err
+		}
 	}
 	if err := validatePipelineEngine(p.Request.PipelineEngine); err != nil {
 		return nil, gitRefInfo{}, err

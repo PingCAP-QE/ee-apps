@@ -128,6 +128,12 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if record.BuilderImg != "" {
 		metadata["builderImage"] = record.BuilderImg
 	}
+	if scenario == config.ScenarioGSA && record.Version != "" {
+		if err := validateGSAVersion(record.Version); err != nil {
+			return nil, err
+		}
+		metadata["version"] = record.Version
+	}
 	data, err := json.Marshal(eventData)
 	if err != nil {
 		return nil, err
