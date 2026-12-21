@@ -10,7 +10,6 @@ on:
       - "tibuild/**/*.go"
       - "tibuild/**/go.mod"
       - "tibuild/**/go.sum"
-      - "tibuild/web/**"
       - "tibuild/skaffold.yaml"
       - "tibuild/internal/service/gen/http/openapi3.yaml"
       - "github-token-broker/client/**"
@@ -39,26 +38,6 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tibuild/go.mod
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: tibuild/web/package-lock.json
-
-      - name: Test and build the web bundle
-        working-directory: tibuild/web
-        run: |
-          npm ci
-          npm test
-          npm run build:ko
-
-      - name: Test the web UI in Chromium
-        working-directory: tibuild/web
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:e2e
 
       - name: Cache Go modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

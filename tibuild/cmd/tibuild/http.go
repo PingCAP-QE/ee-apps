@@ -32,7 +32,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// handleHTTPServer mounts the API and web routes on the service listener.
+// handleHTTPServer mounts the API and health routes on the service listener.
 func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
@@ -112,9 +112,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 	check := health.Handler(health.NewChecker())
 	mux.Handle("GET", "/healthz", check)
 	mux.Handle("GET", "/livez", check)
-	if dir := os.Getenv("KO_DATA_PATH"); dir != "" {
-		mountWeb(mux, os.DirFS(dir))
-	}
 
 	for _, m := range artifactServer.Mounts {
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
