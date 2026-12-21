@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql/driver"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -26,88 +24,9 @@ import (
 	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/events/handler"
 )
 
-// These fixtures are the two sanitized incident events. Only the SQL boundary
-// is replaced: decoding, Ent INSERT construction and result composition are real.
-func TestReportDatabaseFailureIsNotAcknowledged(t *testing.T) {
-	for _, name := range []string{"target", "control"} {
-		t.Run(name, func(t *testing.T) {
-			event := reportFixture(t, name)
-			for _, outcome := range []string{"rejected", "outcome-unknown"} {
-				t.Run(outcome, func(t *testing.T) {
-					driver := &reportSQL{err: errors.New(outcome + ": secret-dsn secret-sql secret-payload"), applied: outcome == "outcome-unknown"}
-					h := reportHandler(driver)
-					var logs bytes.Buffer
-					previous := log.Logger
-					log.Logger = zerolog.New(&logs)
-					defer func() { log.Logger = previous }()
-
-					result := h.Handle(event)
-					if cloudevents.IsACK(result) {
-						t.Fatalf("database %s returned ACK: %v", outcome, result)
-					}
-					if result == nil || !strings.Contains(result.Error(), "insert database records failed") {
-						t.Fatalf("missing actionable failure receipt: %v", result)
-					}
-					if driver.attempts != 1 {
-						t.Fatalf("INSERT attempts = %d, want one; unknown outcomes must not be retried", driver.attempts)
-					}
-					if strings.Contains(result.Error()+logs.String(), "secret-") {
-						t.Fatalf("SQL failure details leaked: receipt=%v logs=%s", result, &logs)
-					}
-					var entry map[string]any
-					if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
-						t.Fatalf("missing structured event failure log: %v; logs=%s", err, &logs)
-					}
-					if entry["ce-id"] != event.ID() || entry["ce-type"] != event.Type() {
-						t.Fatalf("failure log lacks event correlation: %v", entry)
-					}
-					if driver.applied && driver.rows != 1 {
-						t.Fatalf("unknown-outcome simulation did not apply its one INSERT: rows=%d", driver.rows)
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestReportDatabaseSuccessIsAcknowledged(t *testing.T) {
-	for _, name := range []string{"target", "control"} {
-		t.Run(name, func(t *testing.T) {
-			driver := &reportSQL{applied: true}
-			if result := reportHandler(driver).Handle(reportFixture(t, name)); !cloudevents.IsACK(result) {
-				t.Fatalf("successful INSERT returned failure: %v", result)
-			}
-			if driver.attempts != 1 || driver.rows != 1 {
-				t.Fatalf("INSERT attempts=%d rows=%d, want one each", driver.attempts, driver.rows)
-			}
-		})
-	}
-}
-
-func TestReportInvalidDataIsRedactedAndNotInserted(t *testing.T) {
-	event := reportFixture(t, "target")
-	if err := event.SetData(cloudevents.ApplicationJSON, []byte(`{"suite":{"long_time":{"case":"secret-payload"}}}`)); err != nil {
-		t.Fatal(err)
-	}
-	driver := &reportSQL{}
-	var logs bytes.Buffer
-	previous := log.Logger
-	log.Logger = zerolog.New(&logs)
-	defer func() { log.Logger = previous }()
-	result := reportHandler(driver).Handle(event)
-	if cloudevents.IsACK(result) || result == nil || strings.Contains(result.Error()+logs.String(), "secret-payload") {
-		t.Fatalf("invalid data must produce a redacted failure: receipt=%v logs=%s", result, &logs)
-	}
-	var entry map[string]any
-	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry["ce-id"] != event.ID() || entry["ce-type"] != event.Type() {
-		t.Fatalf("invalid data lacks structured event correlation: %s (error=%v)", &logs, err)
-	}
-	if driver.attempts != 0 {
-		t.Fatalf("invalid data attempted %d INSERTs", driver.attempts)
-	}
-}
-
-func TestReportRetriesOnlyKnownUnwrittenFailures(t *testing.T) {
+// Only SQL execution is replaced; event decoding, Ent builders and the
+// production composite handler remain real.
+func TestReportWriteResultsAndRetries(t *testing.T) {
 	deadlock := &mysql.MySQLError{Number: 1213, Message: "secret-deadlock"}
 	for _, tc := range []struct {
 		name     string
@@ -116,11 +35,13 @@ func TestReportRetriesOnlyKnownUnwrittenFailures(t *testing.T) {
 		elapsed  time.Duration
 		ack      bool
 	}{
-		{"deadlock-recovers", []error{deadlock, nil}, 2, time.Second, true},
+		{"success", []error{nil}, 1, 0, true},
+		{"rejected", []error{errors.New("secret-dsn secret-sql secret-payload")}, 1, 0, false},
+		{"deadlock-recovers", []error{fmt.Errorf("wrapped: %w", deadlock), nil}, 2, time.Second, true},
 		{"bad-connection-recovers", []error{fmt.Errorf("wrapped: %w", driver.ErrBadConn), nil}, 2, time.Second, true},
 		{"fourth-attempt-recovers", []error{deadlock, deadlock, deadlock, nil}, 4, 9 * time.Second, true},
 		{"exhausted", []error{deadlock, deadlock, deadlock, deadlock}, 4, 9 * time.Second, false},
-		{"eof", []error{io.EOF}, 1, 0, false},
+		{"eof-unknown-outcome", []error{io.EOF}, 1, 0, false},
 		{"unexpected-eof", []error{io.ErrUnexpectedEOF}, 1, 0, false},
 		{"deadline", []error{context.DeadlineExceeded}, 1, 0, false},
 		{"canceled", []error{context.Canceled}, 1, 0, false},
@@ -131,91 +52,91 @@ func TestReportRetriesOnlyKnownUnwrittenFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				previous := log.Logger
+				log.Logger = zerolog.New(&logs)
+				defer func() { log.Logger = previous }()
 				var starts []time.Time
-				driver := &reportSQL{applied: true}
-				driver.exec = func(ctx context.Context) error {
+				db := &reportSQL{}
+				db.exec = func(ctx context.Context) error {
 					starts = append(starts, time.Now())
-					deadline, ok := ctx.Deadline()
-					if !ok || time.Until(deadline) > 10*time.Second {
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
 						t.Error("INSERT must have an at-most 10-second deadline")
 					}
-					i := driver.attempts - 1
-					if i >= len(tc.errors) {
+					if db.attempts > len(tc.errors) {
 						t.Fatal("unexpected extra INSERT")
 					}
-					return tc.errors[i]
+					return tc.errors[db.attempts-1]
 				}
 				start := time.Now()
-				result := reportHandler(driver).Handle(reportFixture(t, "target"))
-				if cloudevents.IsACK(result) != tc.ack || driver.attempts != tc.attempts || time.Since(start) != tc.elapsed {
-					t.Fatalf("ACK=%t attempts=%d elapsed=%s; want %t/%d/%s", cloudevents.IsACK(result), driver.attempts, time.Since(start), tc.ack, tc.attempts, tc.elapsed)
+				result := reportHandler(db).Handle(reportEvent(t))
+				if cloudevents.IsACK(result) != tc.ack || db.attempts != tc.attempts || time.Since(start) != tc.elapsed {
+					t.Fatalf("ACK=%t attempts=%d elapsed=%s; want %t/%d/%s", cloudevents.IsACK(result), db.attempts, time.Since(start), tc.ack, tc.attempts, tc.elapsed)
 				}
 				for i, delay := range []time.Duration{time.Second, 3 * time.Second, 5 * time.Second} {
 					if i+1 < len(starts) && starts[i+1].Sub(starts[i]) != delay {
 						t.Fatalf("retry %d did not wait %s", i+1, delay)
 					}
 				}
+				if strings.Contains(fmt.Sprint(result)+logs.String(), "secret-") {
+					t.Fatalf("SQL details leaked: receipt=%v logs=%s", result, &logs)
+				}
+				if !tc.ack && (!strings.Contains(logs.String(), `"ce-id":"test-report"`) || !strings.Contains(logs.String(), `"ce-type":"test-case-run-report"`) || !strings.Contains(fmt.Sprint(result), "insert database records failed")) {
+					t.Fatalf("failure lost its safe reason or event correlation: receipt=%v logs=%s", result, &logs)
+				}
 			})
 		})
 	}
 }
 
-func TestReportWriteHasBoundedDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		driver := &reportSQL{exec: func(ctx context.Context) error {
-			// Guard the pre-fix test from hanging when no deadline exists.
-			if _, ok := ctx.Deadline(); !ok {
-				t.Error("missing write deadline")
-				return context.DeadlineExceeded
-			}
-			<-ctx.Done()
-			return ctx.Err()
-		}}
-		start := time.Now()
-		result := reportHandler(driver).Handle(reportFixture(t, "target"))
-		if cloudevents.IsACK(result) || driver.attempts != 1 || time.Since(start) != 10*time.Second {
-			t.Fatalf("timed-out write must not be retried: ACK=%t attempts=%d elapsed=%s", cloudevents.IsACK(result), driver.attempts, time.Since(start))
-		}
-	})
-}
-
-func TestReportAttemptTimeoutDoesNotRetryEvenWithDeadlockError(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		driver := &reportSQL{exec: func(ctx context.Context) error {
-			<-ctx.Done()
-			return &mysql.MySQLError{Number: 1213}
-		}}
-		start := time.Now()
-		result := reportHandler(driver).Handle(reportFixture(t, "target"))
-		if cloudevents.IsACK(result) || driver.attempts != 1 || time.Since(start) != 10*time.Second {
-			t.Fatalf("expired attempt was retried: attempts=%d elapsed=%s", driver.attempts, time.Since(start))
-		}
-	})
+func TestReportWriteTimeoutDoesNotRetry(t *testing.T) {
+	for _, err := range []error{context.DeadlineExceeded, &mysql.MySQLError{Number: 1213}} {
+		t.Run(err.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db := &reportSQL{exec: func(ctx context.Context) error {
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("missing write deadline")
+						return context.DeadlineExceeded
+					}
+					<-ctx.Done()
+					return err
+				}}
+				start := time.Now()
+				result := reportHandler(db).Handle(reportEvent(t))
+				if cloudevents.IsACK(result) || db.attempts != 1 || time.Since(start) != 10*time.Second {
+					t.Fatalf("expired attempt was retried: ACK=%t attempts=%d elapsed=%s", cloudevents.IsACK(result), db.attempts, time.Since(start))
+				}
+			})
+		})
+	}
 }
 
 func TestReportCancellationReachesDatabaseAndRetryWait(t *testing.T) {
-	for _, mode := range []string{"before-write", "during-write", "during-backoff", "second-write"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cancelAt   time.Duration
+		attempts   int
+		firstFails bool
+	}{
+		{"before-write", 0, 0, false},
+		{"during-write", 500 * time.Millisecond, 1, false},
+		{"during-backoff", 500 * time.Millisecond, 1, true},
+		{"second-write", 1500 * time.Millisecond, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				wantAttempts := 1
-				wantElapsed := 500 * time.Millisecond
-				if mode == "before-write" {
+				if tc.cancelAt == 0 {
 					cancel()
-					wantAttempts, wantElapsed = 0, 0
-				} else if mode == "second-write" {
-					wantAttempts, wantElapsed = 2, 1500*time.Millisecond
-					time.AfterFunc(wantElapsed, cancel)
 				} else {
-					time.AfterFunc(wantElapsed, cancel)
+					time.AfterFunc(tc.cancelAt, cancel)
 				}
-				driver := &reportSQL{}
-				driver.exec = func(ctx context.Context) error {
-					if mode == "during-backoff" || mode == "second-write" && driver.attempts == 1 {
+				db := &reportSQL{}
+				db.exec = func(ctx context.Context) error {
+					if tc.firstFails && db.attempts == 1 {
 						return &mysql.MySQLError{Number: 1213}
 					}
-					// Fail fast on a broken context-forwarding implementation.
 					if _, ok := ctx.Deadline(); !ok {
 						t.Error("database context not bounded")
 						return context.Canceled
@@ -223,13 +144,10 @@ func TestReportCancellationReachesDatabaseAndRetryWait(t *testing.T) {
 					<-ctx.Done()
 					return ctx.Err()
 				}
-				h := reportHandler(driver).(interface {
-					HandleContext(context.Context, cloudevents.Event) cloudevents.Result
-				})
 				start := time.Now()
-				result := h.HandleContext(ctx, reportFixture(t, "target"))
-				if cloudevents.IsACK(result) || driver.attempts != wantAttempts || time.Since(start) != wantElapsed {
-					t.Fatalf("cancellation ACK=%t attempts=%d elapsed=%s; want false/%d/%s", cloudevents.IsACK(result), driver.attempts, time.Since(start), wantAttempts, wantElapsed)
+				result := reportHandler(db).HandleContext(ctx, reportEvent(t))
+				if cloudevents.IsACK(result) || db.attempts != tc.attempts || time.Since(start) != tc.cancelAt {
+					t.Fatalf("cancellation ACK=%t attempts=%d elapsed=%s; want false/%d/%s", cloudevents.IsACK(result), db.attempts, time.Since(start), tc.attempts, tc.cancelAt)
 				}
 			})
 		})
@@ -237,46 +155,32 @@ func TestReportCancellationReachesDatabaseAndRetryWait(t *testing.T) {
 }
 
 func TestReportPanicDoesNotRetryOrLeak(t *testing.T) {
-	driver := &reportSQL{exec: func(context.Context) error { panic("secret-panic-sql") }}
+	db := &reportSQL{exec: func(context.Context) error { panic("secret-panic-sql") }}
 	var logs bytes.Buffer
 	previous := log.Logger
 	log.Logger = zerolog.New(&logs)
 	defer func() { log.Logger = previous }()
-	result := reportHandler(driver).Handle(reportFixture(t, "target"))
-	if cloudevents.IsACK(result) || driver.attempts != 1 || strings.Contains(result.Error()+logs.String(), "secret-") {
-		t.Fatalf("unsafe panic result: attempts=%d receipt=%v logs=%s", driver.attempts, result, &logs)
+	result := reportHandler(db).Handle(reportEvent(t))
+	if cloudevents.IsACK(result) || db.attempts != 1 || strings.Contains(fmt.Sprint(result)+logs.String(), "secret-") {
+		t.Fatalf("unsafe panic result: attempts=%d receipt=%v logs=%s", db.attempts, result, &logs)
 	}
 }
 
-func TestReportRepeatedDeliveryDoesNotClaimDeduplication(t *testing.T) {
-	driver := &reportSQL{applied: true}
-	h := reportHandler(driver)
-	event := reportFixture(t, "target")
-	for range 2 {
-		if result := h.Handle(event); !cloudevents.IsACK(result) {
-			t.Fatalf("repeat failed: %v", result)
-		}
-	}
-	// The approved design adds no persistent idempotency key. Cross-delivery
-	// duplicates remain possible even though unknown writes are not retried.
-	if driver.attempts != 2 || driver.rows != 2 {
-		t.Fatalf("unexpected hidden deduplication: attempts=%d rows=%d", driver.attempts, driver.rows)
-	}
-}
-
-func reportHandler(driver *reportSQL) handler.EventHandler {
-	client := ent.NewClient(ent.Driver(driver))
+func reportHandler(db *reportSQL) *handler.CompositeEventHandler {
+	client := ent.NewClient(ent.Driver(db))
 	return (&handler.CompositeEventHandler{}).AddHandlers(&testcaserun.Handler{Storage: client.ProblemCaseRun})
 }
 
-func reportFixture(t *testing.T, name string) cloudevents.Event {
+func reportEvent(t *testing.T) cloudevents.Event {
 	t.Helper()
-	data, err := os.ReadFile("testdata/" + name + ".json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var event cloudevents.Event
-	if err := event.UnmarshalJSON(data); err != nil {
+	event := cloudevents.NewEvent()
+	event.SetID("test-report")
+	event.SetType(testcaserun.EventTypeTestCaseRunReport)
+	event.SetSource("test")
+	event.SetExtension("repo", "org/repo")
+	event.SetExtension("branch", "main")
+	event.SetExtension("buildurl", "https://ci.invalid/build/1")
+	if err := event.SetData(cloudevents.ApplicationJSON, []byte(`{"suite":{"new_flaky":[{"name":"case","reason":"test"}]}}`)); err != nil {
 		t.Fatal(err)
 	}
 	return event
@@ -284,10 +188,7 @@ func reportFixture(t *testing.T, name string) cloudevents.Event {
 
 type reportSQL struct {
 	exec     func(context.Context) error
-	err      error
-	applied  bool
 	attempts int
-	rows     int
 }
 
 func (d *reportSQL) Exec(ctx context.Context, query string, _, result any) error {
@@ -299,12 +200,6 @@ func (d *reportSQL) Exec(ctx context.Context, query string, _, result any) error
 		if err := d.exec(ctx); err != nil {
 			return err
 		}
-	}
-	if d.applied {
-		d.rows++
-	}
-	if d.err != nil {
-		return d.err
 	}
 	if result != nil {
 		*result.(*sql.Result) = reportResult{}

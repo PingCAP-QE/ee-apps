@@ -56,8 +56,8 @@ func (h *Handler) HandleContext(ctx context.Context, event cloudevents.Event) cl
 	delays := [...]time.Duration{time.Second, 3 * time.Second, 5 * time.Second}
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
-			log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt).Msg("test case report canceled before database write")
-			return cloudevents.NewReceipt(false, "test case report canceled before database write")
+			log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt).Msg("test case report canceled")
+			return cloudevents.NewReceipt(false, "test case report canceled")
 		}
 		writeCtx, writeCancel := context.WithTimeout(ctx, 10*time.Second)
 		err := h.addRecords(writeCtx, caseData, repo, branch, buildURL)
@@ -76,8 +76,6 @@ func (h *Handler) HandleContext(ctx context.Context, event cloudevents.Event) cl
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			log.Error().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Int("attempts", attempt+1).Msg("test case report canceled during database retry wait")
-			return cloudevents.NewReceipt(false, "test case report canceled during database retry wait")
 		case <-timer.C:
 		}
 	}
