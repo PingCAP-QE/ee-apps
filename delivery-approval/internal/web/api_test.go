@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,7 +28,7 @@ func portalHandler(t *testing.T, st store.Store, email string) http.Handler {
 	if err := yaml.Unmarshal([]byte("portal_api: true"), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	return New(Options{Config: config.NewManager(&cfg), Store: st, Auth: fakeAuth{identity: &auth.Identity{Email: email, Subject: "subject-" + email}}})
+	return New(Options{Revoker: &fakeRevoker{}, Config: config.NewManager(&cfg), Store: st, Auth: fakeAuth{identity: &auth.Identity{Email: email, Subject: "subject-" + email}}})
 }
 func portalRequest(email, path, body string) *http.Request {
 	method := "GET"
@@ -140,4 +141,27 @@ func TestPortalFlow(t *testing.T) {
 	req.RequesterEmail = user
 	req.ExpiresAt = time.Now().Add(-time.Hour)
 	checkAPI(t, approver, portalRequest(reviewer, path+"/approve", "{}"), 409)
+}
+
+func TestPortalErrorCorrelation(t *testing.T) {
+	h := portalHandler(t, newFakeStore(), user)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, portalRequest(user, "/pending", ""))
+	var failure struct{ RequestID string }
+	if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != 403 || failure.RequestID == "" || failure.RequestID != w.Header().Get("X-Request-ID") {
+		t.Fatal("expected a traceable 403")
+	}
+}
+
+func TestThirtyPortalTargets(t *testing.T) {
+	st := newFakeStore()
+	files := make([]string, 30)
+	for i := range files {
+		files[i] = strings.Replace(targetJSON, "pd.tar.gz", fmt.Sprintf("pd-%02d.tar.gz", i), 1)
+	}
+	body := strings.Replace(createJSON, targetJSON, strings.Join(files, ","), 1)
+	checkAPI(t, portalHandler(t, st, user), portalRequest(user, "/requests", body), 201)
+	if len(st.created.Files) != 30 {
+		t.Fatal("partial submission")
+	}
 }

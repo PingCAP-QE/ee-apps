@@ -51,6 +51,7 @@ type Request struct {
 	DeliveryStatus   DeliveryStatus
 	DeliveryAttempts int
 	LastErrorClass   string
+	CleanupPending   bool
 
 	Files []File
 }

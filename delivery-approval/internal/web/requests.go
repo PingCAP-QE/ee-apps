@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/approval"
 	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/auth"
 	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/store"
 )
@@ -56,6 +57,11 @@ func (h *handler) submit(ctx context.Context, identity *auth.Identity, note stri
 		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
 	}
 	if pending >= cfg.MaxPendingPerRequester {
+		if id != "" {
+			if existing, ok := h.existing(ctx, req); ok {
+				return existing
+			}
+		}
 		h.deny()
 		return result{status: http.StatusTooManyRequests, message: "too many pending requests"}
 	}
@@ -64,6 +70,11 @@ func (h *handler) submit(ctx context.Context, identity *auth.Identity, note stri
 		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
 	}
 	if recent >= cfg.MaxRequestsPerDay {
+		if id != "" {
+			if existing, ok := h.existing(ctx, req); ok {
+				return existing
+			}
+		}
 		h.deny()
 		return result{status: http.StatusTooManyRequests, message: "daily request limit reached"}
 	}
@@ -200,23 +211,28 @@ func (h *handler) withdraw(ctx context.Context, identity *auth.Identity, id stri
 	req.DecidedAt = &decidedAt
 	req.ApproverEmail = identity.Email
 	h.updateCards(req, string(store.StatusRevoked), identity.Email, "")
-	if wasApproved && h.revoker != nil {
-		// Include shares committed between the initial read and the transition.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	incomplete := false
+	if wasApproved {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 		defer cancel()
-		files := req.Files
-		if latest, readErr := h.store.GetRequest(cleanup, id); readErr == nil {
-			files = latest.Files
-		}
-		for _, file := range files {
-			if file.ShareID == "" {
-				continue
+		latest, readErr := h.store.GetRequest(cleanup, id)
+		if readErr != nil {
+			incomplete = true
+		} else {
+			for _, file := range latest.Files {
+				if file.ShareID == "" {
+					continue
+				}
+				file.RequestID = id
+				if !approval.RevokeFile(cleanup, h.store, h.revoker, file, identity.Email) {
+					incomplete = true
+					h.logger.Printf("approval share revoke pending request=%s", id)
+				}
 			}
-			if err := h.revoker.RevokeShare(cleanup, file.ShareID); err != nil {
-				_ = h.store.AppendEvent(cleanup, &store.Event{RequestID: req.ID, FileID: file.ID, ActorEmail: identity.Email, Action: "revoke_share", Outcome: "error", ErrorClass: "revoke_failed"})
-				h.logger.Printf("approval share revoke failed request=%s", req.ID)
-			}
 		}
+	}
+	if incomplete {
+		return result{id: id, status: http.StatusServiceUnavailable, message: "Withdrawal recorded. Link revocation is pending. Check request details."}
 	}
 	if h.decisionNotifier != nil {
 		go func(req *store.Request) {

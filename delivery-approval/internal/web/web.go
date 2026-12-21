@@ -138,7 +138,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, auth.ErrForbidden) {
 				status = http.StatusForbidden
 			}
-			apiError(w, status)
+			h.apiError(w, status)
 			return
 		}
 		if errors.Is(err, auth.ErrForbidden) {
@@ -452,7 +452,7 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form", http.StatusForbidden)
 		return
 	}
-	h.finishForm(w, r, h.withdraw(r.Context(), identity, r.PathValue("id"), ""))
+	h.finishForm(w, r, h.withdraw(r.Context(), identity, r.PathValue("id"), store.Status(r.PostFormValue("expectedStatus"))))
 }
 
 // updateCards patches the cards that announced the request. It runs in the

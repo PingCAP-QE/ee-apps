@@ -43,14 +43,18 @@ func sendJSON(w http.ResponseWriter, status int, data any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
 }
-func apiError(w http.ResponseWriter, status int) {
-	sendJSON(w, status, map[string]string{"code": http.StatusText(status), "message": http.StatusText(status), "requestId": uuid.NewString()})
+func (h *handler) apiError(w http.ResponseWriter, status int) {
+	id := uuid.NewString()
+	w.Header().Set("X-Request-ID", id)
+	h.logger.Printf("approval api error request_id=%s status=%d", id, status)
+	sendJSON(w, status, map[string]string{"code": http.StatusText(status), "message": http.StatusText(status), "requestId": id})
 }
 
 func (h *handler) serveAPI(w http.ResponseWriter, r *http.Request, actor *auth.Identity) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 	if path != "me" && (len(r.Header.Values("X-Approval-Account")) != 1 || r.Header.Get("X-Approval-Account") != actor.Email) {
-		apiError(w, 403)
+		w.Header().Set("X-Approval-Account-Changed", "true")
+		h.apiError(w, 403)
 		return
 	}
 	switch r.Method {
@@ -59,18 +63,18 @@ func (h *handler) serveAPI(w http.ResponseWriter, r *http.Request, actor *auth.I
 	case http.MethodPost:
 		if status := h.checkWrite(r); status != 0 {
 			h.deny()
-			apiError(w, status)
+			h.apiError(w, status)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		res := h.writeAPI(r, actor, path)
 		if res.status >= 400 {
-			apiError(w, res.status)
+			h.apiError(w, res.status)
 			return
 		}
 		sendJSON(w, res.status, map[string]string{"id": res.id})
 	default:
-		apiError(w, 405)
+		h.apiError(w, 405)
 	}
 }
 
@@ -118,7 +122,7 @@ func (h *handler) readAPI(w http.ResponseWriter, r *http.Request, actor *auth.Id
 	case "csrf":
 		token := csrfToken(w, r)
 		if token == "" {
-			apiError(w, 503)
+			h.apiError(w, 503)
 			return
 		}
 		sendJSON(w, 200, map[string]string{"token": token})
@@ -127,7 +131,7 @@ func (h *handler) readAPI(w http.ResponseWriter, r *http.Request, actor *auth.Id
 		var err error
 		if path == "pending" {
 			if !approver {
-				apiError(w, 403)
+				h.apiError(w, 403)
 				return
 			}
 			rows, err = h.store.ListPending(r.Context(), 100)
@@ -135,7 +139,7 @@ func (h *handler) readAPI(w http.ResponseWriter, r *http.Request, actor *auth.Id
 			rows, err = h.store.ListByRequester(r.Context(), actor.Email, 100)
 		}
 		if err != nil {
-			apiError(w, 503)
+			h.apiError(w, 503)
 			return
 		}
 		data := make([]map[string]any, 0, len(rows))
@@ -152,19 +156,21 @@ func (h *handler) readAPI(w http.ResponseWriter, r *http.Request, actor *auth.Id
 	default:
 		id, ok := strings.CutPrefix(path, "requests/")
 		if !ok || id == "" || strings.Contains(id, "/") {
-			apiError(w, 404)
+			h.apiError(w, 404)
 			return
 		}
 		req, err := h.store.GetRequest(r.Context(), id)
 		if errors.Is(err, store.ErrNotFound) || err == nil && !approver && req.RequesterEmail != actor.Email {
-			apiError(w, 404)
+			h.apiError(w, 404)
 			return
 		}
 		if err != nil {
-			apiError(w, 503)
+			h.apiError(w, 503)
 			return
 		}
-		sendJSON(w, 200, view(req, actor, approver))
+		detail := view(req, actor, approver)
+		detail["cleanupPending"] = req.CleanupPending
+		sendJSON(w, 200, detail)
 	}
 }
 

@@ -270,3 +270,19 @@ links and HTML POSTs available. Roll back the navigation first, remove the
 config key and verify the API returns 404, then roll back the binary if needed.
 Check failed share revocations in request events and reconcile with the
 issuer. Do not replay an approval or expose sealed links in diagnostics.
+
+The existing issuer has no create deduplication key. An ambiguous POST result
+fails delivery without replay. If no share ID was received, check the issuer
+audit trail. Known grants on revoked or failed requests remain eligible for
+idempotent deletion until their expiry or a successful per-file revoke event.
+The sweeper retries on startup and on each tick. Detail pages report
+`cleanupPending` while confirmation is outstanding. Failure to confirm an
+immediate withdrawal returns 503 after recording the decision. Refresh the
+detail page before taking any further action.
+
+These issuance and cleanup safeguards also apply to existing HTML traffic
+as soon as the binary is deployed. The API flag only gates the new routes.
+Before rollout, review the cleanup query cost against production volumes and
+check outstanding failed or revoked grants. Existing quota checks are soft
+limits for simultaneous distinct submissions across replicas. An identical
+idempotency key still resolves to one request at the quota boundary.
