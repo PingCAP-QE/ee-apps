@@ -7,7 +7,7 @@ import { Overview } from "../features/overview/Overview";
 import { AccountMenu, PortalLogout } from "../features/tibuild/account/AccountMenu";
 import { useAccount } from "../features/tibuild/account/useAccount";
 import { expireSession, useExpired } from "../shared/api/session";
-import { modules } from "./navigation";
+import { deliveryEnabled, DeliveryPage, modules } from "./navigation";
 
 class ModuleBoundary extends Component<{ children: ReactNode }> {
   state = { failed: false };
@@ -142,6 +142,7 @@ function Workspace() {
         </Link>
         <nav aria-label="Main navigation">
           {modules.map(module => <NavLink className="app-nav-link" key={module.id} to={module.path}>{module.label}</NavLink>)}
+          {deliveryEnabled && <NavLink className="app-nav-link delivery-link" to="/delivery">Delivery</NavLink>}
         </nav>
         {!checking && <AccountMenu />}
       </header>
@@ -151,6 +152,7 @@ function Workspace() {
             <Routes>
               <Route index element={<Overview />} />
               {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/:id?`} element={<Page />} />)}
+              {deliveryEnabled && <Route path="/delivery/*" element={<DeliveryPage />} />}
               <Route path="*" element={<><h1>Page not found</h1><Link to="/">Go home</Link></>} />
             </Routes>
           </Suspense>

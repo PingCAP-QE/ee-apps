@@ -13,12 +13,14 @@ on:
       - ee-portal/**
       - charts/ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
+      - delivery-approval/api/openapi.yaml
   push:
     branches: [main]
     paths:
       - .github/workflows/ee-portal.yaml
       - ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
+      - delivery-approval/api/openapi.yaml
 
 permissions:
   contents: read
@@ -48,6 +50,14 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: bash test-image.sh
+      - name: Check the Delivery contract when available
+        if: hashFiles('delivery-approval/api/openapi.yaml') != ''
+        run: npm run api:delivery && git diff --exit-code -- src/features/delivery/schema.d.ts
+      - name: Test opt-in Delivery pages
+        if: github.event_name == 'pull_request'
+        env:
+          VITE_DELIVERY: 'true'
+        run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal
   publish:
     needs: test

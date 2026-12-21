@@ -1,0 +1,162 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const email = "owner@example.com";
+const file = { repository: "registry.example.com/team/pd", tag: "master", filename: "pd.tar.gz" };
+const request = {
+  id: "aa01", requester: email, status: "pending", deliveryStatus: "pending", purpose: "customer-delivery",
+  createdAt: "2026-12-20T12:00:00Z", expiresAt: "2026-12-24T12:00:00Z", ttlSeconds: 3600,
+  canRevoke: true, canDecide: false, files: [file], note: "sample",
+};
+const api = "/dl/grants/api/v1";
+async function setup(page: Page, approver = false) {
+  await page.route("**/tibuild/api/v2/me", r => r.fulfill({ json: { email } }));
+  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({ json: [] }));
+  await page.route("**" + api + "/**", r => {
+    const path = new URL(r.request().url()).pathname.slice(api.length);
+    if (path === "/me") return r.fulfill({ json: { email, approver, defaultTTLSeconds: 3600, maxTTLSeconds: 7200 } });
+    if (r.request().headers()["x-approval-account"] !== email) return r.fulfill({ status: 403 });
+    if (path === "/csrf") return r.fulfill({ json: { token: "test-csrf" } });
+    if (path === "/requests/aa01") return r.fulfill({ json: request });
+    if (path === "/pending" || path === "/requests") return r.fulfill({ json: [request] });
+    return r.fulfill({ status: 404 });
+  });
+}
+
+test.describe("Delivery", () => {
+  test.skip(process.env.VITE_DELIVERY !== "true", "opt-in release");
+  test("build artifacts are selected explicitly and only sent once", async ({ page }) => {
+    await setup(page);
+    const writes: unknown[] = [];
+    await page.route("**/tibuild/api/v2/devbuilds/42", r => r.fulfill({ json: {
+      id: 42, meta: { createdBy: email }, spec: { gitRef: "branch/master", product: "pd" },
+      status: { status: "SUCCESS", buildReport: { binaries: [
+        { approvalURL: "/dl/grants", ociFile: { repo: file.repository, tag: file.tag, file: file.filename } },
+        { url: "https://example.com/no-reference" },
+      ] } },
+    } }));
+    await page.route("**" + api + "/requests", async r => {
+      if (r.request().method() !== "POST") return r.fallback();
+      const headers = await r.request().allHeaders();
+      writes.push([headers["x-csrf-token"], headers["x-approval-account"], !!headers["idempotency-key"], r.request().postDataJSON()]);
+      await r.fulfill({ status: 201, json: { id: "aa01" } });
+    });
+    await page.goto("/web/tibuild/42");
+    await page.getByRole("link", { name: "Request delivery" }).click();
+    await expect(page).toHaveURL(/\/web\/delivery\/new\?buildId=42$/);
+    await expect(page.getByRole("checkbox")).toHaveCount(1);
+    await page.getByRole("checkbox", { name: /pd.tar.gz/ }).check();
+    await page.getByLabel("Note").fill("sample");
+    await page.getByRole("button", { name: "Submit request" }).click();
+    await expect(page).toHaveURL(/requests\/aa01$/);
+    expect(writes).toEqual([["test-csrf", email, true, { purpose: "customer-delivery", files: [file], ttlSeconds: 3600, note: "sample" }]]);
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Revoke", exact: true })).toBeVisible();
+  });
+
+  test("a competing decision refreshes the detail without replay", async ({page}) => {
+    await setup(page, true);
+    let sent = 0;
+    await page.route("**" + api + "/requests/aa01", r => r.fulfill({ json: {
+      ...request, requester: "other@example.com", status: sent ? "approved" : "pending",
+      deliveryStatus: sent ? "failed" : "pending", canDecide: !sent,
+    } }));
+    await page.route("**" + api + "/requests/aa01/approve", r => { sent++; return r.fulfill({ status: 409, json: {} }); });
+    await page.goto("/web/delivery/pending");
+    await page.getByRole("link", { name: /pd.tar.gz/ }).click();
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm approval" }).click();
+    await expect(page.getByText(/changed.*latest/i)).toBeVisible();
+    await expect(page.getByText("Failed", { exact: true })).toBeVisible();
+    expect(sent).toBe(1);
+  });
+
+  test("mismatched accounts and independent login keep approval data hidden", async ({page}) => {
+    await setup(page);
+    let reads = 0;
+    page.on("request", r => { if (r.url().includes(api + "/requests")) reads++; });
+    await page.route("**" + api + "/me", r => r.fulfill({ json: { email: "another@example.com" } }));
+    await page.goto("/web/delivery/requests");
+    await expect(page.getByText(/different account/i)).toBeVisible();
+    await page.route("**" + api + "/me", r => r.fulfill({ status: 302, headers: { location: "/login" } }));
+    await page.reload();
+    await expect(page.getByRole("link", { name: "Sign in to Delivery Approval" })).toHaveAttribute("href", "/dl/grants");
+    expect(reads).toBe(0);
+  });
+});
+
+test.describe("Delivery safeguards", () => {
+  test.skip(process.env.VITE_DELIVERY !== "true", "opt-in release");
+
+  test("restoring a tab preserves the draft only for the same account", async ({page}) => {
+    await setup(page);
+    await page.goto("/web/delivery/new");
+    const note = page.getByLabel("Note");
+    await note.fill("unsent");
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(note).toHaveValue("unsent");
+    await page.route("**" + api + "/me", r => r.fulfill({ json: { email: "different@example.com" } }));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText(/different account/i)).toBeVisible();
+    await expect(note).toHaveCount(0);
+  });
+
+  test("an uncertain write cannot be submitted again", async ({page}) => {
+    await setup(page);
+    let writes = 0;
+    await page.route("**" + api + "/requests", r => { writes++; return r.fulfill({status:503}); });
+    await page.goto("/web/delivery/new");
+    await page.getByRole("textbox", {name:"Files"}).fill("registry.example.com/team/pd master pd.tar.gz");
+    const submit = page.getByRole("button", {name:"Submit request"});
+    await submit.click();
+    await expect(page.getByText(/Submission could not be confirmed/)).toBeVisible();
+    await expect(submit).toBeDisabled();
+    expect(writes).toBe(1);
+  });
+
+  for (const action of ["reject", "revoke"] as const) {
+    test(action + " is explicit and bound to the observed state", async ({page}) => {
+      await setup(page,true);
+      const submitted: unknown[] = [];
+      await page.route("**" + api + "/requests/aa01", r => r.fulfill({json:{
+        ...request, requester: "other@example.com", status: action === "reject" ? "pending" : "approved", canDecide: action === "reject",
+      }}));
+      await page.route("**" + api + "/requests/aa01/"+action, r => {
+        submitted.push(r.request().postDataJSON());
+        return r.fulfill({json:{id:"aa01"}});
+      });
+      await page.goto("/web/delivery/requests/aa01");
+      await page.getByRole("button", {name: new RegExp("^"+action+"$","i")}).click();
+      if (action === "reject") await page.getByLabel("Decision note").fill("wrong version");
+      expect(submitted).toHaveLength(0);
+      await page.getByRole("button",{name:/Confirm/}).click();
+      await expect(page.getByText("Decision recorded.")).toBeVisible();
+      expect(submitted).toEqual([action === "reject" ? {expectedStatus:"pending",note:"wrong version"} : {expectedStatus:"approved"}]);
+    });
+  }
+});
+
+test("the default build has no Delivery entry or API access",async({page})=>{
+  test.skip(process.env.VITE_DELIVERY === "true","default release only");
+  await setup(page);
+  const calls: string[] = [];
+  page.on("request", r => {if(r.url().includes(api)) calls.push(r.url());});
+  await page.goto("/web/");
+  await expect(page.getByText("No builds yet")).toBeVisible();
+  await expect(page.getByRole("link",{name:"Delivery",exact:true})).toHaveCount(0);
+  await page.goto("/web/delivery/new");
+  await expect(page.getByText("Page not found")).toBeVisible();
+  expect(calls).toEqual([]);
+});
+
+test("revocation requires a new confirmation if approval changes", async ({page})=>{
+  test.skip(process.env.VITE_DELIVERY !== "true","opt-in release");
+  await setup(page);
+  await page.goto("/web/delivery/requests/aa01");
+  await page.getByRole("button",{name:"Revoke"}).click();
+  const confirm=page.getByRole("button",{name:"Confirm revocation"});
+  await expect(confirm).toBeVisible();
+  await page.route("**"+api+"/requests/aa01",r=>r.fulfill({json:{...request,status:"approved"}}));
+  await page.getByRole("button",{name:"Refresh"}).click();
+  await expect(page.getByText("Approved",{exact:true})).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+});
