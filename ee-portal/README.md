@@ -50,14 +50,25 @@ active tabs. Missing chunks prompt a manual reload.
 
 ## Independent login and rollout
 
-Gateway 1.9 binds the expiry and integrity cookies to each policy. Keep
-Portal and TiBuild cookies separate. If TiBuild needs login, open its
+The gateway currently scopes login to each policy. Keep both sign-out
+links through the transition. When the gateway shares a session, either
+link signs the browser out of both applications on this host. If TiBuild needs login, open its
 existing browser entry from the prompt and return to the Portal tab.
 The account menu identifies the TiBuild account and provides separate
 sign-out actions. An offline create fails immediately. A return to the tab
-rechecks access before displaying a draft.
+rechecks access before displaying a draft. Immediately before a build
+submission, Portal rechecks its own access and the active TiBuild account.
+A failed check sends no POST. TiBuild still authorizes every write.
 
-For a later update, run `bash prepare-rollout.sh OLD_DIST NEW_DIST OUTPUT`
+For a routed installation, dispatch the EE Portal workflow on main with
+the current image digest (including the sha256 prefix). After the tests
+pass, the workflow publishes two tags, `rollout-<run-id>-<attempt>-stage`
+and `rollout-<run-id>-<attempt>-switch`. Each includes both sets of hashed
+assets. Confirm the deployed digest has not changed before pinning stage
+in GitOps. Wait for all replicas and the Helm test before pinning switch.
+Keep the clean build corresponding to the active HTML for the next cycle.
+
+For a local rehearsal, run `bash prepare-rollout.sh OLD_DIST NEW_DIST OUTPUT`
 on two clean Vite builds. Build two images using `OUTPUT/stage` and
 `OUTPUT/switch` respectively as the Docker context's `dist` directory.
 Deploy stage to all replicas first. It keeps the old HTML and adds the new

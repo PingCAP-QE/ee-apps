@@ -1,5 +1,11 @@
 name: EE Portal
 on:
+  workflow_dispatch:
+    inputs:
+      previous_digest:
+        description: Digest of the currently deployed EE Portal image (sha256:...)
+        type: string
+        required: true
   pull_request:
     branches: [main]
     paths:
@@ -45,7 +51,7 @@ jobs:
       - run: helm lint ../charts/ee-portal
   publish:
     needs: test
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -66,6 +72,26 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: |
+      - if: github.event_name == 'push'
+        run: |
           docker buildx build --platform linux/amd64,linux/arm64 \
             --tag "ghcr.io/pingcap-qe/ee-apps/ee-portal:sha-$GITHUB_SHA" --push .
+      - name: Publish compatible stage and switch images
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PREVIOUS: ${{ inputs.previous_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$PREVIOUS" =~ ^sha256:[0-9a-f]{64}$ ]]
+          repo=ghcr.io/pingcap-qe/ee-apps/ee-portal
+          id=$(docker create "$repo@$PREVIOUS")
+          trap 'docker rm "$id" >/dev/null' EXIT
+          docker cp "$id:/usr/share/nginx/html/web" previous
+          bash prepare-rollout.sh previous dist rollout
+          for phase in stage switch; do
+            mkdir "$phase"
+            cp Dockerfile nginx.conf "$phase/"
+            mv "rollout/$phase" "$phase/dist"
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              --tag "$repo:rollout-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$phase" --push "$phase"
+          done

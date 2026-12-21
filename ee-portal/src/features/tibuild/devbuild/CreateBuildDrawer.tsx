@@ -4,8 +4,9 @@ import { Alert, Autocomplete, Box, Button, Chip, CircularProgress, Collapse, Dra
 import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
-import { createBuild, type BuildCapability, type DevBuild } from "../api/devbuild";
+import { createBuild, type BuildCapability, type CreateBuildRequest, type DevBuild } from "../api/devbuild";
 import {
   builderOptions, editionPlatforms, editionRepositories, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
@@ -24,7 +25,12 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
   const [submitted, setSubmitted] = useState(false);
   const [remoteErrors, setRemoteErrors] = useState<FormErrors>({});
   const product = products.find(({ id }) => id === draft.product);
-  const mutation = useMutation({ mutationFn: createBuild, retry: false, networkMode: "always" });
+  const account = useAccount();
+  const mutation = useMutation({
+    mutationFn: (request: CreateBuildRequest) => createBuild(request, account.data?.email),
+    retry: false,
+    networkMode: "always",
+  });
   const errors = validateBuildDraft(draft, product);
   const builders = builderOptions(product, draft.platform);
   const [defaultRepository, ...repositories] = editionRepositories(product, draft.edition);

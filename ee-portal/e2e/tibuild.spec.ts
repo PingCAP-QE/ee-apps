@@ -489,3 +489,38 @@ test("offline create is never queued across account changes", async ({page,conte
   await expect(dialog).toBeHidden();
   expect(posts).toBe(0);
 });
+
+test("an account change before submit blocks the POST even without a tab switch", async ({page}) => {
+  let posts = 0;
+  const dialog = await mockCreate(page, route => { posts++; return route.fulfill({json:build}); });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", {name:/Git ref/}).fill("master");
+  await page.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email:"other@example.org"}}));
+  await dialog.getByRole("button", {name:"Create build", exact:true}).click();
+  await expect(page.getByRole("button", {name:"Sign in again"})).toBeVisible();
+  expect(posts).toBe(0);
+});
+
+test("a failed account check can be retried without sending the build", async ({page}) => {
+  let posts = 0;
+  const dialog = await mockCreate(page, route => { posts++; return route.fulfill({json:build}); });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", {name:/Git ref/}).fill("master");
+  await page.route("**/tibuild/api/v2/me", r => r.fulfill({status:503}));
+  const submit = dialog.getByRole("button", {name:"Create build", exact:true});
+  await submit.click();
+  await expect(dialog.getByText(/Cannot verify your account. No build request was sent/)).toBeVisible();
+  await expect(submit).toBeEnabled();
+  expect(posts).toBe(0);
+});
+
+test("losing Portal access blocks a write even if TiBuild is still signed in", async ({page}) => {
+  let posts = 0;
+  const dialog = await mockCreate(page, route => { posts++; return route.fulfill({json:build}); });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", {name:/Git ref/}).fill("master");
+  await page.route("**/web", r => r.fulfill({status:302, headers:{location:"/login"}}));
+  await dialog.getByRole("button", {name:"Create build", exact:true}).click();
+  await expect(page.getByRole("button", {name:"Sign in again"})).toBeVisible();
+  expect(posts).toBe(0);
+});

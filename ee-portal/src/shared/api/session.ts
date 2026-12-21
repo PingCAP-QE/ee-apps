@@ -15,8 +15,12 @@ channel.onmessage = event => {
   if (event.data === "logout") expireSession();
 };
 
+export function isSessionExpired() {
+  return expired;
+}
+
 export function useExpired() {
-  return useSyncExternalStore(subscribe, () => expired);
+  return useSyncExternalStore(subscribe, isSessionExpired);
 }
 
 function subscribe(notify: () => void) {
