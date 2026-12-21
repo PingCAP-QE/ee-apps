@@ -155,6 +155,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveAPI(w, r, identity)
 		return
 	}
+	cfg := h.config.Current()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if cfg.PortalAPI && r.URL.Path == "/login" {
+			http.Redirect(w, r, "/web/delivery/requests", http.StatusFound)
+			return
+		}
+		if cfg.PortalRedirect {
+			redirectLegacy(w, r)
+			return
+		}
+	}
 	h.mux.ServeHTTP(w, r)
 }
 
