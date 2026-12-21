@@ -10,6 +10,7 @@ import (
 	kafka "github.com/segmentio/kafka-go"
 
 	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/config"
+	"github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/events/custom/testcaserun"
 	skakfa "github.com/PingCAP-QE/ee-apps/cloudevents-server/pkg/kafka"
 )
 
@@ -32,11 +33,18 @@ func NewEventConsumer(cfg config.Kafka, topic string, hander EventHandler, fault
 		return nil, err
 	}
 
+	testCaseFaultWriter, err := newTestCaseFaultWriter(cfg)
+	if err != nil {
+		reader.Close()
+		return nil, err
+	}
+
 	return &EventConsumer{
-		reader:     reader,
-		handler:    hander,
-		writer:     faultWriter,
-		faultTopic: cfg.Consumer.DeadLetterTopic,
+		reader:              reader,
+		handler:             hander,
+		writer:              faultWriter,
+		testCaseFaultWriter: testCaseFaultWriter,
+		faultTopic:          cfg.Consumer.DeadLetterTopic,
 	}, nil
 }
 
@@ -124,11 +132,40 @@ func (ecs EventConsumerGroup) Start(ctx context.Context, wg *sync.WaitGroup) {
 	}
 }
 
+type eventReader interface {
+	ReadMessage(context.Context) (kafka.Message, error)
+	Close() error
+}
+
+type eventWriter interface {
+	WriteMessages(context.Context, ...kafka.Message) error
+	Close() error
+}
+
 type EventConsumer struct {
-	reader     *kafka.Reader
-	writer     *kafka.Writer // used for ack and put into dead letter queue.
-	handler    EventHandler
-	faultTopic string // dead letter topic
+	reader              eventReader
+	writer              eventWriter // legacy asynchronous dead letters
+	testCaseFaultWriter eventWriter // synchronous, bounded testcase dead letters
+	handler             EventHandler
+	faultTopic          string
+}
+
+func newTestCaseFaultWriter(cfg config.Kafka) (*kafka.Writer, error) {
+	writer, err := skakfa.NewWriter(cfg.Authentication, cfg.Brokers, "", cfg.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	writer.Async = false
+	writer.RequiredAcks = kafka.RequireAll
+	writer.MaxAttempts = 1
+	writer.BatchSize = 1
+	writer.WriteTimeout = 5 * time.Second
+	writer.ReadTimeout = 5 * time.Second
+	writer.AllowAutoTopicCreation = false
+	// Log only sanitized, event-correlated failures at the consumer boundary.
+	writer.Logger = nil
+	writer.ErrorLogger = nil
+	return writer, nil
 }
 
 // consumer workers
@@ -152,11 +189,22 @@ func (ec *EventConsumer) Start(ctx context.Context, wg *sync.WaitGroup) {
 
 				var event cloudevents.Event
 				if err := event.UnmarshalJSON(msg.Value); err != nil {
-					log.Err(err).Msg("Error unmarshaling CloudEvent")
+					// Decoder errors can embed the raw envelope. Its event type is
+					// untrusted here; retain the legacy skip with Kafka correlation.
+					log.Error().Str("topic", msg.Topic).Int("partition", msg.Partition).Int64("offset", msg.Offset).Msg("invalid CloudEvent envelope")
 					continue
 				}
 
 				log.Debug().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Msg("received cloud event")
+
+				if event.Type() == testcaserun.EventTypeTestCaseRunReport {
+					// Keep ReadMessage's precommit. No requeue or retry of unknown
+					// outcomes: only the testcase handler retries known unwritten SQL.
+					if result := handleSafely(ctx, ec.handler, event); !cloudevents.IsACK(result) {
+						ec.writeTestCaseDeadLetter(ctx, msg, event)
+					}
+					continue
+				}
 
 				result := ec.handler.Handle(event)
 				if !cloudevents.IsACK(result) {
@@ -168,11 +216,31 @@ func (ec *EventConsumer) Start(ctx context.Context, wg *sync.WaitGroup) {
 	}()
 }
 
+func (ec *EventConsumer) writeTestCaseDeadLetter(ctx context.Context, msg kafka.Message, event cloudevents.Event) {
+	logger := log.With().Str("ce-id", event.ID()).Str("ce-type", event.Type()).Str("topic", msg.Topic).Int("partition", msg.Partition).Int64("offset", msg.Offset).Logger()
+	logger.Error().Msg("test case report handling failed")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if ec.testCaseFaultWriter == nil {
+		logger.Error().Msg("test case dead letter write failed: writer unavailable; continuing after precommit")
+		return
+	}
+	if err := ec.testCaseFaultWriter.WriteMessages(ctx, kafka.Message{Topic: ec.faultTopic, Key: msg.Key, Value: msg.Value}); err != nil {
+		// Transport errors can contain credentials or payloads; never log raw errors.
+		logger.Error().Msg("test case dead letter write failed; continuing after precommit")
+		return
+	}
+	logger.Info().Msg("test case report written to existing dead letter")
+}
+
 func (ec *EventConsumer) Close() {
 	if ec.reader != nil {
 		ec.reader.Close()
 	}
 	if ec.writer != nil {
 		ec.writer.Close()
+	}
+	if ec.testCaseFaultWriter != nil {
+		ec.testCaseFaultWriter.Close()
 	}
 }

@@ -1,6 +1,16 @@
 package handler
 
-import cloudevents "github.com/cloudevents/sdk-go/v2"
+import (
+	"context"
+
+	cloudevents "github.com/cloudevents/sdk-go/v2"
+)
+
+// contextEventHandler optionally propagates the consumer's cancellation without
+// changing the established EventHandler interface or legacy handlers.
+type contextEventHandler interface {
+	HandleContext(context.Context, cloudevents.Event) cloudevents.Result
+}
 
 // EventHandler is an interface that defines the Handle method.
 type EventHandler interface {

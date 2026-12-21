@@ -1,0 +1,20 @@
+{
+  "branch": "master",
+  "buildurl": "https://prow.tidb.net/view/gs/prow-tidb-logs/pr-logs/pull/tikv_pd/11919/pull-unit-test-next-gen-2/2134866847571382272",
+  "data": {
+    "github.com/tikv/pd/tests/integrations/mcs/resourcemanager": {
+      "new_flaky": [
+        {
+          "name": "TestResourceManagerClientTestSuite/standalone-resource-manager-with-client-discovery/TestAcquireTokenBucket",
+          "reason": "fail"
+        }
+      ]
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "pd-test-cases-2134866847571382272",
+  "repo": "tikv/pd",
+  "source": "https://prow.tidb.net",
+  "specversion": "1.0",
+  "type": "test-case-run-report"
+}
