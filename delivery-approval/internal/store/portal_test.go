@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,8 +139,22 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 	if created != 1 {
 		t.Fatalf("%d creates", created)
 	}
+	// Exercise real rendered forms, including a stale revocation from before the decision.
+	formToken := func(actor string) string {
+		r := httptest.NewRequest("GET", "/requests/"+id, nil)
+		r.AddCookie(&http.Cookie{Name: "approval_csrf", Value: token})
+		r.Header.Set("X-Approval-Id-Token", "test")
+		w := httptest.NewRecorder()
+		handler(actor).ServeHTTP(w, r)
+		m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+		if w.Code != 200 || len(m) != 2 {
+			t.Fatalf("missing HTML form for %s", actor)
+		}
+		return m[1]
+	}
+	reviewToken, revokeToken := formToken(reviewer), formToken(me)
 	path := "/requests/" + id + "/approve"
-	go func() { responses <- write(reviewer, path, url.Values{"csrf": {token}}.Encode()) }()
+	go func() { responses <- write(reviewer, path, url.Values{"csrf": {reviewToken}}.Encode()) }()
 	go func() { responses <- write(reviewer, "/api/v1"+path, "{}") }()
 	for range 2 {
 		w := <-responses
@@ -177,7 +192,7 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 			t.Fatalf("bad %s detail %d", prefix, w.Code)
 		}
 	}
-	if w := write(me, "/requests/"+id+"/revoke", url.Values{"csrf": {token}, "expectedStatus": {"pending"}}.Encode()); w.Code != 409 {
+	if w := write(me, "/requests/"+id+"/revoke", url.Values{"csrf": {revokeToken}, "expectedStatus": {"pending"}}.Encode()); w.Code != 409 {
 		t.Errorf("stale HTML decision returned %d", w.Code)
 	}
 	d.unavailable.Store(true)

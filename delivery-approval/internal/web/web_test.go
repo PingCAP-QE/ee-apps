@@ -1077,3 +1077,34 @@ func TestTTLPresetIsUsedWithoutCustom(t *testing.T) {
 		t.Fatalf("ttl = %+v, want 8h", st.created)
 	}
 }
+
+func TestHTMLFormAccountSwitch(t *testing.T) {
+	st := newFakeStore()
+	h := testHandler(t, st, &auth.Identity{Email: user, Subject: "first"})
+	token, cookie := obtainCSRF(t, h)
+	const create = "/requests"
+	for _, p := range []string{create, "/requests/id/approve", "/requests/id/reject", "/requests/id/revoke"} {
+		for _, tc := range []struct{ name, email, sub, token string }{
+			{"changed-account", reviewer, "second", token},
+			{"changed-subject", user, "second", token},
+			{"changed-email", reviewer, "first", token},
+			{"old-unbound-form", user, "first", cookie.Value},
+		} {
+			t.Run(p+"/"+tc.name, func(t *testing.T) {
+				actor := testHandler(t, st, &auth.Identity{Email: tc.email, Subject: tc.sub})
+				f := url.Values{"csrf": {tc.token}, "targets": {"r.example.com/a v1 a.tar.gz"}, "ttl": {"60"}, "expectedStatus": {"pending"}}
+				r := requestWithToken("POST", p, strings.NewReader(f.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				actor.ServeHTTP(w, r)
+				if w.Code != 403 || !strings.Contains(w.Body.String(), "Reload") {
+					t.Errorf("got %d, want 403 with reload guidance", w.Code)
+				}
+			})
+		}
+	}
+	if st.created != nil || len(st.transitions) > 0 {
+		t.Error("stale form changed state")
+	}
+}

@@ -33,7 +33,7 @@ This phase adds the service skeleton, configuration and storage:
   headers.
 - Server-rendered request form (`GET /`), request creation (`POST /requests`),
   my-request list (`GET /requests`) and detail (`GET /requests/{id}`).
-- CSRF double-submit cookie plus strict same-origin form action, CSP
+- CSRF cookie with a hidden form token bound to the verified account (reload after account changes), plus strict same-origin form action, CSP
   `default-src 'self'`, no inline scripts, `X-Frame-Options: DENY`.
 - Per-requester limits: pending count and requests in the last 24 hours.
 - Exact, unambiguous artifact input: one `request_file` per requested

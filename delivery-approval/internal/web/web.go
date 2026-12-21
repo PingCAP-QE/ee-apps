@@ -3,7 +3,9 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -272,7 +274,7 @@ func (h *handler) form(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, "form.html", pageData{
 		Identity:   identity,
-		CSRF:       csrfToken(w, r),
+		CSRF:       formToken(csrfToken(w, r), identity),
 		Form:       values,
 		TTLOptions: ttlOptions(cfg.DefaultTTLSeconds, cfg.MaxTTLSeconds),
 		MaxTTL:     (time.Duration(cfg.MaxTTLSeconds) * time.Second).String(),
@@ -335,9 +337,9 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
-	if !validCSRF(r) {
+	if !validCSRF(r, identity) {
 		h.deny()
-		http.Error(w, "invalid form", http.StatusForbidden)
+		http.Error(w, "Form expired or account changed. Reload the page and review before submitting.", http.StatusForbidden)
 		return
 	}
 	values, ttl, targets, err := h.parseForm(r)
@@ -345,7 +347,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		cfg := h.config.Current()
 		h.render(w, "form.html", pageData{
 			Identity:   identity,
-			CSRF:       csrfToken(w, r),
+			CSRF:       formToken(csrfToken(w, r), identity),
 			Error:      err.Error(),
 			Form:       values,
 			TTLOptions: ttlOptions(cfg.DefaultTTLSeconds, cfg.MaxTTLSeconds),
@@ -402,7 +404,7 @@ func (h *handler) detail(w http.ResponseWriter, r *http.Request) {
 	approver := h.config.IsApprover(identity.Email)
 	h.render(w, "detail.html", pageData{
 		Identity:   identity,
-		CSRF:       csrfToken(w, r),
+		CSRF:       formToken(csrfToken(w, r), identity),
 		TTL:        (time.Duration(req.TTLSeconds) * time.Second).String(),
 		Notice:     notice,
 		Request:    req,
@@ -443,9 +445,9 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request, to store.Status
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
-	if !validCSRF(r) {
+	if !validCSRF(r, identity) {
 		h.deny()
-		http.Error(w, "invalid form", http.StatusForbidden)
+		http.Error(w, "Form expired or account changed. Reload the page and review before submitting.", http.StatusForbidden)
 		return
 	}
 	h.finishForm(w, r, h.applyDecision(r.Context(), identity, r.PathValue("id"), to, strings.TrimSpace(r.PostFormValue("note"))))
@@ -458,9 +460,9 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
-	if !validCSRF(r) {
+	if !validCSRF(r, identity) {
 		h.deny()
-		http.Error(w, "invalid form", http.StatusForbidden)
+		http.Error(w, "Form expired or account changed. Reload the page and review before submitting.", http.StatusForbidden)
 		return
 	}
 	h.finishForm(w, r, h.withdraw(r.Context(), identity, r.PathValue("id"), store.Status(r.PostFormValue("expectedStatus"))))
@@ -551,13 +553,25 @@ func csrfToken(w http.ResponseWriter, r *http.Request) string {
 	return token
 }
 
-func validCSRF(r *http.Request) bool {
-	c, err := r.Cookie(csrfCookie)
-	if err != nil || !validToken(c.Value) {
+// The browser can switch Google accounts in another tab while an HTML form
+// remains open. Bind the hidden value to its original actor. The JSON API has
+// its own account check and continues to use the original double-submit token.
+func formToken(cookie string, actor *auth.Identity) string {
+	if actor == nil || actor.Email == "" || !validToken(cookie) {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(cookie))
+	fmt.Fprintf(mac, "approval-form-v1:%d:%s%s", len(actor.Subject), actor.Subject, actor.Email)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func validCSRF(r *http.Request, actor *auth.Identity) bool {
+	cookies := r.CookiesNamed(csrfCookie)
+	if len(cookies) != 1 || len(r.PostForm["csrf"]) != 1 {
 		return false
 	}
-	submitted := r.PostFormValue("csrf")
-	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(submitted)) == 1
+	expected := formToken(cookies[0].Value, actor)
+	return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(r.PostFormValue("csrf"))) == 1
 }
 
 func validToken(token string) bool {
