@@ -3,7 +3,12 @@ import LogoutRounded from "@mui/icons-material/LogoutRounded";
 import { Avatar, Button, Divider, ListItemIcon, ListSubheader, Menu, MenuItem, Skeleton } from "@mui/material";
 import { useState } from "react";
 import { expireSession } from "../../../shared/api/session";
+import { sharedDelivery } from "../../delivery/api";
 import { useAccount } from "./useAccount";
+
+const logoutLabel = sharedDelivery
+  ? "Sign out of EE Portal, TiBuild and Delivery Approval"
+  : "Sign out of EE Portal and TiBuild";
 
 export function AccountMenu() {
   const profile = useAccount();
@@ -50,7 +55,7 @@ export function AccountMenu() {
         <Divider component="li" />
         <MenuItem component="a" href="/web/logout" onClick={() => expireSession(true)}>
           <ListItemIcon><LogoutRounded fontSize="small" /></ListItemIcon>
-          Sign out of EE Portal and TiBuild
+          {logoutLabel}
         </MenuItem>
       </Menu>
     </>
@@ -58,5 +63,5 @@ export function AccountMenu() {
 }
 
 export function PortalLogout() {
-  return <Button href="/web/logout" onClick={() => expireSession(true)}>Sign out of EE Portal and TiBuild</Button>;
+  return <Button href="/web/logout" onClick={() => expireSession(true)}>{logoutLabel}</Button>;
 }

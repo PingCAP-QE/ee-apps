@@ -1,6 +1,10 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { components } from "../src/features/tibuild/api/schema";
 
+const logoutLabel = process.env.VITE_DELIVERY_SHARED === "true"
+  ? "Sign out of EE Portal, TiBuild and Delivery Approval"
+  : "Sign out of EE Portal and TiBuild";
+
 // Exercise Portal navigation against the existing TiBuild API.
 const build = {
   id: 42,
@@ -133,7 +137,7 @@ test("shows the current account and filters by creator on the server", async ({ 
   const account = page.getByRole("menu");
   await expect(account.getByRole("menuitem")).toHaveCount(1);
   await expect(account.getByText(build.meta.createdBy)).toBeVisible();
-  await expect(account.getByRole("menuitem", { name: "Sign out of EE Portal and TiBuild" })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
+  await expect(account.getByRole("menuitem", { name: logoutLabel })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "All builds" }).click();

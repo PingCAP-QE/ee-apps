@@ -46,16 +46,16 @@ and TiBuild's OpenFGA create permission apply separately.
 
 ## Login and account recovery
 
-Portal and TiBuild share a Google session on `prow.pingcap.net` while
-retaining separate authorization checks. One action at `/web/logout` ends both
-sessions on this host. It leaves independent sessions such as Delivery
-Approval and Dashboard alone. Before withdrawing sharing, restore the
-previous dual-action bundle and verify both logout endpoints. The recovery
+Portal and TiBuild share a Google session on `prow.pingcap.net`. Delivery
+Approval joins after the gateway rollout. All three authorize separately.
+The account menu lists the affected services. Any member logout, including
+`/web/logout`, ends the shared session. Dashboard stays independent.
+In shared mode, sign in again on the original approval page. The TiBuild recovery
 link opens the read-only TiBuild account endpoint in a new tab. After
 Google login, close the account JSON tab and return to the original page.
 No legacy HTML or assets are required for recovery.
 
-The account menu identifies the active TiBuild account. An offline create fails immediately. A return to the tab
+An offline create fails immediately. A return to the tab
 rechecks access before displaying a draft. Immediately before a build
 submission, Portal rechecks its own access and the active TiBuild account.
 A failed check sends no POST. TiBuild still authorizes every write.
@@ -80,22 +80,25 @@ If the UI regresses, restore the matching stage image to retain both sets
 of assets. If access regresses, revert the Workspace policy and its matching
 guard.
 
-### Delivery Approval preview
+### Delivery Approval releases
 
 Keep `VITE_DELIVERY` unset for normal releases. Run `VITE_DELIVERY=true npm run build` and
 `VITE_DELIVERY=true bash test-image.sh` to exercise the preview against simulated approvals.
 Refresh the checked-in browser types with `npm run api:delivery` when the sibling service
 contract is present. CI checks for drift and exercises both UI builds on pull requests.
 
-Only enable navigation in a separate release after backend review, rollout of the opt-in API
-and role checks. The browser calls `/dl/grants/api/v1` on the same origin. The grants service
-keeps independent sign-in and permissions. Its account must match the workspace.
-For the independent rollout, select `delivery` when dispatching the EE Portal
-workflow on main with the live digest. This tests and publishes the same
-configuration for the stage and switch rollout. Leave the switch unchecked
-to build without Delivery. Push builds keep Delivery off. Until the release
-default changes, select the option again on every rollout that must retain
-Delivery. This option never enables shared login.
+The browser calls `/dl/grants/api/v1` on the same origin. The grants service
+verifies the user's identity and permissions on every request. The gateway
+controls session membership. A UI flag cannot join a session group.
+
+Dispatch the EE Portal workflow on main with the live digest. For deployments
+after the shared gateway rollout, select `delivery_shared` on every release.
+This enables Delivery and a single sign-out for Portal, TiBuild and Delivery
+Approval. If both options are selected, shared mode takes precedence.
+Select only `delivery` to restore independent account checks before withdrawing
+Approval from the group. Leave both off to omit Delivery. Push builds keep
+Delivery off. The workflow tests the selected configuration and publishes
+compatible stage and switch images.
 
 Existing `/dl/grants` forms and single-file links remain available. A build ID selects a
 source for reloading visible artifacts. It grants no access. If a submission is uncertain,
