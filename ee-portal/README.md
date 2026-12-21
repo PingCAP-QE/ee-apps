@@ -34,37 +34,18 @@ and mobile clients against the read-only Nginx image with mocked API
 responses. The main job publishes `ee-portal:sha-<commit>` for both platforms.
 The dedicated workflow is [ee-portal.yaml](../.github/workflows/ee-portal.yaml).
 
-## TiBuild UI ownership during the pilot
+## TiBuild release
 
-Develop new DevBuild UI features in `src/features/tibuild`. Keep
-[`tibuild/web`](../tibuild/web/README.md) available for existing users and
-rollback. Limit changes there to compatibility and critical fixes.
-Keep the legacy redirect disabled during Workspace expansion and verify
-existing reader coverage before a separate cutover.
+Publish [Development builds](https://prow.pingcap.net/web/tibuild) directly
+to the PingCAP Workspace. Use `/web/tibuild/<id>` for detail links and
+`/web/tibuild/new` to open the create form. Existing `/tibuild/web` links
+continue to serve the standalone app on each Prow host.
 
-| Area | Portal behavior and coverage |
-| --- | --- |
-| List and detail | `e2e/tibuild.spec.ts` covers scope, creator, filters, sorting, pagination, success rate, desktop columns, pipeline and artifact links. A denied refresh hides cached results. |
-| Create | `/web/tibuild/new` preserves list filters. The same suite covers product and edition dependencies, validation, denied reads and writes, and uncertain submissions. |
-| Permissions | The browser uses the same TiBuild account, capabilities, list, detail and create endpoints. Portal access alone grants no API rights. Neither UI exposes rerun. |
-| Sessions | `e2e/session.spec.ts` covers separate login, sign-out, expiry and account changes. After expiry, reconnect and check the build list before manually resubmitting. |
-| Legacy links | The old app owns `?build=<id>` and its opt-in redirect tests. Portal uses `/web/tibuild/<id>`. Invalid nonnumeric paths return 404 at Nginx. |
+Develop new DevBuild UI features in `src/features/tibuild`. Portal uses the
+existing TiBuild browser API. Google Workspace admission at the Gateway
+and TiBuild's OpenFGA create permission apply separately.
 
-The browser tests mock API responses. They do not establish the live Gateway
-allowlist or replace pilot checks with real accounts.
-
-## Rollout
-
-The gateway owns Google sign-in and Workspace access. The static server only
-serves the listed paths and hashed assets. It has no business credentials,
-API access or server-side session. Each API independently authorizes the
-browser session. Never grant Portal Pods direct access to TiBuild.
-
-Follow the [TiBuild cutover and rollback runbook](tibuild-cutover.md).
-Keep the existing API and legacy page during the pilot. No automatic write
-replay is allowed after login.
-
-## Shared login and independent recovery
+## Login and account recovery
 
 Portal and TiBuild share a Google session on `prow.pingcap.net` while
 retaining separate authorization checks. Either logout link can end both
@@ -79,17 +60,22 @@ rechecks access before displaying a draft. Immediately before a build
 submission, Portal rechecks its own access and the active TiBuild account.
 A failed check sends no POST. TiBuild still authorizes every write.
 
-For a routed installation, dispatch the EE Portal workflow on main with
-the current image digest (including the sha256 prefix). After the tests
-pass, the workflow publishes two tags, `rollout-<run-id>-<attempt>-stage`
-and `rollout-<run-id>-<attempt>-switch`. Each includes both sets of hashed
-assets. Confirm the deployed digest has not changed before pinning stage
-in GitOps. Wait for all replicas and the Helm test before pinning switch.
-Keep the clean build corresponding to the active HTML for the next cycle.
+## Deploy and verify
 
-For a local rehearsal, run `bash prepare-rollout.sh OLD_DIST NEW_DIST OUTPUT`
-on two clean Vite builds. Build two images using `OUTPUT/stage` and
-`OUTPUT/switch` respectively as the Docker context's `dist` directory.
-Deploy stage to all replicas first. It keeps the old HTML and adds the new
-assets. Then deploy switch, which changes only HTML. Roll back to stage
-if needed. The single-build image is suitable for an unrouted installation.
+1. Dispatch the EE Portal workflow on main with the current deployed GHCR
+   image digest. It publishes `rollout-<run-id>-<attempt>-stage` and
+   `rollout-<run-id>-<attempt>-switch` with both sets of hashed assets.
+   Pin stage in GitOps and wait for all replicas and the Helm test, then
+   pin switch. Keep the clean build for the next release.
+2. Release the Workspace policy in ee-ops with the exact verified Google
+   `hd=pingcap.com` claim and no individual overrides. Check that Flux
+   reconciled the revision and the Gateway route and policy are accepted.
+3. Open the Portal URL directly as an eligible Workspace user outside the
+   original pilot. Verify account, list, detail and artifacts. Check an
+   anonymous login redirect, an excluded account denial, and TiBuild's
+   existing create grant with an authorized test build. The browser suite
+   uses mocked APIs and cannot verify live audience membership.
+
+If the UI regresses, restore the matching stage image to retain both sets
+of assets. If access regresses, revert the Workspace policy and its matching
+guard. The standalone page remains available at `/tibuild/web`.
