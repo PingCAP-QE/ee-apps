@@ -6404,6 +6404,107 @@ def test_ci_weekly_cost_sections_only_query_requested_panels(
         }
 
 
+@pytest.mark.parametrize(("path", "params", "query_count"), [
+    ("/api/v1/pages/weekly-cost", {"include_trend": "false"}, 2),
+    ("/api/v1/pages/weekly-cost", {}, 3),
+    ("/api/v1/pages/weekly-cost/trend", {}, 1),
+    ("/api/v1/pages/weekly-cost/allocation", {"period": "week"}, 1),
+])
+def test_qa_weekly_cost_aggregates_before_one_public_lineage_probe(
+    sqlite_engine, api_client, monkeypatch, path, params, query_count
+):
+    monkeypatch.setenv("CI_DASHBOARD_DB_URL", "sqlite+pysqlite:///:memory:")
+    monkeypatch.setattr(cost_queries, "_today", lambda: date(2026, 12, 21))
+    _insert_cost_source(
+        sqlite_engine, vendor="gcp", account_id="dynamic-qa", purpose="QA",
+    )
+    reads = []
+
+    def capture(_connection, _cursor, statement, _parameters, context, _executemany):
+        if "cost_attribution_daily c" in statement:
+            reads.append(str(context.compiled.statement))
+
+    event.listen(sqlite_engine, "before_cursor_execute", capture)
+    try:
+        response = api_client.get(path, params=params)
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", capture)
+
+    assert response.status_code == 200
+    assert len(reads) == query_count
+    for statement in reads:
+        assert statement.count("FROM cost_bq_export_summary_daily") == 1
+        base, correction = statement.split("UNION ALL")
+        assert "cost_bq_export_summary_daily" not in base
+        assert "cost_sources" not in statement  # Metadata is resolved before the fact scan.
+        assert "SUM(" in base and "GROUP BY c.vendor, c.account_id, c.usage_date" in base
+        assert statement.count("c.usage_date BETWEEN :start_date AND :end_date") == 2
+        assert "ROUND(c.list_cost / 6.5, 13)" in base
+        assert "/*+ INL_JOIN(pub_source@pub) */" in correction
+        assert "SELECT /*+ QB_NAME(pub) */ 1 FROM" in correction
+        assert "AND c.list_cost <> 0" in correction
+        assert "CASE WHEN (c.sku_name LIKE" in correction
+        for column in ("vendor", "account_id", "usage_date"):
+            assert f"pub_source.{column} = c.{column}" in correction
+        assert "pub_source.source_row_hash = c.source_summary_row_hash" in correction
+        assert "pub_source.source_schema_version = 'pub_ci_qa_usd_v1'" in correction
+
+
+@pytest.mark.parametrize("dimensions", [False, True])
+@pytest.mark.parametrize(("fact", "sources", "expected"), [
+    ({}, [{}], "13"),
+    ({}, [{}, {"export_partition_date": "2026-12-12"}], "13"),
+    ({}, [], "0"),
+    ({}, [{"vendor": "aws"}], "0"),
+    ({}, [{"account_id": "other"}], "0"),
+    ({}, [{"usage_date": "2026-12-09"}], "0"),
+    ({}, [{"source_row_hash": "other"}], "0"),
+    ({}, [{"source_schema_version": "legacy"}], "0"),
+    ({"source_summary_row_hash": None}, [{}], "0"),
+    ({"list_cost": None}, [{}], "0"),
+    ({"list_cost": 0}, [{}], "0"),
+    ({"list_cost": -13}, [{}], "-13"),
+    ({"sku_name": None}, [], "13"),
+    ({"currency": "CNY", "list_cost": 1}, [{}], "0.1538461538462"),
+    ({"currency": "CNY", "list_cost": -1}, [{}], "-0.1538461538462"),
+    ({"currency": "CNY", "sku_name": "ordinary", "list_cost": 1}, [],
+     "0.1538461538462"),
+    ({"vendor": "tencent", "currency": "CNY"}, [], "2"),
+])
+def test_qa_weekly_cost_daily_and_dimensions_preserve_lineage_and_row_scale(
+    sqlite_engine, fact, sources, expected, dimensions
+):
+    vendor = fact.get("vendor", "gcp")
+    _insert_cost_source(
+        sqlite_engine, vendor=vendor, account_id="pingcap-testing-account", purpose="QA",
+    )
+    _insert_ci_overview_facts(sqlite_engine, [fact, fact], sources)
+    with sqlite_engine.begin() as connection:
+        connection.execute(text("""
+            UPDATE cost_attribution_daily
+            SET group_id = id, owner = 'owner-' || id, project = 'project-' || id,
+                repo = 'repo-' || id
+        """))
+        clause = cost_queries._weekly_cost_qa_source_clause(connection)
+        if dimensions:
+            rows = cost_queries._weekly_cost_allocation_dimension_rows(
+                connection, date(2026, 12, 10), date(2026, 12, 10), qa_source_clause=clause,
+            )
+            assert {(r["group_id"], r["owner"], r["project"], r["repo"]) for r in rows} == {
+                (1, "owner-1", "project-1", "repo-1"),
+                (2, "owner-2", "project-2", "repo-2"),
+            }
+            assert [Decimal(str(r["list_cost"])) for r in rows] == [Decimal(expected)] * 2
+        else:
+            items = cost_queries._weekly_cost_active_source_items(connection, qa_source_clause=clause)
+            rows = cost_queries._weekly_cost_list_cost_rows(
+                connection, [(item["vendor"], item["account_id"]) for item in items],
+                date(2026, 12, 10), date(2026, 12, 10),
+            )
+            assert len(rows) == 1
+            assert Decimal(str(rows[0]["list_cost"])) == Decimal(expected) * 2
+
+
 def test_ci_weekly_cost_overview_checks_public_lineage_once(
     sqlite_engine,
     api_client: TestClient,

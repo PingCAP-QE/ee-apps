@@ -800,63 +800,30 @@ def get_weekly_cost_report(engine: Engine, *, include_trend: bool = True) -> dic
         if qa_source_clause is None:
             return report
         report["meta"]["purpose_schema_available"] = True
-        purpose_expr = _weekly_cost_purpose_expr(connection)
-        list_cost_expr = _billing_report_list_cost_expr("c")
-        rows = connection.execute(
-            text(
-                f"""
-                SELECT
-                  s.vendor,
-                  s.account_id,
-                  s.display_name,
-                  {purpose_expr} AS purpose,
-                  SUM(
-                    CASE WHEN c.usage_date BETWEEN :last_week_start AND :last_week_end
-                      THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
-                  ) AS last_week_cost,
-                  SUM(
-                    CASE WHEN c.usage_date BETWEEN :previous_week_start AND :previous_week_end
-                      THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
-                  ) AS previous_week_cost,
-                  SUM(
-                    CASE WHEN c.usage_date BETWEEN :previous_month_start AND :previous_month_end
-                      THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
-                  ) AS previous_month_cost,
-                  SUM(
-                    CASE WHEN c.usage_date BETWEEN :current_month_start AND :today
-                      THEN COALESCE({list_cost_expr}, 0) ELSE 0 END
-                  ) AS current_month_cost
-                FROM cost_sources s
-                LEFT JOIN cost_attribution_daily c
-                  ON c.vendor = s.vendor
-                 AND c.account_id = s.account_id
-                 AND c.usage_date BETWEEN :data_start AND :data_end
-                WHERE s.is_active = :is_active
-                  AND {qa_source_clause}
-                GROUP BY s.vendor, s.account_id, s.display_name, {purpose_expr}
-                ORDER BY
-                  CASE s.vendor
-                    WHEN 'aws' THEN 0
-                    WHEN 'gcp' THEN 1
-                    ELSE 2
-                  END,
-                  s.account_id
-                """
-            ),
-            {
-                "last_week_start": last_week_start,
-                "last_week_end": last_week_end,
-                "previous_week_start": previous_week_start,
-                "previous_week_end": previous_week_end,
-                "previous_month_start": previous_month_start,
-                "previous_month_end": previous_month_end,
-                "current_month_start": current_month_start,
-                "today": today,
-                "data_start": data_start,
-                "data_end": data_end,
-                "is_active": 1,
-            },
-        ).mappings().all()
+        source_items = _weekly_cost_active_source_items(
+            connection, qa_source_clause=qa_source_clause,
+        )
+        windows = {
+            "last_week_cost": (last_week_start, last_week_end),
+            "previous_week_cost": (previous_week_start, previous_week_end),
+            "previous_month_cost": (previous_month_start, previous_month_end),
+            "current_month_cost": (current_month_start, today),
+        }
+        rows = [
+            {**item, **{field: Decimal(0) for field in windows}}
+            for item in source_items
+        ]
+        rows_by_source = {(row["vendor"], row["account_id"]): row for row in rows}
+        daily_rows = _weekly_cost_list_cost_rows(
+            connection, list(rows_by_source), data_start, data_end,
+        )
+        for daily_row in daily_rows:
+            row = rows_by_source[(daily_row["vendor"], daily_row["account_id"])]
+            usage_date = _parse_date(daily_row["usage_date"])
+            amount = Decimal(str(daily_row["list_cost"] or 0))
+            for field, (start_date, end_date) in windows.items():
+                if start_date <= usage_date <= end_date:
+                    row[field] += amount
         items = [
             {
                 "cost_source": _cost_source_value(str(row["vendor"]), str(row["account_id"])),
@@ -1561,30 +1528,12 @@ def _weekly_cost_list_cost_history(
         }
         for index in range(8)
     ]
-    history_rows = connection.execute(
-        text(
-            f"""
-            SELECT
-              s.vendor,
-              s.account_id,
-              c.usage_date,
-              SUM(COALESCE({_billing_report_list_cost_expr("c")}, 0)) AS list_cost
-            FROM cost_sources s
-            LEFT JOIN cost_attribution_daily c
-              ON c.vendor = s.vendor
-             AND c.account_id = s.account_id
-             AND c.usage_date BETWEEN :history_start AND :last_week_end
-            WHERE s.is_active = :is_active
-              AND {qa_source_clause}
-            GROUP BY s.vendor, s.account_id, c.usage_date
-            """
-        ),
-        {
-            "history_start": history_start,
-            "last_week_end": last_week_end,
-            "is_active": 1,
-        },
-    ).mappings()
+    history_rows = _weekly_cost_list_cost_rows(
+        connection,
+        [(str(item["vendor"]), str(item["account_id"])) for item in items],
+        history_start,
+        last_week_end,
+    )
     history_values = {
         item["cost_source"]: {week["start_date"]: Decimal(0) for week in history_weeks}
         for item in items
@@ -1798,33 +1747,77 @@ def _weekly_cost_allocation_dimension_rows(
     *,
     qa_source_clause: str,
 ) -> tuple[Mapping[str, Any], ...]:
-    list_cost_expr = _billing_report_list_cost_expr("c")
-    return tuple(
-        connection.execute(
-            text(
-                f"""
-                SELECT
-                  c.vendor,
-                  c.account_id,
-                  c.usage_date,
-                  c.group_id,
-                  c.owner,
-                  c.project,
-                  c.repo,
-                  SUM(COALESCE({list_cost_expr}, 0)) AS list_cost
-                FROM cost_sources s
-                JOIN cost_attribution_daily c
-                  ON c.vendor = s.vendor
-                 AND c.account_id = s.account_id
-                WHERE s.is_active = :is_active
-                  AND {qa_source_clause}
-                  AND c.usage_date BETWEEN :start_date AND :end_date
-                GROUP BY c.vendor, c.account_id, c.usage_date, c.group_id, c.owner, c.project, c.repo
-                """
-            ),
-            {"is_active": 1, "start_date": start_date, "end_date": end_date},
-        ).mappings()
+    sources = _weekly_cost_qa_sources(connection, qa_source_clause=qa_source_clause)
+    return _weekly_cost_list_cost_rows(
+        connection, sorted(sources), start_date, end_date, include_dimensions=True,
     )
+
+
+def _weekly_cost_list_cost_rows(
+    connection: Connection,
+    sources: Sequence[tuple[str, str]],
+    start_date: date,
+    end_date: date,
+    *,
+    include_dimensions: bool = False,
+) -> tuple[Mapping[str, Any], ...]:
+    if not sources:
+        return ()
+    source_clause, source_params = _cost_source_pair_clause(
+        sources, vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix="qa",
+    )
+    public_clause, public_params = _cost_source_pair_clause(
+        [source for source in sources if source[0] == "gcp"],
+        vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix="qa_public",
+    )
+    columns = "vendor, account_id, usage_date"
+    if include_dimensions:
+        columns += ", group_id, owner, project, repo"
+    keys = ", ".join(f"c.{column}" for column in columns.split(", "))
+    # Preserve native DECIMAL(16,9) / 6.5 row precision before partial SUM.
+    list_cost_expr = (
+        f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.list_cost / {CNY_PER_USD}, 13) "
+        "ELSE c.list_cost END"
+    )
+    base_list_cost_expr = (
+        "CASE WHEN c.vendor = 'gcp' "
+        "AND c.sku_name LIKE 'Compute Flexible Committed Use Discounts%' "
+        f"THEN 0 ELSE {list_cost_expr} END"
+    )
+    # Pair the supplemental CASE with the scoped hint: CASE alone chose a full source scan.
+    return tuple(connection.execute(
+        text(f"""
+            SELECT {columns}, SUM(list_cost) AS list_cost
+            FROM (
+                SELECT {keys}, SUM(COALESCE({base_list_cost_expr}, 0)) AS list_cost
+                FROM cost_attribution_daily c
+                WHERE {source_clause}
+                  AND c.usage_date BETWEEN :start_date AND :end_date
+                GROUP BY {keys}
+
+                UNION ALL
+
+                SELECT /*+ INL_JOIN(pub_source@pub) */ {keys},
+                       SUM(COALESCE({list_cost_expr}, 0)) AS list_cost
+                FROM cost_attribution_daily c
+                WHERE {public_clause or '0 = 1'}
+                  AND c.usage_date BETWEEN :start_date AND :end_date
+                  AND CASE WHEN (c.sku_name LIKE 'Compute Flexible Committed Use Discounts%') THEN 1 ELSE 0 END = 1
+                  AND c.list_cost <> 0
+                  AND EXISTS (
+                      SELECT /*+ QB_NAME(pub) */ 1 FROM cost_bq_export_summary_daily pub_source
+                      WHERE pub_source.vendor = c.vendor
+                        AND pub_source.account_id = c.account_id
+                        AND pub_source.usage_date = c.usage_date
+                        AND pub_source.source_row_hash = c.source_summary_row_hash
+                        AND pub_source.source_schema_version = 'pub_ci_qa_usd_v1'
+                  )
+                GROUP BY {keys}
+            ) combined
+            GROUP BY {columns}
+        """),
+        {**source_params, **public_params, "start_date": start_date, "end_date": end_date},
+    ).mappings())
 
 
 def _weekly_cost_allocation_metadata(
