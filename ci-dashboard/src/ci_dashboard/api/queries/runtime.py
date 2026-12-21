@@ -24,6 +24,7 @@ from ci_dashboard.jobs.build_url_matcher import (
     build_job_url,
     full_job_name_to_normalized_jenkins_job_path,
     normalize_build_url,
+    public_build_url,
 )
 
 
@@ -2171,7 +2172,7 @@ def _error_build_item(row: Any, *, include_completion_time: bool = False) -> dic
     item = {
         "name": build_number,
         "build_number": build_number,
-        "build_url": build_url,
+        "build_url": public_build_url(build_url),
     }
     if include_completion_time:
         item["completion_time"] = _serialize_browser_datetime(row.get("completion_time"))

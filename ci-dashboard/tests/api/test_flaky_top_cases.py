@@ -88,12 +88,12 @@ def test_top_cases_deduplicate_builds_and_apply_report_scope(sqlite_engine, clie
     ]
     assert rows[0]["builds"] == [
         {
-            "build_url": "https://prow.tidb.net/jenkins/job/unit/2/",
+            "build_url": "https://prow.pingcap.net/jenkins/job/unit/2/",
             "cloud_phase": "GCP",
             "last_report_time": "2026-11-11 23:59:59",
         },
         {
-            "build_url": "https://prow.tidb.net/jenkins/job/unit/1/",
+            "build_url": "https://prow.pingcap.net/jenkins/job/unit/1/",
             "cloud_phase": "GCP",
             "last_report_time": "2026-11-01 12:30:00",
         },
@@ -118,7 +118,7 @@ def test_top_cases_expose_build_links_on_the_reporting_controller(sqlite_engine)
             "last_report_time": "2026-11-02 00:00:00",
         },
         {
-            "build_url": prow,
+            "build_url": prow.replace("prow.tidb.net", "prow.pingcap.net"),
             "cloud_phase": "GCP",
             "last_report_time": "2026-11-01 12:00:00",
         },

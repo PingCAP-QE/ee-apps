@@ -21,7 +21,7 @@ from ci_dashboard.api.queries.base import (
     to_number,
 )
 from ci_dashboard.jobs.build_url_matcher import (
-    GCP_HOST,
+    GCP_PUBLIC_HOST,
     GITHUB_ACTIONS_RUN_PATTERN,
     TENCENT_HOST,
     normalize_github_actions_build_url,
@@ -325,7 +325,7 @@ def _case_build_link(build_match_key: str, cloud_phase: str) -> str:
     if github_run:
         return github_run
     path = urllib_parse.urlparse(build_match_key).path
-    host = GCP_HOST if cloud_phase.upper() == "GCP" else TENCENT_HOST
+    host = GCP_PUBLIC_HOST if cloud_phase.upper() == "GCP" else TENCENT_HOST
     return f"{host}{path if path.startswith('/') else '/' + path}"
 
 
@@ -1941,7 +1941,7 @@ def _normalize_case_build_key_expr(connection: Connection, column_name: str) -> 
     canonical_host = (
         "CASE "
         f"WHEN {without_redirect} = '' THEN NULL "
-        f"WHEN {without_redirect} LIKE 'https://prow.tidb.net/%' THEN 'https://prow.tidb.net' "
+        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.(tidb|pingcap)\\\\.net/' THEN 'https://prow.tidb.net' "
         f"WHEN {without_redirect} LIKE 'https://do.pingcap.net/%' THEN 'https://do.pingcap.net' "
         f"WHEN {without_redirect} REGEXP '^https?://jenkins\\\\.jenkins\\\\.svc\\\\.cluster\\\\.local(:[0-9]+)?/' THEN 'https://prow.tidb.net' "
         f"WHEN {without_redirect} NOT REGEXP '^https?://' THEN 'https://prow.tidb.net' "
@@ -1951,8 +1951,8 @@ def _normalize_case_build_key_expr(connection: Connection, column_name: str) -> 
     stripped_known_host = (
         "CASE "
         f"WHEN {without_redirect} = '' THEN NULL "
-        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.tidb\\\\.net/' "
-        f"THEN REGEXP_REPLACE({without_redirect}, '^https?://prow\\\\.tidb\\\\.net', '') "
+        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.(tidb|pingcap)\\\\.net/' "
+        f"THEN REGEXP_REPLACE({without_redirect}, '^https?://prow\\\\.(tidb|pingcap)\\\\.net', '') "
         f"WHEN {without_redirect} REGEXP '^https?://do\\\\.pingcap\\\\.net/' "
         f"THEN REGEXP_REPLACE({without_redirect}, '^https?://do\\\\.pingcap\\\\.net', '') "
         f"WHEN {without_redirect} REGEXP '^https?://jenkins\\\\.jenkins\\\\.svc\\\\.cluster\\\\.local(:[0-9]+)?/' "
@@ -1990,7 +1990,8 @@ def _legacy_tencent_build_key_expr(column_name: str) -> str:
 def _case_cloud_phase_expr(column_name: str) -> str:
     return (
         "CASE "
-        f"WHEN COALESCE({column_name}, '') LIKE 'https://prow.tidb.net/%' THEN 'GCP' "
+        f"WHEN COALESCE({column_name}, '') LIKE 'https://prow.tidb.net/%' "
+        f"OR COALESCE({column_name}, '') LIKE 'https://prow.pingcap.net/%' THEN 'GCP' "
         "ELSE 'TENCENT' "
         "END"
     )
