@@ -202,7 +202,10 @@ def test_later_failure_is_observed_before_earlier_tasks_finish_and_queue_is_not_
 
 
 @pytest.mark.parametrize("stored_key", [None, "", "https://prow.tidb.net/jenkins/job/unit/1/"])
-def test_weekly_split_matches_unsplit_query_and_keeps_historical_nonflaky_membership(sqlite_engine, stored_key):
+@pytest.mark.parametrize("report_url", [
+    "/job/unit/1", "https://prow.tidb.net/jenkins/job/unit/1/", "https://prow.pingcap.net/jenkins/job/unit/1/",
+])
+def test_weekly_split_matches_unsplit_query_and_keeps_historical_nonflaky_membership(sqlite_engine, stored_key, report_url):
     with sqlite_engine.begin() as connection:
         _insert_issue(connection, 1, "TestHistory", "2026-10-01")
         connection.execute(text("""
@@ -215,8 +218,8 @@ def test_weekly_split_matches_unsplit_query_and_keeps_historical_nonflaky_member
         connection.execute(text("""
             INSERT INTO problem_case_runs
               (repo, branch, case_name, build_url, normalized_build_key, cloud_phase, report_time, flaky)
-            VALUES ('pingcap/tidb', 'master', 'TestHistory', '/job/unit/1', :key, 'GCP', '2026-10-01 11:00:00', 0)
-        """), {"key": stored_key})
+            VALUES ('pingcap/tidb', 'master', 'TestHistory', :url, :key, 'GCP', '2026-10-01 11:00:00', 0)
+        """), {"key": stored_key, "url": report_url})
     actual = flaky.get_issue_filtered_weekly_case_rates(sqlite_engine, FILTERS)
     assert actual["rows"][0]["cells"] == ["0.00% (0/1)"]
 

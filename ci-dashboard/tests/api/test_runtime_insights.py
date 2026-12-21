@@ -488,7 +488,7 @@ def test_runtime_error_top_jobs_supports_l1_l2_drilldown_and_job_urls(sqlite_eng
             "name": "pingcap/tidb/ghpr_check2",
             "value": 1,
             "infra_count": 1,
-            "job_url": "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/",
+            "job_url": "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/",
         }
     ]
 
@@ -563,13 +563,13 @@ def test_runtime_error_builds_returns_build_links_sorted_by_completion_time(sqli
         {
             "name": "1002",
             "build_number": "1002",
-            "build_url": "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/1002/",
+            "build_url": "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/1002/",
             "completion_time": "2026-04-22T11:00:00Z",
         },
         {
             "name": "1001",
             "build_number": "1001",
-            "build_url": "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/1001/",
+            "build_url": "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/ghpr_check2/1001/",
             "completion_time": "2026-04-22T10:00:00Z",
         },
     ]
@@ -855,7 +855,7 @@ def test_runtime_insights_rolls_pods_to_builds_and_uses_effective_categories(sql
     assert pull_failures[0]["name"] == "pingcap/tidb/job-alpha"
     assert pull_failures[0]["value"] == 1
     assert pull_failures[0]["linked_build_count"] == 2
-    assert pull_failures[0]["job_url"] == "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/job-alpha/"
+    assert pull_failures[0]["job_url"] == "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/job-alpha/"
     assert "pull_image_failure_reasons" not in body
 
     l1_items = {item["name"]: item for item in body["error_l1_share"]["items"]}
@@ -1102,7 +1102,7 @@ def test_scheduling_failure_jobs_include_latest_ten_failure_build_links(sqlite_e
     ]
     assert (
         scheduling_failures[0]["recent_failure_builds"][0]["build_url"]
-        == "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/job-gamma/3011/"
+        == "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/job-gamma/3011/"
     )
     scheduling_failure_meta = body["scheduling_failure_jobs"]["meta"]
     assert scheduling_failure_meta["min_final_failures"] == 3

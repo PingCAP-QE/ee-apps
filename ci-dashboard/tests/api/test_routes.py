@@ -3228,7 +3228,7 @@ def test_page_routes(api_client: TestClient) -> None:
             "total_build_count": 2,
             "success_build_count": 1,
             "success_rate_pct": 50.0,
-            "job_url": "https://prow.tidb.net/jenkins/job/job-4/",
+            "job_url": "https://prow.pingcap.net/jenkins/job/job-4/",
         }
     ]
     assert build_trend_body["lowest_success_rate_jobs"]["items"] == [
@@ -3238,7 +3238,7 @@ def test_page_routes(api_client: TestClient) -> None:
             "total_build_count": 2,
             "success_build_count": 0,
             "success_avg_run_s": 0,
-            "job_url": "https://prow.tidb.net/jenkins/job/job-2/",
+            "job_url": "https://prow.pingcap.net/jenkins/job/job-2/",
         },
         {
             "name": "job-c",
@@ -3246,7 +3246,7 @@ def test_page_routes(api_client: TestClient) -> None:
             "total_build_count": 1,
             "success_build_count": 0,
             "success_avg_run_s": 0,
-            "job_url": "https://prow.tidb.net/jenkins/job/job-5/",
+            "job_url": "https://prow.pingcap.net/jenkins/job/job-5/",
         },
         {
             "name": "job-b",
@@ -3254,7 +3254,7 @@ def test_page_routes(api_client: TestClient) -> None:
             "total_build_count": 2,
             "success_build_count": 1,
             "success_avg_run_s": 600,
-            "job_url": "https://prow.tidb.net/jenkins/job/job-4/",
+            "job_url": "https://prow.pingcap.net/jenkins/job/job-4/",
         },
     ]
     assert build_trend_body["migration_runtime_comparison"]["improved"][0]["job_name"] == "job-fast"

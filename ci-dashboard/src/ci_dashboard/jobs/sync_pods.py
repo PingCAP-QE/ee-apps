@@ -2314,6 +2314,7 @@ def _normalize_jenkins_runtime_url(value: str | None, *, cloud_phase: str = "GCP
             or parsed.hostname
             not in {
                 "prow.tidb.net",
+                "prow.pingcap.net",
                 "do.pingcap.net",
                 "jenkins.jenkins.svc.cluster.local",
             }
