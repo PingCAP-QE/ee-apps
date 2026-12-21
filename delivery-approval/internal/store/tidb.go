@@ -234,6 +234,7 @@ func (s *TiDB) Transition(ctx context.Context, id string, from, to Status, actor
 		SetStatus(request.Status(to))
 	switch to {
 	case StatusApproved, StatusRejected:
+		update.Where(request.ExpiresAtGT(decidedAt))
 		update.SetDecidedAt(decidedAt).SetApproverEmail(actor).SetDecisionNote(note)
 	case StatusRevoked, StatusExpired:
 		update.SetDecidedAt(decidedAt)

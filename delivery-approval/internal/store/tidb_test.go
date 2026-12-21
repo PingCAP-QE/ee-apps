@@ -335,3 +335,14 @@ func TestSetFileShareRecordsPin(t *testing.T) {
 		t.Fatalf("sibling file got a pin: %+v", sibling)
 	}
 }
+
+func TestApprovalRequiresUnexpiredRequest(t *testing.T) {
+	st := testTiDB(t)
+	r := sampleRequest("expired@example.com")
+	if err := st.CreateRequest(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.Transition(t.Context(), r.ID, StatusPending, StatusApproved, "other@example.com", "", r.ExpiresAt); err != nil || ok {
+		t.Fatalf("expired approval: %v %v", ok, err)
+	}
+}

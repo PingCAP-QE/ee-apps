@@ -25,6 +25,7 @@ const (
 // URL encryption key, dl issuer secret) are read from the environment/Secret
 // and are deliberately absent here.
 type Config struct {
+	PortalAPI     bool   `yaml:"portal_api"`
 	Listen        string `yaml:"listen"`
 	HealthAddress string `yaml:"health_address"`
 	// PublicURL is the browser-facing base of the approval pages. It is used to

@@ -1,0 +1,495 @@
+openapi: 3.0.3
+info:
+  title: Delivery Approval browser API
+  version: 1.0.0
+  description: Existing authenticated Gateway route. Match X-Approval-Account to /me. Writes require the configured public origin and the CSRF cookie and token. Never replay a write automatically.
+servers:
+  - url: /dl/grants/api/v1
+paths:
+  /me:
+    get:
+      operationId: account
+      parameters: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /csrf:
+    get:
+      operationId: csrf
+      parameters:
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CSRF'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /requests:
+    get:
+      operationId: mine
+      parameters:
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requests'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      operationId: submit
+      parameters:
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{16,128}$
+      responses:
+        "200":
+          description: Same submission already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Submission'
+  /pending:
+    get:
+      operationId: pending
+      parameters:
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Requests'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /requests/{id}:
+    get:
+      operationId: detail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Request'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /requests/{id}/approve:
+    post:
+      operationId: approve
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+  /requests/{id}/reject:
+    post:
+      operationId: reject
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+  /requests/{id}/revoke:
+    post:
+      operationId: revoke
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Approval-Account
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        default:
+          description: Rejected or unavailable. Refresh the request on 409.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Revocation'
+components:
+  schemas:
+    Account:
+      type: object
+      properties:
+        email:
+          type: string
+        approver:
+          type: boolean
+        defaultTTLSeconds:
+          type: integer
+          format: int64
+        maxTTLSeconds:
+          type: integer
+          format: int64
+      required:
+        - email
+        - approver
+        - defaultTTLSeconds
+        - maxTTLSeconds
+    CSRF:
+      type: object
+      properties:
+        token:
+          type: string
+      required:
+        - token
+    Target:
+      type: object
+      properties:
+        repository:
+          type: string
+        tag:
+          type: string
+        filename:
+          type: string
+      required:
+        - repository
+        - tag
+        - filename
+    Submission:
+      type: object
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/Target'
+          minItems: 1
+          maxItems: 30
+        purpose:
+          type: string
+          enum:
+            - customer-delivery
+        note:
+          type: string
+          maxLength: 1024
+        ttlSeconds:
+          type: integer
+          minimum: 1
+      required:
+        - files
+        - purpose
+        - ttlSeconds
+    File:
+      type: object
+      properties:
+        repository:
+          type: string
+        tag:
+          type: string
+        filename:
+          type: string
+        digest:
+          type: string
+        size:
+          type: integer
+          format: int64
+        deliveredAt:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+        - repository
+        - tag
+        - filename
+        - digest
+        - size
+        - deliveredAt
+    Request:
+      type: object
+      properties:
+        id:
+          type: string
+        requester:
+          type: string
+        purpose:
+          type: string
+        note:
+          type: string
+        ttlSeconds:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+            - revoked
+            - expired
+        deliveryStatus:
+          type: string
+          enum:
+            - pending
+            - delivering
+            - delivered
+            - failed
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: string
+          format: date-time
+          nullable: true
+        approver:
+          type: string
+        decisionNote:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/File'
+        canDecide:
+          type: boolean
+        canRevoke:
+          type: boolean
+      required:
+        - id
+        - requester
+        - purpose
+        - note
+        - ttlSeconds
+        - status
+        - deliveryStatus
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - approver
+        - decisionNote
+        - files
+        - canDecide
+        - canRevoke
+    Requests:
+      type: array
+      items:
+        $ref: '#/components/schemas/Request'
+    Receipt:
+      type: object
+      properties:
+        id:
+          type: string
+      required:
+        - id
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+      required:
+        - code
+        - message
+        - requestId
+    Decision:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 1024
+        expectedStatus:
+          type: string
+          enum:
+            - pending
+    Revocation:
+      type: object
+      properties:
+        expectedStatus:
+          type: string
+          enum:
+            - pending
+            - approved
+      required:
+        - expectedStatus
