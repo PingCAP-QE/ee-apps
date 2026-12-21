@@ -80,7 +80,7 @@ func TestIssueErrors(t *testing.T) {
 	}
 }
 
-func TestIssueRetriesServerErrors(t *testing.T) {
+func TestIssueDoesNotRetryServerErrors(t *testing.T) {
 	calls := 0
 	c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		calls++
@@ -91,19 +91,25 @@ func TestIssueRetriesServerErrors(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("error = %v", err)
 	}
-	if calls != 3 {
-		t.Fatalf("calls = %d, want 3", calls)
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
 	}
 }
 
 func TestIssueMalformedResponse(t *testing.T) {
 	for _, body := range []string{`not-json`, `{"id":"x"}`, `{}`} {
+		calls := 0
 		c := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(body))
 		})
+		c.retries = 2
 		if _, err := c.Issue(context.Background(), IssueRequest{Repository: "r", Tag: "t", File: "f", Purpose: "p"}); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("body %q error = %v", body, err)
+		}
+		if calls != 1 {
+			t.Fatalf("uncertain create repeated %d times", calls)
 		}
 	}
 }

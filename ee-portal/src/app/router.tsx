@@ -3,11 +3,12 @@ import { Alert, Button, Dialog, DialogContent, LinearProgress } from "@mui/mater
 import { useQueryClient } from "@tanstack/react-query";
 import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { sharedDelivery } from "../features/delivery/api";
 import { Overview } from "../features/overview/Overview";
 import { AccountMenu, PortalLogout } from "../features/tibuild/account/AccountMenu";
 import { useAccount } from "../features/tibuild/account/useAccount";
 import { expireSession, useExpired } from "../shared/api/session";
-import { modules } from "./navigation";
+import { deliveryEnabled, DeliveryPage, modules } from "./navigation";
 
 class ModuleBoundary extends Component<{ children: ReactNode }> {
   state = { failed: false };
@@ -23,8 +24,15 @@ class ModuleBoundary extends Component<{ children: ReactNode }> {
 
 export function Portal() {
   const expired = useExpired();
+  const { pathname } = useLocation();
   const client = useQueryClient();
   useEffect(() => { if (expired) client.clear(); }, [expired, client]);
+  if (expired && sharedDelivery && /^\/delivery(?:\/|$)/.test(pathname)) {
+    return <main><h1>Check your Delivery Approval account</h1>
+      <p>Your session expired or the account changed. Check the current request before trying again.</p>
+      <Button onClick={() => location.reload()}>Sign in again</Button><PortalLogout />
+    </main>;
+  }
   return expired ? <Reconnect /> : <Workspace />;
 }
 
@@ -77,10 +85,11 @@ function Workspace() {
     if (!data?.email) return;
     if (identity.current && identity.current !== data.email) {
       // Restart outside React so that outstanding writes cannot populate a new user's cache.
-      window.location.reload();
+      if (sharedDelivery && /^\/delivery(?:\/|$)/.test(pathname)) expireSession();
+      else window.location.reload();
     }
     identity.current = data.email;
-  }, [data?.email]);
+  }, [data?.email, pathname]);
 
   const retry = useRef<() => void>(() => {});
   useEffect(() => {
@@ -142,6 +151,7 @@ function Workspace() {
         </Link>
         <nav aria-label="Main navigation">
           {modules.map(module => <NavLink className="app-nav-link" key={module.id} to={module.path}>{module.label}</NavLink>)}
+          {deliveryEnabled && <NavLink className="app-nav-link delivery-link" to="/delivery">Delivery</NavLink>}
         </nav>
         {!checking && <AccountMenu />}
       </header>
@@ -151,6 +161,7 @@ function Workspace() {
             <Routes>
               <Route index element={<Overview />} />
               {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/:id?`} element={<Page />} />)}
+              {deliveryEnabled && <Route path="/delivery/*" element={<DeliveryPage />} />}
               <Route path="*" element={<><h1>Page not found</h1><Link to="/">Go home</Link></>} />
             </Routes>
           </Suspense>

@@ -569,3 +569,19 @@ test("a denied list refresh hides cached builds without reporting an empty page"
   await expect(link).toHaveCount(0);
   await expect(page.getByText("No builds found.")).toHaveCount(0);
 });
+
+test("create sends its origin under the Portal referrer policy and identifies CSRF errors", async ({ page, baseURL }) => {
+  const origins: Array<[string, string]> = [];
+  const dialog = await mockCreate(page, async route => {
+    const { origin, referer } = await route.request().allHeaders();
+    origins.push([origin, referer]);
+    await route.fulfill({ status: 403, contentType: "text/plain", body: "Invalid origin" });
+  });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", { name: /Git ref/ }).fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect.poll(() => origins).toHaveLength(1);
+  const origin = new URL(baseURL!).origin;
+  expect(origins).toEqual([[origin, origin + "/"]]);
+  await expect(dialog.getByText("The gateway rejected the request origin. Reload EE Portal before trying again.")).toBeVisible();
+});

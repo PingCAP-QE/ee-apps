@@ -25,6 +25,7 @@
       <dt>Delivery</dt><dd>{{.Request.DeliveryStatus}}</dd>
     </dl>
 
+    {{if .Request.CleanupPending}}<p role="alert">Link revocation is pending. Links may still work.</p>{{end}}
     <h2>Files</h2>
     <table>
       <thead><tr><th>Repository</th><th>Tag</th><th>File</th></tr></thead>
@@ -55,6 +56,7 @@
       <h2>Revoke</h2>
       <form method="post" action="{{.Base}}/requests/{{.Request.ID}}/revoke" autocomplete="off">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="expectedStatus" value="{{.Request.Status}}">
         <button type="submit">Revoke link</button>
       </form>
     {{end}}

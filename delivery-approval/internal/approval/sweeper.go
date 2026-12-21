@@ -47,6 +47,7 @@ func NewSweeper(st store.Store, revoker Revoker, logger *log.Logger) *Sweeper {
 // Run performs an initial sweep and then repeats until ctx is cancelled.
 func (s *Sweeper) Run(ctx context.Context) {
 	s.sweep(ctx)
+	s.RetryRevocations(ctx)
 	ticker := time.NewTicker(s.interval())
 	defer ticker.Stop()
 	for {
@@ -55,6 +56,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.sweep(ctx)
+			s.RetryRevocations(ctx)
 		}
 	}
 }
@@ -159,6 +161,48 @@ func (s *Sweeper) sweep(ctx context.Context) {
 					s.Logger.Printf("approval card update failed request=%s", req.ID)
 				}
 			}
+		}
+	}
+}
+
+// RevokeFile records the outcome independently of the HTTP timeout. A missing
+// success event is itself sufficient for the next sweep to retry the DELETE.
+func RevokeFile(ctx context.Context, st store.Store, revoker Revoker, f store.File, actor string) bool {
+	if revoker == nil || ctx.Err() != nil {
+		return false
+	}
+	event := &store.Event{RequestID: f.RequestID, FileID: f.ID, ActorEmail: actor, Action: "revoke_share", Outcome: "ok"}
+	if err := revoker.RevokeShare(ctx, f.ShareID); err != nil {
+		event.Outcome = "error"
+		event.ErrorClass = "revoke_failed"
+	}
+	audit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return st.AppendEvent(audit, event) == nil && event.Outcome == "ok"
+}
+
+type revocationQueue interface {
+	PendingRevocations(context.Context, string, int) ([]store.File, error)
+}
+
+func (s *Sweeper) RetryRevocations(ctx context.Context) {
+	queue, ok := s.Store.(revocationQueue)
+	if !ok || s.Revoker == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	files, err := queue.PendingRevocations(ctx, "", s.batch())
+	if err != nil {
+		s.Logger.Print("approval revocation sweep query failed")
+		return
+	}
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return
+		}
+		if !RevokeFile(ctx, s.Store, s.Revoker, f, "") {
+			s.Logger.Printf("approval share revoke pending request=%s", f.RequestID)
 		}
 	}
 }

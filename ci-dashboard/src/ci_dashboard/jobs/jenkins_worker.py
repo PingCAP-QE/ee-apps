@@ -648,10 +648,7 @@ def _upsert_build_from_jenkins_event(
                 cloud_phase=classify_cloud_phase(stored_canonical_url),
                 build_system=classify_build_system(stored_canonical_url),
             )
-        if stored_canonical_url != parsed.normalized_build_url or (
-            not parsed.controller_ambiguous
-            and urlsplit(parsed.build_url).hostname != urlsplit(stored_canonical_url).hostname
-        ):
+        if stored_canonical_url != parsed.normalized_build_url:
             raise ValueError(
                 "Jenkins event source_prow_job_id conflicts with the canonical build URL: "
                 f"row_id={existing_prow_target['id']}, source_prow_job_id={parsed.source_prow_job_id!r}, "

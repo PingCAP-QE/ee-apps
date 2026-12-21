@@ -25,11 +25,16 @@ const (
 // URL encryption key, dl issuer secret) are read from the environment/Secret
 // and are deliberately absent here.
 type Config struct {
+	PortalAPI     bool   `yaml:"portal_api"`
 	Listen        string `yaml:"listen"`
 	HealthAddress string `yaml:"health_address"`
 	// PublicURL is the browser-facing base of the approval pages. It is used to
 	// build the notification card and approval links.
 	PublicURL string `yaml:"public_url"`
+	// The card and historical navigation cutovers are independently reversible.
+	PortalURL      string `yaml:"portal_url"`
+	PortalCards    bool   `yaml:"portal_cards"`
+	PortalRedirect bool   `yaml:"portal_redirect"`
 	// DLBaseURL is the in-cluster dl-management origin.
 	DLBaseURL string `yaml:"dl_base_url"`
 	// OIDCClientID is the Google OAuth client ID (the token audience). The
@@ -96,6 +101,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("approval public_url: %w", err)
 	}
 	c.PublicURL = strings.TrimSuffix(c.PublicURL, "/")
+	if c.PortalURL != "" {
+		public, _ := url.Parse(c.PublicURL)
+		c.PortalURL = strings.TrimSuffix(c.PortalURL, "/")
+		if c.PortalURL != "https://"+public.Host+"/web/delivery" {
+			return errors.New("portal_url must be the same HTTPS origin as public_url with path /web/delivery")
+		}
+	}
+	if (c.PortalCards || c.PortalRedirect) && (!c.PortalAPI || c.PortalURL == "") {
+		return errors.New("portal_cards and portal_redirect require portal_api and portal_url")
+	}
 	if err := validateBaseURL(c.DLBaseURL, false); err != nil {
 		return fmt.Errorf("approval dl_base_url: %w", err)
 	}
@@ -147,6 +162,15 @@ func (c *Config) Validate() error {
 		return errors.New("invalid approval TTL limits")
 	}
 	return nil
+}
+
+// CardURL is only used for new or refreshed messages. Existing cards keep
+// working through the separate legacy GET handler.
+func (c *Config) CardURL() string {
+	if c.PortalCards {
+		return c.PortalURL
+	}
+	return c.PublicURL
 }
 
 func validateBaseURL(raw string, requireHTTPS bool) error {

@@ -289,7 +289,8 @@ def test_fetch_group_builds_for_groups_batches_and_buckets_rows(sqlite_engine) -
     ] == [third_id]
 
 
-def test_refresh_build_derived_enriches_problem_case_run_derived_columns(sqlite_engine) -> None:
+@pytest.mark.parametrize("host", ["https://prow.tidb.net", "https://prow.pingcap.net"])
+def test_refresh_build_derived_enriches_problem_case_run_derived_columns(sqlite_engine, host) -> None:
     with sqlite_engine.begin() as connection:
         connection.execute(
             text(
@@ -298,11 +299,12 @@ def test_refresh_build_derived_enriches_problem_case_run_derived_columns(sqlite_
                   repo, branch, suite_name, case_name, flaky, timecost_ms, report_time, build_url, reason
                 ) VALUES (
                   'pingcap/tidb', 'master', 'unit', 'case-a', 1, 10, '2026-04-13 10:15:00',
-                  'https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/ghpr_unit_test/123/display/redirect',
+                  :build_url,
                   'flake'
                 )
                 """
-            )
+            ),
+            {"build_url": host + "/jenkins/job/pingcap/job/tidb/job/ghpr_unit_test/123/display/redirect"},
         )
         connection.execute(
             text(

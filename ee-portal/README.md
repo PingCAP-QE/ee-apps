@@ -79,3 +79,42 @@ A failed check sends no POST. TiBuild still authorizes every write.
 If the UI regresses, restore the matching stage image to retain both sets
 of assets. If access regresses, revert the Workspace policy and its matching
 guard.
+
+### Delivery Approval preview
+
+Keep `VITE_DELIVERY` unset for normal releases. Run `VITE_DELIVERY=true npm run build` and
+`VITE_DELIVERY=true bash test-image.sh` to exercise the preview against simulated approvals.
+Refresh the checked-in browser types with `npm run api:delivery` when the sibling service
+contract is present. CI checks for drift and exercises both UI builds on pull requests.
+
+Only enable navigation in a separate release after backend review, rollout of the opt-in API
+and role checks. The browser calls `/dl/grants/api/v1` on the same origin. The grants service
+keeps independent sign-in and permissions. Its account must match the workspace.
+For the independent rollout, select `delivery` when dispatching the EE Portal
+workflow on main with the live digest. This tests and publishes the same
+configuration for the stage and switch rollout. Leave the switch unchecked
+to build without Delivery. Push builds keep Delivery off. Until the release
+default changes, select the option again on every rollout that must retain
+Delivery. This option never enables shared login.
+
+Existing `/dl/grants` forms and single-file links remain available. A build ID selects a
+source for reloading visible artifacts. It grants no access. If a submission is uncertain,
+check My requests before creating another one. Roll back navigation before removing the
+server flag. Preserve pending requests, approvals and issuance history.
+
+### Delivery link migration
+
+The independent preview needs the compatibility release of delivery-approval
+with `portal_api` enabled. `/dl/grants/login` opens a separate authenticated
+tab and returns to the Portal request list. Restoring the original tab checks
+both accounts again without submitting anything. Only turn on
+`VITE_DELIVERY_SHARED=true` together with `VITE_DELIVERY=true` after verifying
+that the gateway places both applications in the same login group. Revert
+to the independent build before separating those sessions.
+
+Shared mode reads the approval profile on Delivery pages. A legacy card can
+be reviewed during a TiBuild outage. Only the optional build picker requires
+TiBuild data. Keep Portal details available once new card links are issued.
+The old root query accepts repository, tag, file, files and note as a draft.
+Check every target before submitting. Neither the query nor the request ID
+grants permission.

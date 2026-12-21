@@ -436,3 +436,14 @@ func TestDeliverIgnoresNonSHA256Digest(t *testing.T) {
 		}
 	}
 }
+
+func TestRevokeWhileRetryingNotification(t *testing.T) {
+	st := &fakeStore{req: approvedRequest()}
+	issuer, notifier := &fakeIssuer{}, &fakeNotifier{failures: 1}
+	svc := newService(t, st, issuer, notifier)
+	svc.Sleep = func(time.Duration) { st.req.Status = store.StatusRevoked }
+	err := svc.Deliver(context.Background(), st.req.ID)
+	if !errors.Is(err, ErrNotApproved) || notifier.calls != 1 || len(issuer.revokes) != 2 || st.delivery != store.DeliveryFailed {
+		t.Fatalf("err=%v calls=%d revocations=%d status=%s", err, notifier.calls, len(issuer.revokes), st.delivery)
+	}
+}

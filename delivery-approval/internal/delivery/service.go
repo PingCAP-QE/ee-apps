@@ -103,6 +103,14 @@ func (s *Service) Deliver(ctx context.Context, requestID string) error {
 			}
 			continue
 		}
+		if err := s.checkApproved(ctx, requestID); err != nil {
+			class := "approval_unavailable"
+			if errors.Is(err, ErrExpired) {
+				class = "expired"
+			}
+			s.abort(ctx, req, attempts, class, err)
+			return err
+		}
 		ttl := int64(time.Until(req.ExpiresAt).Seconds())
 		if ttl < 1 {
 			s.abort(ctx, req, attempts, "expired", ErrExpired)
@@ -188,6 +196,22 @@ func (s *Service) links(req *store.Request) ([]Link, error) {
 	return links, nil
 }
 
+// A revoke or expiry can race slow issuance and notification retries.
+// Re-read before every external action. abort compensates for late shares.
+func (s *Service) checkApproved(ctx context.Context, id string) error {
+	current, err := s.Store.GetRequest(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.Status != store.StatusApproved {
+		return ErrNotApproved
+	}
+	if !time.Now().Before(current.ExpiresAt) {
+		return ErrExpired
+	}
+	return nil
+}
+
 func (s *Service) notify(ctx context.Context, req *store.Request, links []Link) error {
 	attempts := s.NotifyAttempts
 	if attempts < 1 {
@@ -202,6 +226,9 @@ func (s *Service) notify(ctx context.Context, req *store.Request, links []Link) 
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
 			s.Sleep(time.Duration(i) * backoff)
+		}
+		if err := s.checkApproved(ctx, req.ID); err != nil {
+			return err
 		}
 		if err := s.Notifier.Notify(ctx, req, links); err == nil {
 			return nil
@@ -219,6 +246,8 @@ func (s *Service) notify(ctx context.Context, req *store.Request, links []Link) 
 // failure. A failed revoke leaves the share to its own TTL; the token is never
 // logged.
 func (s *Service) abort(ctx context.Context, req *store.Request, attempts int, class string, cause error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	for _, f := range req.Files {
 		if f.ShareID != "" && s.Issuer != nil {
 			if err := s.Issuer.Revoke(ctx, f.ShareID); err != nil {

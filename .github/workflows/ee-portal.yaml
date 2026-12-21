@@ -6,6 +6,10 @@ on:
         description: Digest of the currently deployed EE Portal image (sha256:...)
         type: string
         required: true
+      delivery:
+        description: Enable Delivery Approval with independent sign-in (requires the live approval API)
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -13,12 +17,14 @@ on:
       - ee-portal/**
       - charts/ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
+      - delivery-approval/api/openapi.yaml
   push:
     branches: [main]
     paths:
       - .github/workflows/ee-portal.yaml
       - ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
+      - delivery-approval/api/openapi.yaml
 
 permissions:
   contents: read
@@ -26,6 +32,10 @@ permissions:
 concurrency:
   group: portal-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Test the same configuration we publish. A push never activates Delivery.
+env:
+  VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery && 'true' || 'false' }}
 
 defaults:
   run:
@@ -48,6 +58,20 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: bash test-image.sh
+      - name: Check the Delivery contract when available
+        if: hashFiles('delivery-approval/api/openapi.yaml') != ''
+        run: npm run api:delivery && git diff --exit-code -- src/features/delivery/schema.d.ts
+      - name: Test opt-in Delivery pages
+        if: github.event_name == 'pull_request'
+        env:
+          VITE_DELIVERY: 'true'
+        run: npm run build && bash test-image.sh
+      - name: Test Delivery with a shared gateway session
+        if: github.event_name == 'pull_request'
+        env:
+          VITE_DELIVERY: 'true'
+          VITE_DELIVERY_SHARED: 'true'
+        run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal
   publish:
     needs: test

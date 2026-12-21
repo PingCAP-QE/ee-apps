@@ -246,3 +246,62 @@ internal/server/     HTTP surface wiring (form/API placeholder in Phase 1)
   `go generate` pins `GOTOOLCHAIN=go1.25.8` for the Ent loader. When Ent ships a
   generator compatible with Go 1.27, the minimum can be raised and the pin
   removed.
+
+## Portal API rollout
+
+The [browser contract](api/openapi.yaml) is served on the existing authenticated
+`/dl/grants/api/v1` prefix after the Gateway strips `/dl/grants`. Leave
+`server.config.portal_api` unset or false until every replica understands the
+new configuration. Old binaries reject unknown keys. Deploy the backend first,
+verify the existing HTML form, then opt in under the canonical HTTPS origin
+from `public_url`. No migration or new database grants are required.
+
+The Portal checks that the independent approval login matches the workspace
+account. Send that email as `X-Approval-Account` on every call after `/me`.
+Only the verified ID token grants access. Fetch `/csrf` in memory before writes.
+Create requires a fresh random `Idempotency-Key` per submission. An identical
+request by the same subject resolves to the existing ID. Different content
+returns 409. Revocation requires the observed pending or approved status.
+After an uncertain response check the request list before submitting again.
+
+Verify allowed and denied accounts, stale decisions, download issuance and
+revocation with synthetic files before enabling navigation. Keep legacy card
+links and HTML POSTs available. Roll back the navigation first, remove the
+config key and verify the API returns 404, then roll back the binary if needed.
+Check failed share revocations in request events and reconcile with the
+issuer. Do not replay an approval or expose sealed links in diagnostics.
+
+The existing issuer has no create deduplication key. An ambiguous POST result
+fails delivery without replay. If no share ID was received, check the issuer
+audit trail. Known grants on revoked or failed requests remain eligible for
+idempotent deletion until their expiry or a successful per-file revoke event.
+The sweeper retries on startup and on each tick. Detail pages report
+`cleanupPending` while confirmation is outstanding. Failure to confirm an
+immediate withdrawal returns 503 after recording the decision. Refresh the
+detail page before taking any further action.
+
+These issuance and cleanup safeguards also apply to existing HTML traffic
+as soon as the binary is deployed. The API flag only gates the new routes.
+Before rollout, review the cleanup query cost against production volumes and
+check outstanding failed or revoked grants. Existing quota checks are soft
+limits for simultaneous distinct submissions across replicas. An identical
+idempotency key still resolves to one request at the quota boundary.
+
+### Migrating historical links
+
+Enable `portal_api` only after deploying compatible binaries. The authenticated
+`GET /dl/grants/login` lands on the Portal request list so a second tab can
+complete independent login without the old HTML form. Once Portal is ready,
+set `portal_url` to the exact same HTTPS origin as `public_url` followed by
+`/web/delivery`. Keep `public_url` unchanged for the API and old forms.
+
+1. Enable `portal_cards` to point newly created and updated Lark buttons at
+   `/web/delivery/requests/{id}`. Check a previously sent button as well.
+2. Separately enable `portal_redirect` to redirect historical GET and HEAD
+   links, including the old form prefill. These redirects are not cached.
+   Current forms can still POST. The API, callback and logout do not move.
+3. To restore HTML, turn off redirects first and then the card switch. Keep
+   Portal and the API available for already-issued direct Portal links.
+   Do not remove legacy POST handling until the observation window ends.
+
+Both switches default to false. Neither flag changes who can approve a request.

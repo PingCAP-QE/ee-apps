@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from ci_dashboard.common.config import JenkinsSettings
+from ci_dashboard.jobs.build_url_matcher import GCP_HOSTS, public_build_url
 
 DEFAULT_FAILED_NODE_LOG_LIMIT = 4
 DEFAULT_FAILED_NODE_LOG_BYTES = 64 * 1024
@@ -222,11 +223,14 @@ def build_api_url(
 ) -> str:
     normalized_build_url = canonicalize_build_url(build_url)
     # This override belongs to the GCP controller, not Tencent or other Jenkins instances.
-    if internal_base_url and urlsplit(normalized_build_url).hostname == "prow.tidb.net":
+    source = urlsplit(normalized_build_url)
+    if internal_base_url and source.scheme in {"http", "https"} and f"https://{source.netloc.lower()}" in GCP_HOSTS:
         normalized_build_url = rewrite_build_url_host(
             normalized_build_url,
             internal_base_url=internal_base_url,
         )
+    else:
+        normalized_build_url = public_build_url(normalized_build_url)
     return f"{normalized_build_url}{suffix.lstrip('/')}"
 
 

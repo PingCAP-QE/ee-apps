@@ -149,7 +149,15 @@ func (s *TiDB) GetRequest(ctx context.Context, id string) (*Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	return requestFromEnt(row), nil
+	req := requestFromEnt(row)
+	if req.Status == StatusRevoked || req.DeliveryStatus == DeliveryFailed {
+		files, err := s.PendingRevocations(ctx, id, 1)
+		if err != nil {
+			return nil, err
+		}
+		req.CleanupPending = len(files) > 0
+	}
+	return req, nil
 }
 
 func (s *TiDB) ListByRequester(ctx context.Context, email string, limit int) ([]*Request, error) {
@@ -234,6 +242,7 @@ func (s *TiDB) Transition(ctx context.Context, id string, from, to Status, actor
 		SetStatus(request.Status(to))
 	switch to {
 	case StatusApproved, StatusRejected:
+		update.Where(request.ExpiresAtGT(decidedAt))
 		update.SetDecidedAt(decidedAt).SetApproverEmail(actor).SetDecisionNote(note)
 	case StatusRevoked, StatusExpired:
 		update.SetDecidedAt(decidedAt)
@@ -452,4 +461,36 @@ func (s *TiDB) ListApprovalCards(ctx context.Context, requestID string) ([]Appro
 		out = append(out, ApprovalCard{ApproverEmail: row.ApproverEmail, MessageID: row.MessageID})
 	}
 	return out, nil
+}
+
+// A persisted share on a withdrawn or failed request remains work until an
+// idempotent DELETE is acknowledged. A crash at any point leaves this query
+// able to recover it. Do not depend on the failed worker writing an event.
+func (s *TiDB) PendingRevocations(ctx context.Context, id string, limit int) ([]File, error) {
+	query := `SELECT f.request_id, f.id, f.share_id
+ FROM requests r JOIN request_files f ON f.request_id=r.id
+ WHERE (r.status='revoked' OR r.delivery_status='failed')
+ AND r.expires_at > ? AND f.share_id <> ''
+ AND NOT EXISTS (SELECT 1 FROM request_events e WHERE e.request_id=f.request_id
+ AND e.file_id=f.id AND e.action='revoke_share' AND e.outcome='ok')`
+	args := []any{time.Now().UTC()}
+	if id != "" {
+		query += " AND r.id=?"
+		args = append(args, id)
+	}
+	query += " ORDER BY r.expires_at DESC, f.id LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, query, append(args, clampLimit(limit))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var files []File
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.RequestID, &f.ID, &f.ShareID); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
 }
