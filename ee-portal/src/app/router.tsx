@@ -55,9 +55,10 @@ function Reconnect() {
     <main>
       <h1>Connect your TiBuild account</h1>
       <p>Sign in again to refresh this page. If TiBuild still needs a separate login,
-        open it in a new tab and return here. Check your builds before resubmitting a request.</p>
+        sign in to TiBuild in a new tab. Once your account details appear, close that tab
+        and return here. Check your builds before resubmitting a request.</p>
       <p>Signing out of a shared session signs you out of both EE Portal and TiBuild.</p>
-      <Button variant="contained" href="/tibuild/web" target="_blank" rel="noopener noreferrer"
+      <Button variant="contained" href="/tibuild/api/v2/me" target="_blank" rel="noopener noreferrer"
         onClick={() => setConnecting(true)}>Sign in to TiBuild</Button>
       <Button onClick={() => location.reload()}>Sign in again</Button>
       <PortalLogout />

@@ -6,7 +6,6 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useSearchParams } from "react-router-dom";
 import { AccountMenu } from "./account/AccountMenu";
 import { APIError } from "./api/client";
-import { portalTarget } from "./portal";
 import { mountPath } from "./base";
 import { BuildDetail } from "./devbuild/BuildDetail";
 import { BuildList } from "./devbuild/BuildList";
@@ -57,9 +56,7 @@ function DevBuildPage() {
   return build === null ? <BuildList /> : <BuildDetail buildID={build} />;
 }
 
-const target = portalTarget(new URL(window.location.href), import.meta.env.VITE_EE_PORTAL_REDIRECT);
-if (target) window.location.replace(target);
-else ReactDOM.createRoot(document.getElementById("root")!).render(
+ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ThemeProvider theme={theme}>
       <CssBaseline />

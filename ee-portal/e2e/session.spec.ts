@@ -35,25 +35,30 @@ test("switching tabs does not discard an unfinished build for the same user", as
 
 test("connects an independent TiBuild session and returns to the original deep link", async ({context, page}) => {
   let connected = false;
-  await context.route("**/tibuild/web", r => {
-    connected = true;
-    return r.fulfill({contentType:"text/html", body:"TiBuild"});
+  const legacyRequests: string[] = [];
+  context.on("request", request => {
+    if (new URL(request.url()).pathname === "/tibuild/web") legacyRequests.push(request.url());
   });
-  await context.route("**/tibuild/api/v2/me", r => r.fulfill(connected
-    ? {json:{email:"pilot@example.org"}} : {status:302, headers:{location:"/login"}}));
+  await context.route("**/tibuild/api/v2/me", r => {
+    if (r.request().isNavigationRequest() && r.request().method() === "GET") connected = true;
+    return r.fulfill(connected
+      ? {json:{email:"pilot@example.org"}} : {status:302, headers:{location:"/login"}});
+  });
   await context.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
   await page.goto("/web/tibuild?q=branch");
   const link = page.getByRole("link", {name:"Sign in to TiBuild"});
-  await expect(link).toHaveAttribute("href", "/tibuild/web");
+  await expect(link).toHaveAttribute("href", "/tibuild/api/v2/me");
   const pending = context.waitForEvent("page");
   await link.click();
   const tab = await pending;
   await tab.waitForLoadState();
+  await expect(tab).toHaveURL(/\/tibuild\/api\/v2\/me$/);
   await tab.close();
   await page.bringToFront();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("button", {name:/Account:/})).toBeVisible();
   await expect(page).toHaveURL(/\/web\/tibuild\?q=branch$/);
+  expect(legacyRequests).toEqual([]);
   await page.getByRole("button", {name:/Account:/}).click();
   await expect(page.getByRole("menuitem", {name:"Sign out of TiBuild"})).toHaveAttribute("href", "/tibuild/logout");
 });
