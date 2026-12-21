@@ -89,6 +89,13 @@ contract is present. CI checks for drift and exercises both UI builds on pull re
 Only enable navigation in a separate release after backend review, rollout of the opt-in API
 and role checks. The browser calls `/dl/grants/api/v1` on the same origin. The grants service
 keeps independent sign-in and permissions. Its account must match the workspace.
+For the independent rollout, select `delivery` when dispatching the EE Portal
+workflow on main with the live digest. This tests and publishes the same
+configuration for the stage and switch rollout. Leave the switch unchecked
+to build without Delivery. Push builds keep Delivery off. Until the release
+default changes, select the option again on every rollout that must retain
+Delivery. This option never enables shared login.
+
 Existing `/dl/grants` forms and single-file links remain available. A build ID selects a
 source for reloading visible artifacts. It grants no access. If a submission is uncertain,
 check My requests before creating another one. Roll back navigation before removing the
