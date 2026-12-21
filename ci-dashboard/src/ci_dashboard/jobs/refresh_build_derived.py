@@ -683,11 +683,13 @@ def _refresh_problem_case_run_derived_columns(
                     normalized_build_key IS NULL
                     OR normalized_build_key = ''
                     OR (
-                      COALESCE(build_url, '') LIKE 'https://prow.tidb.net/%'
+                      (COALESCE(build_url, '') LIKE 'https://prow.tidb.net/%'
+                       OR COALESCE(build_url, '') LIKE 'https://prow.pingcap.net/%')
                       AND UPPER(COALESCE(cloud_phase, '')) <> 'GCP'
                     )
                     OR (
                       COALESCE(build_url, '') NOT LIKE 'https://prow.tidb.net/%'
+                      AND COALESCE(build_url, '') NOT LIKE 'https://prow.pingcap.net/%'
                       AND UPPER(COALESCE(cloud_phase, '')) <> 'TENCENT'
                     )
                   )
@@ -1314,7 +1316,7 @@ def _mysql_normalized_build_url_sql(column_name: str) -> str:
     canonical_host = (
         "CASE "
         f"WHEN {without_redirect} = '' THEN NULL "
-        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.tidb\\\\.net/' THEN 'https://prow.tidb.net' "
+        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.(tidb|pingcap)\\\\.net/' THEN 'https://prow.tidb.net' "
         f"WHEN {without_redirect} REGEXP '^https?://do\\\\.pingcap\\\\.net/' THEN 'https://do.pingcap.net' "
         f"WHEN {without_redirect} REGEXP '^https?://jenkins\\\\.jenkins\\\\.svc\\\\.cluster\\\\.local(:[0-9]+)?/' THEN 'https://prow.tidb.net' "
         f"WHEN {without_redirect} NOT REGEXP '^https?://' THEN 'https://prow.tidb.net' "
@@ -1324,8 +1326,8 @@ def _mysql_normalized_build_url_sql(column_name: str) -> str:
     stripped_known_host = (
         "CASE "
         f"WHEN {without_redirect} = '' THEN NULL "
-        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.tidb\\\\.net/' "
-        f"THEN REGEXP_REPLACE({without_redirect}, '^https?://prow\\\\.tidb\\\\.net', '') "
+        f"WHEN {without_redirect} REGEXP '^https?://prow\\\\.(tidb|pingcap)\\\\.net/' "
+        f"THEN REGEXP_REPLACE({without_redirect}, '^https?://prow\\\\.(tidb|pingcap)\\\\.net', '') "
         f"WHEN {without_redirect} REGEXP '^https?://do\\\\.pingcap\\\\.net/' "
         f"THEN REGEXP_REPLACE({without_redirect}, '^https?://do\\\\.pingcap\\\\.net', '') "
         f"WHEN {without_redirect} REGEXP '^https?://jenkins\\\\.jenkins\\\\.svc\\\\.cluster\\\\.local(:[0-9]+)?/' "

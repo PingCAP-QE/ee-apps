@@ -524,13 +524,14 @@ def test_jenkins_event_rejects_prow_id_url_conflict_without_build_writes(
         "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
         "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816",
         "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/display/redirect",
+        "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
         "/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
         "http://jenkins.jenkins.svc.cluster.local/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
         "https://do.pingcap.net/jenkins/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
         "https://do.pingcap.net/jenkins-staging/job/pingcap/job/tidb/job/pull_mysql_client_test/1816/",
     ],
 )
-@pytest.mark.parametrize("event_url_kind", ["absolute", "relative", "internal"])
+@pytest.mark.parametrize("event_url_kind", ["absolute", "new-domain", "relative", "internal"])
 def test_jenkins_event_accepts_matching_prow_id_with_canonical_url_alias(
     sqlite_engine, existing_url: str, event_url_kind: str,
 ) -> None:
@@ -539,6 +540,8 @@ def test_jenkins_event_accepts_matching_prow_id_with_canonical_url_alias(
     event_path = urlsplit(canonical_url).path
     if event_url_kind == "absolute":
         payload["subject"] = canonical_url
+    elif event_url_kind == "new-domain":
+        payload["subject"] = canonical_url.replace("https://prow.tidb.net/", "https://prow.pingcap.net/")
     elif event_url_kind == "internal":
         payload["source"] = f"http://jenkins.jenkins.svc.cluster.local{event_path}"
     elif event_path.startswith("/jenkins-staging/"):
@@ -602,7 +605,7 @@ def test_jenkins_event_does_not_treat_unknown_controller_as_gcp(sqlite_engine) -
             {"id": payload["id"]},
         ).mappings().one()
     assert audit["processing_status"] == "FAILED"
-    assert "source_prow_job_id conflicts" in audit["last_error"]
+    assert "failed to normalize Jenkins build URL" in audit["last_error"]
     assert enricher.calls == []
 
 

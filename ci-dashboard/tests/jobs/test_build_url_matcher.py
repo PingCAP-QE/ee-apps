@@ -92,13 +92,13 @@ def test_classify_build_system_distinguishes_jenkins_and_prow_native() -> None:
 def test_build_job_url_uses_cloud_phase_host() -> None:
     assert (
         build_job_url("/jenkins/job/pingcap/job/tidb/job/ghpr_unit_test", "GCP")
-        == "https://prow.tidb.net/jenkins/job/pingcap/job/tidb/job/ghpr_unit_test"
+        == "https://prow.pingcap.net/jenkins/job/pingcap/job/tidb/job/ghpr_unit_test"
     )
     assert (
         build_job_url("/jenkins/job/pingcap/job/tidb/job/nightly", "TENCENT")
         == "https://do.pingcap.net/jenkins/job/pingcap/job/tidb/job/nightly"
     )
-    assert build_job_url("https://prow.tidb.net/jenkins/job/example", "GCP") == "https://prow.tidb.net/jenkins/job/example/"
+    assert build_job_url("https://prow.tidb.net/jenkins/job/example", "GCP") == "https://prow.pingcap.net/jenkins/job/example/"
     assert build_job_url("   ", "GCP") is None
     assert build_job_url(None, "GCP") is None
 

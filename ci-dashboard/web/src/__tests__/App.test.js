@@ -291,12 +291,13 @@ test("top flaky cases expand a row to list the reported build links", async () =
     repo: "pingcap/tidb", case_name: "TestHot", affected_build_count: 60, issues: [],
     builds: [
       { build_url: "https://do.pingcap.net/jenkins/job/unit/1031/", cloud_phase: "TENCENT", last_report_time: "2026-11-10 22:36:36" },
-      { build_url: "https://prow.tidb.net/jenkins/job/unit/1028/", cloud_phase: "GCP", last_report_time: "2026-11-09 10:04:38" },
+      { build_url: "https://prow.pingcap.net/jenkins/job/unit/1028/", cloud_phase: "GCP", last_report_time: "2026-11-09 10:04:38" },
+      { build_url: "https://prow.pingcap.net/view/gs/logs/unit/1027/", cloud_phase: "GCP", last_report_time: "2026-11-08 10:04:38" },
     ],
   }] }));
   try {
     const buildLinks = () => renderer.root.findAllByType("a")
-      .filter((a) => String(a.props.href).includes("/jenkins/job/unit/"))
+      .filter((a) => String(a.props.href).includes("/jenkins/job/unit/") || String(a.props.href).includes("/view/gs/"))
       .map((a) => [a.children.join(""), a.props.href, a.props.target]);
     const detailRow = () => renderer.root.findByType("tbody").findAllByType("tr")[1];
     assert.equal(detailRow().props.hidden, true);
@@ -308,15 +309,16 @@ test("top flaky cases expand a row to list the reported build links", async () =
     assert.equal(detailRow().props.hidden, false);
     assert.deepEqual(buildLinks(), [
       ["https://do.pingcap.net/jenkins/job/unit/1031/", "https://do.pingcap.net/jenkins/job/unit/1031/", "_blank"],
-      ["https://prow.tidb.net/jenkins/job/unit/1028/", "https://prow.tidb.net/jenkins/job/unit/1028/", "_blank"],
+      ["https://prow.pingcap.net/jenkins/job/unit/1028/", "https://prow.pingcap.net/jenkins/job/unit/1028/", "_blank"],
+      ["https://prow.pingcap.net/view/gs/logs/unit/1027/", "https://prow.pingcap.net/view/gs/logs/unit/1027/", "_blank"],
     ]);
     const detailParagraphs = renderer.root.findAllByType("p")
       .map((p) => (Array.isArray(p.children) ? p.children.join("") : String(p.children)))
       .join(" | ");
-    assert.match(detailParagraphs, /Latest 2 of 60 builds/);
+    assert.match(detailParagraphs, /Latest 3 of 60 builds/);
     const meta = renderer.root.findAllByProps({ className: "top-cases__build-meta" })
       .map((span) => (Array.isArray(span.children) ? span.children.join("") : String(span.children)));
-    assert.deepEqual(meta, ["2026-11-10 22:36:36", "2026-11-09 10:04:38"]);
+    assert.deepEqual(meta, ["2026-11-10 22:36:36", "2026-11-09 10:04:38", "2026-11-08 10:04:38"]);
 
     await act(async () => toggle().props.onClick());
     assert.equal(toggle().props["aria-expanded"], false);

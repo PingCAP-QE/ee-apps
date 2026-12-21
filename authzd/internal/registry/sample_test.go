@@ -19,11 +19,9 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	if r.Version() != "1" {
 		t.Fatalf("version = %q, want 1", r.Version())
 	}
-	// Every TiBuild operation that can reach the machine route needs a rule before
-	// enforcement is considered; the count is pinned so a new operation without a
-	// rule is a deliberate change to this test, not an accidental gap.
-	if len(r.rules) != 95 {
-		t.Fatalf("routes = %d, want 95", len(r.rules))
+	// Pin the total so changes to the sample registry are reviewed explicitly.
+	if len(r.rules) != 83 {
+		t.Fatalf("routes = %d, want 83", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -202,7 +200,7 @@ func TestTiBuildHostnameAliases(t *testing.T) {
 	}
 }
 
-func TestTiBuildBrowserCreateIsTheOnlyBrowserWrite(t *testing.T) {
+func TestTiBuildBrowserRouteContract(t *testing.T) {
 	data, err := os.ReadFile("../../policies/registry-v1.json")
 	if err != nil {
 		t.Fatal(err)
@@ -218,17 +216,32 @@ func TestTiBuildBrowserCreateIsTheOnlyBrowserWrite(t *testing.T) {
 		if !ok || match.Rule.Mode != "enforce" || !reflect.DeepEqual(match.Rule.Checks, want) {
 			t.Fatalf("%s create authorization = %+v, want the enforced create capability", host, match)
 		}
-		for _, path := range []string{"/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix", "/tibuild/web"} {
+		for _, path := range []string{"/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix"} {
 			request.ExternalPath = path
 			if _, ok := r.Match(request); ok {
 				t.Errorf("unexpected browser write on %s %s", host, path)
 			}
 		}
-		request.Method = "GET"
-		for _, path := range []string{"/tibuild/web", "/tibuild/api/v2/devbuilds", "/tibuild/api/v2/devbuilds/42"} {
-			request.ExternalPath = path
-			if result, ok := r.Match(request); !ok || result.Rule.Mode != "observe" {
-				t.Errorf("%s %s authorization = %+v, want the observed read capability", host, path, result)
+		for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
+			request.Method = method
+			for _, path := range []string{"/tibuild/web", "/tibuild/assets/index.js"} {
+				request.ExternalPath = path
+				if match, ok := r.Match(request); ok {
+					t.Errorf("retired browser route matched %s %s %s: %s", host, method, path, match.Rule.ID)
+				}
+			}
+			for _, path := range []string{
+				"/tibuild/api/v2/me",
+				"/tibuild/api/v2/devbuilds",
+				"/tibuild/api/v2/devbuilds/42",
+				"/tibuild/api/v2/devbuilds/capabilities",
+				"/tibuild/oauth2/callback",
+				"/tibuild/logout",
+			} {
+				request.ExternalPath = path
+				if result, ok := r.Match(request); !ok || result.Rule.Mode != "observe" {
+					t.Errorf("%s %s %s authorization = %+v, want the observed read capability", host, method, path, result)
+				}
 			}
 		}
 	}

@@ -48,6 +48,9 @@ export async function createBuild(request: CreateBuildRequest, expectedEmail: st
   await verifyAccount(expectedEmail);
   if (isSessionExpired()) throw new APIError(401, "Session expired.");
   const result = await api.POST("/api/v2/devbuilds", {
+    // With no-referrer and same-origin mode, WebKit sends Origin: null.
+    // Send only the origin on this write, never the page path or query.
+    referrerPolicy: "strict-origin",
     body: { request },
   });
   const build = read(result, result.response.status === 403

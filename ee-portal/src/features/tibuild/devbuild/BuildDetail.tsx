@@ -1,3 +1,5 @@
+import { deliveryEnabled } from "../../../app/navigation";
+import { targets } from "../../delivery/api";
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import { Alert, Button, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
@@ -111,6 +113,8 @@ function BuildResults({ build }: { build: DevBuild }) {
           {binaries.length > 0 && (
             <>
               <h3>Binary downloads</h3>
+              {deliveryEnabled && targets(build).length > 0 &&
+                <Button component={Link} to={"/delivery/new?buildId="+build.id}>Request delivery</Button>}
               <ul className="detail-rows">
                 {binaries.map((binary, index) => (
                   <li key={`${binary.platform}/${binary.url}/${index}`}>
