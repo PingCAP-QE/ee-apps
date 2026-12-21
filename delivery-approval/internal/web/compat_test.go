@@ -24,14 +24,23 @@ func TestLegacyNavigation(t *testing.T) {
 	h := New(Options{Store: st, Config: config.NewManager(&cfg), Auth: fakeAuth{identity: &auth.Identity{Email: user, Subject: "owner"}}})
 	for path, to := range map[string]string{
 		"/": "/new", "/requests": "/requests", "/pending": "/pending", "/login?next=//evil.invalid": "/requests",
-		"/requests/1fc3d343-10ca-449d-ae69-ab68fd6c924e?approve=true":                                             "/requests/1fc3d343-10ca-449d-ae69-ab68fd6c924e",
-		"/?repository=a%2Fb&tag=v1&file=f1&file=f2&files=f3%2Cf4&note=a%26b&ttl=10&next=//evil.invalid&buildId=2": "/new?file=f1&file=f2&files=f3%2Cf4&note=a%26b&repository=a%2Fb&tag=v1",
+		"/requests/1fc3d343-10ca-449d-ae69-ab68fd6c924e?approve=true":                                   "/requests/1fc3d343-10ca-449d-ae69-ab68fd6c924e",
+		"/?repository=a%2Fb&tag=v1&file=f1&file=f2&files=f3%2Cf4&note=a%26b&ttl=10&next=//evil.invalid": "/new?file=f1&file=f2&files=f3%2Cf4&note=a%26b&repository=a%2Fb&tag=v1",
 	} {
 		for _, method := range []string{"GET", "HEAD"} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, requestWithToken(method, path, nil))
 			if w.Code != 302 || w.Header().Get("Location") != "/web/delivery"+to || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
 				t.Errorf("%s %s: %d %q", method, path, w.Code, w.Header().Get("Location"))
+			}
+		}
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		for _, query := range []string{"buildId=2&repository=a%2Fb&tag=v1&file=f", "buildId=&files=f", "buildId=2&note=n", "file=a&file=%ZZ"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, requestWithToken(method, "/?"+query, nil))
+			if w.Code != 400 || w.Header().Get("Location") != "" {
+				t.Errorf("%s ambiguous query %q returned %d", method, query, w.Code)
 			}
 		}
 	}
