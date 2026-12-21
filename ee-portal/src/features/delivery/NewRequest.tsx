@@ -5,21 +5,31 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { requireOnline, loadTargets, write, type Account, type Target } from "./api";
 
+import { legacyDraft } from "./prefill";
+
 const keyOf = (item: Target) => JSON.stringify(item);
 
 export function NewRequest({ me }: { me: Account }) {
   const [params] = useSearchParams();
   const ref = params.get("buildId");
   const id = Number(ref);
+  const draft = legacyDraft(params);
+  const invalidLink = !draft || params.getAll("buildId").length > 1;
   const source = useQuery({
     queryKey: ["delivery", me.email, "artifacts", id],
-    enabled: !!ref && /^\d+$/.test(ref) && Number.isSafeInteger(id) && id > 0,
+    enabled: !invalidLink && !!ref && /^\d+$/.test(ref) && Number.isSafeInteger(id) && id > 0,
     queryFn: ({ signal }) => loadTargets(id, signal),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
-  if (ref === null) return <Form me={me} />;
+  if (invalidLink)
+    return (
+      <Alert severity="warning">
+        Invalid delivery link. <Link to="/delivery/new">Start a blank request</Link>
+      </Alert>
+    );
+  if (ref === null) return <Form key={params.toString()} me={me} draft={draft} />;
   if (!source.isEnabled || source.isError || source.data?.length === 0)
     return (
       <Alert severity="warning">
@@ -30,12 +40,22 @@ export function NewRequest({ me }: { me: Account }) {
   return <Form key={ref} me={me} buildId={id} options={source.data} />;
 }
 
-function Form({ me, buildId, options }: { me: Account; buildId?: number; options?: Target[] }) {
+function Form({
+  me,
+  buildId,
+  options,
+  draft,
+}: {
+  draft?: { raw: string; note: string };
+  me: Account;
+  buildId?: number;
+  options?: Target[];
+}) {
   const navigate = useNavigate();
   const [selection, setSelection] = useState<string[]>([]);
-  const [raw, setRaw] = useState("");
+  const [raw, setRaw] = useState(draft?.raw ?? "");
   const [ttl, setTTL] = useState(String(me.defaultTTLSeconds));
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(draft?.note ?? "");
   const [changed, setChanged] = useState(false);
   const lines = raw
     .split("\n")
@@ -88,6 +108,9 @@ function Form({ me, buildId, options }: { me: Account; buildId?: number; options
       }}
     >
       <h2>New delivery request</h2>
+      {(draft?.raw || draft?.note) && (
+        <Alert severity="info">Review the files and note from this link before submitting.</Alert>
+      )}
       <div>Customer delivery · Requested by {me.email}</div>
       {options ? (
         <fieldset disabled={submit.isPending}>

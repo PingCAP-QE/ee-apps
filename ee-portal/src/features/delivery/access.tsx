@@ -1,17 +1,18 @@
 import { Alert, Button, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useMatch } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { useAccount } from "../tibuild/account/useAccount";
-import { approvalChanged, account, type Account } from "./api";
+import { approvalChanged, account, sharedDelivery, sharedAccountKey, type Account } from "./api";
 
 export function useApprovalAccount() {
   const build = useAccount();
+  const shared = !!useMatch("/delivery/*") && sharedDelivery;
   const profile = useQuery({
-    queryKey: ["approval-account", build.data?.email],
+    queryKey: shared ? sharedAccountKey : ["approval-account", build.data?.email],
     queryFn: ({ signal }) => account(signal),
-    enabled: build.isSuccess,
+    enabled: shared || build.isSuccess,
     retry: false,
     gcTime: 0,
   });
@@ -52,13 +53,14 @@ export function Access({ children }: { children: (me: Account) => ReactNode }) {
       window.removeEventListener("pageshow", restore);
     };
   }, [refresh]);
-  if (build.isError) return <Alert severity="error">Unable to verify your workspace account.</Alert>;
+  if (!sharedDelivery && build.isError)
+    return <Alert severity="error">Unable to verify your workspace account.</Alert>;
   if (profile.isPending || lost) return <LinearProgress aria-label="Checking approval account" />;
   if (profile.isError)
     return (
       <Alert severity="info">
         {profile.error instanceof APIError && profile.error.status === 401 ? (
-          <Button href="/dl/grants" target="_blank" rel="noreferrer">
+          <Button href="/dl/grants/login" target="_blank" rel="noreferrer">
             Sign in to Delivery Approval
           </Button>
         ) : (
