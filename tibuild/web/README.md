@@ -1,5 +1,8 @@
 # Legacy TiBuild browser entry
 
+Develop new DevBuild UI features in [EE Portal](../../ee-portal/README.md).
+Maintain this entry for compatibility, independent login and critical fixes during the pilot.
+
 Keep `VITE_EE_PORTAL_REDIRECT` unset during the restricted EE Portal pilot.
 The regular bundle continues to serve `/tibuild/web`. After the Portal is
 available to the full TiBuild audience, building with

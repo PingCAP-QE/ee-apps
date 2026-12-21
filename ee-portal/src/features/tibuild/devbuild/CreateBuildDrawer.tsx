@@ -11,10 +11,13 @@ import {
   builderOptions, editionPlatforms, editionRepositories, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
+import { LoadError } from "./BuildUI";
 
 const advancedFields: readonly BuildFormField[] = ["githubRepo", "version", "pluginGitRef", "builderImg"];
 
-export function CreateBuildDrawer({ products, onClose, onCreated }: {
+export function CreateBuildDrawer({ products, optionsError, retryOptions, onClose, onCreated }: {
+  optionsError: Error | null;
+  retryOptions: () => void;
   products: BuildCapability[];
   onClose: () => void;
   onCreated: (build: DevBuild) => void;
@@ -67,9 +70,11 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
     requestAnimationFrame(() => document.getElementById(`create-build-${name}`)?.focus());
   }
 
+  const blocked = mutation.isPending || uncertain || !account.isSuccess || !products.length;
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (mutation.isPending || uncertain) return;
+    if (blocked) return;
     setSubmitted(true);
     const invalid = Object.keys(errors)[0];
     if (invalid) {
@@ -102,6 +107,11 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
           <IconButton aria-label="Close create build" disabled={mutation.isPending} onClick={close}><CloseRounded /></IconButton>
         </header>
         <div className="create-build-fields">
+          {account.isError ? (
+            <LoadError error={account.error} retry={() => void account.refetch()} />
+          ) : optionsError ? (
+            <LoadError error={optionsError} retry={retryOptions} />
+          ) : null}
           {generalError && (
             <Alert severity="error" action={(uncertain || mutation.error instanceof APIError && mutation.error.status === 401) && (
               <Button component={Link} to="/tibuild" target="_blank" rel="noopener noreferrer" color="inherit" size="small">
@@ -205,7 +215,7 @@ export function CreateBuildDrawer({ products, onClose, onCreated }: {
         </div>
         <footer className="create-build-actions">
           <Button variant="outlined" disabled={mutation.isPending} onClick={close}>Cancel</Button>
-          <Button type="submit" variant="contained" disabled={mutation.isPending || uncertain}
+          <Button type="submit" variant="contained" disabled={blocked}
             startIcon={mutation.isPending && <CircularProgress size={16} color="inherit" />}>
             {mutation.isPending ? "Creating…" : "Create build"}
           </Button>

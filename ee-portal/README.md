@@ -32,7 +32,25 @@ helm lint ../charts/ee-portal
 Build the bundle before building the image. The PR job exercises desktop
 and mobile clients against the read-only Nginx image with mocked API
 responses. The main job publishes `ee-portal:sha-<commit>` for both platforms.
-The experimental Portal CI and compiler stay separate during migration.
+The dedicated workflow is [ee-portal.yaml](../.github/workflows/ee-portal.yaml).
+
+## TiBuild UI ownership during the pilot
+
+Develop new DevBuild UI features in `src/features/tibuild`. Keep
+[`tibuild/web`](../tibuild/web/README.md) available for existing users and
+independent sign-in. Limit changes there to compatibility and critical fixes.
+Leave the legacy redirect disabled until the Portal audience covers those users.
+
+| Area | Portal behavior and coverage |
+| --- | --- |
+| List and detail | `e2e/tibuild.spec.ts` covers scope, creator, filters, sorting, pagination, success rate, desktop columns, pipeline and artifact links. A denied refresh hides cached results. |
+| Create | `/web/tibuild/new` preserves list filters. The same suite covers product and edition dependencies, validation, denied reads and writes, and uncertain submissions. |
+| Permissions | The browser uses the same TiBuild account, capabilities, list, detail and create endpoints. Portal access alone grants no API rights. Neither UI exposes rerun. |
+| Sessions | `e2e/session.spec.ts` covers separate login, sign-out, expiry and account changes. After expiry, reconnect and check the build list before manually resubmitting. |
+| Legacy links | The old app owns `?build=<id>` and its opt-in redirect tests. Portal uses `/web/tibuild/<id>`. Invalid nonnumeric paths return 404 at Nginx. |
+
+The browser tests mock API responses. They do not establish the live Gateway
+allowlist or replace pilot checks with real accounts.
 
 ## Rollout
 

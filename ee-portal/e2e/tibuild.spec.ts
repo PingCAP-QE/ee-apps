@@ -461,7 +461,7 @@ test("shows a permission error when the Gateway rejects creation", async ({ page
   await expect(dialog.getByText("You do not have permission to create a development build.")).toBeVisible();
   await expect(ref).toHaveValue("master");
   await expect(create).toBeEnabled();
-  expect(new URL(page.url()).searchParams.has("build")).toBe(false);
+  await expect(page).toHaveURL(/\/web\/tibuild\/new$/);
 });
 
 test("returns a sign-in action when a create request redirects", async ({ page }) => {
@@ -523,4 +523,48 @@ test("losing Portal access blocks a write even if TiBuild is still signed in", a
   await dialog.getByRole("button", {name:"Create build", exact:true}).click();
   await expect(page.getByRole("button", {name:"Sign in again"})).toBeVisible();
   expect(posts).toBe(0);
+});
+
+for (const endpoint of ["me", "devbuilds/capabilities"]) {
+  test(`denied ${endpoint} can be retried inside the create drawer without submitting`, async ({ page }) => {
+    let posts = 0;
+    page.on("request", request => { if (request.method() === "POST") posts++; });
+    let denied = true;
+    await page.route(`**/tibuild/api/v2/${endpoint}`, route =>
+      denied ? route.fulfill({ status: 403 }) : route.fallback());
+    await page.goto("web/tibuild/new?q=42");
+    const dialog = page.getByRole("dialog", { name: "New development build" });
+    await expect(dialog.getByText("You don’t have access to build data.")).toBeVisible();
+    const submit = dialog.getByRole("button", { name: "Create build", exact: true });
+    await expect(submit).toBeDisabled();
+    denied = false;
+    await dialog.getByRole("button", { name: "Retry" }).click();
+    await expect(submit).toBeEnabled();
+    await chooseTiDB(dialog);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(page).toHaveURL(/\/web\/tibuild\?q=42$/);
+    expect(posts).toBe(0);
+  });
+}
+
+test("a denied detail refresh removes previously visible artifacts", async ({ page }) => {
+  await page.goto("web/tibuild/42");
+  const artifact = page.getByText("ghcr.io/pingcap/tidb:test", { exact: true });
+  await expect(artifact).toBeVisible();
+  await page.route("**/tibuild/api/v2/devbuilds/42", route => route.fulfill({ status: 403 }));
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
+  await expect(artifact).toHaveCount(0);
+});
+
+test("a denied list refresh hides cached builds without reporting an empty page", async ({ page }) => {
+  await page.goto("web/tibuild");
+  const link = page.getByRole("link", { name: "#42" });
+  await link.click();
+  await expect(page.getByRole("heading", { name: "Build #42" })).toBeVisible();
+  await page.route("**/tibuild/api/v2/devbuilds?*", route => route.fulfill({ status: 403 }));
+  await page.getByRole("link", { name: "Development builds" }).click();
+  await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expect(page.getByText("No builds found.")).toHaveCount(0);
 });
