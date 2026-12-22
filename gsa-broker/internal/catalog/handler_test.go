@@ -1,11 +1,9 @@
 package catalog
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,12 +14,11 @@ import (
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
 
-func TestDirectoryEnforcesReaderScopeAndListsEligiblePRs(t *testing.T) {
+func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	cfg := onboarding.Config{
 		AdminID: 1, BotID: 2, AdminTokenFile: "admin", InvitationTokenFile: "invites", SourceTokenFile: "source",
-		CatalogReaders: map[string][]string{"reader": {"example/tidb"}, "other-reader": {"example/other"}},
 	}
 	ledger := onboarding.Ledger{Version: 2, Records: map[string]*onboarding.Record{}, Catalog: map[string]*onboarding.Observation{}}
 	for i, upstream := range []string{"example/tidb", "example/other"} {
@@ -62,33 +59,19 @@ func TestDirectoryEnforcesReaderScopeAndListsEligiblePRs(t *testing.T) {
 	writeJSON(t, ledgerPath, ledger)
 	handler := NewHandler(Options{
 		ConfigFile: configPath, LedgerFile: ledgerPath, Now: func() time.Time { return now },
-		VerifySubject: func(_ context.Context, raw string) (string, error) {
-			switch raw {
-			case "verified-reader":
-				return "reader", nil
-			case "verified-unlisted":
-				return "unlisted", nil
-			}
-			return "", errors.New("invalid token")
-		},
 	})
 	for _, tc := range []struct {
-		name, method, token string
-		status              int
-		response            string
+		name, key string
+		status    int
+		response  string
 	}{
-		{"anonymous", "GET", "", 401, ""},
-		{"invalid token", "GET", "unsigned-reader", 401, ""},
-		{"without grant", "GET", "verified-unlisted", 403, ""},
-		{"read only", "POST", "verified-reader", 405, "Method Not Allowed\n"},
-		{"scoped reader", "GET", "verified-reader", 200, `{"repositories":[{"repository":"example/tidb-ghsa-aaaa-bbbb-cccc","upstream":"example/tidb","pullNumbers":[3,7]}]}` + "\n"},
+		{"invalid repository key", "example~tidb~other", 400, ""},
+		{"unknown repository", "example~absent", 200, "{\"repositories\":[]}\n"},
+		{"requested repository", "example~tidb", 200, `{"repositories":[{"repository":"example/tidb-ghsa-aaaa-bbbb-cccc","upstream":"example/tidb","pullNumbers":[3,7]}]}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, "/web/api/gsa/build-sources", nil)
-			req.Header.Set("X-User-Id", "reader")
-			if tc.token != "" {
-				req.Header.Set(tokenHeader, tc.token)
-			}
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.SetPathValue("upstream", tc.key)
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
 			if res.Code != tc.status || res.Body.String() != tc.response || res.Header().Get("Cache-Control") != "no-store" {
@@ -97,8 +80,8 @@ func TestDirectoryEnforcesReaderScopeAndListsEligiblePRs(t *testing.T) {
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/web/api/gsa/build-sources", nil)
-	req.Header.Set(tokenHeader, "verified-reader")
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.SetPathValue("upstream", "example~tidb")
 	res := httptest.NewRecorder()
 	cfg.Discovery[0].Paused = []string{"GHSA-aaaa-bbbb-cccc"}
 	writeJSON(t, configPath, cfg)

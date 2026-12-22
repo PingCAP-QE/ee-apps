@@ -363,7 +363,8 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
   const submitted: unknown[] = [];
   let denyCatalog = true;
-  await page.route("**/web/api/gsa/build-sources", (route) => denyCatalog
+  await page.route("**/web/api/gsa/build-sources/*", (route) => denyCatalog ||
+    !route.request().url().endsWith("/pingcap~tidb")
     ? route.fulfill({ status: 403 })
     : route.fulfill({ json: { repositories: [
       { repository: gsaBuild.spec.githubRepo, upstream: "pingcap/tidb", pullNumbers: [7, 8] },
@@ -384,11 +385,11 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   await page.reload();
   const dialog = page.getByRole("dialog", { name: "New GSA build" });
   const create = dialog.getByRole("button", { name: "Create build", exact: true });
+  await chooseTiDB(dialog);
   await expect(dialog.getByText("You don’t have access to build data.")).toBeVisible();
   await expect(create).toBeDisabled();
   denyCatalog = false;
   await dialog.getByRole("button", { name: "Retry" }).click();
-  await chooseTiDB(dialog);
   const repository = dialog.getByRole("combobox", { name: /GSA repository/ });
   const pull = dialog.getByRole("combobox", { name: /Pull request/ });
   await expect(dialog.getByRole("combobox", { name: "Ref type" })).toHaveCount(0);

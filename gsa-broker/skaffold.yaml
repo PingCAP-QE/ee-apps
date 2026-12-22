@@ -10,7 +10,7 @@ build:
         fromImage: gcr.io/distroless/static:nonroot
         main: ./cmd/gsa-broker
         dependencies:
-          paths: ["**/*.go", go.mod, go.sum]
+          paths: ["**/*.go", go.mod]
         flags: [-trimpath]
         labels:
           org.opencontainers.image.description: Trusted GSA collaborator onboarding controller

@@ -14,14 +14,13 @@ import (
 )
 
 type Config struct {
-	Discovery           []DiscoveryPolicy   `json:"discovery,omitempty"`
-	CatalogReaders      map[string][]string `json:"catalog_readers,omitempty"`
-	BotID               int64               `json:"bot_user_id"`
-	AdminID             int64               `json:"admin_user_id"`
-	AdminTokenFile      string              `json:"admin_token_file"`
-	InvitationTokenFile string              `json:"invitation_token_file"`
-	SourceTokenFile     string              `json:"source_token_file"`
-	Registrations       []Registration      `json:"registrations"`
+	Discovery           []DiscoveryPolicy `json:"discovery,omitempty"`
+	BotID               int64             `json:"bot_user_id"`
+	AdminID             int64             `json:"admin_user_id"`
+	AdminTokenFile      string            `json:"admin_token_file"`
+	InvitationTokenFile string            `json:"invitation_token_file"`
+	SourceTokenFile     string            `json:"source_token_file"`
+	Registrations       []Registration    `json:"registrations"`
 }
 
 // Registration is an operator-approved input, never populated from an event

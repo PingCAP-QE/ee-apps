@@ -33,10 +33,11 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
   const product = products.find(({ id }) => id === draft.product);
   const account = useAccount();
   const gsa = scenario === "gsa";
+  const upstreams = editionRepositories(product, draft.edition);
   const catalog = useQuery({
-    queryKey: ["gsa-build-sources", account.data?.email],
-    queryFn: ({ signal }) => getGSABuildSources(signal),
-    enabled: gsa && account.isSuccess,
+    queryKey: ["gsa-build-sources", account.data?.email, upstreams],
+    queryFn: ({ signal }) => getGSABuildSources(upstreams, signal),
+    enabled: gsa && account.isSuccess && upstreams.length > 0,
     gcTime: 0,
   });
   const mutation = useMutation({
@@ -44,13 +45,11 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
     retry: false,
     networkMode: "always",
   });
-  const allowedUpstreams = editionRepositories(product, draft.edition);
-  const sources = (catalog.isError ? [] : catalog.data ?? []).filter(({ upstream }) =>
-    allowedUpstreams.some((repo) => repo.toLowerCase() === upstream.toLowerCase()));
+  const sources = catalog.isError ? [] : catalog.data ?? [];
   const gsaSource = sources.find(({ repository }) => repository === draft.githubRepo);
   const errors = validateBuildDraft(draft, product, gsa ? sources : undefined);
   const builders = builderOptions(product, draft.platform);
-  const [defaultRepository, ...repositories] = editionRepositories(product, draft.edition);
+  const [defaultRepository, ...repositories] = upstreams;
   const selectedRepository = draft.githubRepo || defaultRepository;
   const supportsPlugin = product?.pluginEditions?.includes(draft.edition) ?? false;
   const uncertain = mutation.error != null &&
@@ -192,11 +191,11 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
                 getOptionLabel={({ repository }) => repository}
                 isOptionEqualToValue={(option, value) => option.repository === value.repository}
                 disabled={!product || mutation.isPending || catalog.isError}
-                loading={catalog.isPending}
+                loading={catalog.isFetching}
                 noOptionsText="No eligible GSA repositories for this edition"
                 onChange={(_, source) => update({ githubRepo: source?.repository ?? "", gitRef: "" })}
                 renderInput={(params) => <TextField {...params} {...fieldProps("githubRepo",
-                  product && catalog.isSuccess && sources.length === 0
+                  product && (catalog.isSuccess || upstreams.length === 0) && sources.length === 0
                     ? "No eligible GSA repositories for this edition." : undefined)}
                   label="GSA repository" required />}
               />

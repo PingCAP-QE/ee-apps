@@ -21,8 +21,8 @@ go vet ./...
 go build ./...
 ```
 
-Its Skaffold configuration follows the repository's Ko build path. PR builds
-do not push images. Normal release builds
+The module uses the Go standard library. Its Skaffold configuration follows the
+repository's Ko build path. PR builds do not push images. Normal release builds
 publish the trusted controller image through the existing release workflow.
 
 ## Configure and run
@@ -182,27 +182,19 @@ Secret. The trusted controller and operator CLI retain their configured credenti
 for reconciliation and source-pin validation. Publishing this service does not
 enable common tibuild GSA creation.
 
-## EE Portal build-source directory
+## Build-source API
 
-When the HTTPS listener is enabled, set `GSA_CATALOG_AUDIENCE` to the EE Portal
-Google OAuth client ID to serve `GET /web/api/gsa/build-sources`. The broker
-verifies the forwarded Google ID token in `X-EE-Portal-ID-Token` and requires
-the PingCAP Workspace domain. Grant readers by Google subject and exact
-upstream repository in the existing private configuration. Omit
-`catalog_readers` to deny directory reads. Add the field after upgrading
-the broker, since earlier versions reject it. Remove the field before
-rolling back to one of those versions.
+Set `-catalog-listen` (or `GSA_CATALOG_LISTEN`) to enable the dedicated HTTPS
+listener. It uses the same TLS files as the credential listener. Requests to
+`GET /v1/build-sources/{upstream}` use an `owner~repository` key such as
+`pingcap~tidb`. A proxy can publish the API under any external prefix.
 
-```json
-{
-  "catalog_readers": {"123456789012345678901": ["owner/upstream"]}
-}
-```
+The response lists private fork names, the requested upstream and eligible
+open PR numbers from fresh, source-ready automatic discovery snapshots.
+A fork onboarded solely by fixed registration has no discovery snapshot and
+is absent. TiBuild resolves the selected PR when it receives a build request.
 
-The endpoint returns repository names, upstream names and eligible open PR
-numbers from the most recent automatic discovery snapshots. An approved
-directory reader can discover active forks of each granted upstream.
-Only source-ready observations within three minutes are listed. A fork
-onboarded solely by fixed registration has no discovery snapshot and is
-absent. The directory never returns PR bodies, SHAs or credentials. TiBuild
-still evaluates create permissions and resolves the selected PR at submission.
+Deploy the listener behind an authenticating gateway and restrict direct
+network access to the gateway. Repository grants belong in the gateway's
+authorization service. Broker only reads its config and ledger to project
+eligible sources for the requested upstream.

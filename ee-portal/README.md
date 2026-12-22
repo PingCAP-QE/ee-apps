@@ -4,8 +4,8 @@ A static React workspace at `https://prow.pingcap.net/web`. The home page lists
 recent builds. `/web/tibuild`, `/web/tibuild/new` and `/web/tibuild/<id>` use
 the TiBuild browser API.
 `/web/tibuild/gsa` and `/web/tibuild/gsa/new` list and create GSA builds.
-The GSA form uses the same-origin GSA Broker directory to select a private
-fork and an open PR. The directory has its own repository-scoped read grants.
+The GSA form selects a private fork and an open PR from the same-origin
+directory. Gateway routing and authzd govern repository-scoped access.
 
 ## Local development
 
