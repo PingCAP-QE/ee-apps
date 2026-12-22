@@ -1444,19 +1444,22 @@ def get_weekly_cost_trend(engine: Engine) -> dict[str, Any]:
             return report
         report["meta"]["purpose_schema_available"] = True
         items = _weekly_cost_active_source_items(connection, qa_source_clause=qa_source_clause)
+        sources = {(str(item["vendor"]), str(item["account_id"])) for item in items}
+        plans = _weekly_cost_product_budget_plans(
+            _weekly_cost_budget_rows(connection, today, today), sources, today,
+        )
+        rows = _weekly_cost_trend_rows(
+            connection, sources, plans, history_start, last_week_end, today,
+        )
         report["list_cost_history"] = _weekly_cost_list_cost_history(
             connection,
             items,
             last_week_start,
             last_week_end,
             qa_source_clause=qa_source_clause,
+            history_rows=rows,
         )
-        budget_period_cost = _weekly_cost_budget_period_cost(
-            connection,
-            today,
-            {(item["vendor"], item["account_id"]) for item in items},
-            qa_source_clause=qa_source_clause,
-        )
+        budget_period_cost = _weekly_cost_budget_period_cost(connection, today, plans, rows)
         if budget_period_cost["points"]:
             report["budget_period_cost"] = budget_period_cost
     return report
@@ -1519,6 +1522,7 @@ def _weekly_cost_list_cost_history(
     last_week_end: date,
     *,
     qa_source_clause: str,
+    history_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     history_start = last_week_start - timedelta(days=49)
     history_weeks = [
@@ -1528,20 +1532,21 @@ def _weekly_cost_list_cost_history(
         }
         for index in range(8)
     ]
-    history_rows = _weekly_cost_list_cost_rows(
-        connection,
-        [(str(item["vendor"]), str(item["account_id"])) for item in items],
-        history_start,
-        last_week_end,
-    )
+    if history_rows is None:
+        history_rows = _weekly_cost_list_cost_rows(
+            connection,
+            [(str(item["vendor"]), str(item["account_id"])) for item in items],
+            history_start,
+            last_week_end,
+        )
     history_values = {
         item["cost_source"]: {week["start_date"]: Decimal(0) for week in history_weeks}
         for item in items
     }
     for row in history_rows:
-        if row["usage_date"] is None:
+        usage_date = _parse_date(row["usage_date"])
+        if usage_date is None or not history_start <= usage_date <= last_week_end:
             continue
-        usage_date = date.fromisoformat(str(row["usage_date"]))
         week_start = _weekly_cost_week_start(usage_date)
         source = _cost_source_value(str(row["vendor"]), str(row["account_id"]))
         if source in history_values:
@@ -1586,43 +1591,64 @@ def _weekly_cost_empty_budget_period_cost() -> dict[str, Any]:
     }
 
 
+def _weekly_cost_project_classes(connection: Connection, projects: set[str]) -> dict[str, int]:
+    names = sorted(projects)
+    if not names or connection.dialect.name == "sqlite":
+        # SQLite's native project grouping is BINARY, not TiDB's unicode_ci.
+        return {name: index for index, name in enumerate(names)}
+    values = " UNION ALL ".join(
+        f"SELECT {index} AS ord, CAST(:project_{index} AS CHAR CHARACTER SET utf8mb4) AS project"
+        for index in range(len(names))
+    )
+    rows = connection.execute(
+        text(
+            "SELECT ord, DENSE_RANK() OVER (ORDER BY project COLLATE utf8mb4_unicode_ci) AS class_id "
+            f"FROM ({values}) project_names"
+        ),
+        {f"project_{index}": name for index, name in enumerate(names)},
+    ).mappings()
+    ranks = {int(row["ord"]): int(row["class_id"]) for row in rows}
+    return {name: ranks[index] for index, name in enumerate(names)}
+
+
 def _weekly_cost_budget_period_cost(
     connection: Connection,
     today: date,
-    qa_sources: set[tuple[str, str]],
-    *,
-    qa_source_clause: str,
+    plans: Sequence[tuple[WeeklyCostBudgetScope, Decimal]],
+    rows: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    plans = _weekly_cost_product_budget_plans(
-        _weekly_cost_budget_rows(connection, today, today),
-        qa_sources,
-        today,
-    )
     if not plans:
         return _weekly_cost_empty_budget_period_cost()
 
     start_date = min(scope[2] for scope, _budget in plans)
-    budget_scopes = [scope for scope, _budget in plans]
-    dimension_rows = _weekly_cost_allocation_dimension_rows(
-        connection,
-        start_date,
-        today,
-        qa_source_clause=qa_source_clause,
-    )
-    dimensions = _weekly_cost_team_dimensions(dimension_rows, [])
+    sources = {source for scope, _budget in plans for source in scope[0]}
+    selected = [
+        (row, usage_date) for row in rows
+        if (str(row["vendor"]), str(row["account_id"])) in sources
+        and (usage_date := _parse_date(row["usage_date"])) is not None
+        and start_date <= usage_date <= today
+    ]
+    classes = _weekly_cost_project_classes(connection, {
+        *(_weekly_cost_project_name(row["project"]) for row, _day in selected),
+        *(project for scope, _budget in plans for project in (scope[1] or ())),
+    })
+    scopes = [
+        (sources, None if projects is None else {classes[project] for project in projects}, start, end)
+        for (sources, projects, start, end), _budget in plans
+    ]
     weekly_costs: dict[date, Decimal] = {}
-    for (vendor, account_id, usage_date, project), amount in dimensions[
-        "source_project_values"
-    ].items():
-        if _weekly_cost_matches_budget_scopes(
-            vendor,
-            account_id,
-            usage_date,
-            project,
-            budget_scopes,
+    for row, usage_date in selected:
+        project_class = classes[_weekly_cost_project_name(row["project"])]
+        if any(
+            (str(row["vendor"]), str(row["account_id"])) in sources
+            and (projects is None or project_class in projects)
+            and start <= usage_date <= end
+            for sources, projects, start, end in scopes
         ):
             week_start = _weekly_cost_week_start(usage_date)
-            weekly_costs[week_start] = weekly_costs.get(week_start, Decimal(0)) + amount
+            weekly_costs[week_start] = (
+                weekly_costs.get(week_start, Decimal(0)) + Decimal(str(row["list_cost"] or 0))
+            )
 
     week_start = _weekly_cost_week_start(start_date)
     current_week_start = _weekly_cost_week_start(today)
@@ -1753,6 +1779,23 @@ def _weekly_cost_allocation_dimension_rows(
     )
 
 
+def _weekly_cost_trend_rows(
+    connection: Connection,
+    sources: set[tuple[str, str]],
+    plans: Sequence[tuple[WeeklyCostBudgetScope, Decimal]],
+    history_start: date,
+    history_end: date,
+    today: date,
+) -> tuple[Mapping[str, Any], ...]:
+    windows = [(sorted(sources), history_start, history_end)]
+    plan_sources = sorted({source for scope, _budget in plans for source in scope[0]})
+    if plans:
+        windows.append((plan_sources, min(scope[2] for scope, _budget in plans), today))
+    return _weekly_cost_list_cost_window_rows(
+        connection, windows, dimensions=("project",), project_sources=plan_sources,
+    )
+
+
 def _weekly_cost_list_cost_rows(
     connection: Connection,
     sources: Sequence[tuple[str, str]],
@@ -1761,19 +1804,64 @@ def _weekly_cost_list_cost_rows(
     *,
     include_dimensions: bool = False,
 ) -> tuple[Mapping[str, Any], ...]:
-    if not sources:
+    return _weekly_cost_list_cost_window_rows(
+        connection, [(sources, start_date, end_date)],
+        dimensions=("group_id", "owner", "project", "repo") if include_dimensions else (),
+    )
+
+
+def _weekly_cost_list_cost_window_rows(
+    connection: Connection,
+    windows: Sequence[tuple[Sequence[tuple[str, str]], date, date]],
+    *,
+    dimensions: Sequence[str] = (),
+    project_sources: Sequence[tuple[str, str]] | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    windows = [(sources, start, end) for sources, start, end in windows if sources]
+    if not windows:
         return ()
-    source_clause, source_params = _cost_source_pair_clause(
-        sources, vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix="qa",
+    params: dict[str, Any] = {
+        "start_date": min(start for _sources, start, _end in windows),
+        "end_date": max(end for _sources, _start, end in windows),
+    }
+
+    def source_scope(public: bool) -> str:
+        clauses = []
+        for index, (sources, start, end) in enumerate(windows):
+            prefix = "qa_public" if public else "qa"
+            if index:
+                prefix += f"_{index}"
+            clause, bindings = _cost_source_pair_clause(
+                [source for source in sources if not public or source[0] == "gcp"],
+                vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix=prefix,
+            )
+            params.update(bindings)
+            clause = clause or "0 = 1"
+            if len(windows) > 1:
+                params[f"window_start_{index}"] = start
+                params[f"window_end_{index}"] = end
+                clause = (
+                    f"({clause} AND c.usage_date BETWEEN :window_start_{index} AND :window_end_{index})"
+                )
+            clauses.append(clause)
+        return "(" + " OR ".join(clauses) + ")"
+
+    source_clause, public_clause = source_scope(False), source_scope(True)
+    column_names = ("vendor", "account_id", "usage_date", *dimensions)
+    expressions = {column: f"c.{column}" for column in column_names}
+    if project_sources is not None:
+        project_clause, bindings = _cost_source_pair_clause(
+            project_sources, vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix="qa_project",
+        )
+        params.update(bindings)
+        # History-only accounts need no project subdivisions or budget identity.
+        expressions["project"] = f"CASE WHEN {project_clause or '0 = 1'} THEN c.project ELSE NULL END"
+    columns = ", ".join(column_names)
+    keys = ", ".join(expressions.values())
+    selected_keys = ", ".join(
+        f"{expression} AS project" if column == "project" and project_sources is not None else expression
+        for column, expression in expressions.items()
     )
-    public_clause, public_params = _cost_source_pair_clause(
-        [source for source in sources if source[0] == "gcp"],
-        vendor_expr="c.vendor", account_expr="c.account_id", bind_prefix="qa_public",
-    )
-    columns = "vendor, account_id, usage_date"
-    if include_dimensions:
-        columns += ", group_id, owner, project, repo"
-    keys = ", ".join(f"c.{column}" for column in columns.split(", "))
     # Preserve native DECIMAL(16,9) / 6.5 row precision before partial SUM.
     list_cost_expr = (
         f"CASE WHEN c.currency = 'CNY' THEN ROUND(c.list_cost / {CNY_PER_USD}, 13) "
@@ -1789,7 +1877,7 @@ def _weekly_cost_list_cost_rows(
         text(f"""
             SELECT {columns}, SUM(list_cost) AS list_cost
             FROM (
-                SELECT {keys}, SUM(COALESCE({base_list_cost_expr}, 0)) AS list_cost
+                SELECT {selected_keys}, SUM(COALESCE({base_list_cost_expr}, 0)) AS list_cost
                 FROM cost_attribution_daily c
                 WHERE {source_clause}
                   AND c.usage_date BETWEEN :start_date AND :end_date
@@ -1797,7 +1885,7 @@ def _weekly_cost_list_cost_rows(
 
                 UNION ALL
 
-                SELECT /*+ INL_JOIN(pub_source@pub) */ {keys},
+                SELECT /*+ INL_JOIN(pub_source@pub) */ {selected_keys},
                        SUM(COALESCE({list_cost_expr}, 0)) AS list_cost
                 FROM cost_attribution_daily c
                 WHERE {public_clause or '0 = 1'}
@@ -1816,7 +1904,7 @@ def _weekly_cost_list_cost_rows(
             ) combined
             GROUP BY {columns}
         """),
-        {**source_params, **public_params, "start_date": start_date, "end_date": end_date},
+        params,
     ).mappings())
 
 
