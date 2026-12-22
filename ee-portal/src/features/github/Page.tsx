@@ -7,6 +7,7 @@ import { formatTimestamp } from "../tibuild/devbuild/display";
 import { githubReader, request, type Schema } from "./access";
 import { callerName, coverage, includesRepo, snapshot } from "./policy";
 import { Simulation } from "./Simulation";
+import { GrantPreview } from "../changes/GrantPreview";
 import "./github.css";
 
 function Failure({error}: {error: Error}) {
@@ -90,7 +91,7 @@ function Diagnostics({email}: {email: string}) {
       <NavLink to="/github/policies" aria-current={tab !== "permissions" ? "page" : undefined}>Grants</NavLink>
       <NavLink to="/github/permissions">Simulation</NavLink>
     </nav>
-    {tab === "permissions" ? <Simulation key={digest} digest={digest} entries={entries} /> : <Grants entries={entries} />}
+    {tab === "permissions" ? <Simulation key={digest} digest={digest} entries={entries} /> : <><GrantPreview key={digest} entries={entries} /><Grants entries={entries} /></>}
   </section>;
 }
 

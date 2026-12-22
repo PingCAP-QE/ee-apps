@@ -1,0 +1,13 @@
+.policy-preview { margin-top: 12px; min-width: 0; overflow-wrap: anywhere; }
+.policy-preview section { display: grid; gap: 16px; padding: 16px 0 4px; }
+.policy-preview section > *, .policy-preview .MuiFormControl-root { min-width: 0; }
+.policy-preview small { display: block; font-size: .875rem; color: var(--mui-palette-text-secondary); }
+.policy-preview .policy-fields, .policy-diff { display: grid; gap: 14px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.policy-diff > div { padding: 14px; border-radius: 8px; background: var(--mui-palette-action-hover); }
+.policy-diff > div:last-child { border-inline-start: 3px solid var(--mui-palette-primary-main); }
+.policy-diff strong, .policy-diff code { display: block; }
+.policy-diff strong { margin-bottom: 6px; font-size: .875rem; }
+.policy-preview select { display: block; margin-top: 6px; width: 100%; padding: 10px; border: 1px solid var(--mui-palette-divider); border-radius: 6px; background: var(--mui-palette-background-paper); color: inherit; font: inherit; }
+@media (max-width: 740px) {
+  .policy-preview .policy-fields, .policy-diff { grid-template-columns: minmax(0,1fr); }
+}

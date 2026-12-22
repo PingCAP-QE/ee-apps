@@ -170,3 +170,19 @@ credential lookup is part of a simulation. Reports compare each observed
 replica with its locally projected target. Tencent Cloud is not connected.
 Disable the UI first when withdrawing the API. Revoke grants at authzd/OpenFGA
 to stop access independently of browser assets.
+
+### Local policy previews
+
+Authorized readers can open **Preview change** on GitHub grants, configured
+GSA discovery policies and discovery advisory details. Use **Discard preview**
+to clear the editor. Navigating away from the editor also drops its state.
+The preview compares one proposed edit with the displayed snapshot. It never
+invokes the simulation, token issuance, build, delivery or approval APIs.
+
+GitHub comparisons use the GCP snapshot. The shared source affects GCP and
+Tencent Cloud, but the latter is unobserved. Exact names and permission levels
+are checked locally. Repository eligibility, overlapping grants and propagation
+are not certified. GSA revision previews keep the cutoff unchanged. Resuming
+requires a new generation and proof of cleanup. An actual change would need
+fresh source validation and independent approval. No change history or write
+route is connected. See [the isolated rehearsal](../policy-changes/README.md).

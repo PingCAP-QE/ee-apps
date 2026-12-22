@@ -5,6 +5,7 @@ import { APIError } from "../../shared/api/createClient";
 import { formatTimestamp } from "../tibuild/devbuild/display";
 import { get, readerOptions, snapshotListPath } from "./access";
 import type { components } from "./schema";
+import { AdvisoryPreview, PolicyPreview } from "../changes/DiscoveryPreview";
 import "./gsa.css";
 
 type Item = components["schemas"]["Item"];
@@ -36,7 +37,7 @@ function Status({item}: {item: Item}) {
   </div>;
 }
 
-function Detail({item}: {item: Item}) {
+function Detail({item,preview}: {item: Item;preview:boolean}) {
   const op = item.operation;
   return <>
     <Paper variant="outlined">
@@ -49,6 +50,7 @@ function Detail({item}: {item: Item}) {
           <div key={p.number}><strong>PR #{p.number}</strong> · {label(p.state)}</div>) : "None recorded"}</dd>
         <dt>Last observation</dt><dd>{time(item.observedAt)}</dd>
       </dl>
+      {preview && <AdvisoryPreview key={[item.id,item.paused,op?.cleanupPending].join("-")} item={item}/>}
     </Paper>
     <Paper variant="outlined">
       <h2>Operation progress</h2>
@@ -70,7 +72,7 @@ function discoveryState(p: Policy) {
   return p.notAfter && Date.parse(p.notAfter) <= Date.now() ? "Expired" : "Configured";
 }
 
-function Policies({policies}: {policies: Policy[]}) {
+function Policies({policies,preview}: {policies: Policy[];preview:boolean}) {
   return policies.map(p => <Paper key={p.upstream} variant="outlined">
     <h2>{p.upstream}</h2>
     <dl>
@@ -83,6 +85,7 @@ function Policies({policies}: {policies: Policy[]}) {
         <dt>Policy cutoff</dt><dd>{p.notAfter ? time(p.notAfter) : "No fixed cutoff"}</dd>
       </>}
     </dl>
+    {preview && discoveryState(p)==="Configured" && <PolicyPreview key={JSON.stringify(p)} policy={p}/>}
   </Paper>);
 }
 
@@ -121,6 +124,7 @@ function Snapshot({email}: {email:string}) {
   if (result.isError) return <Failure error={result.error}/>;
   if (result.isPending) return <LinearProgress aria-label="Loading snapshot"/>;
   const data = result.data;
+  const preview = !data.incomplete && !old(data.capturedAt);
   return <>
     <div className="gsa-meta">
       <span>Snapshot · {time(data.capturedAt)}</span>
@@ -129,7 +133,7 @@ function Snapshot({email}: {email:string}) {
     {(data.incomplete || old(data.capturedAt)) && <Alert severity="warning">
       {data.incomplete ? "Incomplete snapshot. Some observations may be missing." : "Snapshot is stale."}
     </Alert>}
-    {"item" in data ? <Detail item={data.item}/> : "policies" in data ? <Policies policies={data.policies}/> :
+    {"item" in data ? <Detail item={data.item} preview={preview}/> : "policies" in data ? <Policies policies={data.policies} preview={preview}/> :
       <>
         {data.discovery === "Disabled" && <Alert severity="info">Discovery is disabled.</Alert>}
         {data.discovery === "Expired" && <Alert severity="warning">Discovery policy expired.</Alert>}
@@ -162,6 +166,6 @@ export default function Page() {
     </div>
     <p>Read only · The controller records past checks. Each credential request requires a fresh authorization decision.</p>
     {reader.isError ? <Failure error={reader.error}/> : reader.isPending || reader.isFetching ?
-      <LinearProgress aria-label="Checking GSA access"/> : <Snapshot email={reader.data.email}/>}
+      <LinearProgress aria-label="Checking GSA access"/> : <Snapshot key={reader.data.email} email={reader.data.email}/>}
   </section>;
 }
