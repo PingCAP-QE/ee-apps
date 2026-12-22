@@ -220,3 +220,13 @@ max_ttl_seconds: 7200
 	}
 	wg.Wait()
 }
+
+func TestPortalDestination(t *testing.T) {
+	for _, raw := range []string{"https://other.example.com/web/delivery", "https://approvals.example.com/dl/grants", "//evil", "https://approvals.example.com/web/delivery?next=/"} {
+		c := Default()
+		c.PortalURL = raw
+		if c.Validate() == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+}

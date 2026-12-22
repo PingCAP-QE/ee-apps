@@ -1,19 +1,17 @@
 package lark
 
 import (
-	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/config"
-	"gopkg.in/yaml.v3"
 	"strings"
 	"testing"
+
+	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/config"
 )
 
 func TestCardDestination(t *testing.T) {
-	for _, enabled := range []string{"false", "true"} {
+	for _, given := range []string{"", "https://approvals.example.com/web/delivery"} {
 		cfg := *testConfig(t).Current()
 		cfg.PublicURL = "https://approvals.example.com/dl/grants"
-		if err := yaml.Unmarshal([]byte("portal_api: true\nportal_url: https://approvals.example.com/web/delivery\nportal_cards: "+enabled), &cfg); err != nil {
-			t.Fatal(err)
-		}
+		cfg.PortalURL = given
 		if err := cfg.Validate(); err != nil {
 			t.Fatal(err)
 		}
@@ -27,13 +25,10 @@ func TestCardDestination(t *testing.T) {
 		if err := c.UpdateApprovalCards(t.Context(), req, cards, "approved", "approver@example.com", ""); err != nil {
 			t.Fatal(err)
 		}
-		base := cfg.PublicURL
-		if enabled == "true" {
-			base = "https://approvals.example.com/web/delivery"
-		}
+		base := "https://approvals.example.com/web/delivery"
 		for _, body := range []string{s.messages[0].content, s.patches[0].content} {
 			if !strings.Contains(body, base+"/requests/"+req.ID) {
-				t.Errorf("wrong card destination, enabled=%s", enabled)
+				t.Errorf("wrong card destination, portal_url=%q", given)
 			}
 		}
 	}

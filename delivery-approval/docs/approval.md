@@ -12,15 +12,15 @@ view (configuration, layout, design notes).
 
 ## Surfaces
 
-Hosts are deliberately not repeated here: the browser-facing base is whatever
-`public_url` says, the in-cluster `dl` origin is `dl_base_url`, and the anonymous
-download origin belongs to the `dl` deployment.
+Use the same HTTPS host for Portal and the gateway-protected service.
+The `public_url` base is the API mount, typically `/dl/grants`.
 
-| Surface (relative to the base above) | Who | Notes |
+| Surface | Who | Notes |
 | --- | --- | --- |
-| `public_url` + `/` | any employee whose email domain is in `allowed_email_domains` | OIDC-protected form; the only public surface |
-| `public_url` + `/pending` | approvers | pending queue |
-| `public_url` + `/requests`, `public_url` + `/requests/{id}` | requester and approvers | list and detail; approve/reject/revoke on the detail page |
+| `/web/delivery/new` | permitted employees | EE Portal request form |
+| `/web/delivery/pending` | approvers | pending queue |
+| `/web/delivery/requests` and `/web/delivery/requests/{id}` | requester and approvers | own list and authorized details |
+| `public_url` + `/api/v1` | authenticated users | the service authorizes each action |
 | `dl_base_url` + `/api/v1/shares` | this service only | issuer `delivery-approval` |
 | the `dl` public origin + `/d/{token}` | nobody logged in | the anonymous link handed to the customer |
 
@@ -47,11 +47,9 @@ approval card lists the same lines, so the approver can compare them one by one.
 There is no way to add files after submission: if the set is wrong, revoke the
 request and submit a new one.
 
-Each line is validated on its own and the error names it (`line 3: invalid tag`),
-so a rejected form keeps what was typed. An identical repository/tag/filename is
-kept only once — the store's unique index is per request, and approving the same
-file twice would issue two shares. Passing the form does not mean `dl` will
-accept the artifact: the repository must be inside the `delivery-approval`
+The API validates all targets before creating the request. It keeps each
+repository, tag and filename combination once. The repository must also
+be allowed by the `delivery-approval`
 issuer policy, and that rejection only shows up as a failed delivery.
 
 ## Request lifecycle
@@ -306,20 +304,20 @@ Cards are patched best effort, and Lark refuses patches for messages older than
 its own limit (and for cards the bot can no longer see). Check
 `approval_cards` for the request, then the log line
 `lark card update failed` / `approval card update failed`. The decision is
-authoritative in `requests`; tell the approver to open the request URL, which
-shows the real state.
+authoritative in `requests`; tell the approver to open `/web/delivery/requests/{id}` for the current state.
 
 ## Troubleshooting
 
 | Symptom | Cause | Action |
 | --- | --- | --- |
-| `Forbidden - origin invalid`, address bar lost the `public_url` path | the link was pasted without the mount prefix and landed on the unauthenticated `dl` application | prepend the `public_url` path |
-| `POST` fails with an origin error | a gateway CSRF filter is back in the `SecurityPolicy`; CSRF is enforced in the app | remove `csrf` from `dl-approval-oidc` (`ee-ops#2874`) |
+| Old card or form returns 404 | legacy navigation retired | open the Portal request list or authorized detail |
+| A stale form returns 410 | no change was made | check My requests and use Portal |
+| API write returns 403 | account, role, origin or CSRF check failed | recheck the session and caller permissions before retrying |
 | Detail page has no Approve/Reject | the viewer is the requester | let another approver decide |
 | `401 unauthorized` from the app | no `X-Approval-Id-Token`, or the token failed validation | check the route's `SecurityPolicy` still forwards the ID token |
 | `403 forbidden` on every page | the email domain is not in `allowed_email_domains` | add the domain or use a company account |
 | `429` | pending/daily limit reached | decide or revoke the older requests |
-| TTL rejected (`invalid TTL`) | day/week units are not accepted | use `168h` instead of `7d` |
+| TTL rejected | invalid lifetime | send a positive number of seconds within the configured maximum |
 | `line N: use <repository> <tag> <filename>` | the line does not split into exactly three whitespace-separated fields (usually a missing tag, or a filename containing a space) | rewrite that line; filenames cannot contain `/`, `\` or spaces |
 | `provide 1-30 targets` | more than 30 distinct files in one request | split it into two requests |
 | An anonymous request to a probe path on the legacy `dl` route redirects to the OIDC provider | that route carries its own OIDC policy | expected; probes run on the private listener |

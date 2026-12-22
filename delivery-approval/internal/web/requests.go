@@ -13,26 +13,8 @@ import (
 )
 
 type result struct {
-	id      string
-	status  int
-	message string
-	notice  string
-}
-
-func (h *handler) finishForm(w http.ResponseWriter, r *http.Request, res result) {
-	if res.status >= 400 && res.notice == "" {
-		if res.status == 404 {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, res.message, res.status)
-		return
-	}
-	target := h.basePath() + "/requests/" + res.id
-	if res.notice != "" {
-		target += "?notice=" + res.notice
-	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	id     string
+	status int
 }
 
 func (h *handler) submit(ctx context.Context, identity *auth.Identity, note string, ttl int64, targets []store.File, id string) result {
@@ -46,47 +28,39 @@ func (h *handler) submit(ctx context.Context, identity *auth.Identity, note stri
 		TTLSeconds:     ttl,
 		Files:          targets,
 	}
-	if id != "" {
-		if existing, ok := h.existing(ctx, req); ok {
-			return existing
-		}
+	if existing, ok := h.existing(ctx, req); ok {
+		return existing
 	}
 	cfg := h.config.Current()
 	pending, err := h.store.CountPendingByRequester(ctx, identity.Email)
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if pending >= cfg.MaxPendingPerRequester {
-		if id != "" {
-			if existing, ok := h.existing(ctx, req); ok {
-				return existing
-			}
+		if existing, ok := h.existing(ctx, req); ok {
+			return existing
 		}
 		h.deny()
-		return result{status: http.StatusTooManyRequests, message: "too many pending requests"}
+		return result{status: http.StatusTooManyRequests}
 	}
 	recent, err := h.store.CountRequestsSince(ctx, identity.Email, now().Add(-24*time.Hour))
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if recent >= cfg.MaxRequestsPerDay {
-		if id != "" {
-			if existing, ok := h.existing(ctx, req); ok {
-				return existing
-			}
+		if existing, ok := h.existing(ctx, req); ok {
+			return existing
 		}
 		h.deny()
-		return result{status: http.StatusTooManyRequests, message: "daily request limit reached"}
+		return result{status: http.StatusTooManyRequests}
 	}
 
 	if err := h.store.CreateRequest(ctx, req); err != nil {
 		// Another replica may have won this primary key concurrently.
-		if id != "" {
-			if existing, ok := h.existing(ctx, req); ok {
-				return existing
-			}
+		if existing, ok := h.existing(ctx, req); ok {
+			return existing
 		}
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if h.metrics != nil {
 		h.metrics.Created.Add(1)
@@ -113,37 +87,34 @@ func (h *handler) submit(ctx context.Context, identity *auth.Identity, note stri
 func (h *handler) applyDecision(ctx context.Context, identity *auth.Identity, id string, to store.Status, note string) result {
 	if !h.config.IsApprover(identity.Email) {
 		h.deny()
-		return result{status: http.StatusForbidden, message: "forbidden"}
+		return result{status: http.StatusForbidden}
 	}
 	req, err := h.store.GetRequest(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return result{status: http.StatusNotFound}
 	}
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if owns(req, identity) {
 		h.deny()
-		return result{status: http.StatusForbidden, message: "forbidden"}
+		return result{status: http.StatusForbidden}
 	}
 	if req.Status != store.StatusPending || expired(req) {
-		// Another approver (or a double submit) already decided it. Send the
-		// caller to the detail page so they see the outcome instead of a raw
-		// conflict page.
 		h.deny()
-		return result{id: req.ID, status: http.StatusConflict, notice: "already-decided"}
+		return result{id: req.ID, status: http.StatusConflict}
 	}
 	if utf8.RuneCountInString(note) > maxNote {
-		return result{status: http.StatusBadRequest, message: "note is too long"}
+		return result{status: http.StatusBadRequest}
 	}
 	decidedAt := now()
 	ok, err := h.store.Transition(ctx, req.ID, store.StatusPending, to, identity.Email, note, decidedAt)
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if !ok {
 		h.deny()
-		return result{status: http.StatusConflict, message: "request was already decided"}
+		return result{status: http.StatusConflict}
 	}
 	req.Status = to
 	req.DecidedAt = &decidedAt
@@ -184,28 +155,28 @@ func (h *handler) withdraw(ctx context.Context, identity *auth.Identity, id stri
 		return result{status: http.StatusNotFound}
 	}
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	approver := h.config.IsApprover(identity.Email)
 	if req.RequesterEmail != identity.Email && !approver {
 		return result{status: http.StatusNotFound}
 	}
-	if expected != "" && expected != req.Status {
-		return result{status: 409, message: "request changed"}
+	if expected != req.Status {
+		return result{status: 409}
 	}
 	if req.Status != store.StatusPending && req.Status != store.StatusApproved {
 		h.deny()
-		return result{id: req.ID, status: http.StatusConflict, notice: "not-revocable"}
+		return result{id: req.ID, status: http.StatusConflict}
 	}
 	wasApproved := req.Status == store.StatusApproved
 	decidedAt := now()
 	ok, err := h.store.Transition(ctx, req.ID, req.Status, store.StatusRevoked, identity.Email, "", decidedAt)
 	if err != nil {
-		return result{status: http.StatusServiceUnavailable, message: "unavailable"}
+		return result{status: http.StatusServiceUnavailable}
 	}
 	if !ok {
 		h.deny()
-		return result{status: http.StatusConflict, message: "request was already decided"}
+		return result{status: http.StatusConflict}
 	}
 	req.Status = store.StatusRevoked
 	req.DecidedAt = &decidedAt
@@ -232,7 +203,7 @@ func (h *handler) withdraw(ctx context.Context, identity *auth.Identity, id stri
 		}
 	}
 	if incomplete {
-		return result{id: id, status: http.StatusServiceUnavailable, message: "Withdrawal recorded. Link revocation is pending. Check request details."}
+		return result{id: id, status: http.StatusServiceUnavailable}
 	}
 	if h.decisionNotifier != nil {
 		go func(req *store.Request) {
