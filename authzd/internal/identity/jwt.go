@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jwx-go/jwkfetch/v4"
 	"github.com/lestrrat-go/httprc/v3"
@@ -20,6 +21,7 @@ import (
 type Principal struct {
 	Subject               string
 	GoogleWorkspaceDomain string
+	GoogleWorkspaceEmail  string
 }
 
 const googleIssuer = "https://accounts.google.com"
@@ -145,14 +147,22 @@ func (v *JWTVerifier) Verify(ctx context.Context, raw string) (Principal, error)
 		return Principal{}, errors.New("identity token has an invalid subject claim")
 	}
 	principal := Principal{Subject: v.config.PrincipalPrefix + subject}
-	if domain := v.config.GoogleWorkspaceDomain; domain != "" && googleWorkspaceMember(token, domain) {
-		principal.GoogleWorkspaceDomain = domain
+	if domain := v.config.GoogleWorkspaceDomain; domain != "" {
+		if email := googleWorkspaceEmail(token, domain); email != "" {
+			principal.GoogleWorkspaceDomain = domain
+			// OpenFGA user identifiers must not be interpreted as usersets or wildcards.
+			if !strings.ContainsAny(email, ":#*") && !strings.ContainsFunc(email, func(c rune) bool {
+				return unicode.IsSpace(c) || unicode.IsControl(c)
+			}) {
+				principal.GoogleWorkspaceEmail = strings.ToLower(email)
+			}
+		}
 	}
 	return principal, nil
 }
 
-// googleWorkspaceMember reads only claims from an already verified Google ID token.
-func googleWorkspaceMember(token jwt.Token, domain string) bool {
+// googleWorkspaceEmail reads only claims from an already verified Google ID token.
+func googleWorkspaceEmail(token jwt.Token, domain string) string {
 	rawHD, _ := token.Field("hd")
 	hd, _ := rawHD.(string)
 	rawEmail, _ := token.Field("email")
@@ -160,7 +170,10 @@ func googleWorkspaceMember(token jwt.Token, domain string) bool {
 	rawVerified, _ := token.Field("email_verified")
 	verified, _ := rawVerified.(bool)
 	localPart, emailDomain, _ := strings.Cut(email, "@")
-	return verified && localPart != "" && strings.EqualFold(hd, domain) && strings.EqualFold(emailDomain, domain)
+	if verified && localPart != "" && strings.EqualFold(hd, domain) && strings.EqualFold(emailDomain, domain) {
+		return email
+	}
+	return ""
 }
 
 func (v *JWTVerifier) Close(ctx context.Context) error {

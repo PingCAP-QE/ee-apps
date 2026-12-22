@@ -23,6 +23,8 @@ type Config struct {
 	Routes  []Rule `json:"routes"`
 }
 
+const PrincipalGoogleWorkspaceEmail = "google_workspace_email"
+
 type Rule struct {
 	ID       string  `json:"id"`
 	Host     string  `json:"host"`
@@ -36,10 +38,11 @@ type Rule struct {
 }
 
 type Check struct {
-	Object     string `json:"object,omitempty"`
-	Relation   string `json:"relation"`
-	ObjectFrom string `json:"object_from,omitempty"`
-	IDFrom     string `json:"id_from,omitempty"`
+	PrincipalSource string `json:"principal_source,omitempty"`
+	Object          string `json:"object,omitempty"`
+	Relation        string `json:"relation"`
+	ObjectFrom      string `json:"object_from,omitempty"`
+	IDFrom          string `json:"id_from,omitempty"`
 }
 
 type segment struct {
@@ -192,6 +195,9 @@ func validateRule(r *Rule) error {
 	}
 	objects := map[string]string{}
 	for _, check := range r.Checks {
+		if check.PrincipalSource != "" && check.PrincipalSource != PrincipalGoogleWorkspaceEmail {
+			return errors.New("principal_source must be google_workspace_email or omitted")
+		}
 		if !identifier.MatchString(check.Relation) {
 			return fmt.Errorf("invalid relation %q", check.Relation)
 		}
