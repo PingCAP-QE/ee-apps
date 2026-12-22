@@ -21,7 +21,7 @@ from ci_dashboard.api.queries.ci_cost_categories import (
     get_ci_weekly_cost_category_share,
 )
 
-from ci_dashboard.common.cost_serving import current_enabled, serving_tables
+from ci_dashboard.common.cost_serving import ESSD_SOURCE, current_enabled, serving_tables
 
 COST_STACK_LIMIT = 8
 COST_STACK_OTHERS_DIMENSION = "__cost_stack_others__"
@@ -3007,21 +3007,60 @@ def _get_published_unmatched_resources(
         serving_list_cost_usd = _usd_cost_expr("s", "s.list_cost")
         serving_detail_cost_usd = _usd_cost_expr("s", "s.detail_list_cost")
         serving_fallback_cost_usd = _usd_cost_expr("s", "s.fallback_list_cost")
-        service_rows = connection.execute(
-            text(
-                f"""
-                SELECT DISTINCT COALESCE(NULLIF(s.service_name, ''), '(no service)') AS service_name
-                FROM {daily_table} s
-                {serving_join}
+        filtered_cte = f"""ordinary_filtered AS (
+            SELECT s.resource_group_key, s.resource_id, s.resource_name, s.service_name,
+              s.representative_labels_json, s.usage_seconds, s.currency,
+              s.list_cost AS source_list_cost,
+              {serving_list_cost_usd} AS list_cost,
+              {serving_detail_cost_usd} AS detail_list_cost,
+              {serving_fallback_cost_usd} AS fallback_list_cost,
+              {serving_list_cost_usd} AS label_list_cost,
+              s.usage_date, s.resource_key, s.target_branch
+            FROM {daily_table} s
+            {serving_join}
+            {team_filter_join}
+            WHERE {basis_clause} AND ({scope_clause})
+              AND s.usage_date BETWEEN :start_date AND :end_date
+              AND ({source_clause}) AND {validity_clause} {branch_clause}
+        )"""
+        compact_tables = ('cost_resource_serving_current_essd_disk', 'cost_resource_serving_current_essd_member')
+        compact_scope = current and any((str(source['vendor']), str(source['account_id'])) == ESSD_SOURCE for source in sources)
+        compact_present = [compact_scope and _table_exists(connection, table) for table in compact_tables]
+        if any(compact_present) and not all(compact_present):
+            raise ValueError('Incomplete ESSD current schema')
+        if all(compact_present):
+            # Filter the frozen vector first, convert each original amount before
+            # summing, and only then join disks. Never expand disks x members.
+            filtered_cte += f""", allocation_totals AS (
+                SELECT s.vendor, s.account_id, s.usage_date, s.allocation_fingerprint,
+                  SUM(s.list_cost) AS source_list_cost,
+                  SUM({serving_list_cost_usd}) AS list_cost,
+                  SUM({serving_detail_cost_usd}) AS detail_list_cost,
+                  SUM({serving_fallback_cost_usd}) AS fallback_list_cost,
+                  MAX(ABS({serving_list_cost_usd})) AS label_list_cost
+                FROM {compact_tables[1]} s
                 {team_filter_join}
-                WHERE {basis_clause} AND ({scope_clause})
+                WHERE ({scope_clause}) AND ({source_clause})
                   AND s.usage_date BETWEEN :start_date AND :end_date
-                  AND ({source_clause})
-                  AND {validity_clause} {branch_clause}
-                ORDER BY service_name
-                """
-            ),
-            params,
+                  {'AND 1 = 0' if filters.branch else ''}
+                GROUP BY s.vendor, s.account_id, s.usage_date, s.allocation_fingerprint
+            ), filtered AS (
+                SELECT * FROM ordinary_filtered
+                UNION ALL
+                SELECT d.resource_group_key, d.resource_id, d.resource_name, d.service_name,
+                  d.representative_labels_json, NULL AS usage_seconds, d.currency,
+                  a.source_list_cost, a.list_cost, a.detail_list_cost, a.fallback_list_cost,
+                  a.label_list_cost, d.usage_date, '' AS resource_key, NULL AS target_branch
+                FROM {compact_tables[0]} d
+                JOIN allocation_totals a ON a.vendor=d.vendor AND a.account_id=d.account_id
+                  AND a.usage_date=d.usage_date AND a.allocation_fingerprint=d.allocation_fingerprint
+            )"""
+        else:
+            filtered_cte += ', filtered AS (SELECT * FROM ordinary_filtered)'
+        service_rows = connection.execute(
+            text(f"""WITH {filtered_cte}
+                SELECT DISTINCT COALESCE(NULLIF(service_name, ''), '(no service)') AS service_name
+                FROM filtered ORDER BY service_name"""), params,
         ).mappings()
         services = [
             {"value": str(row["service_name"]), "label": str(row["service_name"])}
@@ -3039,31 +3078,16 @@ def _get_published_unmatched_resources(
             connection.execute(
                 text(
                     f"""
-                    WITH filtered AS (
-                      SELECT s.resource_group_key, s.resource_id, s.resource_name, s.service_name,
-                        s.representative_labels_json, s.usage_seconds, s.currency,
-                        s.list_cost AS source_list_cost,
-                        {serving_list_cost_usd} AS list_cost,
-                        {serving_detail_cost_usd} AS detail_list_cost,
-                        {serving_fallback_cost_usd} AS fallback_list_cost,
-                        s.usage_date, s.resource_key, s.target_branch
-                      FROM {daily_table} s
-                      {serving_join}
-                      {team_filter_join}
-                      WHERE {basis_clause} AND ({scope_clause})
-                        AND s.usage_date BETWEEN :start_date AND :end_date
-                        AND ({source_clause})
-                        AND (:service_name IS NULL OR s.service_name = :service_name)
-                        AND {validity_clause} {branch_clause}
-                    ),
+                    WITH {filtered_cte},
                     ranked AS (
                       SELECT *, ROW_NUMBER() OVER (
                         PARTITION BY resource_group_key
-                        ORDER BY ABS(list_cost) DESC, usage_date ASC, resource_key ASC,
+                        ORDER BY ABS(label_list_cost) DESC, usage_date ASC, resource_key ASC,
                           COALESCE(target_branch, '') ASC,
                           COALESCE(representative_labels_json, '') ASC
                       ) AS label_rank
                       FROM filtered
+                      WHERE (:service_name IS NULL OR service_name = :service_name)
                     ),
                     aggregated AS (
                       SELECT /*+ STREAM_AGG() */ resource_group_key, MIN(resource_id) AS resource_id,
@@ -3108,25 +3132,20 @@ def _get_published_unmatched_resources(
             coverage = connection.execute(
                 text(
                     f"""
+                    WITH {filtered_cte}
                     SELECT
                       COALESCE(SUM(g.detail_list_cost), 0) AS detail_list_cost,
                       COALESCE(SUM(g.fallback_list_cost), 0) AS fallback_list_cost,
                       COALESCE(SUM(g.list_cost), 0) AS total_list_cost
                     FROM (
                       SELECT resource_group_key,
-                        SUM({serving_detail_cost_usd}) AS detail_list_cost,
-                        SUM({serving_fallback_cost_usd}) AS fallback_list_cost,
-                        SUM({serving_list_cost_usd}) AS list_cost
-                      FROM {daily_table} s
-                      {serving_join}
-                      {team_filter_join}
-                      WHERE {basis_clause} AND ({scope_clause})
-                        AND s.usage_date BETWEEN :start_date AND :end_date
-                        AND ({source_clause})
-                        AND (:service_name IS NULL OR s.service_name = :service_name)
-                        AND {validity_clause} {branch_clause}
-                      GROUP BY s.resource_group_key
-                      HAVING SUM({serving_list_cost_usd}) <> 0
+                        SUM(detail_list_cost) AS detail_list_cost,
+                        SUM(fallback_list_cost) AS fallback_list_cost,
+                        SUM(list_cost) AS list_cost
+                      FROM filtered
+                      WHERE (:service_name IS NULL OR service_name = :service_name)
+                      GROUP BY resource_group_key
+                      HAVING SUM(list_cost) <> 0
                     ) g
                     """
                 ),
