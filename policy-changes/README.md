@@ -58,7 +58,10 @@ The publisher rechecks the plan within an hour of review and requires a
 serialized conditional writer covering **all** writers. A successful write
 only means published. The observer needs fresh version and digest reports
 for all independently expected instances (GCP for GSA, both GCP and Tencent
-for shared GitHub policy). Reports expire after one minute. Projection delays
+for shared GitHub policy). The rehearsal uses synthetic serialized-source digests. Live reports hash
+normalized policy and delegation settings and require a separate mapping.
+A trusted collector assigns increasing batch sequences before transport.
+Reports expire after one minute. Projection delays
 and existing credentials need their own revocation and emergency response.
 
 The local bbolt journal is single-process. Its audit events are append-only

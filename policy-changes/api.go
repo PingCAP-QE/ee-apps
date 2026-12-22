@@ -51,6 +51,7 @@ func Handler(q *Queue, reader Reader, authorize Authorize) http.Handler {
 			fail(403)
 			return
 		}
+		var change Change
 		var out any
 		code := 200
 		if op != "audit" && r.URL.RawQuery != "" {
@@ -64,7 +65,7 @@ func Handler(q *Queue, reader Reader, authorize Authorize) http.Handler {
 				fail(400)
 				return
 			}
-			out, err = q.Propose(r.Context(), reader, domain, a, r.Header.Get("Idempotency-Key"), p)
+			change, err = q.Propose(r.Context(), reader, domain, a, r.Header.Get("Idempotency-Key"), p)
 			code = 202
 		case "review":
 			var d struct {
@@ -75,7 +76,7 @@ func Handler(q *Queue, reader Reader, authorize Authorize) http.Handler {
 				fail(400)
 				return
 			}
-			out, err = q.Review(domain, a, parts[1], d.Digest, d.Decision == "approve")
+			change, err = q.Review(domain, a, parts[1], d.Digest, d.Decision == "approve")
 		case "read":
 			out, err = q.Get(domain, parts[1])
 		case "audit":
@@ -96,6 +97,9 @@ func Handler(q *Queue, reader Reader, authorize Authorize) http.Handler {
 		case err != nil:
 			fail(503)
 		default:
+			if r.Method == "POST" {
+				out = map[string]string{"id": change.ID, "digest": change.Digest}
+			}
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(out)
 		}

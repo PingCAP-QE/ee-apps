@@ -25,6 +25,7 @@ type Edit struct {
 // Observation comes from the scoped controller, never the request body.
 // Clean means the controller has durably revoked and finished cleanup.
 type Observation struct {
+	Version       string
 	UpstreamID    int64
 	Advisory      string
 	At            time.Time
@@ -64,7 +65,10 @@ func Apply(raw []byte, edit Edit, obs Observation, now time.Time) ([]byte, error
 				if !paused || !obs.Paused || !obs.Clean || (!p.NotAfter.IsZero() && !p.NotAfter.After(now)) {
 					return nil, invalid
 				}
-				n := max(obs.Generation, p.Resume[edit.Advisory])
+				if obs.Generation < p.Resume[edit.Advisory] {
+					return nil, invalid
+				}
+				n := obs.Generation
 				if n == math.MaxUint64 {
 					return nil, invalid
 				}

@@ -49,6 +49,7 @@ type Proposal struct {
 	GitHub      *gh.Edit  `json:"github,omitempty"`
 }
 type Change struct {
+	Sequence    uint64     `json:"sequence,omitempty"`
 	Coverage    string     `json:"coverage,omitempty"`
 	ObservedAt  *time.Time `json:"observedAt,omitempty"`
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
@@ -143,6 +144,9 @@ func (c Change) plan(ctx context.Context, r Reader) ([]byte, error) {
 	if c.Domain == "github" {
 		body, err = gh.Apply(base.Raw, *p.GitHub, base.Ordinary)
 	} else {
+		if p.GSA.Action == "resume" && base.Observation.Version != base.Version {
+			return nil, ErrConflict
+		}
 		body, err = gsa.Apply(base.Raw, *p.GSA, base.Observation, time.Now().UTC())
 	}
 	if err != nil {

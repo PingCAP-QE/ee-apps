@@ -158,16 +158,18 @@ func Coverage(c Change, expected []string, rows []Report, now time.Time) string 
 
 // Observe records transitions based on independently collected inventory.
 // Expiry starts at the oldest report, not the time this method was called.
-func (q *Queue) Observe(domain, id string, expected []string, rows []Report) error {
+func (q *Queue) Observe(domain, id string, sequence uint64, expected []string, rows []Report) error {
 	return q.db.Update(func(tx *bolt.Tx) error {
 		c, e := read(tx, domain, id)
 		if e != nil {
 			return e
 		}
-		if c.Status != "published" {
+		if sequence <= c.Sequence || c.Status != "published" {
 			return ErrConflict
 		}
 		now := time.Now().UTC()
+		// Assigned at collection time, before reports can be reordered in transit.
+		c.Sequence = sequence
 		state := Coverage(c, expected, rows, now)
 		previous := c.Coverage
 		at := now

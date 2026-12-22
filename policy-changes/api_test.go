@@ -59,7 +59,15 @@ func TestManagement(t *testing.T) {
 	do("POST", id+"/review", decision, Origin, 403)
 	do("POST", id+"/publish", decision, Origin, 404)
 	who = reviewer
-	do("POST", id+"/review", decision, Origin, 200)
+	receipt := do("POST", id+"/review", decision, Origin, 200)
+	ability = "propose"
+	who = author
+	replay := do("POST", "/changes", body, Origin, 202)
+	for _, data := range [][]byte{receipt, replay} {
+		if bytes.Contains(data, []byte("reviewer")) || bytes.Contains(data, []byte("proposal")) {
+			t.Error("protected receipt")
+		}
+	}
 	who = Actor{}
 	do("GET", id, nil, "", 403)
 	who = author
@@ -76,13 +84,22 @@ func TestManagement(t *testing.T) {
 	}
 	c, _ = q.Get("github", c.ID)
 	r := Report{Instance: "gcp/a", Version: c.Version, Digest: c.Target, At: time.Now()}
-	if err := q.Observe("github", c.ID, []string{"gcp/a", "tencent/b"}, []Report{r}); err != nil {
+	if err := q.Observe("github", c.ID, 1, []string{"gcp/a", "tencent/b"}, []Report{r}); err != nil {
 		t.Fatal(err)
 	}
 	b := r
 	b.Instance = "tencent/b"
-	if err := q.Observe("github", c.ID, []string{"gcp/a", "tencent/b"}, []Report{r, b}); err != nil {
+	if err := q.Observe("github", c.ID, 2, []string{"gcp/a", "tencent/b"}, []Report{r, b}); err != nil {
 		t.Fatal(err)
+	}
+	failed := b
+	failed.Failed = true
+	expected := []string{"gcp/a", "tencent/b"}
+	if q.Observe("github", c.ID, 4, expected, []Report{r, failed}) != nil || q.Observe("github", c.ID, 3, expected, []Report{r, b}) == nil {
+		t.Fatal("out of order")
+	}
+	if current, err := q.Get("github", c.ID); err != nil || current.Coverage != "partial" {
+		t.Fatal("false green")
 	}
 	events = do("GET", "/events?change="+c.ID, nil, "", 200)
 	for _, state := range []string{"published", "partial", "applied"} {
@@ -120,21 +137,32 @@ func TestGSARecovery(t *testing.T) {
 	}
 	defer func() { q.Close() }()
 	ctx := t.Context()
-	for i, action := range []string{"pause", "resume", "revise"} {
+	for i, action := range []string{"pause", "resume", "pause", "resume", "revise"} {
 		op := gsa.Edit{Upstream: "example/repo", Action: action, Advisory: adv}
-		if i == 2 {
+		if i == 4 {
 			op = gsa.Edit{Upstream: "example/repo", Action: action, Revision: "r2", LeaseSeconds: 1800, RenewBefore: 300}
 			s.base.Observation.Advisory = ""
 		}
 		p := Proposal{BaseVersion: s.base.Version, Reason: "scope fixture", GSA: &op}
+		if i == 3 {
+			if _, e := q.Propose(ctx, s, "gsa", author, key+s.base.Version, p); e == nil {
+				t.Fatal("old pause evidence")
+			}
+			s.base.Observation.Version = s.base.Version
+			if _, e := q.Propose(ctx, s, "gsa", author, key+s.base.Version, p); e == nil {
+				t.Fatal("old generation")
+			}
+			s.base.Observation.Generation = 1
+		}
 		if i == 1 {
-			if _, e := q.Propose(ctx, s, "gsa", author, key+action, p); e == nil {
+			s.base.Observation.Version = s.base.Version
+			if _, e := q.Propose(ctx, s, "gsa", author, key+s.base.Version, p); e == nil {
 				t.Fatal("early resume")
 			}
 			s.base.Observation.Paused = true
 			s.base.Observation.Clean = true
 		}
-		c, e := q.Propose(ctx, s, "gsa", author, key+action, p)
+		c, e := q.Propose(ctx, s, "gsa", author, key+s.base.Version, p)
 		if e != nil {
 			t.Fatal(e)
 		}
