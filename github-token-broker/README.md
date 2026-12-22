@@ -444,3 +444,35 @@ legacy flag, environment or JSON fallback settings are rejected.
 - The broker authenticates callers by ServiceAccount; deploy it in a namespace
   whose ServiceAccounts are trusted, and restrict network access with a
   NetworkPolicy.
+
+## Read-only policy diagnostics
+
+The optional GCP management plane is separate from the token host. `-diagnostics`
+starts only the browser service. It uses a dedicated TLS certificate, the shared
+Google audience, an expected replica count, the internal CA and a private reader
+proof. It needs no Kubernetes token, issuer private key or GSA credentials.
+Only the Envoy data plane may reach it. The management HTTPRoute must enforce
+browser identity and OpenFGA via authzd for every path before rollout. Use
+`github.policy.read` for the three GETs, and `github.policy.simulate` for the
+same-origin JSON POST. Recheck Google identity at the service. Do not forward
+Cookie or Authorization. See `api/management.openapi.yaml`.
+
+The issuer chart defaults to management disabled. Enabling it requires a TLS
+listener, network isolation and a separate Secret containing a random `proof`
+of at least 32 bytes. Use a headless Service and allow only diagnostic pods on
+9443. Recreate the proof and restart both workloads together to rotate it.
+The diagnostic service talks only to the fixed GCP reader service over verified
+TLS. The reader uses the same immutable configuration as issuance. Simulation
+calls `Policy.Authorize` locally and never invokes GitHub, GSA or the token API.
+It checks the optional policy digest, returning 409 on drift. Wildcards can
+cover the target, while additional repositories require literal grants in the
+same entry. A GSA candidate requires a separate live decision after an App
+installation miss. No diagnostic result is redeemable.
+
+Reports compare the normalized policy SHA-256 with the current projected file
+on each ready replica. A failed reload keeps the previous policy. Reported
+consistency covers the observed DNS inventory and configured replica count
+only. It cannot attest to an external provider's latest version, or to a
+different cluster. Keep private filters out of browser URLs and access logs.
+Roll back by removing the management route first, then disabling the optional
+reader and its diagnostic workload. Leave issuance and policy data in place.

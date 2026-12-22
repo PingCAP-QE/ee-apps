@@ -100,7 +100,7 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 			// without minting an unauthorized App token; after a definitive
 			// miss, GSA independently checks the caller and registration.
 			requested := authz.NormalizePermissions(payload.Permissions)
-			if canDelegateGSA(cfg.GSA, owner, repository, repositories, requested) {
+			if cfg.GSA.CanDelegate(owner, repository, repositories, requested) {
 				_, discoveryErr := s.minter.FindInstallation(ctx, owner, repository)
 				if errors.Is(discoveryErr, githubapp.ErrNoInstallation) {
 					return s.issueGSA(ctx, cfg, caller, owner, repository, repositories, requested)
@@ -134,7 +134,7 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		}, nil
 	})
 	if err != nil {
-		if errors.Is(err, githubapp.ErrNoInstallation) && canDelegateGSA(cfg.GSA, owner, repository, repositories, permissions) {
+		if errors.Is(err, githubapp.ErrNoInstallation) && cfg.GSA.CanDelegate(owner, repository, repositories, permissions) {
 			return s.issueGSA(ctx, cfg, caller, owner, repository, repositories, permissions)
 		}
 		return nil, s.appFailure(caller, owner, repository, err)
@@ -156,12 +156,6 @@ func (s *Token) Issue(ctx context.Context, payload *tokenapi.TokenPayload) (*tok
 		result.InstallationID = &installationID
 	}
 	return result, nil
-}
-
-func canDelegateGSA(cfg config.GSA, owner, repository string, repositories []string, permissions map[string]string) bool {
-	return cfg.URL != "" && cfg.MatchesRepository(owner+"/"+repository) &&
-		len(repositories) == 1 && strings.EqualFold(repositories[0], repository) &&
-		len(permissions) == 1 && permissions["contents"] == "read"
 }
 
 func (s *Token) issueGSA(ctx context.Context, cfg *config.Config, caller authz.Caller, owner, repository string, repositories []string, permissions map[string]string) (*tokenapi.TokenResult, error) {

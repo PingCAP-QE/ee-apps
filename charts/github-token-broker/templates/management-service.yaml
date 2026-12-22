@@ -1,0 +1,15 @@
+{{- if .Values.management.enabled }}
+{{- if or (not .Values.networkPolicy.enabled) (not .Values.server.tls.enabled) (eq (int .Values.server.tls.port) 9443) }}
+{{- fail "management requires network policy and native TLS on a different port" }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "github-token-broker.fullname" . }}-readers
+spec:
+  clusterIP: None
+  selector:
+    {{- include "github-token-broker.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: reader, port: 9443, targetPort: reader, protocol: TCP}
+{{- end }}
