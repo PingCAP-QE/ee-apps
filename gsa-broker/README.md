@@ -21,8 +21,15 @@ go vet ./...
 go build ./...
 ```
 
-The module uses the Go standard library. Its Skaffold configuration follows the
-repository's Ko build path; PR builds do not push images. Normal release builds
+The catalog and credential HTTP APIs are defined in `internal/service/design`.
+After editing the design, run `go generate ./internal` and commit the generated
+service and HTTP server code, OpenAPI documents, and Goa version metadata in
+`internal/service/gen`.
+
+GitHub operations use `go-github/v93` and require Go 1.26 or later.
+
+The Skaffold configuration follows the
+repository's Ko build path. PR builds do not push images. Normal release builds
 publish the trusted controller image through the existing release workflow.
 
 ## Configure and run
@@ -181,3 +188,52 @@ patterns. Checkout uses its projected Kubernetes identity instead of a source-PA
 Secret. The trusted controller and operator CLI retain their configured credentials
 for reconciliation and source-pin validation. Publishing this service does not
 enable common tibuild GSA creation.
+
+### Optional read-only management API
+
+The default process has no management listener. To enable the
+[GET API](api/management.openapi.yaml), supply a separate `-management-listen`,
+`-management-tls-cert`, `-management-tls-key`, `-management-audience` (Google
+client ID), `-management-reader` (one verified Workspace email) and
+`-management-upstream` (one approved numeric repository ID). Restrict ingress
+to the gateway before enabling the listener. Use authenticated backend TLS,
+remove cookies and Authorization at the route and forward only the OIDC ID
+token in `X-Gsa-Id-Token`. The service verifies that token again.
+
+After each round the single writer atomically publishes a detached summary.
+A missing scope, startup or a failed configuration reload returns 503. A
+partial round is marked incomplete. Always display observation age and treat
+readiness as historical. Only the credential API can determine eligibility.
+A reader cannot enable discovery, change policy, refresh a lease or request
+credentials. To withdraw access remove the route, then the listener flags.
+Keep the ledger, its single writer and the v2-compatible image.
+
+## Advisory fork API
+
+Set `-catalog-listen` (or `GSA_CATALOG_LISTEN`) to enable the dedicated HTTPS
+listener. It uses the same TLS files as the credential listener. Requests to
+`GET /v1/upstreams/{upstream}/advisory-forks` use an `owner~repository` key such as
+`pingcap~tidb`. A proxy can publish the API under any external prefix.
+
+The response lists advisory IDs, private fork repositories and open PR
+numbers observed on each fork. It includes currently access-ready forks
+with a fresh automatic discovery snapshot, even when a fork has no open
+PRs. A fork onboarded solely by fixed registration has no discovery snapshot
+and is absent.
+
+```json
+{
+  "forks": [
+    {
+      "advisoryId": "GHSA-aaaa-bbbb-cccc",
+      "repository": "example/private-fork",
+      "openPullRequestNumbers": [7]
+    }
+  ]
+}
+```
+
+Deploy the listener behind an authenticating gateway and restrict direct
+network access to the gateway. Repository grants belong in the gateway's
+authorization service. Broker reads its config and ledger to produce the
+catalog for the requested upstream.

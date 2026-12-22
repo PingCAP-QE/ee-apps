@@ -409,8 +409,11 @@ func summarize(pulls []Pull, upstreamID int64, f Repository) ([]PullSummary, boo
 		seen[pr.Number] = true
 		// Match the fixed-SHA build path: only a private-fork head may trigger
 		// initial access. Closed PRs may have lost their source repository.
-		open = open || (pr.State == "open" && pr.Head.Repo != nil && pr.Head.Repo.ID == f.ID)
-		result = append(result, PullSummary{pr.Number, pr.State, pr.Base.Ref, pr.Head.SHA, pr.UpdatedAt})
+		forkHead := pr.Head.Repo != nil && pr.Head.Repo.ID == f.ID
+		open = open || (pr.State == "open" && forkHead)
+		result = append(result, PullSummary{
+			Number: pr.Number, State: pr.State, Base: pr.Base.Ref, Head: pr.Head.SHA, UpdatedAt: pr.UpdatedAt, ForkHead: forkHead,
+		})
 	}
 	return result, open, nil
 }

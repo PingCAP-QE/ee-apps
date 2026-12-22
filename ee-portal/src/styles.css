@@ -116,6 +116,16 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 }
 
 .page-heading { justify-content: space-between; margin-bottom: 22px; }
+.build-scenarios { display: flex; gap: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--mui-palette-divider); }
+.build-scenarios a {
+  padding: 10px 2px;
+  border-bottom: 2px solid transparent;
+  color: var(--mui-palette-text-secondary);
+  font-size: .875rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.build-scenarios a[aria-current="page"] { color: var(--mui-palette-primary-main); border-bottom-color: currentColor; }
 .back-link { font-size: .875rem; font-weight: 600; text-decoration: none; margin-bottom: 15px; }
 .back-link:hover, .build-id:hover { text-decoration: underline; }
 
@@ -344,9 +354,9 @@ body:has(.session-check) :is(.app-header, main, .MuiModal-root:not(.MuiDialog-ro
   pointer-events: none;
 }
 
-.app-header:has(.delivery-link) nav { display: flex; gap: 18px; }
+.app-header:has(.delivery-link, .gsa-link) nav { display: flex; gap: 18px; }
 @media (max-width: 700px) {
-  .app-header:has(.delivery-link) { flex-wrap: wrap; gap: 4px; padding-top: 8px; }
-  .app-header:has(.delivery-link) nav { order: 3; width: 100%; }
-  .app-header:has(.delivery-link) .app-nav-link { min-height: 42px; }
+  .app-header:has(.delivery-link, .gsa-link) { flex-wrap: wrap; gap: 4px; padding-top: 8px; }
+  .app-header:has(.delivery-link, .gsa-link) nav { order: 3; width: 100%; }
+  .app-header:has(.delivery-link, .gsa-link) .app-nav-link { min-height: 42px; }
 }

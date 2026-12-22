@@ -1,4 +1,6 @@
 import type { BuildCapability, CreateBuildRequest } from "../api/devbuild";
+import type { GSABuildSource } from "../api/gsa";
+import type { BuildScenario } from "./buildScenarios";
 
 export const refKinds = {
   branch: { label: "Branch", placeholder: "master" },
@@ -64,7 +66,7 @@ export function normalizedGitRef(kind: RefKind, input: string) {
   return validRefName(value) ? ref : undefined;
 }
 
-export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability): FormErrors {
+export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability, gsaSources?: GSABuildSource[]): FormErrors {
   const errors: FormErrors = {};
   if (!product) errors.product = "Choose a product.";
   if (product && !product.editions.includes(draft.edition)) {
@@ -73,11 +75,15 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability)
   if (product && !editionPlatforms(product, draft.edition).includes(draft.platform)) {
     errors.platform = "Choose a supported platform.";
   }
-  if (!normalizedGitRef(draft.kind, draft.gitRef)) {
+  if (gsaSources) {
+    const source = gsaSources.find(({ repository }) => repository === draft.githubRepo);
+    if (!source) errors.githubRepo = "Choose a GSA repository.";
+    if (!source?.pullNumbers.includes(Number(draft.gitRef))) errors.gitRef = "Choose an open pull request.";
+  } else if (!normalizedGitRef(draft.kind, draft.gitRef)) {
     const guidance = { branch: "branch name", tag: "tag name", pull: "positive pull request number", commit: "40-character commit SHA" };
     errors.gitRef = `Enter a valid ${guidance[draft.kind]}.`;
   }
-  if (draft.githubRepo && !editionRepositories(product, draft.edition).includes(draft.githubRepo)) {
+  if (!gsaSources && draft.githubRepo && !editionRepositories(product, draft.edition).includes(draft.githubRepo)) {
     errors.githubRepo = "Choose a repository supported by this edition.";
   }
   if (Array.from(draft.version.trim()).length > 128 || /\p{Cc}/u.test(draft.version.trim())) {
@@ -95,12 +101,13 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability)
   return errors;
 }
 
-export function toCreateBuildRequest(draft: BuildDraft): CreateBuildRequest {
+export function toCreateBuildRequest(draft: BuildDraft, scenario: BuildScenario): CreateBuildRequest {
   return {
     product: draft.product as CreateBuildRequest["product"],
     edition: draft.edition as CreateBuildRequest["edition"],
     platform: draft.platform as CreateBuildRequest["platform"],
-    gitRef: normalizedGitRef(draft.kind, draft.gitRef)!,
+    scenario: scenario === "gsa" ? scenario : undefined,
+    gitRef: normalizedGitRef(scenario === "gsa" ? "pull" : draft.kind, draft.gitRef)!,
     githubRepo: draft.githubRepo || undefined,
     version: draft.version.trim() || undefined,
     pluginGitRef: draft.pluginGitRef.trim() || undefined,

@@ -10,6 +10,14 @@ on:
         description: Enable Delivery Approval with independent sign-in (requires the live approval API)
         type: boolean
         default: false
+      gsa:
+        description: Enable the read-only GSA pilot (requires the shared gateway session)
+        type: boolean
+        default: false
+      hold_gsa_builds:
+        description: Hide TiBuild GSA builds until the independent fork catalog is live
+        type: boolean
+        default: false
       delivery_shared:
         description: Enable Delivery Approval with shared sign-in (requires the shared gateway policy)
         type: boolean
@@ -22,6 +30,7 @@ on:
       - charts/ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
       - delivery-approval/api/openapi.yaml
+      - gsa-broker/api/management.openapi.yaml
   push:
     branches: [main]
     paths:
@@ -29,6 +38,7 @@ on:
       - ee-portal/**
       - tibuild/internal/service/gen/http/openapi3.yaml
       - delivery-approval/api/openapi.yaml
+      - gsa-broker/api/management.openapi.yaml
 
 permissions:
   contents: read
@@ -39,6 +49,8 @@ concurrency:
 
 # Test the same configuration we publish. A push never activates Delivery.
 env:
+  VITE_HOLD_GSA_BUILDS: ${{ github.event_name == 'workflow_dispatch' && inputs.hold_gsa_builds && 'true' || 'false' }}
+  VITE_GSA: ${{ github.event_name == 'workflow_dispatch' && inputs.gsa && 'true' || 'false' }}
   VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && (inputs.delivery || inputs.delivery_shared) && 'true' || 'false' }}
   VITE_DELIVERY_SHARED: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery_shared && 'true' || 'false' }}
 
@@ -66,6 +78,7 @@ jobs:
       - name: Check the Delivery contract when available
         if: hashFiles('delivery-approval/api/openapi.yaml') != ''
         run: npm run api:delivery && git diff --exit-code -- src/features/delivery/schema.d.ts
+      - run: npm run api:gsa && git diff --exit-code -- src/features/gsa/schema.d.ts
       - name: Test opt-in Delivery pages
         if: github.event_name == 'pull_request'
         env:
@@ -76,6 +89,8 @@ jobs:
         env:
           VITE_DELIVERY: 'true'
           VITE_DELIVERY_SHARED: 'true'
+          VITE_GSA: 'true'
+          VITE_HOLD_GSA_BUILDS: 'true'
         run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal
   publish:
