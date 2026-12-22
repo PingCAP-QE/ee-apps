@@ -1,11 +1,9 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { components } from "../src/features/tibuild/api/schema";
 
-const logoutLabel = process.env.VITE_GSA === "true"
-  ? (process.env.VITE_DELIVERY_SHARED === "true" ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
-  : process.env.VITE_DELIVERY_SHARED === "true"
-  ? "Sign out of EE Portal, TiBuild and Delivery Approval"
-  : "Sign out of EE Portal and TiBuild";
+const sessionApps = ["EE Portal", "TiBuild", process.env.VITE_DELIVERY_SHARED === "true" && "Delivery Approval",
+  process.env.VITE_GSA === "true" && "GSA", process.env.VITE_GITHUB_POLICY === "true" && "GitHub policy"].filter(Boolean);
+const logoutLabel = "Sign out of " + sessionApps.slice(0, -1).join(", ") + " and " + sessionApps[sessionApps.length-1];
 
 // Exercise Portal navigation against the existing TiBuild API.
 const build = {

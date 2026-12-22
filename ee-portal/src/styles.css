@@ -354,9 +354,9 @@ body:has(.session-check) :is(.app-header, main, .MuiModal-root:not(.MuiDialog-ro
   pointer-events: none;
 }
 
-.app-header:has(.delivery-link, .gsa-link) nav { display: flex; gap: 18px; }
+.app-header:has(.delivery-link, .gsa-link, .github-link) nav { display: flex; gap: 18px; }
 @media (max-width: 700px) {
-  .app-header:has(.delivery-link, .gsa-link) { flex-wrap: wrap; gap: 4px; padding-top: 8px; }
-  .app-header:has(.delivery-link, .gsa-link) nav { order: 3; width: 100%; }
-  .app-header:has(.delivery-link, .gsa-link) .app-nav-link { min-height: 42px; }
+  .app-header:has(.delivery-link, .gsa-link, .github-link) { flex-wrap: wrap; gap: 4px; padding-top: 8px; }
+  .app-header:has(.delivery-link, .gsa-link, .github-link) nav { order: 3; width: 100%; }
+  .app-header:has(.delivery-link, .gsa-link, .github-link) .app-nav-link { min-height: 42px; }
 }

@@ -10,6 +10,10 @@ on:
         description: Enable Delivery Approval with independent sign-in (requires the live approval API)
         type: boolean
         default: false
+      github_policy:
+        description: Enable GCP policy diagnostics behind the GitHub policy HTTPRoute
+        type: boolean
+        default: false
       gsa:
         description: Enable the read-only GSA pilot (requires the shared gateway session)
         type: boolean
@@ -31,6 +35,7 @@ on:
       - tibuild/internal/service/gen/http/openapi3.yaml
       - delivery-approval/api/openapi.yaml
       - gsa-broker/api/management.openapi.yaml
+      - github-token-broker/api/management.openapi.yaml
   push:
     branches: [main]
     paths:
@@ -39,6 +44,7 @@ on:
       - tibuild/internal/service/gen/http/openapi3.yaml
       - delivery-approval/api/openapi.yaml
       - gsa-broker/api/management.openapi.yaml
+      - github-token-broker/api/management.openapi.yaml
 
 permissions:
   contents: read
@@ -51,6 +57,7 @@ concurrency:
 env:
   VITE_HOLD_GSA_BUILDS: ${{ github.event_name == 'workflow_dispatch' && inputs.hold_gsa_builds && 'true' || 'false' }}
   VITE_GSA: ${{ github.event_name == 'workflow_dispatch' && inputs.gsa && 'true' || 'false' }}
+  VITE_GITHUB_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.github_policy && 'true' || 'false' }}
   VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && (inputs.delivery || inputs.delivery_shared) && 'true' || 'false' }}
   VITE_DELIVERY_SHARED: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery_shared && 'true' || 'false' }}
 
@@ -78,6 +85,7 @@ jobs:
       - name: Check the Delivery contract when available
         if: hashFiles('delivery-approval/api/openapi.yaml') != ''
         run: npm run api:delivery && git diff --exit-code -- src/features/delivery/schema.d.ts
+      - run: npm run api:github && git diff --exit-code -- src/features/github/schema.d.ts
       - run: npm run api:gsa && git diff --exit-code -- src/features/gsa/schema.d.ts
       - name: Test opt-in Delivery pages
         if: github.event_name == 'pull_request'
@@ -90,6 +98,7 @@ jobs:
           VITE_DELIVERY: 'true'
           VITE_DELIVERY_SHARED: 'true'
           VITE_GSA: 'true'
+          VITE_GITHUB_POLICY: 'true'
           VITE_HOLD_GSA_BUILDS: 'true'
         run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal

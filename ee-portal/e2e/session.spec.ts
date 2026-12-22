@@ -1,10 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-const logoutLabel = process.env.VITE_GSA === "true"
-  ? (process.env.VITE_DELIVERY_SHARED === "true" ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
-  : process.env.VITE_DELIVERY_SHARED === "true"
-  ? "Sign out of EE Portal, TiBuild and Delivery Approval"
-  : "Sign out of EE Portal and TiBuild";
+const sessionApps = ["EE Portal", "TiBuild", process.env.VITE_DELIVERY_SHARED === "true" && "Delivery Approval",
+  process.env.VITE_GSA === "true" && "GSA", process.env.VITE_GITHUB_POLICY === "true" && "GitHub policy"].filter(Boolean);
+const logoutLabel = "Sign out of " + sessionApps.slice(0, -1).join(", ") + " and " + sessionApps[sessionApps.length-1];
 
 test("concurrent expired requests show one prompt without a redirect loop", async ({page}) => {
   await page.route("**/tibuild/api/v2/**", r => r.fulfill({status:401}));
