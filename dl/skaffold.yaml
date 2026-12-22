@@ -3,6 +3,9 @@ kind: Config
 metadata:
   name: dl
 build:
+  tagPolicy:
+    envTemplate:
+      template: '{{ replace "-g" ".g" (cmd "bash" "-c" "git describe --tags --always") }}'
   platforms: ["linux/amd64", "linux/arm64"]
   artifacts:
     - image: dl
