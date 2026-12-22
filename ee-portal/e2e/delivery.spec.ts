@@ -369,6 +369,17 @@ test.describe("historical delivery links", () => {
       await expect(page.getByRole("button", { name: "Submit request" })).toHaveCount(0);
     }
   });
+  test("unavailable artifact types cannot open the file form", async ({ page }) => {
+    await setup(page);
+    const fileQuery = "repository=r.example.org%2Fpd&tag=v1&file=pd.tar.gz";
+    await page.goto("/web/delivery/new?artifact=file&" + fileQuery);
+    await expect(page.getByRole("textbox", { name: "Files" })).toHaveValue("r.example.org/pd v1 pd.tar.gz");
+    for (const artifact of ["image", "other", "file&artifact=image"]) {
+      await page.goto("/web/delivery/new?artifact=" + artifact + "&" + fileQuery);
+      await expect(page.getByText(/unavailable artifact type/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Submit request" })).toHaveCount(0);
+    }
+  });
   test("a shared-session card opens and approves with TiBuild unavailable", async ({ page }) => {
     test.skip(process.env.VITE_DELIVERY_SHARED !== "true", "after E7 only");
     await setup(page, true);

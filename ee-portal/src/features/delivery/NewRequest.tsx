@@ -12,6 +12,18 @@ const lifetimePresets = [1800, 3600, 7200, 14400, 28800, 86400, 259200, 604800];
 
 export function NewRequest({ me }: { me: Account }) {
   const [params] = useSearchParams();
+  const artifactTypes = params.getAll("artifact");
+  if (artifactTypes.length > 1 || (artifactTypes.length === 1 && artifactTypes[0] !== "file")) {
+    return (
+      <Alert severity="warning">
+        This delivery link uses an unavailable artifact type. <Link to="/delivery/requests">View requests</Link>
+      </Alert>
+    );
+  }
+  return <FileRequest me={me} params={params} />;
+}
+
+function FileRequest({ me, params }: { me: Account; params: URLSearchParams }) {
   const ref = params.get("buildId");
   const id = Number(ref);
   const draft = legacyDraft(params);

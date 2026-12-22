@@ -121,3 +121,16 @@ TiBuild data. Keep Portal details available once new card links are issued.
 The old root query accepts repository, tag, file, files and note as a draft.
 Check every target before submitting. Neither the query nor the request ID
 grants permission.
+
+### Delivery URLs
+
+- `/web/delivery/new` is the shared entry point for new delivery requests.
+  Links without `artifact` open the file form, including existing TiBuild
+  links with `repository`, `tag` and `file`, and the `buildId` file picker.
+  `artifact=file` also selects the file form. Reserve `artifact=image` for a
+  future container image form on the same path. Publish image links once that
+  form is available. Unavailable or repeated artifact types show a message.
+- `/web/delivery/requests/{id}` is the permanent address for a submitted
+  request. Existing links and approval cards keep working as artifact types
+  are added. When adding a type, render its details using the artifact type
+  returned by the request API. Treat responses without a type as file requests.
