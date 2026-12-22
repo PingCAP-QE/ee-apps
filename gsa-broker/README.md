@@ -25,6 +25,8 @@ The catalog and credential HTTP APIs are defined in `internal/service/design`.
 After editing the design, run `go generate ./internal` and commit the generated
 code and OpenAPI documents in `internal/service/gen`.
 
+GitHub operations use `go-github/v93` and require Go 1.26 or later.
+
 The Skaffold configuration follows the
 repository's Ko build path. PR builds do not push images. Normal release builds
 publish the trusted controller image through the existing release workflow.

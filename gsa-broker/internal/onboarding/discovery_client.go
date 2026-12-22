@@ -3,61 +3,70 @@ package onboarding
 import (
 	"context"
 	"errors"
-	"net/url"
+	"net/http"
 	"strings"
+
+	"github.com/google/go-github/v93/github"
 )
 
-// Both lists use Link pagination. Advisory cursors are opaque. Rebuild every
-// request against the original repository path, never a server-provided host.
-func listPages[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
+// Use the SDK's parsed page values to reconstruct each request against the
+// original repository. A missing, ambiguous, or repeated next value fails closed.
+func listDiscoveryPages[T any, Cursor comparable](
+	fetch func(Cursor) ([]T, *github.Response, error),
+	nextValue func(*github.Response) Cursor,
+) ([]T, error) {
 	var all []T
-	seen := map[string]bool{}
-	for len(seen) < 100 {
-		request := path + "?" + query.Encode()
-		if seen[request] {
-			break
-		}
-		seen[request] = true
-		var page []T
-		receipt, err := c.call(ctx, "GET", request, nil, &page)
-		if err != nil {
+	var cursor, zero Cursor
+	seen := make(map[Cursor]bool)
+	for len(seen) < 100 && !seen[cursor] {
+		seen[cursor] = true
+		page, resp, err := fetch(cursor)
+		if err := githubError(resp, err); err != nil {
 			return nil, err
 		}
-		if receipt.Status != 200 || page == nil {
+		if resp.StatusCode != http.StatusOK || page == nil {
 			return nil, errors.New("invalid_discovery_list")
 		}
 		all = append(all, page...)
-		next := false
-		for _, link := range strings.Split(receipt.Link, ",") {
-			raw, attrs, ok := strings.Cut(strings.TrimSpace(link), ";")
-			if !ok || !strings.Contains(attrs, `rel="next"`) {
-				continue
-			}
-			u, err := url.Parse(strings.Trim(raw, "<>"))
-			if err != nil || next {
-				return nil, errors.New("invalid_discovery_link")
-			}
-			field := "after"
-			if strings.HasSuffix(path, "/pulls") {
-				field = "page"
-			}
-			cursor := u.Query().Get(field)
-			if cursor == "" {
+		cursor = nextValue(resp)
+		switch strings.Count(resp.Header.Get("Link"), `rel="next"`) {
+		case 0:
+			return all, nil
+		case 1:
+			if cursor == zero {
 				return nil, errors.New("invalid_discovery_cursor")
 			}
-			query.Set(field, cursor)
-			next = true
-		}
-		if !next {
-			return all, nil
+		default:
+			return nil, errors.New("invalid_discovery_link")
 		}
 	}
 	return nil, errors.New("github_pagination_incomplete")
 }
 
 func (c *Client) Drafts(ctx context.Context, upstream string) ([]Advisory, error) {
-	return listPages[Advisory](ctx, c, "/repos/"+upstream+"/security-advisories", url.Values{"state": {"draft"}, "per_page": {"30"}})
+	owner, repo, _ := strings.Cut(upstream, "/")
+	advisories, err := listDiscoveryPages(
+		func(after string) ([]*github.SecurityAdvisory, *github.Response, error) {
+			return c.github.SecurityAdvisories.ListRepositorySecurityAdvisories(ctx, owner, repo, &github.ListRepositorySecurityAdvisoriesOptions{
+				State:             "draft",
+				ListCursorOptions: github.ListCursorOptions{PerPage: 30, After: after},
+			})
+		},
+		func(resp *github.Response) string { return resp.After },
+	)
+	return projectList(advisories, projectAdvisory), err
 }
+
 func (c *Client) Pulls(ctx context.Context, fork string) ([]Pull, error) {
-	return listPages[Pull](ctx, c, "/repos/"+fork+"/pulls", url.Values{"state": {"all"}, "per_page": {"30"}})
+	owner, repo, _ := strings.Cut(fork, "/")
+	pulls, err := listDiscoveryPages(
+		func(page int) ([]*github.PullRequest, *github.Response, error) {
+			return c.github.PullRequests.List(ctx, owner, repo, &github.PullRequestListOptions{
+				State:       "all",
+				ListOptions: github.ListOptions{PerPage: 30, Page: page},
+			})
+		},
+		func(resp *github.Response) int { return resp.NextPage },
+	)
+	return projectList(pulls, projectPull), err
 }
