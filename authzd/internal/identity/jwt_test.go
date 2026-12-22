@@ -57,20 +57,24 @@ func TestJWTVerifierValidatesSignatureIssuerAudienceAndExpiry(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		claims map[string]any
-		want   string
+		domain string
+		email  string
 	}{
-		{"verified workspace", map[string]any{"hd": "example.com", "email": "user@EXAMPLE.COM", "email_verified": true}, "example.com"},
-		{"email only", map[string]any{"email": "user@example.com", "email_verified": true}, ""},
-		{"different workspace", map[string]any{"hd": "other.com", "email": "user@example.com", "email_verified": true}, ""},
-		{"different email domain", map[string]any{"hd": "example.com", "email": "user@other.com", "email_verified": true}, ""},
-		{"subdomain email", map[string]any{"hd": "example.com", "email": "user@sub.example.com", "email_verified": true}, ""},
-		{"unverified email", map[string]any{"hd": "example.com", "email": "user@example.com", "email_verified": false}, ""},
+		{"verified workspace", map[string]any{"hd": "example.com", "email": "User@EXAMPLE.COM", "email_verified": true}, "example.com", "user@example.com"},
+		{"email only", map[string]any{"email": "user@example.com", "email_verified": true}, "", ""},
+		{"different workspace", map[string]any{"hd": "other.com", "email": "user@example.com", "email_verified": true}, "", ""},
+		{"different email domain", map[string]any{"hd": "example.com", "email": "user@other.com", "email_verified": true}, "", ""},
+		{"subdomain email", map[string]any{"hd": "example.com", "email": "user@sub.example.com", "email_verified": true}, "", ""},
+		{"unverified email", map[string]any{"hd": "example.com", "email": "user@example.com", "email_verified": false}, "", ""},
+		{"string verification flag", map[string]any{"hd": "example.com", "email": "user@example.com", "email_verified": "true"}, "", ""},
+		{"OpenFGA userset syntax", map[string]any{"hd": "example.com", "email": "user#member@example.com", "email_verified": true}, "example.com", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			signed := signedToken(t, privateKey, googleIssuer, []string{"authzd-test"}, time.Now().Add(time.Minute), tc.claims)
 			principal, err := verifier.Verify(ctx, signed)
-			if err != nil || principal.GoogleWorkspaceDomain != tc.want {
-				t.Fatalf("Verify returned workspace %q and error %v, want %q", principal.GoogleWorkspaceDomain, err, tc.want)
+			if err != nil || principal.GoogleWorkspaceDomain != tc.domain || principal.GoogleWorkspaceEmail != tc.email {
+				t.Fatalf("Verify returned workspace %q, email %q and error %v, want %q and %q",
+					principal.GoogleWorkspaceDomain, principal.GoogleWorkspaceEmail, err, tc.domain, tc.email)
 			}
 		})
 	}

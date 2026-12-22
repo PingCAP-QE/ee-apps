@@ -23,16 +23,19 @@ type Config struct {
 	Routes  []Rule `json:"routes"`
 }
 
+const PrincipalGoogleWorkspaceEmail = "google_workspace_email"
+
 type Rule struct {
-	ID       string  `json:"id"`
-	Host     string  `json:"host"`
-	Route    string  `json:"route"`
-	Method   string  `json:"method"`
-	Path     string  `json:"path"`
-	Priority int     `json:"priority"`
-	Mode     string  `json:"mode"`
-	Checks   []Check `json:"checks"`
-	segments []segment
+	ID              string  `json:"id"`
+	Host            string  `json:"host"`
+	Route           string  `json:"route"`
+	Method          string  `json:"method"`
+	Path            string  `json:"path"`
+	Priority        int     `json:"priority"`
+	Mode            string  `json:"mode"`
+	PrincipalSource string  `json:"principal_source,omitempty"`
+	Checks          []Check `json:"checks"`
+	segments        []segment
 }
 
 type Check struct {
@@ -159,6 +162,9 @@ func (r *Registry) Match(req Request) (Match, bool) {
 }
 
 func validateRule(r *Rule) error {
+	if r.PrincipalSource != "" && r.PrincipalSource != PrincipalGoogleWorkspaceEmail {
+		return errors.New("principal_source must be google_workspace_email or omitted")
+	}
 	if !identifier.MatchString(r.ID) || !identifier.MatchString(r.Route) {
 		return errors.New("id and route must be stable identifiers")
 	}
