@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/catalog"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/credentials"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
@@ -24,6 +25,7 @@ func main() {
 	interval := flag.Duration("interval", time.Minute, "reconciliation interval (at least 10s)")
 	once := flag.Bool("once", false, "reconcile once and exit")
 	listen := flag.String("credential-listen", "", "optional internal HTTPS credential listener; empty disables it")
+	catalogAudience := flag.String("catalog-audience", os.Getenv("GSA_CATALOG_AUDIENCE"), "Google OAuth client ID for the optional EE Portal directory")
 	policy := flag.String("credential-policy", "", "relay and original caller allowlist JSON")
 	certFile := flag.String("credential-tls-cert", "", "internal service TLS certificate")
 	keyFile := flag.String("credential-tls-key", "", "internal service TLS private key")
@@ -34,6 +36,10 @@ func main() {
 	}
 	if *listen != "" && *interval > credentials.MaxReconcileInterval {
 		fmt.Fprintln(os.Stderr, "credential_interval_too_long")
+		os.Exit(1)
+	}
+	if *catalogAudience != "" && *listen == "" {
+		fmt.Fprintln(os.Stderr, "catalog_requires_https_listener")
 		os.Exit(1)
 	}
 	store, err := onboarding.OpenStore(*ledgerPath)
@@ -67,7 +73,24 @@ func main() {
 			fmt.Fprintln(os.Stderr, "credential_listener_unavailable")
 			os.Exit(1)
 		}
-		server := &http.Server{Handler: credentials.NewHandler(credentials.Options{SnapshotGuard: store.SnapshotGuard(), ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
+		ledger := filepath.Join(*ledgerPath, "ledger.json")
+		credentialHandler := credentials.NewHandler(credentials.Options{
+			SnapshotGuard: store.SnapshotGuard(), ConfigFile: *configPath, LedgerFile: ledger, PolicyFile: *policy, Reviewer: reviewer,
+		})
+		handler := credentialHandler
+		if *catalogAudience != "" {
+			catalogHandler := catalog.NewHandler(catalog.Options{
+				ConfigFile: *configPath, LedgerFile: ledger, VerifySubject: catalog.GoogleSubject(ctx, *catalogAudience),
+			})
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == catalog.Path {
+					catalogHandler.ServeHTTP(w, r)
+					return
+				}
+				credentialHandler.ServeHTTP(w, r)
+			})
+		}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 		go func() {
 			if err := server.Serve(tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert})); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				fmt.Fprintln(os.Stderr, "credential_listener_stopped")

@@ -1,12 +1,13 @@
 import { deliveryEnabled } from "../../../app/navigation";
 import { targets } from "../../delivery/api";
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
-import { Alert, Button, LinearProgress } from "@mui/material";
+import { Alert, Button, Chip, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
+import { buildScenarios } from "./buildScenarios";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
 
 export function BuildDetail({ buildID }: { buildID: string }) {
@@ -26,15 +27,18 @@ export function BuildDetail({ buildID }: { buildID: string }) {
     },
   });
   const build = query.isError ? undefined : query.data;
+  const gsa = build?.spec.scenario === "gsa";
+  const { path, label } = buildScenarios[gsa ? "gsa" : "dev"];
   const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
   return (
     <>
-      <Link to={{ pathname: "/tibuild", search: listParams.toString() }} className="back-link">
-        <ArrowBackRounded aria-hidden="true" fontSize="inherit" /> Development builds
+      <Link to={{ pathname: path, search: listParams.toString() }} className="back-link">
+        <ArrowBackRounded aria-hidden="true" fontSize="inherit" /> {label}
       </Link>
       <div className="page-heading">
         <div className="heading-with-status">
           <h1>{missing ? "Build not found" : `Build #${id}`}</h1>
+          {gsa && <Chip label="GSA" size="small" variant="outlined" />}
           {build && !missing && <BuildStatusChip status={build.status.status} />}
         </div>
         {build && !missing && (

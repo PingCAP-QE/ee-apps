@@ -21,8 +21,8 @@ go vet ./...
 go build ./...
 ```
 
-The module uses the Go standard library. Its Skaffold configuration follows the
-repository's Ko build path; PR builds do not push images. Normal release builds
+Its Skaffold configuration follows the repository's Ko build path. PR builds
+do not push images. Normal release builds
 publish the trusted controller image through the existing release workflow.
 
 ## Configure and run
@@ -181,3 +181,28 @@ patterns. Checkout uses its projected Kubernetes identity instead of a source-PA
 Secret. The trusted controller and operator CLI retain their configured credentials
 for reconciliation and source-pin validation. Publishing this service does not
 enable common tibuild GSA creation.
+
+## EE Portal build-source directory
+
+When the HTTPS listener is enabled, set `GSA_CATALOG_AUDIENCE` to the EE Portal
+Google OAuth client ID to serve `GET /web/api/gsa/build-sources`. The broker
+verifies the forwarded Google ID token in `X-EE-Portal-ID-Token` and requires
+the PingCAP Workspace domain. Grant readers by Google subject and exact
+upstream repository in the existing private configuration. Omit
+`catalog_readers` to deny directory reads. Add the field after upgrading
+the broker, since earlier versions reject it. Remove the field before
+rolling back to one of those versions.
+
+```json
+{
+  "catalog_readers": {"123456789012345678901": ["owner/upstream"]}
+}
+```
+
+The endpoint returns repository names, upstream names and eligible open PR
+numbers from the most recent automatic discovery snapshots. An approved
+directory reader can discover active forks of each granted upstream.
+Only source-ready observations within three minutes are listed. A fork
+onboarded solely by fixed registration has no discovery snapshot and is
+absent. The directory never returns PR bodies, SHAs or credentials. TiBuild
+still evaluates create permissions and resolves the selected PR at submission.
