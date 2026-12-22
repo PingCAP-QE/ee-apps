@@ -16,7 +16,7 @@ async function fixture(page: Page) {
     if (path.endsWith("/me")) return r.fulfill({json:{email:"reader@example.test"}});
     const now = new Date().toISOString();
     if (path.includes("/github-broker/")) {
-      const entries = state.single ? [grant] : [grant,{...grant,entry:2,repositories:["docs"]}];
+      const entries = state.single ? [grant] : [grant,{...grant,entry:2,repositories:["Zebra","alpha"]}];
       const report = {digest, target:digest, instance:"one",observedAt:now, attemptedAt:now,loadedAt:now};
       if (path.endsWith("/status")) return r.fulfill({json:{cluster:"gcp",expected:1,discovered:1,coverage:"consistent",observedAt:now,reports:[report]}});
       if (path.endsWith("/policies")) return r.fulfill({json:{digest,entries,total:entries.length}});
@@ -111,7 +111,7 @@ test("discard draft on navigation and suppress previews when GitHub read access 
   await open.click();
   await page.getByLabel("Workload caller").fill("ci/runner");
   await page.getByLabel("Repository owner").fill("example");
-  await page.getByLabel("Repository names").fill("demo");
+  await page.getByLabel("Repository names").fill("zebra, alpha");
   await expect(page.getByText(/grant already exists/)).toBeVisible();
   await page.getByLabel("Repository names").fill(sentinel);
   await page.getByLabel("Permission ceiling").fill("contents:read, contents:write");

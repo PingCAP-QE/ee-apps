@@ -37,7 +37,7 @@ function Edit({entries,action,prior}: {entries:Grant[];action:Action;prior?:Gran
     new Set(permissions.map(v=>v.split(":")[0])).size!==permissions.length ?
       "Use distinct permission names with read or write levels." :
     entries.some(g=>callerName(g)===caller && g.owner.toLowerCase()===owner.toLowerCase() &&
-      canonical(g.repositories).toLowerCase()===canonical(repos).toLowerCase() && canonical(ceiling(g))===canonical(permissions)) ?
+      canonical(g.repositories.map(r=>r.toLowerCase()))===canonical(repos.map(r=>r.toLowerCase())) && canonical(ceiling(g))===canonical(permissions)) ?
       "This grant already exists. Change the scope or permissions." : "";
   return <>
     {!revoke && <div className="policy-fields">
