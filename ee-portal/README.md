@@ -140,3 +140,20 @@ settings and `/web/gsa/<opaque-id>` shows observed progress. These pages
 perform only same-origin GETs to `/gsa-broker/api/v1`. The snapshot cannot
 authorize credential issuance. Disable the API route to revoke access.
 Run `npm run api:gsa` after updating the broker contract.
+
+### GitHub policy diagnostics
+
+Enable the workflow input `github_policy` (locally `VITE_GITHUB_POLICY=true`)
+only with the backend HTTPRoute, shared session and authzd enforcement in place.
+Preserve the independently selected Delivery, GSA and TiBuild inputs. Use
+`/web/github/policies` for GCP grants and `/web/github/permissions` to simulate
+a request. The read grant controls the entire loaded GCP snapshot. The POST
+also requires the simulation capability. The browser does no authorization.
+
+Caller and repository filters stay in memory. The UI lists potential matches,
+including primary repository patterns. Only the server evaluates the complete
+request against a single policy entry. No token, GitHub installation or GSA
+credential lookup is part of a simulation. Reports compare each observed
+replica with its locally projected target. Tencent Cloud is not connected.
+Disable the UI first when withdrawing the API. Revoke grants at authzd/OpenFGA
+to stop access independently of browser assets.

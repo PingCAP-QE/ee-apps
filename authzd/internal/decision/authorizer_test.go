@@ -95,6 +95,62 @@ func TestWorkspaceMembershipUsesVerifiedBrowserIdentity(t *testing.T) {
 	}
 }
 
+func TestCheckCanUseVerifiedWorkspaceEmailAsPrincipal(t *testing.T) {
+	const stable = "user:google/sub/123"
+	const email = "reader@example.com"
+	const emailSubject = "user:google/email/" + email
+	policy, err := registry.Parse([]byte(`{"version":"test","routes":[
+		{"id":"email","host":"example.test","route":"gsa-catalog","method":"GET","path":"/advisories","priority":10,"mode":"enforce","checks":[{"object":"capability:gsa","relation":"read","principal_source":"google_workspace_email"}]},
+		{"id":"stable","host":"example.test","route":"gsa-catalog","method":"GET","path":"/status","priority":10,"mode":"enforce","checks":[{"object":"capability:status","relation":"read"}]},
+		{"id":"mixed","host":"example.test","route":"gsa-catalog","method":"GET","path":"/mixed","priority":10,"mode":"enforce","checks":[{"object":"capability:read","relation":"read","principal_source":"google_workspace_email"},{"object":"capability:invoke","relation":"invoke"}]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, path, mode, email, checked string
+		allow                            bool
+	}{
+		{"verified email", "/advisories", "browser", email, emailSubject, true},
+		{"unapproved verified email", "/advisories", "browser", "other@example.com", "user:google/email/other@example.com", false},
+		{"missing verified email", "/advisories", "browser", "", "", false},
+		{"machine credential", "/advisories", "machine", email, "", false},
+		{"default remains sub", "/status", "browser", email, stable, true},
+		{"a second check keeps sub", "/mixed", "browser", email, emailSubject + "," + stable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checked []string
+			checker := checkerFunc{check: func(_ context.Context, subject, _, _ string, _ bool) (bool, error) {
+				checked = append(checked, subject)
+				return subject == emailSubject || subject == stable, nil
+			}}
+			verifier := verifierFunc(func(context.Context, string) (identity.Principal, error) {
+				return identity.Principal{Subject: stable, GoogleWorkspaceEmail: tc.email}, nil
+			})
+			audit := &recorder{}
+			authorizer := NewAuthorizer(policy, map[string]Credential{tc.mode: {
+				Header: "x-verified-token", Verifier: verifier,
+			}}, nil, checker, audit)
+			attrs := testAttributes("verified")
+			attrs.ContextExtensions["route_id"] = "gsa-catalog"
+			attrs.ContextExtensions["identity_mode"] = tc.mode
+			attrs.Request.Http.Method = "GET"
+			attrs.Request.Http.Path = tc.path
+			attrs.Request.Http.Headers["x-user-email"] = email
+
+			response, err := authorizer.Authorize(context.Background(), attrs)
+			if err != nil || (response.GetOkResponse() != nil) != tc.allow || strings.Join(checked, ",") != tc.checked {
+				t.Fatalf("Authorize allow=%v principal=%q err=%v, want allow=%v principal=%q",
+					response.GetOkResponse() != nil, checked, err, tc.allow, tc.checked)
+			}
+			if len(audit.events) != 1 || audit.events[0].Principal != stable {
+				t.Fatalf("expected an audit event with the stable subject, got %v", audit.events)
+			}
+		})
+	}
+}
+
 func TestAuthorizeUsesVerifiedPrincipalAndNeverClientIdentityHeaders(t *testing.T) {
 	var gotPrincipal, gotToken string
 	checker := checkerFunc{modelID: "model-1", check: func(_ context.Context, user, object, relation string, higher bool) (bool, error) {

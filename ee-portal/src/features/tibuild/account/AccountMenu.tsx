@@ -1,3 +1,4 @@
+import { githubEnabled } from "../../github/access";
 import { gsaEnabled } from "../../gsa/access";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import LogoutRounded from "@mui/icons-material/LogoutRounded";
@@ -7,11 +8,9 @@ import { expireSession } from "../../../shared/api/session";
 import { sharedDelivery } from "../../delivery/api";
 import { useAccount } from "./useAccount";
 
-const logoutLabel = gsaEnabled
-  ? (sharedDelivery ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
-  : sharedDelivery
-  ? "Sign out of EE Portal, TiBuild and Delivery Approval"
-  : "Sign out of EE Portal and TiBuild";
+const sessionApps = ["EE Portal", "TiBuild", sharedDelivery && "Delivery Approval",
+  gsaEnabled && "GSA", githubEnabled && "GitHub policy"].filter(Boolean);
+const logoutLabel = "Sign out of " + sessionApps.slice(0, -1).join(", ") + " and " + sessionApps[sessionApps.length-1];
 
 export function AccountMenu() {
   const profile = useAccount();

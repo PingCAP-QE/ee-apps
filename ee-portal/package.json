@@ -15,7 +15,8 @@
     "typecheck": "npm run api:generate && tsc -b --pretty false",
     "build": "npm run typecheck && vite build",
     "test": "vitest run src",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "api:github": "openapi-typescript ../github-token-broker/api/management.openapi.yaml -o src/features/github/schema.d.ts"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
