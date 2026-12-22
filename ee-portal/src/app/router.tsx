@@ -173,7 +173,7 @@ function Workspace() {
           <Suspense fallback={<LinearProgress />}>
             <Routes>
               <Route index element={<Overview />} />
-              {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/:id?`} element={<Page />} />)}
+              {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/*`} element={<Page />} />)}
               {deliveryEnabled && <Route path="/delivery/*" element={<DeliveryPage />} />}
               {gsaEnabled && <Route path="/gsa/:id?" element={checking ? null : <GsaPage />} />}
               <Route path="*" element={<><h1>Page not found</h1><Link to="/">Go home</Link></>} />

@@ -11,6 +11,7 @@ import { formatTimestamp } from "./display";
 
 type TableProps = {
   rows: readonly DevBuild[];
+  label: string;
   direction: Direction;
   onSort: (direction: Direction) => void;
   filters: Partial<Record<ColumnID, ReactNode>>;
@@ -19,7 +20,7 @@ type TableProps = {
   creatorLink: (creator: string) => ReactNode;
 };
 
-export function BuildTable({ rows, direction, onSort, filters, productLabels, buildLink, creatorLink }: TableProps) {
+export function BuildTable({ rows, label, direction, onSort, filters, productLabels, buildLink, creatorLink }: TableProps) {
   const [layout, setLayout] = useState(loadColumnLayout);
   const [menu, setMenu] = useState<{ anchor: HTMLButtonElement; column: typeof columns[number] } | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -78,7 +79,9 @@ export function BuildTable({ rows, direction, onSort, filters, productLabels, bu
 
   function cellContent(build: DevBuild): Record<ColumnID, ReactNode> {
     return {
-      build: <>{buildLink(build)}<code className="git-ref">{build.spec.gitRef}</code></>,
+      build: <>{buildLink(build)}<code className="git-ref">{build.spec.gitRef}</code>
+        {build.spec.scenario === "gsa" && build.spec.githubRepo && <code className="git-ref">{build.spec.githubRepo}</code>}
+      </>,
       product: productLabels.get(build.spec.product) ?? build.spec.product,
       status: <BuildStatusChip status={build.status.status} />,
       platform: <code>{build.spec.platform ?? "—"}</code>,
@@ -89,7 +92,7 @@ export function BuildTable({ rows, direction, onSort, filters, productLabels, bu
 
   return (
     <>
-      <div className="build-table-scroll" ref={viewport} tabIndex={0} role="region" aria-label="Development builds table">
+      <div className="build-table-scroll" ref={viewport} tabIndex={0} role="region" aria-label={`${label} table`}>
         <table className="desktop-table" ref={table} style={{ minWidth: totalWidth }}>
           <colgroup>
             {ordered.map((column) => <col key={column.id} style={{ width: width(column) }} />)}

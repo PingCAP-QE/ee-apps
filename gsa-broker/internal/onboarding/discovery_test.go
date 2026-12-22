@@ -431,8 +431,7 @@ func TestDiscoveryPagination(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	client := NewClient("fixture")
-	client.base = srv.URL
+	client := fixtureClient(t, "fixture", srv.URL)
 	a, e := client.Drafts(context.Background(), "org/project")
 	if e != nil || len(a) != 2 {
 		t.Fatal("draft pagination", e)

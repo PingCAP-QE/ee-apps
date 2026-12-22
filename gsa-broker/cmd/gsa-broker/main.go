@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/catalog"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/credentials"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/management"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
@@ -28,6 +29,7 @@ func main() {
 	interval := flag.Duration("interval", time.Minute, "reconciliation interval (at least 10s)")
 	once := flag.Bool("once", false, "reconcile once and exit")
 	listen := flag.String("credential-listen", "", "optional internal HTTPS credential listener; empty disables it")
+	catalogListen := flag.String("catalog-listen", os.Getenv("GSA_CATALOG_LISTEN"), "optional internal HTTPS advisory catalog listener")
 	policy := flag.String("credential-policy", "", "relay and original caller allowlist JSON")
 	certFile := flag.String("credential-tls-cert", "", "internal service TLS certificate")
 	keyFile := flag.String("credential-tls-key", "", "internal service TLS private key")
@@ -38,7 +40,7 @@ func main() {
 	audience := flag.String("management-audience", "", "Google OAuth client ID")
 	upstream := flag.Int64("management-upstream", 0, "one approved upstream repository ID")
 	flag.Parse()
-	if *managementListen != "" && (*once || *managementListen == *listen || *managementCert == "" || *managementKey == "" || *pilot == "" || *audience == "" || *upstream <= 0) {
+	if *managementListen != "" && (*once || *managementListen == *listen || *managementListen == *catalogListen || *managementCert == "" || *managementKey == "" || *pilot == "" || *audience == "" || *upstream <= 0) {
 		fmt.Fprintln(os.Stderr, "invalid_management_listener_config")
 		os.Exit(1)
 	}
@@ -46,8 +48,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, "interval_too_short")
 		os.Exit(1)
 	}
+	serveAPI := *listen != "" || *catalogListen != ""
 	if *listen != "" && *interval > credentials.MaxReconcileInterval {
 		fmt.Fprintln(os.Stderr, "credential_interval_too_long")
+		os.Exit(1)
+	}
+	if *catalogListen != "" && *interval > credentials.MaxReconcileInterval {
+		fmt.Fprintln(os.Stderr, "catalog_interval_too_long")
+		os.Exit(1)
+	}
+	if (serveAPI && (*once || *certFile == "" || *keyFile == "")) || (*listen != "" && *policy == "") {
+		fmt.Fprintln(os.Stderr, "invalid_https_listener_config")
 		os.Exit(1)
 	}
 	store, err := onboarding.OpenStore(*ledgerPath)
@@ -58,41 +69,43 @@ func main() {
 	defer store.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if *listen != "" {
-		if *once || *policy == "" || *certFile == "" || *keyFile == "" {
-			fmt.Fprintln(os.Stderr, "invalid_credential_listener_config")
+	ledger := filepath.Join(*ledgerPath, "ledger.json")
+	getCert := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
+		return &cert, err
+	}
+	if serveAPI {
+		if _, err := getCert(nil); err != nil {
+			fmt.Fprintln(os.Stderr, "listener_tls_unavailable")
 			os.Exit(1)
 		}
+	}
+	if *listen != "" {
 		reviewer, err := credentials.NewKubernetesReviewer()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "credential_auth_unavailable")
 			os.Exit(1)
 		}
-		getCert := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
-			return &cert, err
-		}
-		if _, err := getCert(nil); err != nil {
-			fmt.Fprintln(os.Stderr, "credential_tls_unavailable")
-			os.Exit(1)
-		}
-		listener, err := net.Listen("tcp", *listen)
+		handler := credentials.NewHandler(credentials.Options{
+			SnapshotGuard: store.SnapshotGuard(), ConfigFile: *configPath, LedgerFile: ledger, PolicyFile: *policy, Reviewer: reviewer,
+		})
+		stop, err := runHTTPS(*listen, handler, getCert, cancel, "credential")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "credential_listener_unavailable")
 			os.Exit(1)
 		}
-		server := &http.Server{Handler: credentials.NewHandler(credentials.Options{SnapshotGuard: store.SnapshotGuard(), ConfigFile: *configPath, LedgerFile: filepath.Join(*ledgerPath, "ledger.json"), PolicyFile: *policy, Reviewer: reviewer}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
-		go func() {
-			if err := server.Serve(tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert})); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				fmt.Fprintln(os.Stderr, "credential_listener_stopped")
-				cancel()
-			}
-		}()
-		defer func() {
-			shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stop()
-			server.Shutdown(shutdown)
-		}()
+		defer stop()
+	}
+	if *catalogListen != "" {
+		handler := catalog.NewHandler(catalog.Options{
+			ConfigFile: *configPath, LedgerFile: ledger,
+		})
+		stop, err := runHTTPS(*catalogListen, handler, getCert, cancel, "catalog")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "catalog_listener_unavailable")
+			os.Exit(1)
+		}
+		defer stop()
 	}
 	var snapshots management.Snapshots
 	if *managementListen != "" {
@@ -160,6 +173,28 @@ func main() {
 		store.Close()
 		os.Exit(exitCode)
 	}
+}
+
+func runHTTPS(address string, handler http.Handler, getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error), cancel context.CancelFunc, name string) (func(), error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	server := &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768,
+	}
+	go func() {
+		if err := server.Serve(tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert})); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, name+"_listener_stopped")
+			cancel()
+		}
+	}()
+	return func() {
+		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = server.Shutdown(shutdown)
+	}, nil
 }
 
 func invalidateChanged(s *management.Snapshots, old, next onboarding.Config) {
