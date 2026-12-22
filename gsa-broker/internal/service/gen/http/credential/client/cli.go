@@ -25,7 +25,7 @@ func BuildExchangePayload(credentialExchangeBody string, credentialExchangeRelay
 	{
 		err = json.Unmarshal([]byte(credentialExchangeBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"repo\": \"697\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"repo\": \"7\"\n   }'")
 		}
 		if utf8.RuneCountInString(body.Repo) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidLengthError("body.repo", body.Repo, utf8.RuneCountInString(body.Repo), 1, true))

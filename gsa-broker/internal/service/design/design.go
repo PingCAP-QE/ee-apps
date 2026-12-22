@@ -22,9 +22,12 @@ var advisoryFork = Type("AdvisoryFork", func() {
 	Required("advisoryId", "repository", "openPullRequestNumbers")
 })
 
+var invalidUpstream = Type("InvalidUpstream", func() {})
+var catalogUnavailable = Type("CatalogUnavailable", func() {})
+
 var _ = Service("catalog", func() {
-	Error("invalid_upstream")
-	Error("catalog_unavailable")
+	Error("invalid_upstream", invalidUpstream)
+	Error("catalog_unavailable", catalogUnavailable)
 	Method("list_advisory_forks", func() {
 		Payload(func() {
 			Attribute("upstream", String, "Upstream repository in owner~repository form.", func() {
@@ -38,7 +41,7 @@ var _ = Service("catalog", func() {
 		})
 		HTTP(func() {
 			GET("/v1/upstreams/{upstream}/advisory-forks")
-			Response(StatusOK)
+			Response(StatusOK, jsonResponse)
 			Response("invalid_upstream", StatusBadRequest, func() { Body(Empty) })
 			Response("catalog_unavailable", StatusServiceUnavailable, func() { Body(Empty) })
 		})
@@ -49,6 +52,8 @@ func credentialFailure() {
 	Attribute("error", String, func() { Meta("struct:field:name", "Code") })
 	Required("error")
 }
+
+func jsonResponse() { ContentType("application/json") }
 
 var _ = Service("credential", func() {
 	Error("bad_request", credentialFailure)
@@ -71,11 +76,11 @@ var _ = Service("credential", func() {
 			POST("/v1/source-credential")
 			Header("relay_token:Authorization")
 			Header("caller_token:X-GSA-Caller-Token")
-			Response(StatusOK)
-			Response("bad_request", StatusBadRequest)
-			Response("unauthorized", StatusUnauthorized)
-			Response("forbidden", StatusForbidden)
-			Response("unavailable", StatusServiceUnavailable)
+			Response(StatusOK, jsonResponse)
+			Response("bad_request", StatusBadRequest, jsonResponse)
+			Response("unauthorized", StatusUnauthorized, jsonResponse)
+			Response("forbidden", StatusForbidden, jsonResponse)
+			Response("unavailable", StatusServiceUnavailable, jsonResponse)
 		})
 	})
 	Method("health", func() {
@@ -85,7 +90,7 @@ var _ = Service("credential", func() {
 		})
 		HTTP(func() {
 			GET("/healthz")
-			Response(StatusOK)
+			Response(StatusOK, jsonResponse)
 		})
 	})
 })

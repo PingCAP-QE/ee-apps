@@ -19,6 +19,8 @@ paths:
                 - credential
             summary: health credential
             operationId: credential#health
+            produces:
+                - application/json
             responses:
                 "200":
                     description: OK response.
@@ -34,6 +36,8 @@ paths:
                 - credential
             summary: exchange credential
             operationId: credential#exchange
+            produces:
+                - application/json
             parameters:
                 - name: Authorization
                   in: header
@@ -92,6 +96,8 @@ paths:
                 - catalog
             summary: list_advisory_forks catalog
             operationId: catalog#list_advisory_forks
+            produces:
+                - application/json
             parameters:
                 - name: upstream
                   in: path
@@ -108,46 +114,8 @@ paths:
                             - forks
                 "400":
                     description: Bad Request response.
-                    headers:
-                        goa-attribute-fault:
-                            description: Is the error a server-side fault?
-                            type: boolean
-                        goa-attribute-id:
-                            description: ID is a unique identifier for this particular occurrence of the problem.
-                            type: string
-                        goa-attribute-message:
-                            description: Message is a human-readable explanation specific to this occurrence of the problem.
-                            type: string
-                        goa-attribute-name:
-                            description: Name is the name of this class of errors.
-                            type: string
-                        goa-attribute-temporary:
-                            description: Is the error temporary?
-                            type: boolean
-                        goa-attribute-timeout:
-                            description: Is the error a timeout?
-                            type: boolean
                 "503":
                     description: Service Unavailable response.
-                    headers:
-                        goa-attribute-fault:
-                            description: Is the error a server-side fault?
-                            type: boolean
-                        goa-attribute-id:
-                            description: ID is a unique identifier for this particular occurrence of the problem.
-                            type: string
-                        goa-attribute-message:
-                            description: Message is a human-readable explanation specific to this occurrence of the problem.
-                            type: string
-                        goa-attribute-name:
-                            description: Name is the name of this class of errors.
-                            type: string
-                        goa-attribute-temporary:
-                            description: Is the error temporary?
-                            type: boolean
-                        goa-attribute-timeout:
-                            description: Is the error a timeout?
-                            type: boolean
             schemes:
                 - https
 definitions:
@@ -157,26 +125,27 @@ definitions:
         properties:
             advisoryId:
                 type: string
-                example: Sed voluptatum.
+                example: Sint placeat inventore praesentium expedita quae.
             openPullRequestNumbers:
                 type: array
                 items:
                     type: integer
-                    example: 7786645597029507906
+                    example: 3207233450176085632
                     format: int64
                 example:
-                    - 3902253373578297573
-                    - 1421277541949913861
+                    - 197510231347371854
+                    - 6841978663029769005
             repository:
                 type: string
-                example: Qui perspiciatis itaque et nihil sit sunt.
+                example: Laudantium asperiores dolorem ducimus.
         example:
-            advisoryId: Iste qui voluptatem.
+            advisoryId: Perspiciatis itaque et.
             openPullRequestNumbers:
-                - 592612730953745144
-                - 2838260945023091702
-                - 5003879155853596911
-            repository: Enim in laudantium vel officia quam.
+                - 7891617924375286728
+                - 8167244951720796605
+                - 2117343312891301477
+                - 6500059720015368605
+            repository: Sit sunt quo asperiores et autem.
         required:
             - advisoryId
             - repository
@@ -236,9 +205,9 @@ definitions:
         properties:
             error:
                 type: string
-                example: Aut dolor non qui labore dicta.
+                example: Qui aut enim natus modi sunt.
         example:
-            error: Voluptas esse.
+            error: Dolores sit voluptatum aut dolor non.
         required:
             - error
     CredentialExchangeForbiddenResponseBody:
@@ -247,9 +216,9 @@ definitions:
         properties:
             error:
                 type: string
-                example: Eveniet minus suscipit voluptatibus et.
+                example: Occaecati voluptas aperiam incidunt eveniet minus.
         example:
-            error: Eius magni reprehenderit omnis.
+            error: Voluptatibus et quasi eius.
         required:
             - error
     CredentialExchangeRequestBody:
@@ -276,10 +245,10 @@ definitions:
                     - gsa
             token:
                 type: string
-                example: Molestiae illo qui aut enim.
+                example: Vel officia quam.
         example:
             source: gsa
-            token: Sunt recusandae dolores.
+            token: Ullam eum a exercitationem et.
         required:
             - token
             - source
@@ -289,9 +258,9 @@ definitions:
         properties:
             error:
                 type: string
-                example: Enim omnis voluptatem ut quis.
+                example: Labore dicta nam voluptas esse est.
         example:
-            error: Reiciendis ea occaecati voluptas aperiam.
+            error: Omnis voluptatem ut quis id reiciendis.
         required:
             - error
     CredentialExchangeUnavailableResponseBody:
@@ -300,7 +269,7 @@ definitions:
         properties:
             error:
                 type: string
-                example: Ab qui laboriosam voluptate.
+                example: Reprehenderit omnis magni ab qui laboriosam voluptate.
         example:
             error: Et qui quibusdam optio tempore illo.
         required:

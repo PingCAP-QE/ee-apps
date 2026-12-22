@@ -42,30 +42,18 @@ func NewListAdvisoryForksResultOK(body *ListAdvisoryForksResponseBody) *catalog.
 	return v
 }
 
-// NewListAdvisoryForksInvalidUpstream builds a catalog service
-// list_advisory_forks endpoint invalid_upstream error.
-func NewListAdvisoryForksInvalidUpstream(name string, id string, message string, temporary bool, timeout bool, fault bool) *goa.ServiceError {
-	v := &goa.ServiceError{}
-	v.Name = name
-	v.ID = id
-	v.Message = message
-	v.Temporary = temporary
-	v.Timeout = timeout
-	v.Fault = fault
+// NewListAdvisoryForksCatalogUnavailable builds a catalog service
+// list_advisory_forks endpoint catalog_unavailable error.
+func NewListAdvisoryForksCatalogUnavailable() *catalog.CatalogUnavailable {
+	v := &catalog.CatalogUnavailable{}
 
 	return v
 }
 
-// NewListAdvisoryForksCatalogUnavailable builds a catalog service
-// list_advisory_forks endpoint catalog_unavailable error.
-func NewListAdvisoryForksCatalogUnavailable(name string, id string, message string, temporary bool, timeout bool, fault bool) *goa.ServiceError {
-	v := &goa.ServiceError{}
-	v.Name = name
-	v.ID = id
-	v.Message = message
-	v.Temporary = temporary
-	v.Timeout = timeout
-	v.Fault = fault
+// NewListAdvisoryForksInvalidUpstream builds a catalog service
+// list_advisory_forks endpoint invalid_upstream error.
+func NewListAdvisoryForksInvalidUpstream() *catalog.InvalidUpstream {
+	v := &catalog.InvalidUpstream{}
 
 	return v
 }

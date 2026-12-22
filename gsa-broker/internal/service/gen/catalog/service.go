@@ -10,8 +10,6 @@ package catalog
 
 import (
 	"context"
-
-	goa "goa.design/goa/v3/pkg"
 )
 
 // Service is the catalog service interface.
@@ -42,6 +40,12 @@ type AdvisoryFork struct {
 	OpenPullRequestNumbers []int
 }
 
+type CatalogUnavailable struct {
+}
+
+type InvalidUpstream struct {
+}
+
 // ListAdvisoryForksPayload is the payload type of the catalog service
 // list_advisory_forks method.
 type ListAdvisoryForksPayload struct {
@@ -55,12 +59,36 @@ type ListAdvisoryForksResult struct {
 	Forks []*AdvisoryFork
 }
 
-// MakeInvalidUpstream builds a goa.ServiceError from an error.
-func MakeInvalidUpstream(err error) *goa.ServiceError {
-	return goa.NewServiceError(err, "invalid_upstream", false, false, false)
+// Error returns an error description.
+func (e *CatalogUnavailable) Error() string {
+	return ""
 }
 
-// MakeCatalogUnavailable builds a goa.ServiceError from an error.
-func MakeCatalogUnavailable(err error) *goa.ServiceError {
-	return goa.NewServiceError(err, "catalog_unavailable", false, false, false)
+// ErrorName returns the error name.
+//
+// Deprecated: Use GoaErrorName - https://github.com/goadesign/goa/issues/3105
+func (e *CatalogUnavailable) ErrorName() string {
+	return e.GoaErrorName()
+}
+
+// GoaErrorName returns the error name.
+func (e *CatalogUnavailable) GoaErrorName() string {
+	return "catalog_unavailable"
+}
+
+// Error returns an error description.
+func (e *InvalidUpstream) Error() string {
+	return ""
+}
+
+// ErrorName returns the error name.
+//
+// Deprecated: Use GoaErrorName - https://github.com/goadesign/goa/issues/3105
+func (e *InvalidUpstream) ErrorName() string {
+	return e.GoaErrorName()
+}
+
+// GoaErrorName returns the error name.
+func (e *InvalidUpstream) GoaErrorName() string {
+	return "invalid_upstream"
 }

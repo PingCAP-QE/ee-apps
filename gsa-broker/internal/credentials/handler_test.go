@@ -107,9 +107,14 @@ func TestCredentialHTTPContract(t *testing.T) {
 		status                   int
 	}{
 		{"health", http.MethodGet, "/healthz", "", false, false, 200},
+		{"encoded health link", http.MethodGet, "/%68ealthz", "", false, false, 200},
 		{"wrong health method", http.MethodHead, "/healthz", "", false, false, 404},
 		{"wrong exchange method", http.MethodGet, exchange, "", false, false, 404},
 		{"unknown route", http.MethodPost, exchange + "/", "", false, false, 404},
+		{"duplicate separator", http.MethodPost, "/v1//source-credential", "", false, false, 404},
+		{"encoded slash", http.MethodPost, "/v1%2Fsource-credential", "", false, false, 404},
+		{"encoded exchange link", http.MethodPost, "/v1/source%2Dcredential", "{", false, true, 401},
+		{"unsupported method", "BREW", exchange, "", false, false, 404},
 		{"relay before decode", http.MethodPost, exchange, "{", false, true, 401},
 		{"caller before decode", http.MethodPost, exchange, "{", true, false, 403},
 		{"empty body", http.MethodPost, exchange, "", true, true, 400},
@@ -134,7 +139,8 @@ func TestCredentialHTTPContract(t *testing.T) {
 				body = `{"status":"ok"}`
 			}
 			if res.Code != tc.status || res.Body.String() != body || res.Header().Get("Content-Type") != "application/json" ||
-				res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Pragma") != "no-cache" || res.Header().Get("Goa-Error") != "" {
+				res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Pragma") != "no-cache" ||
+				res.Header().Get("Goa-Error") != "" || res.Header().Get("Allow") != "" {
 				t.Fatalf("unexpected response: %d %s %v", res.Code, res.Body, res.Header())
 			}
 		})
@@ -220,8 +226,8 @@ func TestCredentialEndpointAuthorizationAndRevocation(t *testing.T) {
 			response := httptest.NewRecorder()
 			NewHandler(opts).ServeHTTP(response, req)
 			if tc == "ok" {
-				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"source":"gsa"`) {
-					t.Fatalf("valid request denied: %d", response.Code)
+				if response.Code != http.StatusOK || response.Body.String() != `{"token":"private-source-credential","source":"gsa"}`+"\n" {
+					t.Fatalf("unexpected credential success response: %d", response.Code)
 				}
 			} else if response.Code == 200 || response.Body.String() != `{"error":"credential_unavailable"}` {
 				t.Fatalf("denied request exposed credential: %d", response.Code)

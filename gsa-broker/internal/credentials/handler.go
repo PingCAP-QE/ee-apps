@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/httpservice"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 	api "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/credential"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/http/credential/server"
+	"github.com/go-chi/chi/v5"
 	goahttp "goa.design/goa/v3/http"
 )
 
@@ -70,21 +70,34 @@ func NewHandler(opts Options) http.Handler {
 	if opts.NewSource == nil {
 		opts.NewSource = func(token string) Source { return onboarding.NewClient(token) }
 	}
-	mux := httpservice.Mux{ServeMux: http.NewServeMux()}
+	mux := goahttp.NewMuxer()
+	mux.Use(credentialHeaders)
 	endpoints := api.NewEndpoints(&service{opts: opts})
 	srv := server.New(endpoints, mux, requestDecoder, responseEncoder, nil, formatError)
 	srv.Exchange = authorize(opts, srv.Exchange)
 	server.Mount(mux, srv)
+	router := mux.(interface {
+		NotFound(http.HandlerFunc)
+		MethodNotAllowed(http.HandlerFunc)
+	})
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		deny(w, r, http.StatusNotFound)
+	}
+	router.NotFound(notFound)
+	router.MethodNotAllowed(notFound)
+	return mux
+}
+
+func credentialHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Content-Type", "application/json")
-		// The credential listener uses the same sanitized 404 for unmatched paths and methods.
-		if _, pattern := mux.Handler(r); pattern != r.Method+" "+r.URL.Path {
-			deny(w, http.StatusNotFound)
-			return
+		// Accept escaped spelling of static segments, preserving encoded slashes
+		// as part of their segment so they cannot introduce a route separator.
+		if !strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") {
+			chi.RouteContext(r.Context()).RoutePath = r.URL.Path
 		}
-		mux.ServeHTTP(httpservice.ResponseWriter{ResponseWriter: w}, r)
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -96,29 +109,29 @@ func authorize(opts Options, next http.Handler) http.Handler {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			deny(w, http.StatusServiceUnavailable)
+			deny(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		policy, err := loadPolicy(opts.PolicyFile)
 		if err != nil || opts.Reviewer == nil {
-			deny(w, http.StatusServiceUnavailable)
+			deny(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		relayToken, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || relayToken == "" {
-			deny(w, http.StatusUnauthorized)
+			deny(w, r, http.StatusUnauthorized)
 			return
 		}
 		relay, err := opts.Reviewer.Review(ctx, relayToken)
 		if err != nil || relay != policy.Relay {
-			deny(w, dependencyStatus(err, http.StatusUnauthorized))
+			deny(w, r, dependencyStatus(err, http.StatusUnauthorized))
 			return
 		}
 		caller, err := opts.Reviewer.Review(ctx, r.Header.Get("X-GSA-Caller-Token"))
 		if err != nil || !allowed(policy.Callers, caller) {
-			deny(w, dependencyStatus(err, http.StatusForbidden))
+			deny(w, r, dependencyStatus(err, http.StatusForbidden))
 			return
 		}
 		scope := &exchangeScope{}
@@ -147,10 +160,14 @@ func requestDecoder(r *http.Request) goahttp.Decoder {
 	})
 }
 
-func responseEncoder(_ context.Context, w http.ResponseWriter) goahttp.Encoder {
+func responseEncoder(ctx context.Context, w http.ResponseWriter) goahttp.Encoder {
+	if ctx.Value(goahttp.ContentTypeKey) == nil {
+		ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
+	}
+	encoder := goahttp.ResponseEncoder(ctx, w)
 	return goahttp.EncodingFunc(func(body any) error {
 		if _, ok := body.(*server.ExchangeResponseBody); ok {
-			return json.NewEncoder(w).Encode(body)
+			return encoder.Encode(body)
 		}
 		data, err := json.Marshal(body)
 		if err != nil {
@@ -161,6 +178,7 @@ func responseEncoder(_ context.Context, w http.ResponseWriter) goahttp.Encoder {
 	})
 }
 
+// The unnamed error uses Goa's default error encoder with the legacy body.
 type errorResponse struct {
 	Code   string `json:"error"`
 	status int
@@ -168,14 +186,19 @@ type errorResponse struct {
 
 func (r errorResponse) StatusCode() int { return r.status }
 
+func (r errorResponse) Error() string { return r.Code }
+
 func formatError(ctx context.Context, err error) goahttp.Statuser {
+	var response errorResponse
+	if errors.As(err, &response) {
+		return response
+	}
 	return errorResponse{Code: failureCode, status: goahttp.NewErrorResponse(ctx, err).StatusCode()}
 }
 
-func deny(w http.ResponseWriter, status int) {
-	w.WriteHeader(status)
-	// No registration names, upstream error bodies, tokens or caller proofs.
-	_ = responseEncoder(context.Background(), w).Encode(errorResponse{Code: failureCode})
+func deny(w http.ResponseWriter, r *http.Request, status int) {
+	encodeError := goahttp.ErrorEncoder(responseEncoder, formatError)
+	_ = encodeError(r.Context(), w, errorResponse{Code: failureCode, status: status})
 }
 
 func (s *service) Health(context.Context) (*api.HealthResult, error) {
@@ -185,7 +208,7 @@ func (s *service) Health(context.Context) (*api.HealthResult, error) {
 func (s *service) Exchange(ctx context.Context, payload *api.ExchangePayload) (*api.ExchangeResult, error) {
 	scope, _ := ctx.Value(exchangeScopeKey{}).(*exchangeScope)
 	if scope == nil {
-		return nil, &api.Unauthorized{Code: failureCode}
+		return nil, errorResponse{Code: failureCode, status: http.StatusUnauthorized}
 	}
 	opts := s.opts
 	cfg, reg, token, err := readyRegistration(opts, payload.Repo)
@@ -209,10 +232,7 @@ func (s *service) Exchange(ctx context.Context, payload *api.ExchangePayload) (*
 }
 
 func exchangeError(err error) error {
-	if errors.Is(err, ErrUnavailable) {
-		return &api.Unavailable{Code: failureCode}
-	}
-	return &api.Forbidden{Code: failureCode}
+	return errorResponse{Code: failureCode, status: dependencyStatus(err, http.StatusForbidden)}
 }
 
 func loadPolicy(path string) (Policy, error) {

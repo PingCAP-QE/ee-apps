@@ -14,11 +14,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	catalog "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/catalog"
 	goahttp "goa.design/goa/v3/http"
-	goa "goa.design/goa/v3/pkg"
 )
 
 // BuildListAdvisoryForksRequest instantiates a HTTP request object with method
@@ -50,8 +48,8 @@ func (c *Client) BuildListAdvisoryForksRequest(ctx context.Context, v any) (*htt
 // the catalog list_advisory_forks endpoint. restoreBody controls whether the
 // response body should be restored after having been read.
 // DecodeListAdvisoryForksResponse may return the following errors:
-//   - "invalid_upstream" (type *goa.ServiceError): http.StatusBadRequest
-//   - "catalog_unavailable" (type *goa.ServiceError): http.StatusServiceUnavailable
+//   - "catalog_unavailable" (type *catalog.CatalogUnavailable): http.StatusServiceUnavailable
+//   - "invalid_upstream" (type *catalog.InvalidUpstream): http.StatusBadRequest
 //   - error: internal error
 func DecodeListAdvisoryForksResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
 	return func(resp *http.Response) (any, error) {
@@ -83,130 +81,10 @@ func DecodeListAdvisoryForksResponse(decoder func(*http.Response) goahttp.Decode
 			}
 			res := NewListAdvisoryForksResultOK(&body)
 			return res, nil
-		case http.StatusBadRequest:
-			var (
-				name      string
-				id        string
-				message   string
-				temporary bool
-				timeout   bool
-				fault     bool
-				err       error
-			)
-			nameRaw := resp.Header.Get("Goa-Attribute-Name")
-			if nameRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("name", "header"))
-			}
-			name = nameRaw
-			idRaw := resp.Header.Get("Goa-Attribute-Id")
-			if idRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("id", "header"))
-			}
-			id = idRaw
-			messageRaw := resp.Header.Get("Goa-Attribute-Message")
-			if messageRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("message", "header"))
-			}
-			message = messageRaw
-			{
-				temporaryRaw := resp.Header.Get("Goa-Attribute-Temporary")
-				if temporaryRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("temporary", "header"))
-				}
-				v, err2 := strconv.ParseBool(temporaryRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("temporary", temporaryRaw, "boolean"))
-				}
-				temporary = v
-			}
-			{
-				timeoutRaw := resp.Header.Get("Goa-Attribute-Timeout")
-				if timeoutRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("timeout", "header"))
-				}
-				v, err2 := strconv.ParseBool(timeoutRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("timeout", timeoutRaw, "boolean"))
-				}
-				timeout = v
-			}
-			{
-				faultRaw := resp.Header.Get("Goa-Attribute-Fault")
-				if faultRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("fault", "header"))
-				}
-				v, err2 := strconv.ParseBool(faultRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("fault", faultRaw, "boolean"))
-				}
-				fault = v
-			}
-			if err != nil {
-				return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", err)
-			}
-			return nil, NewListAdvisoryForksInvalidUpstream(name, id, message, temporary, timeout, fault)
 		case http.StatusServiceUnavailable:
-			var (
-				name      string
-				id        string
-				message   string
-				temporary bool
-				timeout   bool
-				fault     bool
-				err       error
-			)
-			nameRaw := resp.Header.Get("Goa-Attribute-Name")
-			if nameRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("name", "header"))
-			}
-			name = nameRaw
-			idRaw := resp.Header.Get("Goa-Attribute-Id")
-			if idRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("id", "header"))
-			}
-			id = idRaw
-			messageRaw := resp.Header.Get("Goa-Attribute-Message")
-			if messageRaw == "" {
-				err = goa.MergeErrors(err, goa.MissingFieldError("message", "header"))
-			}
-			message = messageRaw
-			{
-				temporaryRaw := resp.Header.Get("Goa-Attribute-Temporary")
-				if temporaryRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("temporary", "header"))
-				}
-				v, err2 := strconv.ParseBool(temporaryRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("temporary", temporaryRaw, "boolean"))
-				}
-				temporary = v
-			}
-			{
-				timeoutRaw := resp.Header.Get("Goa-Attribute-Timeout")
-				if timeoutRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("timeout", "header"))
-				}
-				v, err2 := strconv.ParseBool(timeoutRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("timeout", timeoutRaw, "boolean"))
-				}
-				timeout = v
-			}
-			{
-				faultRaw := resp.Header.Get("Goa-Attribute-Fault")
-				if faultRaw == "" {
-					return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", goa.MissingFieldError("fault", "header"))
-				}
-				v, err2 := strconv.ParseBool(faultRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("fault", faultRaw, "boolean"))
-				}
-				fault = v
-			}
-			if err != nil {
-				return nil, goahttp.ErrValidationError("catalog", "list_advisory_forks", err)
-			}
-			return nil, NewListAdvisoryForksCatalogUnavailable(name, id, message, temporary, timeout, fault)
+			return nil, NewListAdvisoryForksCatalogUnavailable()
+		case http.StatusBadRequest:
+			return nil, NewListAdvisoryForksInvalidUpstream()
 		default:
 			body, _ := io.ReadAll(resp.Body)
 			return nil, goahttp.ErrInvalidResponse("catalog", "list_advisory_forks", resp.StatusCode, string(body))

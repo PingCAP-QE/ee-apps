@@ -29,8 +29,8 @@ func NewClient(listAdvisoryForks goa.Endpoint) *Client {
 // ListAdvisoryForks calls the "list_advisory_forks" endpoint of the "catalog"
 // service.
 // ListAdvisoryForks may return the following errors:
-//   - "invalid_upstream" (type *goa.ServiceError)
-//   - "catalog_unavailable" (type *goa.ServiceError)
+//   - "invalid_upstream" (type *InvalidUpstream)
+//   - "catalog_unavailable" (type *CatalogUnavailable)
 //   - error: internal error
 func (c *Client) ListAdvisoryForks(ctx context.Context, p *ListAdvisoryForksPayload) (res *ListAdvisoryForksResult, err error) {
 	var ires any

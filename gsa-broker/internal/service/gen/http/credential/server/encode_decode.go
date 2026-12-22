@@ -24,6 +24,7 @@ import (
 func EncodeExchangeResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
 	return func(ctx context.Context, w http.ResponseWriter, v any) error {
 		res, _ := v.(*credential.ExchangeResult)
+		ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 		enc := encoder(ctx, w)
 		body := NewExchangeResponseBody(res)
 		w.WriteHeader(http.StatusOK)
@@ -87,6 +88,7 @@ func EncodeExchangeError(encoder func(context.Context, http.ResponseWriter) goah
 		case "bad_request":
 			var res *credential.BadRequest
 			errors.As(v, &res)
+			ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 			enc := encoder(ctx, w)
 			var body any
 			if formatter != nil {
@@ -100,6 +102,7 @@ func EncodeExchangeError(encoder func(context.Context, http.ResponseWriter) goah
 		case "forbidden":
 			var res *credential.Forbidden
 			errors.As(v, &res)
+			ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 			enc := encoder(ctx, w)
 			var body any
 			if formatter != nil {
@@ -113,6 +116,7 @@ func EncodeExchangeError(encoder func(context.Context, http.ResponseWriter) goah
 		case "unauthorized":
 			var res *credential.Unauthorized
 			errors.As(v, &res)
+			ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 			enc := encoder(ctx, w)
 			var body any
 			if formatter != nil {
@@ -126,6 +130,7 @@ func EncodeExchangeError(encoder func(context.Context, http.ResponseWriter) goah
 		case "unavailable":
 			var res *credential.Unavailable
 			errors.As(v, &res)
+			ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 			enc := encoder(ctx, w)
 			var body any
 			if formatter != nil {
@@ -147,6 +152,7 @@ func EncodeExchangeError(encoder func(context.Context, http.ResponseWriter) goah
 func EncodeHealthResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
 	return func(ctx context.Context, w http.ResponseWriter, v any) error {
 		res, _ := v.(*credential.HealthResult)
+		ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 		enc := encoder(ctx, w)
 		body := NewHealthResponseBody(res)
 		w.WriteHeader(http.StatusOK)

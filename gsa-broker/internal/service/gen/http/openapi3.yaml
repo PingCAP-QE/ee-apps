@@ -21,7 +21,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/HealthResponseBody'
                             example:
-                                status: Laudantium asperiores dolorem ducimus.
+                                status: Dolorem aut.
     /v1/source-credential:
         post:
             tags:
@@ -36,8 +36,8 @@ paths:
                   schema:
                     type: string
                     description: Relay Kubernetes proof with Bearer scheme.
-                    example: Quis aut atque sed sunt libero.
-                  example: Quia sunt tempora.
+                    example: Eos voluptatem ipsam.
+                  example: Ut esse nobis et rerum.
                 - name: X-GSA-Caller-Token
                   in: header
                   description: Original workload's Kubernetes proof.
@@ -45,8 +45,8 @@ paths:
                   schema:
                     type: string
                     description: Original workload's Kubernetes proof.
-                    example: Id cum numquam quia.
-                  example: Debitis ipsa aut aperiam eius consectetur omnis.
+                    example: Fugiat autem quasi.
+                  example: Amet rem.
             requestBody:
                 required: true
                 content:
@@ -54,7 +54,7 @@ paths:
                         schema:
                             $ref: '#/components/schemas/ExchangeRequestBody'
                         example:
-                            repo: "697"
+                            repo: "7"
             responses:
                 "200":
                     description: OK response.
@@ -64,7 +64,7 @@ paths:
                                 $ref: '#/components/schemas/ExchangeResponseBody'
                             example:
                                 source: gsa
-                                token: Sit ipsam consequuntur excepturi.
+                                token: Vel minima nulla explicabo et.
                 "400":
                     description: 'bad_request: Bad Request response.'
                     content:
@@ -72,7 +72,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/BadRequest'
                             example:
-                                error: Et minima placeat assumenda nobis.
+                                error: Consequuntur excepturi.
                 "401":
                     description: 'unauthorized: Unauthorized response.'
                     content:
@@ -80,7 +80,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/BadRequest'
                             example:
-                                error: Est harum tenetur omnis ut reiciendis blanditiis.
+                                error: Minima placeat assumenda nobis.
                 "403":
                     description: 'forbidden: Forbidden response.'
                     content:
@@ -88,7 +88,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/BadRequest'
                             example:
-                                error: Sapiente dicta soluta id vel vel.
+                                error: Est harum tenetur omnis ut reiciendis blanditiis.
                 "503":
                     description: 'unavailable: Service Unavailable response.'
                     content:
@@ -96,7 +96,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/BadRequest'
                             example:
-                                error: Sint placeat inventore praesentium expedita quae.
+                                error: Sapiente dicta soluta id vel vel.
     /v1/upstreams/{upstream}/advisory-forks:
         get:
             tags:
@@ -137,94 +137,8 @@ paths:
                                       repository: Laborum earum voluptatem.
                 "400":
                     description: 'invalid_upstream: Bad Request response.'
-                    headers:
-                        goa-attribute-fault:
-                            description: Is the error a server-side fault?
-                            schema:
-                                type: boolean
-                                description: Is the error a server-side fault?
-                                example: false
-                            example: false
-                        goa-attribute-id:
-                            description: ID is a unique identifier for this particular occurrence of the problem.
-                            schema:
-                                type: string
-                                description: ID is a unique identifier for this particular occurrence of the problem.
-                                example: 123abc
-                            example: 123abc
-                        goa-attribute-message:
-                            description: Message is a human-readable explanation specific to this occurrence of the problem.
-                            schema:
-                                type: string
-                                description: Message is a human-readable explanation specific to this occurrence of the problem.
-                                example: parameter 'p' must be an integer
-                            example: parameter 'p' must be an integer
-                        goa-attribute-name:
-                            description: Name is the name of this class of errors.
-                            schema:
-                                type: string
-                                description: Name is the name of this class of errors.
-                                example: bad_request
-                            example: bad_request
-                        goa-attribute-temporary:
-                            description: Is the error temporary?
-                            schema:
-                                type: boolean
-                                description: Is the error temporary?
-                                example: false
-                            example: true
-                        goa-attribute-timeout:
-                            description: Is the error a timeout?
-                            schema:
-                                type: boolean
-                                description: Is the error a timeout?
-                                example: true
-                            example: false
                 "503":
                     description: 'catalog_unavailable: Service Unavailable response.'
-                    headers:
-                        goa-attribute-fault:
-                            description: Is the error a server-side fault?
-                            schema:
-                                type: boolean
-                                description: Is the error a server-side fault?
-                                example: true
-                            example: true
-                        goa-attribute-id:
-                            description: ID is a unique identifier for this particular occurrence of the problem.
-                            schema:
-                                type: string
-                                description: ID is a unique identifier for this particular occurrence of the problem.
-                                example: 123abc
-                            example: 123abc
-                        goa-attribute-message:
-                            description: Message is a human-readable explanation specific to this occurrence of the problem.
-                            schema:
-                                type: string
-                                description: Message is a human-readable explanation specific to this occurrence of the problem.
-                                example: parameter 'p' must be an integer
-                            example: parameter 'p' must be an integer
-                        goa-attribute-name:
-                            description: Name is the name of this class of errors.
-                            schema:
-                                type: string
-                                description: Name is the name of this class of errors.
-                                example: bad_request
-                            example: bad_request
-                        goa-attribute-temporary:
-                            description: Is the error temporary?
-                            schema:
-                                type: boolean
-                                description: Is the error temporary?
-                                example: false
-                            example: false
-                        goa-attribute-timeout:
-                            description: Is the error a timeout?
-                            schema:
-                                type: boolean
-                                description: Is the error a timeout?
-                                example: false
-                            example: false
 components:
     schemas:
         AdvisoryFork:
@@ -265,6 +179,9 @@ components:
                 error: Earum et sed ipsa hic vitae.
             required:
                 - error
+        CatalogUnavailable:
+            type: object
+            example: {}
         ExchangeRequestBody:
             type: object
             properties:
@@ -304,6 +221,9 @@ components:
                 status: Est officia enim facilis optio illum.
             required:
                 - status
+        InvalidUpstream:
+            type: object
+            example: {}
         ListAdvisoryForksResponseBody:
             type: object
             properties:

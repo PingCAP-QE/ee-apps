@@ -3,25 +3,29 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/httpservice"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 	api "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/catalog"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/http/catalog/server"
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	goahttp "goa.design/goa/v3/http"
+	goa "goa.design/goa/v3/pkg"
 )
 
 const maxObservationAge = 3 * time.Minute
 
-var errUnavailable = errors.New("catalog_unavailable")
+// The standard Goa error encoder maps a temporary failure to 503, and the
+// catalog encoder leaves its body and transport metadata empty.
+var errUnavailable = goa.TemporaryError("unavailable", "catalog unavailable")
 
 type Options struct {
 	ConfigFile string
@@ -38,26 +42,69 @@ func NewHandler(opts Options) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	mux := httpservice.Mux{ServeMux: http.NewServeMux()}
+	mux := goahttp.NewMuxer()
+	mux.Use(catalogPath)
+	mux.Use(middleware.GetHead)
 	endpoints := api.NewEndpoints(&service{opts: opts, slots: make(chan struct{}, 4)})
-	srv := server.New(endpoints, mux, nil, responseEncoder, nil, nil)
+	srv := server.New(endpoints, mux, nil, responseEncoder, nil, goahttp.NewErrorResponse)
 	srv.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			next.ServeHTTP(httpservice.ResponseWriter{ResponseWriter: w, JSONOnSuccess: true}, r)
+			next.ServeHTTP(w, r)
 		})
 	})
 	server.Mount(mux, srv)
+	// Goa v3.28 implements its mux with Chi, whose fallback hooks preserve
+	// the catalog's plain-text routing errors.
+	router := mux.(interface {
+		NotFound(http.HandlerFunc)
+		MethodNotAllowed(http.HandlerFunc)
+	})
+	router.NotFound(http.NotFound)
+	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		routing := chi.RouteContext(r.Context())
+		if !routing.Routes.Match(chi.NewRouteContext(), http.MethodGet, routing.RoutePath) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	})
 	return mux
 }
 
-func responseEncoder(_ context.Context, w http.ResponseWriter) goahttp.Encoder {
-	return goahttp.EncodingFunc(func(body any) error {
-		if _, ok := body.(*server.ListAdvisoryForksResponseBody); ok {
-			return json.NewEncoder(w).Encode(body)
+func catalogPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		escaped := r.URL.EscapedPath()
+		// Retain the catalog's canonical redirects before dispatching to Chi.
+		if r.Method != http.MethodConnect {
+			clean := path.Clean(escaped)
+			if clean != "/" && strings.HasSuffix(escaped, "/") {
+				clean += "/"
+			}
+			if clean != escaped {
+				target := url.URL{Path: clean, RawQuery: r.URL.RawQuery}
+				http.Redirect(w, r, target.String(), http.StatusTemporaryRedirect)
+				return
+			}
 		}
-		return nil // Catalog failures have no response body.
+		// Normalize escapes one segment at a time so encoded separators stay
+		// inside their segment and Goa decodes the upstream parameter once.
+		segments := strings.Split(escaped, "/")
+		for i, segment := range segments {
+			decoded, _ := url.PathUnescape(segment) // EscapedPath supplies valid escapes.
+			segments[i] = url.PathEscape(decoded)
+		}
+		chi.RouteContext(r.Context()).RoutePath = strings.Join(segments, "/")
+		next.ServeHTTP(w, r)
 	})
+}
+
+func responseEncoder(ctx context.Context, w http.ResponseWriter) goahttp.Encoder {
+	if ctx.Value(goahttp.ContentTypeKey) != nil {
+		return goahttp.ResponseEncoder(ctx, w)
+	}
+	return goahttp.EncodingFunc(func(any) error { return nil })
 }
 
 func (s *service) ListAdvisoryForks(_ context.Context, payload *api.ListAdvisoryForksPayload) (*api.ListAdvisoryForksResult, error) {
@@ -65,19 +112,19 @@ func (s *service) ListAdvisoryForks(_ context.Context, payload *api.ListAdvisory
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
-		return nil, api.MakeCatalogUnavailable(errUnavailable)
+		return nil, errUnavailable
 	}
 	cfg, err := onboarding.LoadConfig(s.opts.ConfigFile)
 	if err != nil {
-		return nil, api.MakeCatalogUnavailable(errUnavailable)
+		return nil, errUnavailable
 	}
 	data, err := os.ReadFile(s.opts.LedgerFile)
 	if err != nil {
-		return nil, api.MakeCatalogUnavailable(errUnavailable)
+		return nil, errUnavailable
 	}
 	snapshot, err := onboarding.DecodeLedger(data)
 	if err != nil {
-		return nil, api.MakeCatalogUnavailable(errUnavailable)
+		return nil, errUnavailable
 	}
 	upstream := strings.Replace(payload.Upstream, "~", "/", 1)
 	return &api.ListAdvisoryForksResult{Forks: listAdvisoryForks(snapshot, cfg, upstream, s.opts.Now())}, nil

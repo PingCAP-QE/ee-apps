@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +78,8 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 		response  string
 	}{
 		{"invalid repository key", "example~tidb~other", 400, ""},
+		{"encoded slash in repository key", "example%2Ftidb", 400, ""},
+		{"double-encoded separator", "example%257Etidb", 400, ""},
 		{"unknown upstream", "example~absent", 200, "{\"forks\":[]}\n"},
 		{"requested upstream", "example~tidb", 200, `{"forks":[{"advisoryId":"GHSA-aaaa-bbbb-cccc","repository":"example/tidb-ghsa-aaaa-bbbb-cccc","openPullRequestNumbers":[3,7]}]}` + "\n"},
 		{"custom fork with no open PRs", "example~other", 200, `{"forks":[{"advisoryId":"GHSA-aaaa-bbbb-cccc","repository":"example/private-security-fork","openPullRequestNumbers":[]}]}` + "\n"},
@@ -95,6 +99,46 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 			}
 		})
 	}
+	t.Run("HTTP routing", func(t *testing.T) {
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		client := server.Client()
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		const route = "/v1/upstreams/example~tidb/advisory-forks"
+		for _, tc := range []struct {
+			method, path, allow, location, cacheControl, contentType, body string
+			status                                                         int
+		}{
+			{http.MethodHead, route, "", "", "no-store", "application/json", "", 200},
+			{http.MethodHead, "/v1/upstreams/invalid/advisory-forks", "", "", "no-store", "", "", 400},
+			{http.MethodPost, route, "GET, HEAD", "", "", "text/plain; charset=utf-8", "Method Not Allowed\n", 405},
+			{"BREW", route, "GET, HEAD", "", "", "text/plain; charset=utf-8", "Method Not Allowed\n", 405},
+			{"BREW", "/unknown", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
+			{http.MethodGet, route + "/", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
+			{http.MethodHead, "/%76%31/upstreams/example%7Etidb/advisory-forks", "", "", "no-store", "application/json", "", 200},
+			{http.MethodHead, "/v1//upstreams/example~tidb/advisory-forks?x=1", "", route + "?x=1", "", "text/html; charset=utf-8", "", 307},
+		} {
+			t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+				req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				body, err := io.ReadAll(res.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.StatusCode != tc.status || string(body) != tc.body || res.Header.Get("Allow") != tc.allow ||
+					res.Header.Get("Cache-Control") != tc.cacheControl || res.Header.Get("Location") != tc.location || res.Header.Get("Content-Type") != tc.contentType {
+					t.Fatalf("unexpected response: %d %q %v", res.StatusCode, body, res.Header)
+				}
+			})
+		}
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/upstreams/example~tidb/advisory-forks", nil)
 	res := httptest.NewRecorder()
@@ -119,6 +163,11 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != 503 || res.Body.Len() != 0 || res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Goa-Error") != "" {
 		t.Fatalf("unexpected ledger outage response: %d %q %v", res.Code, res.Body.String(), res.Header())
+	}
+	for name := range res.Header() {
+		if strings.HasPrefix(name, "Goa-Attribute-") {
+			t.Fatalf("unexpected error metadata: %s", name)
+		}
 	}
 }
 

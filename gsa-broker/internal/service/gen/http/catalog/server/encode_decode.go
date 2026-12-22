@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 
 	catalog "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/catalog"
 	goahttp "goa.design/goa/v3/http"
@@ -24,6 +23,7 @@ import (
 func EncodeListAdvisoryForksResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
 	return func(ctx context.Context, w http.ResponseWriter, v any) error {
 		res, _ := v.(*catalog.ListAdvisoryForksResult)
+		ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
 		enc := encoder(ctx, w)
 		body := NewListAdvisoryForksResponseBody(res)
 		w.WriteHeader(http.StatusOK)
@@ -63,53 +63,17 @@ func EncodeListAdvisoryForksError(encoder func(context.Context, http.ResponseWri
 			return encodeError(ctx, w, v)
 		}
 		switch en.GoaErrorName() {
-		case "invalid_upstream":
-			var res *goa.ServiceError
-			errors.As(v, &res)
-			w.Header().Set("Goa-Attribute-Name", res.Name)
-			w.Header().Set("Goa-Attribute-Id", res.ID)
-			w.Header().Set("Goa-Attribute-Message", res.Message)
-			{
-				val := res.Temporary
-				temporarys := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Temporary", temporarys)
-			}
-			{
-				val := res.Timeout
-				timeouts := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Timeout", timeouts)
-			}
-			{
-				val := res.Fault
-				faults := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Fault", faults)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusBadRequest)
-			return nil
 		case "catalog_unavailable":
-			var res *goa.ServiceError
+			var res *catalog.CatalogUnavailable
 			errors.As(v, &res)
-			w.Header().Set("Goa-Attribute-Name", res.Name)
-			w.Header().Set("Goa-Attribute-Id", res.ID)
-			w.Header().Set("Goa-Attribute-Message", res.Message)
-			{
-				val := res.Temporary
-				temporarys := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Temporary", temporarys)
-			}
-			{
-				val := res.Timeout
-				timeouts := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Timeout", timeouts)
-			}
-			{
-				val := res.Fault
-				faults := strconv.FormatBool(val)
-				w.Header().Set("Goa-Attribute-Fault", faults)
-			}
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusServiceUnavailable)
+			return nil
+		case "invalid_upstream":
+			var res *catalog.InvalidUpstream
+			errors.As(v, &res)
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusBadRequest)
 			return nil
 		default:
 			return encodeError(ctx, w, v)

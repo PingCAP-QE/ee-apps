@@ -30,7 +30,7 @@ func UsageCommands() []string {
 
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
-	return os.Args[0] + " " + "credential exchange --body '{\n      \"repo\": \"697\"\n   }' --relay-token \"Nulla explicabo et odio est.\" --caller-token \"Eveniet dolorem.\"" + "\n" +
+	return os.Args[0] + " " + "credential exchange --body '{\n      \"repo\": \"7\"\n   }' --relay-token \"In ad quia ipsam.\" --caller-token \"Quidem est nobis rerum natus quam.\"" + "\n" +
 		""
 }
 
@@ -168,7 +168,7 @@ func credentialExchangeUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "credential exchange --body '{\n      \"repo\": \"697\"\n   }' --relay-token \"Nulla explicabo et odio est.\" --caller-token \"Eveniet dolorem.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "credential exchange --body '{\n      \"repo\": \"7\"\n   }' --relay-token \"In ad quia ipsam.\" --caller-token \"Quidem est nobis rerum natus quam.\"")
 }
 
 func credentialHealthUsage() {
