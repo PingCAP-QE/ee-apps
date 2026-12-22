@@ -103,24 +103,22 @@ Approval from the group. Leave both off to omit Delivery. Push builds keep
 Delivery off. The workflow tests the selected configuration and publishes
 compatible stage and switch images.
 
-Existing `/dl/grants` forms and single-file links remain available. A build ID selects a
-source for reloading visible artifacts. It grants no access. If a submission is uncertain,
-check My requests before creating another one. Roll back navigation before removing the
-server flag. Preserve pending requests, approvals and issuance history.
+Use `/web/delivery/new` for single-file drafts. A build ID reloads visible
+artifacts and grants no access. If a submission is uncertain, check My requests
+before creating another one. Historical links to service pages are retired.
 
-### Delivery link migration
+### Delivery sign-in
 
-The independent preview needs the compatibility release of delivery-approval
-with `portal_api` enabled. `/dl/grants/login` opens a separate authenticated
+The independent preview uses `/dl/grants/login` to open an authenticated
 tab and returns to the Portal request list. Restoring the original tab checks
 both accounts again without submitting anything. Only turn on
 `VITE_DELIVERY_SHARED=true` together with `VITE_DELIVERY=true` after verifying
 that the gateway places both applications in the same login group. Revert
 to the independent build before separating those sessions.
 
-Shared mode reads the approval profile on Delivery pages. A legacy card can
+Shared mode reads the approval profile on Delivery pages. A Portal card can
 be reviewed during a TiBuild outage. Only the optional build picker requires
 TiBuild data. Keep Portal details available once new card links are issued.
-The old root query accepts repository, tag, file, files and note as a draft.
+The new request page accepts repository, tag, file, files and note as a draft.
 Check every target before submitting. Neither the query nor the request ID
 grants permission.

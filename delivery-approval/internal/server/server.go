@@ -30,7 +30,7 @@ type Options struct {
 	Logger           *log.Logger
 }
 
-// Application is the OIDC-protected form/detail surface.
+// Application is the OIDC-protected Delivery Approval API.
 func Application(opts Options) http.Handler {
 	return web.New(web.Options{
 		Store:            opts.Store,

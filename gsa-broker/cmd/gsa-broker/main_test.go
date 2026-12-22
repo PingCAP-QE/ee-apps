@@ -1,6 +1,10 @@
 package main
 
 import (
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/management"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,5 +47,34 @@ func TestCredentialListenerRejectsIntervalsOutsideFreshnessBudget(t *testing.T) 
 				t.Fatal("accepted interval did not reach worker initialization")
 			}
 		})
+	}
+}
+
+func TestIncompleteManagementConfiguration(t *testing.T) {
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	out, err := exec.Command("go", "run", ".", "-ledger", ledger, "-management-listen=127.0.0.1:0", "-once").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "invalid_management_listener_config") {
+		t.Fatal("missing policy accepted or incorrect rejection")
+	}
+	if _, err := os.Stat(ledger); !os.IsNotExist(err) {
+		t.Error("ledger created before config validation")
+	}
+}
+
+func TestManagementBoundary(t *testing.T) {
+	var s management.Snapshots
+	cfg := onboarding.Config{Discovery: []onboarding.DiscoveryPolicy{{UpstreamID: 123}}}
+	s.Store(&onboarding.Snapshot{})
+	invalidateChanged(&s, cfg, cfg)
+	if s.Load() == nil {
+		t.Fatal("unchanged round lost snapshot")
+	}
+	invalidateChanged(&s, cfg, onboarding.Config{})
+	if s.Load() != nil {
+		t.Fatal("old data visible during next round")
+	}
+	srv := managementServer(http.NotFoundHandler())
+	if srv.ErrorLog == nil || srv.ErrorLog.Writer() != io.Discard {
+		t.Fatal("TLS logs may expose raw errors")
 	}
 }

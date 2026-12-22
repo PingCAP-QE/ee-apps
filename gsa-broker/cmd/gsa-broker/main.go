@@ -6,16 +6,20 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/catalog"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/credentials"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/management"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
 
@@ -29,7 +33,17 @@ func main() {
 	policy := flag.String("credential-policy", "", "relay and original caller allowlist JSON")
 	certFile := flag.String("credential-tls-cert", "", "internal service TLS certificate")
 	keyFile := flag.String("credential-tls-key", "", "internal service TLS private key")
+	managementListen := flag.String("management-listen", "", "optional read-only HTTPS address")
+	managementCert := flag.String("management-tls-cert", "", "management service certificate")
+	managementKey := flag.String("management-tls-key", "", "management TLS private key")
+	pilot := flag.String("management-reader", "", "approved Workspace email")
+	audience := flag.String("management-audience", "", "Google OAuth client ID")
+	upstream := flag.Int64("management-upstream", 0, "one approved upstream repository ID")
 	flag.Parse()
+	if *managementListen != "" && (*once || *managementListen == *listen || *managementListen == *catalogListen || *managementCert == "" || *managementKey == "" || *pilot == "" || *audience == "" || *upstream <= 0) {
+		fmt.Fprintln(os.Stderr, "invalid_management_listener_config")
+		os.Exit(1)
+	}
 	if *interval < 10*time.Second {
 		fmt.Fprintln(os.Stderr, "interval_too_short")
 		os.Exit(1)
@@ -93,15 +107,50 @@ func main() {
 		}
 		defer stop()
 	}
+	var snapshots management.Snapshots
+	if *managementListen != "" {
+		handler := management.Handler(&snapshots, *pilot, management.Google(ctx, *audience))
+		srv := managementServer(handler)
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := tls.LoadX509KeyPair(*managementCert, *managementKey)
+			return &cert, err
+		}}
+		// A management bind failure must not take credential issuance offline.
+		go func() {
+			ln, err := tls.Listen("tcp", *managementListen, cfg)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "management_listener_unavailable")
+				return
+			}
+			if err = srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintln(os.Stderr, "management_listener_stopped")
+			}
+		}()
+		defer srv.Close()
+	}
+	var last onboarding.Config
 	exitCode := 0
 	for {
 		cfg, err := onboarding.LoadConfig(*configPath)
+		if *managementListen != "" {
+			invalidateChanged(&snapshots, last, cfg)
+			last = cfg
+		}
+		var controller *onboarding.Controller
 		if err == nil {
-			var controller *onboarding.Controller
 			controller, err = onboarding.NewController(cfg, store)
 			if err == nil {
 				err = controller.ReconcileAll(ctx)
 			}
+		}
+		if *managementListen != "" {
+			// Project on the sole writer goroutine. Never publish an uncommitted
+			// round or keep serving an earlier policy after a failed reload.
+			var next *onboarding.Snapshot
+			if controller != nil && !errors.Is(err, onboarding.ErrLedgerPersistence) {
+				next = store.Project(cfg, *upstream, time.Now(), err != nil)
+			}
+			snapshots.Store(next)
 		}
 		if err != nil {
 			// No advisory identifiers, credential paths, response bodies or tokens
@@ -146,4 +195,15 @@ func runHTTPS(address string, handler http.Handler, getCert func(*tls.ClientHell
 		defer stop()
 		_ = server.Shutdown(shutdown)
 	}, nil
+}
+
+func invalidateChanged(s *management.Snapshots, old, next onboarding.Config) {
+	if !reflect.DeepEqual(old, next) {
+		s.Store(nil)
+	}
+}
+
+func managementServer(handler http.Handler) *http.Server {
+	// Handshake errors may contain certificate paths and untrusted text.
+	return &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 }

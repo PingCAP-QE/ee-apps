@@ -189,6 +189,25 @@ Secret. The trusted controller and operator CLI retain their configured credenti
 for reconciliation and source-pin validation. Publishing this service does not
 enable common tibuild GSA creation.
 
+### Optional read-only management API
+
+The default process has no management listener. To enable the
+[GET API](api/management.openapi.yaml), supply a separate `-management-listen`,
+`-management-tls-cert`, `-management-tls-key`, `-management-audience` (Google
+client ID), `-management-reader` (one verified Workspace email) and
+`-management-upstream` (one approved numeric repository ID). Restrict ingress
+to the gateway before enabling the listener. Use authenticated backend TLS,
+remove cookies and Authorization at the route and forward only the OIDC ID
+token in `X-Gsa-Id-Token`. The service verifies that token again.
+
+After each round the single writer atomically publishes a detached summary.
+A missing scope, startup or a failed configuration reload returns 503. A
+partial round is marked incomplete. Always display observation age and treat
+readiness as historical. Only the credential API can determine eligibility.
+A reader cannot enable discovery, change policy, refresh a lease or request
+credentials. To withdraw access remove the route, then the listener flags.
+Keep the ledger, its single writer and the v2-compatible image.
+
 ## Advisory fork API
 
 Set `-catalog-listen` (or `GSA_CATALOG_LISTEN`) to enable the dedicated HTTPS
