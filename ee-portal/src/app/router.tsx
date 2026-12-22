@@ -120,7 +120,8 @@ function Workspace() {
       const result = await refetch();
       if (current !== generation) return;
       if (result.isError && gsa) {
-        setChecking(false);
+        // A denied reader may indicate an account switch. Drop every module cache.
+        expireSession();
         return;
       }
       if (result.isError) {

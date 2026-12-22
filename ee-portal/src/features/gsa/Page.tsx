@@ -65,12 +65,17 @@ function Detail({item}: {item: Item}) {
   </>;
 }
 
+function discoveryState(p: Policy) {
+  if (!p.revision) return "Disabled";
+  return p.notAfter && Date.parse(p.notAfter) <= Date.now() ? "Expired" : "Configured";
+}
+
 function Policies({policies}: {policies: Policy[]}) {
   return policies.map(p => <Paper key={p.upstream} variant="outlined">
     <h2>{p.upstream}</h2>
     <dl>
       <dt>Fixed registrations</dt><dd>{p.fixed}</dd>
-      <dt>Discovery</dt><dd>{!p.revision ? "Disabled" : p.notAfter && Date.parse(p.notAfter) <= Date.now() ? "Expired" : "Configured"}</dd>
+      <dt>Discovery</dt><dd>{discoveryState(p)}</dd>
       {p.revision && <>
         <dt>Revision</dt><dd>{p.revision}</dd>
         <dt>Lease duration</dt><dd>{p.leaseSeconds?.toLocaleString()} seconds</dd>
@@ -96,7 +101,10 @@ async function load(id: string | undefined, page: number, signal: AbortSignal) {
   }
   const data = await get("/gsa-broker/api/v1/advisories",signal,`?page=${page}&limit=25`);
   const policy = await get("/gsa-broker/api/v1/policies",signal);
-  return {...data, discovery: policy.policies.some(p => p.revision), incomplete: data.incomplete || policy.incomplete};
+  if (data.capturedAt !== policy.capturedAt) throw new APIError(409,"");
+  const states = policy.policies.map(discoveryState);
+  const discovery = states.includes("Configured") ? "Configured" : states.includes("Expired") ? "Expired" : "Disabled";
+  return {...data, discovery, incomplete: data.incomplete || policy.incomplete};
 }
 
 function Snapshot({email}: {email:string}) {
@@ -122,14 +130,15 @@ function Snapshot({email}: {email:string}) {
     </Alert>}
     {"item" in data ? <Detail item={data.item}/> : "policies" in data ? <Policies policies={data.policies}/> :
       <>
-        {!data.discovery && <Alert severity="info">Discovery is disabled.</Alert>}
+        {data.discovery === "Disabled" && <Alert severity="info">Discovery is disabled.</Alert>}
+        {data.discovery === "Expired" && <Alert severity="warning">Discovery policy expired.</Alert>}
         {data.items.length > 0 ? <Paper variant="outlined" className="gsa-list">
           {data.items.map(item=><div className="gsa-row" key={item.id}>
             <div><Link to={`/gsa/${item.id}`}>{item.advisory}</Link><small>{item.upstream}</small></div>
             <Status item={item}/>
             <small>{item.source === "fixed" ? "Fixed" : "Discovered"} · {time(item.observedAt ?? item.operation?.verifiedAt)}</small>
           </div>)}
-        </Paper> : !data.incomplete && !old(data.capturedAt) && data.discovery && page===1 &&
+        </Paper> : !data.incomplete && !old(data.capturedAt) && data.discovery === "Configured" && page===1 &&
           <Paper variant="outlined">No advisories in your scope.</Paper>}
         {(data.total > 25 || page>1) && <div className="gsa-pages">
           <Button disabled={page===1} onClick={()=>setParams({page:String(page-1)})}>Previous</Button>

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const logoutLabel = process.env.VITE_GSA === "true"
-  ? "Sign out of all EE Portal services, including GSA"
+  ? (process.env.VITE_DELIVERY_SHARED === "true" ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
   : process.env.VITE_DELIVERY_SHARED === "true"
   ? "Sign out of EE Portal, TiBuild and Delivery Approval"
   : "Sign out of EE Portal and TiBuild";

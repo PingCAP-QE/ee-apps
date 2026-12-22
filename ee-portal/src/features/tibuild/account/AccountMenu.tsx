@@ -8,7 +8,7 @@ import { sharedDelivery } from "../../delivery/api";
 import { useAccount } from "./useAccount";
 
 const logoutLabel = gsaEnabled
-  ? "Sign out of all EE Portal services, including GSA"
+  ? (sharedDelivery ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
   : sharedDelivery
   ? "Sign out of EE Portal, TiBuild and Delivery Approval"
   : "Sign out of EE Portal and TiBuild";

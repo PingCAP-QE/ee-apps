@@ -17,7 +17,7 @@ const item = {
 const base = "/gsa-broker/api/v1";
 async function setup(page: Page) {
   const calls: string[] = [];
-  const options = { denied: false, failure: 0, discovery: true, incomplete: false,
+  const options = { denied: false, failure: 0, discovery: true, incomplete: false, expired: false, mismatch: false,
     entries: [item], total: 1, calls };
   await page.route("**/tibuild/api/v2/me", r => r.fulfill({ json: { email } }));
   await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({ json: [] }));
@@ -29,7 +29,8 @@ async function setup(page: Page) {
     if (options.denied) return route.fulfill({ status: 403, body: "PRIVATE" });
     if (path === "/me") return route.fulfill({ json: {email} });
     if (options.failure) return route.fulfill({ status: options.failure, body: "PRIVATE" });
-    if (path === "/policies") return route.fulfill({json: {...meta, policies: [{
+    if (path === "/policies") return route.fulfill({json: {...meta, capturedAt: options.mismatch ? "2020-01-01T00:00:00Z" : meta.capturedAt, policies: [{
+      notAfter: options.expired ? "2020-01-01T00:00:00Z" : undefined,
       upstream: item.upstream, fixed: 0, ...(options.discovery ? {revision:"r3", leaseSeconds:3600, renewBefore:600} : {}),
     }]}});
     if (path === "/advisories") return route.fulfill({ json: {
@@ -65,6 +66,14 @@ test.describe("GSA", () => {
     o.entries = []; o.total = 0;
     await page.goto("/web/gsa");
     await expect(page.getByText("No advisories in your scope.")).toBeVisible();
+    o.expired = true;
+    await page.reload();
+    await expect(page.getByText("Discovery policy expired.")).toBeVisible();
+    o.expired = false;
+    o.mismatch = true;
+    await page.reload();
+    await expect(page.getByText(/could not load/i)).toBeVisible();
+    o.mismatch = false;
     o.discovery = false;
     await page.reload();
     await expect(page.getByText("Discovery is disabled.")).toBeVisible();
@@ -100,12 +109,16 @@ test.describe("GSA", () => {
   });
   test("hide data when a restored tab loses scope", async ({page}) => {
     const o = await setup(page);
-    await page.goto("/web/gsa/" + id);
+    await page.goto("/web/");
+    await page.getByRole("link", { name: "GSA", exact: true }).click();
+    await page.getByRole("link", { name: item.advisory }).click();
     await expect(page.getByText("private/test")).toBeVisible();
     o.denied = true;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect(page.getByText("private/test")).toHaveCount(0);
-    await expect(page.getByText(/no access/i)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in again" })).toBeVisible();
+    await expect(page.getByRole("link", {name:"TiBuild",exact:true})).toHaveCount(0);
+    await expect(page.getByRole("button",{name:/Account:/})).toHaveCount(0);
   });
 });
 
@@ -125,5 +138,23 @@ test("GSA pilot navigation, logout and deep link boundaries", async ({page,reque
     for (const path of ["/web/gsa/not-an-id","/web/gsa/token/new","/gsa-broker/api/v1/me"]) {
       expect((await request.get(path)).status()).toBe(404);
     }
+  }
+});
+
+test("GSA fixed deadline and renewal backoff use separate labels", async ({page}) => {
+  test.skip(!enabled, "pilot build only");
+  await setup(page);
+  for (const fixed of [true, false]) {
+    const progress = fixed
+      ? {id:key, state:"revoked", fixedUntil:operation.leaseUntil, cleanupPending:false}
+      : {...operation, retryAt:"2030-12-20T10:00:00Z",cleanupPending:false};
+    await page.route("**"+base+"/advisories/"+id, r => r.fulfill({json:{
+      ...meta, item:{...item, paused:false, source:fixed?"fixed":"discovery",
+        status:fixed?"revoked":"backoff", operation:progress},
+    }}));
+    await page.route("**"+base+"/operations/"+key, r => r.fulfill({json:{...meta,operation:progress}}));
+    await page.goto("/web/gsa/"+id);
+    await expect(page.getByText(fixed?"Fixed deadline":"Retry after")).toBeVisible();
+    await expect(page.getByText(fixed?"Automatic lease":"Fixed deadline")).toHaveCount(0);
   }
 });
