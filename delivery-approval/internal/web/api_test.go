@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,7 @@ import (
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/auth"
-	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/config"
 	"github.com/PingCAP-QE/ee-apps/delivery-approval/internal/store"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -24,11 +23,7 @@ const (
 )
 
 func portalHandler(t *testing.T, st store.Store, email string) http.Handler {
-	cfg := *testConfig(t).Current()
-	if err := yaml.Unmarshal([]byte("portal_api: true"), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	return New(Options{Revoker: &fakeRevoker{}, Config: config.NewManager(&cfg), Store: st, Auth: fakeAuth{identity: &auth.Identity{Email: email, Subject: "subject-" + email}}})
+	return New(Options{Revoker: &fakeRevoker{}, Config: testConfig(t), Store: st, Auth: fakeAuth{identity: &auth.Identity{Email: email, Subject: "subject-" + email}}})
 }
 func portalRequest(email, path, body string) *http.Request {
 	method := "GET"
@@ -57,11 +52,6 @@ func checkAPI(t *testing.T, h http.Handler, r *http.Request, code int) string {
 func TestPortalIdentity(t *testing.T) {
 	st := newFakeStore()
 	r := portalRequest(user, "/me", "")
-	w := httptest.NewRecorder()
-	testHandler(t, st, &auth.Identity{Email: user}).ServeHTTP(w, r)
-	if w.Code != 404 {
-		t.Fatal("portal must be opt-in")
-	}
 	h := portalHandler(t, st, user)
 	if !strings.Contains(checkAPI(t, h, r, 200), user) {
 		t.Fatal("missing account")
@@ -70,7 +60,7 @@ func TestPortalIdentity(t *testing.T) {
 	checkAPI(t, h, r, 401)
 	r = portalRequest(user, "/csrf", "")
 	r.Header.Del("Cookie")
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	c := w.Result().Cookies()
 	if len(c) != 1 || !c[0].HttpOnly || !c[0].Secure || !validToken(c[0].Value) || !strings.Contains(w.Body.String(), c[0].Value) {
@@ -163,5 +153,47 @@ func TestThirtyPortalTargets(t *testing.T) {
 	checkAPI(t, portalHandler(t, st, user), portalRequest(user, "/requests", body), 201)
 	if len(st.created.Files) != 30 {
 		t.Fatal("partial submission")
+	}
+}
+
+func TestPortalFilesAndLimits(t *testing.T) {
+	st := newFakeStore()
+	h := portalHandler(t, st, user)
+	write := func(body string, want int) { checkAPI(t, h, portalRequest(user, "/requests", body), want) }
+	for _, bad := range []string{
+		strings.Replace(createJSON, "example.org/team/pd", "bad/../path", 1),
+		strings.Replace(createJSON, "master", "bad tag", 1),
+		strings.Replace(createJSON, "pd.tar.gz", "../x", 1),
+		strings.Replace(createJSON, targetJSON, "", 1),
+	} {
+		write(bad, 400)
+	}
+	st.pendingCount = testConfig(t).Current().MaxPendingPerRequester
+	write(createJSON, 429)
+	st.pendingCount = 0
+	st.recentCount = testConfig(t).Current().MaxRequestsPerDay
+	write(createJSON, 429)
+	if st.created != nil {
+		t.Fatal("invalid input or quota created a request")
+	}
+	st.recentCount = 0
+	other := strings.Replace(targetJSON, "team/pd", "team/tidb", 1)
+	write(strings.Replace(createJSON, targetJSON, targetJSON+","+other+","+targetJSON, 1), 201)
+	if len(st.created.Files) != 2 || st.created.Files[1].Repository != "example.org/team/tidb" {
+		t.Fatal("invalid deduplication across repositories")
+	}
+}
+
+func TestPortalStoreFailures(t *testing.T) {
+	st := newFakeStore()
+	st.requests["a"] = &store.Request{ID: "a", RequesterEmail: user, Status: store.StatusPending}
+	h := portalHandler(t, st, reviewer)
+	st.getErr = errors.New("read failed")
+	checkAPI(t, h, portalRequest(reviewer, "/requests/a", ""), 503)
+	st.getErr = nil
+	st.transitionErr = errors.New("decision failed")
+	checkAPI(t, h, portalRequest(reviewer, "/requests/a/reject", "{}"), 503)
+	if len(st.transitions) > 0 {
+		t.Fatal("unexpected transition")
 	}
 }

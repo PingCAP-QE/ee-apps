@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,9 +60,8 @@ func (d *fakeDeliveryEndpoints) Notify(_ context.Context, _ *store.Request, link
 	return nil
 }
 
-// Use the store package's disposable database so its other tests cannot
-// truncate the tables while HTML and JSON are racing each other.
-func TestPortalAndHTMLShareOneDecision(t *testing.T) {
+// Competing API callers must produce one decision, one issue and one notification.
+func TestConcurrentPortalDecision(t *testing.T) {
 	dsn := os.Getenv("DL_APPROVAL_TEST_TIDB_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable TiDB")
@@ -79,7 +76,6 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	cfg.PortalAPI = true
 	cfg.MaxPendingPerRequester = 1
 	cfg.ApproverEmails = []string{"reviewer@example.com"}
 	cfg.OIDCClientID = "example"
@@ -104,9 +100,6 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: "approval_csrf", Value: token})
 		r.Header.Set("X-Approval-Id-Token", "test")
 		r.Header.Set("Content-Type", "application/json")
-		if !strings.HasPrefix(path, "/api/") {
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		}
 		r.Header.Set("Origin", cfg.PublicURL)
 		r.Header.Set("X-Approval-Account", actor)
 		r.Header.Set("X-CSRF-Token", token)
@@ -139,28 +132,16 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 	if created != 1 {
 		t.Fatalf("%d creates", created)
 	}
-	// Exercise real rendered forms, including a stale revocation from before the decision.
-	formToken := func(actor string) string {
-		r := httptest.NewRequest("GET", "/requests/"+id, nil)
-		r.AddCookie(&http.Cookie{Name: "approval_csrf", Value: token})
-		r.Header.Set("X-Approval-Id-Token", "test")
-		w := httptest.NewRecorder()
-		handler(actor).ServeHTTP(w, r)
-		m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
-		if w.Code != 200 || len(m) != 2 {
-			t.Fatalf("missing HTML form for %s", actor)
-		}
-		return m[1]
-	}
-	reviewToken, revokeToken := formToken(reviewer), formToken(me)
-	path := "/requests/" + id + "/approve"
-	go func() { responses <- write(reviewer, path, url.Values{"csrf": {reviewToken}}.Encode()) }()
-	go func() { responses <- write(reviewer, "/api/v1"+path, "{}") }()
+	path := "/api/v1/requests/" + id + "/approve"
 	for range 2 {
-		w := <-responses
-		if w.Code != 303 && w.Code != 409 && w.Code != 200 {
-			t.Fatalf("decision %d %s", w.Code, w.Body)
-		}
+		go func() { responses <- write(reviewer, path, `{"expectedStatus":"pending"}`) }()
+	}
+	outcomes := map[int]int{}
+	for range 2 {
+		outcomes[(<-responses).Code]++
+	}
+	if outcomes[200] != 1 || outcomes[409] != 1 {
+		t.Fatalf("decision results: %v", outcomes)
 	}
 	for i := 0; i < 300; i++ {
 		req, err := st.GetRequest(ctx, id)
@@ -182,18 +163,17 @@ func TestPortalAndHTMLShareOneDecision(t *testing.T) {
 	if d.notifications.Load() != 1 {
 		t.Fatal("expected one notification with a pinned digest")
 	}
-	for _, prefix := range []string{"", "/api/v1"} {
-		r := httptest.NewRequest("GET", prefix+"/requests/"+id, nil)
-		r.Header.Set("X-Approval-Id-Token", "test")
-		r.Header.Set("X-Approval-Account", me)
-		w := httptest.NewRecorder()
-		handler(me).ServeHTTP(w, r)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "pd.tar.gz") || strings.Contains(w.Body.String(), d.share) || strings.Contains(w.Body.String(), "test-private") {
-			t.Fatalf("bad %s detail %d", prefix, w.Code)
-		}
+
+	r := httptest.NewRequest("GET", "/api/v1/requests/"+id, nil)
+	r.Header.Set("X-Approval-Id-Token", "test")
+	r.Header.Set("X-Approval-Account", me)
+	w := httptest.NewRecorder()
+	handler(me).ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "pd.tar.gz") || strings.Contains(w.Body.String(), d.share) || strings.Contains(w.Body.String(), "test-private") {
+		t.Fatalf("bad detail %d", w.Code)
 	}
-	if w := write(me, "/requests/"+id+"/revoke", url.Values{"csrf": {revokeToken}, "expectedStatus": {"pending"}}.Encode()); w.Code != 409 {
-		t.Errorf("stale HTML decision returned %d", w.Code)
+	if w := write(me, "/api/v1/requests/"+id+"/revoke", `{"expectedStatus":"pending"}`); w.Code != 409 {
+		t.Errorf("stale decision returned %d", w.Code)
 	}
 	d.unavailable.Store(true)
 	if w := write(me, "/api/v1/requests/"+id+"/revoke", `{"expectedStatus":"approved"}`); w.Code != 503 || d.revoked.Load() != 0 {

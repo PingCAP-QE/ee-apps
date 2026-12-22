@@ -74,6 +74,7 @@ test.describe("Delivery", () => {
     await page.getByRole("link", { name: "Request delivery" }).click();
     await expect(page).toHaveURL(/\/web\/delivery\/new\?buildId=42$/);
     await expect(page.getByRole("checkbox")).toHaveCount(1);
+    await expect(page.getByRole("link", { name: "Open original form" })).toHaveCount(0);
     await page.getByRole("checkbox", { name: /pd.tar.gz/ }).check();
     await page.getByLabel("Note").fill("sample");
     await page.getByRole("button", { name: "Submit request" }).click();
