@@ -1,0 +1,283 @@
+openapi: 3.0.3
+info:
+  title: GSA management
+  version: 1.0.0
+  description: GET only. Requires the gateway OIDC session and an approved reader.
+    Snapshots never authorize issuance.
+paths:
+  /gsa-broker/api/v1/me:
+    get:
+      responses:
+        '200':
+          description: Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - email
+                properties:
+                  email:
+                    type: string
+        default:
+          description: Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /gsa-broker/api/v1/advisories:
+    get:
+      responses:
+        '200':
+          description: Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - capturedAt
+                - incomplete
+                - items
+                - total
+                properties:
+                  capturedAt:
+                    type: string
+                    format: date-time
+                  incomplete:
+                    type: boolean
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Item'
+                  total:
+                    type: integer
+        default:
+          description: Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 1
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 25
+  /gsa-broker/api/v1/advisories/{id}:
+    get:
+      responses:
+        '200':
+          description: Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - capturedAt
+                - incomplete
+                - item
+                properties:
+                  capturedAt:
+                    type: string
+                    format: date-time
+                  incomplete:
+                    type: boolean
+                  item:
+                    $ref: '#/components/schemas/Item'
+        default:
+          description: Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+  /gsa-broker/api/v1/policies:
+    get:
+      responses:
+        '200':
+          description: Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - capturedAt
+                - incomplete
+                - policies
+                properties:
+                  capturedAt:
+                    type: string
+                    format: date-time
+                  incomplete:
+                    type: boolean
+                  policies:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Policy'
+        default:
+          description: Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /gsa-broker/api/v1/operations/{id}:
+    get:
+      responses:
+        '200':
+          description: Response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - capturedAt
+                - incomplete
+                - operation
+                properties:
+                  capturedAt:
+                    type: string
+                    format: date-time
+                  incomplete:
+                    type: boolean
+                  operation:
+                    $ref: '#/components/schemas/Progress'
+        default:
+          description: Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+components:
+  schemas:
+    Policy:
+      type: object
+      required:
+      - upstream
+      - fixed
+      properties:
+        upstream:
+          type: string
+        revision:
+          type: string
+        leaseSeconds:
+          type: integer
+        renewBefore:
+          type: integer
+        notAfter:
+          type: string
+          format: date-time
+        fixed:
+          type: integer
+    Progress:
+      type: object
+      required:
+      - id
+      - state
+      - cleanupPending
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+        reason:
+          type: string
+        verifiedAt:
+          type: string
+          format: date-time
+        retryAt:
+          type: string
+          format: date-time
+        fixedUntil:
+          type: string
+          format: date-time
+        leaseUntil:
+          type: string
+          format: date-time
+        renewedAt:
+          type: string
+          format: date-time
+        revision:
+          type: string
+        cleanupPending:
+          type: boolean
+    Pull:
+      type: object
+      required:
+      - number
+      - state
+      properties:
+        number:
+          type: integer
+        state:
+          type: string
+    Item:
+      type: object
+      required:
+      - id
+      - advisory
+      - upstream
+      - source
+      - status
+      - paused
+      properties:
+        id:
+          type: string
+        advisory:
+          type: string
+        upstream:
+          type: string
+        source:
+          type: string
+          enum:
+          - fixed
+          - discovery
+        status:
+          type: string
+        paused:
+          type: boolean
+        fork:
+          type: string
+        observedAt:
+          type: string
+          format: date-time
+        pulls:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pull'
+        operation:
+          $ref: '#/components/schemas/Progress'
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      - requestId
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string

@@ -45,3 +45,14 @@ func TestCredentialListenerRejectsIntervalsOutsideFreshnessBudget(t *testing.T) 
 		})
 	}
 }
+
+func TestIncompleteManagementConfiguration(t *testing.T) {
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	out, err := exec.Command("go", "run", ".", "-ledger", ledger, "-management-listen=127.0.0.1:0", "-once").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "invalid_management_listener_config") {
+		t.Fatal("missing policy accepted or incorrect rejection")
+	}
+	if _, err := os.Stat(ledger); !os.IsNotExist(err) {
+		t.Error("ledger created before config validation")
+	}
+}
