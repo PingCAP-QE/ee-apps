@@ -363,7 +363,7 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
   const submitted: unknown[] = [];
   let denyCatalog = true;
-  await page.route("**/web/api/gsa/upstreams/*/advisory-forks", (route) => denyCatalog ||
+  await page.route("**/gsa/api/v1/upstreams/*/advisory-forks", (route) => denyCatalog ||
     !route.request().url().endsWith("/pingcap~tidb/advisory-forks")
     ? route.fulfill({ status: 403 })
     : route.fulfill({ json: { forks: [

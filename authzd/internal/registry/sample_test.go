@@ -20,8 +20,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 		t.Fatalf("version = %q, want 1", r.Version())
 	}
 	// Pin the total so changes to the sample registry are reviewed explicitly.
-	if len(r.rules) != 84 {
-		t.Fatalf("routes = %d, want 84", len(r.rules))
+	if len(r.rules) != 83 {
+		t.Fatalf("routes = %d, want 83", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -34,14 +34,6 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// rules carry a capability check and no resource check. A resource check here
 	// would make authzd resolve an owner it cannot see and deny by default.
 	for _, rule := range r.Rules() {
-		if rule.Route == "gsa-advisory-forks" {
-			want := []Check{{ObjectFrom: "capability", IDFrom: "path.upstream", Relation: "read"}}
-			if rule.Host != "prow.pingcap.net" || rule.Method != "GET" ||
-				rule.Path != "/web/api/gsa/upstreams/{upstream}/advisory-forks" || !reflect.DeepEqual(rule.Checks, want) {
-				t.Errorf("GSA directory rule must check read access for the upstream in the request path: %+v", rule)
-			}
-			continue
-		}
 		capability, resource := false, false
 		for _, check := range rule.Checks {
 			capability = capability || check.Object != ""

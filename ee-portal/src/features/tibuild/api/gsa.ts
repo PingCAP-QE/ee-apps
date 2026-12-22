@@ -21,7 +21,7 @@ export async function getGSABuildSources(upstreams: string[], signal: AbortSigna
 
 async function getUpstreamSources(upstream: string, signal: AbortSignal): Promise<GSABuildSource[] | null> {
   const key = encodeURIComponent(upstream.toLowerCase().replace("/", "~"));
-  const response = await fetch(`${import.meta.env.BASE_URL}api/gsa/upstreams/${key}/advisory-forks`, {
+  const response = await fetch(`/gsa/api/v1/upstreams/${key}/advisory-forks`, {
     signal, cache: "no-store", credentials: "same-origin", redirect: "manual",
   });
   if (response.status === 401 || response.type === "opaqueredirect" ||

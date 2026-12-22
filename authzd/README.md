@@ -1,13 +1,8 @@
 # authzd authorization core
 
-This module contains the versioned route registry, the proposed OpenFGA model
-v1, the first `authzd` service implementation, and the one-shot relationship
-sync job. It is deployed in GCP without a Gateway attachment and receives no
-production traffic. The ADRs and model still need owner approval;
-the checked-in registry is a three-route TiBuild example, not a complete
-production policy. Do not attach Envoy routes to this service or enable
-`enforce` until the identity handoff, resource ownership source, model, and
-route policy have been reviewed and verified.
+This module contains the authzd service, the route registry parser and validator,
+the OpenFGA model, and the relationship sync tool. Deployment repositories
+own the production registry, which describes their Gateway routes and checks.
 
 ## Service
 
@@ -131,8 +126,10 @@ check. Grant capabilities explicitly to that team's `#member` userset.
 
 ## Registry
 
-`policies/registry-v1.json` is ordinary application configuration, not a
-Kubernetes CRD. The parser rejects unknown fields, invalid path templates,
+`policies/registry-v1.json` is a reference fixture for this module's tests.
+The GCP deployment registry lives in
+`PingCAP-QE/ee-ops:apps/gcp/authzd/registry/registry-v1.json`.
+The parser rejects unknown fields, invalid path templates,
 ambiguous equal-priority overlaps, malformed objects, and missing checks.
 Matching requires host, route identity, exact method, and a normalized path. It
 checks external and upstream rewritten paths explicitly, and a miss has no
