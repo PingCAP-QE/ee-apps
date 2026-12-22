@@ -23,7 +23,8 @@ go build ./...
 
 The catalog and credential HTTP APIs are defined in `internal/service/design`.
 After editing the design, run `go generate ./internal` and commit the generated
-code and OpenAPI documents in `internal/service/gen`.
+service and HTTP server code, OpenAPI documents, and Goa version metadata in
+`internal/service/gen`.
 
 GitHub operations use `go-github/v93` and require Go 1.26 or later.
 
