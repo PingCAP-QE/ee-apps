@@ -1,0 +1,30 @@
+.gh-page { display: grid; gap: 18px; overflow-wrap: anywhere; }
+.gh-page > *, .gh-grid > *, .gh-grant > * { min-width: 0; }
+.gh-page h1, .gh-page p { margin: 0; }
+.gh-page p, .gh-page small, .gh-summary, .gh-bar span { color: var(--mui-palette-text-secondary); font-size: .9rem; }
+.gh-page code { font: .83rem/1.6 var(--mono); }
+.gh-bar, .gh-page nav { display: flex; align-items: center; flex-wrap: wrap; gap: 18px; }
+.gh-bar { justify-content: space-between; }
+.gh-page nav { border-bottom: 1px solid var(--mui-palette-divider); }
+.gh-page nav a { padding: 8px 4px; text-decoration: none; color: var(--mui-palette-text-secondary); font-weight: 600; }
+.gh-page nav a.active { color: var(--mui-palette-primary-main); border-bottom: 2px solid; }
+.gh-summary, .gh-result { display: grid; gap: 10px; padding: 18px; }
+.gh-reports summary { cursor: pointer; }
+.gh-reports summary span:last-child { margin-left: 6px; }
+.gh-reports p, .gh-instance { margin-top: 12px; }
+.gh-instance { border-top: 1px solid var(--mui-palette-divider); padding-top: 10px; }
+.gh-grid, .gh-grant { display: grid; gap: 16px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.gh-grid { padding-top: 6px; }
+.gh-page form button { margin-top: 14px; }
+.gh-grant { grid-template-columns: 3fr 4fr 4fr; padding: 14px 18px; align-items: start; font-size: .93rem; }
+.gh-grant + .gh-grant { border-top: 1px solid var(--mui-palette-divider); }
+.gh-grant code, .gh-grant small { display: block; }
+.gh-grant .MuiChip-root { margin: 2px; }
+.gh-head { font-weight: 600; background: var(--mui-palette-action-hover); }
+.gh-grants p { padding: 18px; }
+@media (max-width: 740px) {
+  .gh-grid, .gh-grant { grid-template-columns: minmax(0,1fr); }
+  .gh-grant { gap: 8px; }
+  .gh-head { display: none; }
+  .app-header:has(.github-link) nav { gap: 12px; flex-wrap: wrap; }
+}
