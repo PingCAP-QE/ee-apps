@@ -189,20 +189,22 @@ func (a *Authorizer) Authorize(ctx context.Context, attrs *authv3.AttributeConte
 		return a.finishMode(ctx, event, mode, false, "identity_invalid"), nil
 	}
 	event.Principal = safeLogValue(principal.Subject)
-	subject := principal.Subject
 	var memberships []relationships.Tuple
-	if matched.Rule.PrincipalSource == registry.PrincipalGoogleWorkspaceEmail {
-		if identityMode != "browser" || principal.GoogleWorkspaceEmail == "" {
-			return a.finishMode(ctx, event, mode, false, "identity_invalid"), nil
-		}
-		subject = "user:google/email/" + principal.GoogleWorkspaceEmail
-	} else if identityMode == "browser" && principal.GoogleWorkspaceDomain != "" {
+	if identityMode == "browser" && principal.GoogleWorkspaceDomain != "" {
 		memberships = []relationships.Tuple{{
 			User: principal.Subject, Relation: "member", Object: "team:google-workspace/" + principal.GoogleWorkspaceDomain,
 		}}
 	}
-	policyContext := PolicyContext{Principal: subject, RouteID: routeID, Host: httpRequest.GetHost(), Method: httpRequest.GetMethod()}
+	policyContext := PolicyContext{Principal: principal.Subject, RouteID: routeID, Host: httpRequest.GetHost(), Method: httpRequest.GetMethod()}
 	for _, check := range matched.Rule.Checks {
+		subject, contextualMemberships := principal.Subject, memberships
+		if check.PrincipalSource == registry.PrincipalGoogleWorkspaceEmail {
+			if identityMode != "browser" || principal.GoogleWorkspaceEmail == "" {
+				return a.finishMode(ctx, event, mode, false, "identity_invalid"), nil
+			}
+			subject = "user:google/email/" + principal.GoogleWorkspaceEmail
+			contextualMemberships = nil
+		}
 		object := check.Object
 		if object == "" {
 			if a.resolver == nil {
@@ -230,7 +232,7 @@ func (a *Authorizer) Authorize(ctx context.Context, attrs *authv3.AttributeConte
 			return a.dependencyFailure(ctx, event, mode, "openfga_unavailable", errors.New("OpenFGA checker unavailable"))
 		}
 		higherConsistency := httpRequest.GetMethod() != "GET" && httpRequest.GetMethod() != "HEAD"
-		allowed, err := a.checker.Check(ctx, subject, object, check.Relation, higherConsistency, memberships...)
+		allowed, err := a.checker.Check(ctx, subject, object, check.Relation, higherConsistency, contextualMemberships...)
 		if err != nil {
 			return a.dependencyFailure(ctx, event, mode, "openfga_error", fmt.Errorf("authorization backend unavailable: %w", err))
 		}

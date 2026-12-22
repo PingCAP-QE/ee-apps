@@ -95,13 +95,14 @@ func TestWorkspaceMembershipUsesVerifiedBrowserIdentity(t *testing.T) {
 	}
 }
 
-func TestRouteCanUseVerifiedWorkspaceEmailAsPrincipal(t *testing.T) {
+func TestCheckCanUseVerifiedWorkspaceEmailAsPrincipal(t *testing.T) {
 	const stable = "user:google/sub/123"
 	const email = "reader@example.com"
 	const emailSubject = "user:google/email/" + email
 	policy, err := registry.Parse([]byte(`{"version":"test","routes":[
-		{"id":"email","host":"example.test","route":"gsa-catalog","method":"GET","path":"/advisories","priority":10,"mode":"enforce","principal_source":"google_workspace_email","checks":[{"object":"capability:gsa","relation":"read"}]},
-		{"id":"stable","host":"example.test","route":"gsa-catalog","method":"GET","path":"/status","priority":10,"mode":"enforce","checks":[{"object":"capability:status","relation":"read"}]}
+		{"id":"email","host":"example.test","route":"gsa-catalog","method":"GET","path":"/advisories","priority":10,"mode":"enforce","checks":[{"object":"capability:gsa","relation":"read","principal_source":"google_workspace_email"}]},
+		{"id":"stable","host":"example.test","route":"gsa-catalog","method":"GET","path":"/status","priority":10,"mode":"enforce","checks":[{"object":"capability:status","relation":"read"}]},
+		{"id":"mixed","host":"example.test","route":"gsa-catalog","method":"GET","path":"/mixed","priority":10,"mode":"enforce","checks":[{"object":"capability:read","relation":"read","principal_source":"google_workspace_email"},{"object":"capability:invoke","relation":"invoke"}]}
 	]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -116,11 +117,12 @@ func TestRouteCanUseVerifiedWorkspaceEmailAsPrincipal(t *testing.T) {
 		{"missing verified email", "/advisories", "browser", "", "", false},
 		{"machine credential", "/advisories", "machine", email, "", false},
 		{"default remains sub", "/status", "browser", email, stable, true},
+		{"a second check keeps sub", "/mixed", "browser", email, emailSubject + "," + stable, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var checked string
+			var checked []string
 			checker := checkerFunc{check: func(_ context.Context, subject, _, _ string, _ bool) (bool, error) {
-				checked = subject
+				checked = append(checked, subject)
 				return subject == emailSubject || subject == stable, nil
 			}}
 			verifier := verifierFunc(func(context.Context, string) (identity.Principal, error) {
@@ -138,7 +140,7 @@ func TestRouteCanUseVerifiedWorkspaceEmailAsPrincipal(t *testing.T) {
 			attrs.Request.Http.Headers["x-user-email"] = email
 
 			response, err := authorizer.Authorize(context.Background(), attrs)
-			if err != nil || (response.GetOkResponse() != nil) != tc.allow || checked != tc.checked {
+			if err != nil || (response.GetOkResponse() != nil) != tc.allow || strings.Join(checked, ",") != tc.checked {
 				t.Fatalf("Authorize allow=%v principal=%q err=%v, want allow=%v principal=%q",
 					response.GetOkResponse() != nil, checked, err, tc.allow, tc.checked)
 			}

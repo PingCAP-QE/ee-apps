@@ -131,10 +131,10 @@ The GCP deployment registry lives in
 `PingCAP-QE/ee-ops:apps/gcp/authzd/registry/registry-v1.json`.
 The parser rejects unknown fields, invalid path templates,
 ambiguous equal-priority overlaps, malformed objects, and missing checks.
-A route can opt into `"principal_source": "google_workspace_email"`. Authzd
+A check can opt into `"principal_source": "google_workspace_email"`. Authzd
 requires a browser login with a verified email from the configured Google
 Workspace domain. OpenFGA checks `user:google/email/<lowercase-email>` for
-that route. Rules without the field keep the stable token subject and the
+that check. Checks without the field keep the stable token subject and the
 existing Workspace team check. Audit events keep the stable token subject.
 Revoke email-based relationships when an address is retired or reassigned.
 

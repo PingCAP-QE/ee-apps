@@ -93,15 +93,15 @@ func TestRejectsAmbiguousConflictAndMissingChecks(t *testing.T) {
 
 func TestPrincipalSourceMustBeExplicitAndRecognized(t *testing.T) {
 	r := rule("email", "GET", "/advisories", 1)
-	r.PrincipalSource = PrincipalGoogleWorkspaceEmail
+	r.Checks[0].PrincipalSource = PrincipalGoogleWorkspaceEmail
 	parsed, err := Parse(config(r))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := parsed.Rules()[0].PrincipalSource; got != PrincipalGoogleWorkspaceEmail {
+	if got := parsed.Rules()[0].Checks[0].PrincipalSource; got != PrincipalGoogleWorkspaceEmail {
 		t.Fatalf("principal source = %q", got)
 	}
-	r.PrincipalSource = "email"
+	r.Checks[0].PrincipalSource = "email"
 	if _, err := Parse(config(r)); err == nil {
 		t.Fatal("expected an unknown principal source to fail validation")
 	}
