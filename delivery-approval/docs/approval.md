@@ -71,9 +71,8 @@ pending ──approve──> approved ──deliver──> delivered (delivery_s
   can revoke anyone's. `rejected`/`revoked`/`expired` requests are terminal.
 - The approver cannot be the requester. The detail page hides the buttons, and
   `POST` returns `403`.
-- Losing a concurrent decision is not an error: the browser is redirected (303)
-  to the detail page with `?notice=already-decided`. A non-browser client that
-  loses the race between the pre-check and the `UPDATE` gets `409`.
+- A competing decision returns `409`. Refresh the Portal detail to see the
+  latest status. Never replay a decision automatically.
 - Someone else's request is `404`, not `403`, so ids cannot be probed.
 - Approving starts delivery in the background. The approval itself succeeds even
   if delivery later fails; `status` and `delivery_status` are independent.

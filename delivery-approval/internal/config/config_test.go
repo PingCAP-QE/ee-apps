@@ -222,8 +222,11 @@ max_ttl_seconds: 7200
 }
 
 func TestPortalDestination(t *testing.T) {
+	if err := validConfig().Validate(); err != nil {
+		t.Fatalf("invalid test baseline: %v", err)
+	}
 	for _, raw := range []string{"https://other.example.com/web/delivery", "https://approvals.example.com/dl/grants", "//evil", "https://approvals.example.com/web/delivery?next=/"} {
-		c := Default()
+		c := validConfig()
 		c.PortalURL = raw
 		if c.Validate() == nil {
 			t.Errorf("accepted %q", raw)
