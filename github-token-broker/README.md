@@ -453,7 +453,8 @@ Google audience, an expected replica count, the internal CA and a private reader
 proof. It needs no Kubernetes token, issuer private key or GSA credentials.
 Only the Envoy data plane may reach it. The management HTTPRoute must enforce
 browser identity and OpenFGA via authzd for every path before rollout. Use
-`github.policy.read` for the three GETs, and `github.policy.simulate` for the
+`github.policy.read` for the three GETs and require both read and
+`github.policy.simulate` on the
 same-origin JSON POST. Recheck Google identity at the service. Do not forward
 Cookie or Authorization. See `api/management.openapi.yaml`.
 
@@ -469,7 +470,7 @@ cover the target, while additional repositories require literal grants in the
 same entry. A GSA candidate requires a separate live decision after an App
 installation miss. No diagnostic result is redeemable.
 
-Reports compare the normalized policy SHA-256 with the current projected file
+Reports compare the normalized policy and delegation routing SHA-256 with the current projected file
 on each ready replica. A failed reload keeps the previous policy. Reported
 consistency covers the observed DNS inventory and configured replica count
 only. It cannot attest to an external provider's latest version, or to a

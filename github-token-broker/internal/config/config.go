@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -309,7 +310,17 @@ type Snapshot struct {
 
 func observed(cfg *Config) Snapshot {
 	now := time.Now().UTC()
-	data, _ := json.Marshal(cfg.EffectivePolicy())
+	// Include all non-secret routing inputs consulted during simulation.
+	patterns := make([]string, 0, len(cfg.GSA.RepositoryPatterns))
+	for _, v := range cfg.GSA.RepositoryPatterns {
+		patterns = append(patterns, strings.ToLower(v))
+	}
+	slices.Sort(patterns)
+	data, _ := json.Marshal(struct {
+		Policy            *authz.Policy
+		DelegationEnabled bool
+		Patterns          []string
+	}{cfg.EffectivePolicy(), cfg.GSA.URL != "", slices.Compact(patterns)})
 	return Snapshot{Config: cfg, Digest: fmt.Sprintf("%x", sha256.Sum256(data)), LoadedAt: now, AttemptedAt: now}
 }
 

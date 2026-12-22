@@ -170,3 +170,28 @@ func TestGoogleClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutingOnlyDrift(t *testing.T) {
+	s, _ := fixture(t)
+	before := s.Snapshot()
+	cfg := filepath.Join(filepath.Dir(s.Current().Policy.File), "cfg")
+	data, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(cfg, []byte(strings.Replace(string(data), "*/*", "other/*", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	input := Request{Caller: authz.Caller{Namespace: "ci", ServiceAccount: "build"}, Repo: "org/test-one", Digest: before.Digest}
+	body, _ := json.Marshal(input)
+	r := httptest.NewRequest("POST", "/simulations", strings.NewReader(string(body)))
+	r.Header.Set("Authorization", "Bearer proof")
+	w := httptest.NewRecorder()
+	Reader(s, "replica", "proof").ServeHTTP(w, r)
+	if w.Code != 409 {
+		t.Fatalf("stale decision: %d", w.Code)
+	}
+}
