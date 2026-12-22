@@ -107,13 +107,13 @@ func TestCredentialHTTPContract(t *testing.T) {
 		status                   int
 	}{
 		{"health", http.MethodGet, "/healthz", "", false, false, 200},
-		{"encoded health link", http.MethodGet, "/%68ealthz", "", false, false, 200},
+		{"encoded health path", http.MethodGet, "/%68ealthz", "", false, false, 404},
 		{"wrong health method", http.MethodHead, "/healthz", "", false, false, 404},
 		{"wrong exchange method", http.MethodGet, exchange, "", false, false, 404},
 		{"unknown route", http.MethodPost, exchange + "/", "", false, false, 404},
 		{"duplicate separator", http.MethodPost, "/v1//source-credential", "", false, false, 404},
 		{"encoded slash", http.MethodPost, "/v1%2Fsource-credential", "", false, false, 404},
-		{"encoded exchange link", http.MethodPost, "/v1/source%2Dcredential", "{", false, true, 401},
+		{"encoded exchange path", http.MethodPost, "/v1/source%2Dcredential", "{", false, true, 404},
 		{"unsupported method", "BREW", exchange, "", false, false, 404},
 		{"relay before decode", http.MethodPost, exchange, "{", false, true, 401},
 		{"caller before decode", http.MethodPost, exchange, "{", true, false, 403},

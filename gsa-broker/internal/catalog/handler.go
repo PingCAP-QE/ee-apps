@@ -4,9 +4,7 @@ package catalog
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -47,12 +45,7 @@ func NewHandler(opts Options) http.Handler {
 	mux.Use(middleware.GetHead)
 	endpoints := api.NewEndpoints(&service{opts: opts, slots: make(chan struct{}, 4)})
 	srv := server.New(endpoints, mux, nil, responseEncoder, nil, goahttp.NewErrorResponse)
-	srv.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			next.ServeHTTP(w, r)
-		})
-	})
+	srv.Use(middleware.SetHeader("Cache-Control", "no-store"))
 	server.Mount(mux, srv)
 	// Goa v3.28 implements its mux with Chi, whose fallback hooks preserve
 	// the catalog's plain-text routing errors.
@@ -75,27 +68,8 @@ func NewHandler(opts Options) http.Handler {
 
 func catalogPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		escaped := r.URL.EscapedPath()
-		// Retain the catalog's canonical redirects before dispatching to Chi.
-		if r.Method != http.MethodConnect {
-			clean := path.Clean(escaped)
-			if clean != "/" && strings.HasSuffix(escaped, "/") {
-				clean += "/"
-			}
-			if clean != escaped {
-				target := url.URL{Path: clean, RawQuery: r.URL.RawQuery}
-				http.Redirect(w, r, target.String(), http.StatusTemporaryRedirect)
-				return
-			}
-		}
-		// Normalize escapes one segment at a time so encoded separators stay
-		// inside their segment and Goa decodes the upstream parameter once.
-		segments := strings.Split(escaped, "/")
-		for i, segment := range segments {
-			decoded, _ := url.PathUnescape(segment) // EscapedPath supplies valid escapes.
-			segments[i] = url.PathEscape(decoded)
-		}
-		chi.RouteContext(r.Context()).RoutePath = strings.Join(segments, "/")
+		// Chi matches escaped segments and Goa decodes the captured parameter once.
+		chi.RouteContext(r.Context()).RoutePath = r.URL.EscapedPath()
 		next.ServeHTTP(w, r)
 	})
 }

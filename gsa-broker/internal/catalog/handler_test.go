@@ -115,8 +115,9 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 			{"BREW", route, "GET, HEAD", "", "", "text/plain; charset=utf-8", "Method Not Allowed\n", 405},
 			{"BREW", "/unknown", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
 			{http.MethodGet, route + "/", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
-			{http.MethodHead, "/%76%31/upstreams/example%7Etidb/advisory-forks", "", "", "no-store", "application/json", "", 200},
-			{http.MethodHead, "/v1//upstreams/example~tidb/advisory-forks?x=1", "", route + "?x=1", "", "text/html; charset=utf-8", "", 307},
+			{http.MethodHead, "/v1/upstreams/example%7Etidb/advisory-forks", "", "", "no-store", "application/json", "", 200},
+			{http.MethodGet, "/%76%31/upstreams/example~tidb/advisory-forks", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
+			{http.MethodGet, "/v1//upstreams/example~tidb/advisory-forks?x=1", "", "", "", "text/plain; charset=utf-8", "404 page not found\n", 404},
 		} {
 			t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 				req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)

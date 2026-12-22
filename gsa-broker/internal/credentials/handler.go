@@ -16,7 +16,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 	api "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/credential"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/http/credential/server"
-	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	goahttp "goa.design/goa/v3/http"
 )
 
@@ -71,7 +71,8 @@ func NewHandler(opts Options) http.Handler {
 		opts.NewSource = func(token string) Source { return onboarding.NewClient(token) }
 	}
 	mux := goahttp.NewMuxer()
-	mux.Use(credentialHeaders)
+	mux.Use(middleware.SetHeader("Cache-Control", "no-store"))
+	mux.Use(middleware.SetHeader("Pragma", "no-cache"))
 	endpoints := api.NewEndpoints(&service{opts: opts})
 	srv := server.New(endpoints, mux, requestDecoder, responseEncoder, nil, formatError)
 	srv.Exchange = authorize(opts, srv.Exchange)
@@ -86,19 +87,6 @@ func NewHandler(opts Options) http.Handler {
 	router.NotFound(notFound)
 	router.MethodNotAllowed(notFound)
 	return mux
-}
-
-func credentialHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		// Accept escaped spelling of static segments, preserving encoded slashes
-		// as part of their segment so they cannot introduce a route separator.
-		if !strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") {
-			chi.RouteContext(r.Context()).RoutePath = r.URL.Path
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func authorize(opts Options, next http.Handler) http.Handler {
