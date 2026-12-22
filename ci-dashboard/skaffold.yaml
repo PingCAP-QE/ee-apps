@@ -4,6 +4,12 @@ metadata:
   name: ci-dashboard
 
 build:
+  tagPolicy:
+    envTemplate:
+      template: >-
+        {{- $tag := cmd "git" "describe" "--tags" "--always" -}}
+        {{- regexReplaceAll "-([0-9]+)-g([0-9a-f]+)$" $tag "-${1}.g${2}" -}}
+        {{- if cmd "git" "status" "--porcelain" "--" ":(top)ci-dashboard" -}}-dirty{{- end -}}
   platforms: ["linux/amd64", "linux/arm64"]
   artifacts:
     - image: ci-dashboard

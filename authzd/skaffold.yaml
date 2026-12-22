@@ -3,6 +3,12 @@ kind: Config
 metadata:
   name: authzd
 build:
+  tagPolicy:
+    envTemplate:
+      template: >-
+        {{- $tag := cmd "git" "describe" "--tags" "--always" -}}
+        {{- regexReplaceAll "-([0-9]+)-g([0-9a-f]+)$" $tag "-${1}.g${2}" -}}
+        {{- if cmd "git" "status" "--porcelain" "--" ":(top)authzd" -}}-dirty{{- end -}}
   artifacts:
     - image: authzd
       ko:
