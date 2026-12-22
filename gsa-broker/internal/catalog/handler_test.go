@@ -81,18 +81,22 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 		{"custom fork with no open PRs", "example~other", 200, `{"forks":[{"advisoryId":"GHSA-aaaa-bbbb-cccc","repository":"example/private-security-fork","openPullRequestNumbers":[]}]}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.SetPathValue("upstream", tc.key)
+			req := httptest.NewRequest(http.MethodGet, "/v1/upstreams/"+tc.key+"/advisory-forks", nil)
+			req.Header.Set("Accept", "application/xml")
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
-			if res.Code != tc.status || res.Body.String() != tc.response || res.Header().Get("Cache-Control") != "no-store" {
+			contentType := ""
+			if tc.status == 200 {
+				contentType = "application/json"
+			}
+			if res.Code != tc.status || res.Body.String() != tc.response || res.Header().Get("Cache-Control") != "no-store" ||
+				res.Header().Get("Content-Type") != contentType || res.Header().Get("Goa-Error") != "" {
 				t.Fatalf("unexpected response: %d %q", res.Code, res.Body.String())
 			}
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.SetPathValue("upstream", "example~tidb")
+	req := httptest.NewRequest(http.MethodGet, "/v1/upstreams/example~tidb/advisory-forks", nil)
 	res := httptest.NewRecorder()
 	cfg.Discovery[0].Paused = []string{"GHSA-aaaa-bbbb-cccc"}
 	writeJSON(t, configPath, cfg)
@@ -107,6 +111,14 @@ func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != 200 || res.Body.String() != "{\"forks\":[]}\n" {
 		t.Fatalf("stale registration appeared: %d %q", res.Code, res.Body.String())
+	}
+	if err := os.Remove(ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	res = httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != 503 || res.Body.Len() != 0 || res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Goa-Error") != "" {
+		t.Fatalf("unexpected ledger outage response: %d %q %v", res.Code, res.Body.String(), res.Header())
 	}
 }
 

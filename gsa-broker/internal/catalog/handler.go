@@ -2,21 +2,26 @@
 package catalog
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/httpservice"
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
+	api "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/catalog"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/http/catalog/server"
+	goahttp "goa.design/goa/v3/http"
 )
 
 const maxObservationAge = 3 * time.Minute
 
-var upstreamKey = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}~[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
+var errUnavailable = errors.New("catalog_unavailable")
 
 type Options struct {
 	ConfigFile string
@@ -24,60 +29,66 @@ type Options struct {
 	Now        func() time.Time
 }
 
-type advisoryFork struct {
-	AdvisoryID             string `json:"advisoryId"`
-	Repository             string `json:"repository"`
-	OpenPullRequestNumbers []int  `json:"openPullRequestNumbers"`
+type service struct {
+	opts  Options
+	slots chan struct{}
 }
 
 func NewHandler(opts Options) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	slots := make(chan struct{}, 4)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		key := r.PathValue("upstream")
-		if !upstreamKey.MatchString(key) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		upstream := strings.Replace(key, "~", "/", 1)
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		cfg, err := onboarding.LoadConfig(opts.ConfigFile)
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		data, err := os.ReadFile(opts.LedgerFile)
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		snapshot, err := onboarding.DecodeLedger(data)
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
-			Forks []advisoryFork `json:"forks"`
-		}{listAdvisoryForks(snapshot, cfg, upstream, opts.Now())})
+	mux := httpservice.Mux{ServeMux: http.NewServeMux()}
+	endpoints := api.NewEndpoints(&service{opts: opts, slots: make(chan struct{}, 4)})
+	srv := server.New(endpoints, mux, nil, responseEncoder, nil, nil)
+	srv.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			next.ServeHTTP(httpservice.ResponseWriter{ResponseWriter: w, JSONOnSuccess: true}, r)
+		})
 	})
+	server.Mount(mux, srv)
+	return mux
+}
+
+func responseEncoder(_ context.Context, w http.ResponseWriter) goahttp.Encoder {
+	return goahttp.EncodingFunc(func(body any) error {
+		if _, ok := body.(*server.ListAdvisoryForksResponseBody); ok {
+			return json.NewEncoder(w).Encode(body)
+		}
+		return nil // Catalog failures have no response body.
+	})
+}
+
+func (s *service) ListAdvisoryForks(_ context.Context, payload *api.ListAdvisoryForksPayload) (*api.ListAdvisoryForksResult, error) {
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		return nil, api.MakeCatalogUnavailable(errUnavailable)
+	}
+	cfg, err := onboarding.LoadConfig(s.opts.ConfigFile)
+	if err != nil {
+		return nil, api.MakeCatalogUnavailable(errUnavailable)
+	}
+	data, err := os.ReadFile(s.opts.LedgerFile)
+	if err != nil {
+		return nil, api.MakeCatalogUnavailable(errUnavailable)
+	}
+	snapshot, err := onboarding.DecodeLedger(data)
+	if err != nil {
+		return nil, api.MakeCatalogUnavailable(errUnavailable)
+	}
+	upstream := strings.Replace(payload.Upstream, "~", "/", 1)
+	return &api.ListAdvisoryForksResult{Forks: listAdvisoryForks(snapshot, cfg, upstream, s.opts.Now())}, nil
 }
 
 func fresh(now, observed time.Time) bool {
 	return !observed.IsZero() && !observed.After(now) && now.Sub(observed) <= maxObservationAge
 }
 
-func listAdvisoryForks(snapshot onboarding.Ledger, cfg onboarding.Config, upstream string, now time.Time) []advisoryFork {
-	result := []advisoryFork{}
+func listAdvisoryForks(snapshot onboarding.Ledger, cfg onboarding.Config, upstream string, now time.Time) []*api.AdvisoryFork {
+	result := []*api.AdvisoryFork{}
 	for _, observation := range snapshot.Catalog {
 		record := snapshot.Records[observation.OperationID]
 		if record == nil || record.State != onboarding.AccessReady || record.BotID != cfg.BotID ||
@@ -99,7 +110,7 @@ func listAdvisoryForks(snapshot onboarding.Ledger, cfg onboarding.Config, upstre
 			}
 		}
 		slices.Sort(pulls)
-		result = append(result, advisoryFork{
+		result = append(result, &api.AdvisoryFork{
 			AdvisoryID: reg.GHSA, Repository: reg.Fork, OpenPullRequestNumbers: slices.Compact(pulls),
 		})
 	}

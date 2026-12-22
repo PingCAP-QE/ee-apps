@@ -83,11 +83,10 @@ func main() {
 		defer stop()
 	}
 	if *catalogListen != "" {
-		mux := http.NewServeMux()
-		mux.Handle("GET /v1/upstreams/{upstream}/advisory-forks", catalog.NewHandler(catalog.Options{
+		handler := catalog.NewHandler(catalog.Options{
 			ConfigFile: *configPath, LedgerFile: ledger,
-		}))
-		stop, err := runHTTPS(*catalogListen, mux, getCert, cancel, "catalog")
+		})
+		stop, err := runHTTPS(*catalogListen, handler, getCert, cancel, "catalog")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "catalog_listener_unavailable")
 			os.Exit(1)

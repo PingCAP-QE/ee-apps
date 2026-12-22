@@ -1,0 +1,318 @@
+swagger: "2.0"
+info:
+    title: GSA Broker
+    description: Advisory fork catalog and internal source credential service.
+    version: 0.0.1
+host: localhost:8444
+consumes:
+    - application/json
+    - application/xml
+    - application/gob
+produces:
+    - application/json
+    - application/xml
+    - application/gob
+paths:
+    /healthz:
+        get:
+            tags:
+                - credential
+            summary: health credential
+            operationId: credential#health
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CredentialHealthResponseBody'
+                        required:
+                            - status
+            schemes:
+                - https
+    /v1/source-credential:
+        post:
+            tags:
+                - credential
+            summary: exchange credential
+            operationId: credential#exchange
+            parameters:
+                - name: Authorization
+                  in: header
+                  description: Relay Kubernetes proof with Bearer scheme.
+                  required: false
+                  type: string
+                - name: X-GSA-Caller-Token
+                  in: header
+                  description: Original workload's Kubernetes proof.
+                  required: false
+                  type: string
+                - name: ExchangeRequestBody
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/CredentialExchangeRequestBody'
+                    required:
+                        - repo
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeResponseBody'
+                        required:
+                            - token
+                            - source
+                "400":
+                    description: Bad Request response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeBadRequestResponseBody'
+                        required:
+                            - error
+                "401":
+                    description: Unauthorized response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeUnauthorizedResponseBody'
+                        required:
+                            - error
+                "403":
+                    description: Forbidden response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeForbiddenResponseBody'
+                        required:
+                            - error
+                "503":
+                    description: Service Unavailable response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeUnavailableResponseBody'
+                        required:
+                            - error
+            schemes:
+                - https
+    /v1/upstreams/{upstream}/advisory-forks:
+        get:
+            tags:
+                - catalog
+            summary: list_advisory_forks catalog
+            operationId: catalog#list_advisory_forks
+            parameters:
+                - name: upstream
+                  in: path
+                  description: Upstream repository in owner~repository form.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}~[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CatalogListAdvisoryForksResponseBody'
+                        required:
+                            - forks
+                "400":
+                    description: Bad Request response.
+                    headers:
+                        goa-attribute-fault:
+                            description: Is the error a server-side fault?
+                            type: boolean
+                        goa-attribute-id:
+                            description: ID is a unique identifier for this particular occurrence of the problem.
+                            type: string
+                        goa-attribute-message:
+                            description: Message is a human-readable explanation specific to this occurrence of the problem.
+                            type: string
+                        goa-attribute-name:
+                            description: Name is the name of this class of errors.
+                            type: string
+                        goa-attribute-temporary:
+                            description: Is the error temporary?
+                            type: boolean
+                        goa-attribute-timeout:
+                            description: Is the error a timeout?
+                            type: boolean
+                "503":
+                    description: Service Unavailable response.
+                    headers:
+                        goa-attribute-fault:
+                            description: Is the error a server-side fault?
+                            type: boolean
+                        goa-attribute-id:
+                            description: ID is a unique identifier for this particular occurrence of the problem.
+                            type: string
+                        goa-attribute-message:
+                            description: Message is a human-readable explanation specific to this occurrence of the problem.
+                            type: string
+                        goa-attribute-name:
+                            description: Name is the name of this class of errors.
+                            type: string
+                        goa-attribute-temporary:
+                            description: Is the error temporary?
+                            type: boolean
+                        goa-attribute-timeout:
+                            description: Is the error a timeout?
+                            type: boolean
+            schemes:
+                - https
+definitions:
+    AdvisoryFork:
+        title: AdvisoryFork
+        type: object
+        properties:
+            advisoryId:
+                type: string
+                example: Sed voluptatum.
+            openPullRequestNumbers:
+                type: array
+                items:
+                    type: integer
+                    example: 7786645597029507906
+                    format: int64
+                example:
+                    - 3902253373578297573
+                    - 1421277541949913861
+            repository:
+                type: string
+                example: Qui perspiciatis itaque et nihil sit sunt.
+        example:
+            advisoryId: Iste qui voluptatem.
+            openPullRequestNumbers:
+                - 592612730953745144
+                - 2838260945023091702
+                - 5003879155853596911
+            repository: Enim in laudantium vel officia quam.
+        required:
+            - advisoryId
+            - repository
+            - openPullRequestNumbers
+    CatalogListAdvisoryForksResponseBody:
+        title: CatalogListAdvisoryForksResponseBody
+        type: object
+        properties:
+            forks:
+                type: array
+                items:
+                    $ref: '#/definitions/AdvisoryFork'
+                example:
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+        example:
+            forks:
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+        required:
+            - forks
+    CredentialExchangeBadRequestResponseBody:
+        title: CredentialExchangeBadRequestResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Aut dolor non qui labore dicta.
+        example:
+            error: Voluptas esse.
+        required:
+            - error
+    CredentialExchangeForbiddenResponseBody:
+        title: CredentialExchangeForbiddenResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Eveniet minus suscipit voluptatibus et.
+        example:
+            error: Eius magni reprehenderit omnis.
+        required:
+            - error
+    CredentialExchangeRequestBody:
+        title: CredentialExchangeRequestBody
+        type: object
+        properties:
+            repo:
+                type: string
+                description: Source fork repository.
+                example: vi2
+                minLength: 1
+        example:
+            repo: "45"
+        required:
+            - repo
+    CredentialExchangeResponseBody:
+        title: CredentialExchangeResponseBody
+        type: object
+        properties:
+            source:
+                type: string
+                example: gsa
+                enum:
+                    - gsa
+            token:
+                type: string
+                example: Molestiae illo qui aut enim.
+        example:
+            source: gsa
+            token: Sunt recusandae dolores.
+        required:
+            - token
+            - source
+    CredentialExchangeUnauthorizedResponseBody:
+        title: CredentialExchangeUnauthorizedResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Enim omnis voluptatem ut quis.
+        example:
+            error: Reiciendis ea occaecati voluptas aperiam.
+        required:
+            - error
+    CredentialExchangeUnavailableResponseBody:
+        title: CredentialExchangeUnavailableResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Ab qui laboriosam voluptate.
+        example:
+            error: Et qui quibusdam optio tempore illo.
+        required:
+            - error
+    CredentialHealthResponseBody:
+        title: CredentialHealthResponseBody
+        type: object
+        properties:
+            status:
+                type: string
+                example: Quam eius tempore porro et.
+        example:
+            status: Consequatur veritatis nostrum porro rerum voluptatibus.
+        required:
+            - status
