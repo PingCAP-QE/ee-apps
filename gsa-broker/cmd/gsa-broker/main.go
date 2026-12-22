@@ -25,7 +25,7 @@ func main() {
 	interval := flag.Duration("interval", time.Minute, "reconciliation interval (at least 10s)")
 	once := flag.Bool("once", false, "reconcile once and exit")
 	listen := flag.String("credential-listen", "", "optional internal HTTPS credential listener; empty disables it")
-	catalogListen := flag.String("catalog-listen", os.Getenv("GSA_CATALOG_LISTEN"), "optional internal HTTPS build-source API listener")
+	catalogListen := flag.String("catalog-listen", os.Getenv("GSA_CATALOG_LISTEN"), "optional internal HTTPS advisory catalog listener")
 	policy := flag.String("credential-policy", "", "relay and original caller allowlist JSON")
 	certFile := flag.String("credential-tls-cert", "", "internal service TLS certificate")
 	keyFile := flag.String("credential-tls-key", "", "internal service TLS private key")
@@ -84,7 +84,7 @@ func main() {
 	}
 	if *catalogListen != "" {
 		mux := http.NewServeMux()
-		mux.Handle("GET /v1/build-sources/{upstream}", catalog.NewHandler(catalog.Options{
+		mux.Handle("GET /v1/upstreams/{upstream}/advisory-forks", catalog.NewHandler(catalog.Options{
 			ConfigFile: *configPath, LedgerFile: ledger,
 		}))
 		stop, err := runHTTPS(*catalogListen, mux, getCert, cancel, "catalog")

@@ -3,8 +3,13 @@ import { APIError } from "./client";
 
 export type GSABuildSource = {
   repository: string;
-  upstream: string;
   pullNumbers: number[];
+};
+
+type AdvisoryFork = {
+  advisoryId: string;
+  repository: string;
+  openPullRequestNumbers: number[];
 };
 
 export async function getGSABuildSources(upstreams: string[], signal: AbortSignal): Promise<GSABuildSource[]> {
@@ -16,7 +21,7 @@ export async function getGSABuildSources(upstreams: string[], signal: AbortSigna
 
 async function getUpstreamSources(upstream: string, signal: AbortSignal): Promise<GSABuildSource[] | null> {
   const key = encodeURIComponent(upstream.toLowerCase().replace("/", "~"));
-  const response = await fetch(`${import.meta.env.BASE_URL}api/gsa/build-sources/${key}`, {
+  const response = await fetch(`${import.meta.env.BASE_URL}api/gsa/upstreams/${key}/advisory-forks`, {
     signal, cache: "no-store", credentials: "same-origin", redirect: "manual",
   });
   if (response.status === 401 || response.type === "opaqueredirect" ||
@@ -28,6 +33,10 @@ async function getUpstreamSources(upstream: string, signal: AbortSignal): Promis
   if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
     throw new APIError(response.ok ? 502 : response.status, "Could not load GSA repositories.");
   }
-  const data: { repositories: GSABuildSource[] } = await response.json();
-  return data.repositories.filter((source) => source.upstream.toLowerCase() === upstream.toLowerCase());
+  const data: { forks: AdvisoryFork[] } = await response.json();
+  // TiBuild recognizes advisory forks named after the upstream and advisory.
+  return data.forks
+    .filter(({ repository, advisoryId, openPullRequestNumbers }) =>
+      openPullRequestNumbers.length > 0 && repository.toLowerCase() === `${upstream}-${advisoryId}`.toLowerCase())
+    .map(({ repository, openPullRequestNumbers }) => ({ repository, pullNumbers: openPullRequestNumbers }));
 }

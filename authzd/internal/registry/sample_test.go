@@ -34,10 +34,10 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// rules carry a capability check and no resource check. A resource check here
 	// would make authzd resolve an owner it cannot see and deny by default.
 	for _, rule := range r.Rules() {
-		if rule.Route == "gsa-build-sources" {
+		if rule.Route == "gsa-advisory-forks" {
 			want := []Check{{ObjectFrom: "capability", IDFrom: "path.upstream", Relation: "read"}}
 			if rule.Host != "prow.pingcap.net" || rule.Method != "GET" ||
-				rule.Path != "/web/api/gsa/build-sources/{upstream}" || !reflect.DeepEqual(rule.Checks, want) {
+				rule.Path != "/web/api/gsa/upstreams/{upstream}/advisory-forks" || !reflect.DeepEqual(rule.Checks, want) {
 				t.Errorf("GSA directory rule must check read access for the upstream in the request path: %+v", rule)
 			}
 			continue

@@ -1,4 +1,4 @@
-// Package catalog exposes the broker's read-only GSA build sources.
+// Package catalog exposes the broker's observed advisory forks.
 package catalog
 
 import (
@@ -24,10 +24,10 @@ type Options struct {
 	Now        func() time.Time
 }
 
-type repository struct {
-	Repository  string `json:"repository"`
-	Upstream    string `json:"upstream"`
-	PullNumbers []int  `json:"pullNumbers"`
+type advisoryFork struct {
+	AdvisoryID             string `json:"advisoryId"`
+	Repository             string `json:"repository"`
+	OpenPullRequestNumbers []int  `json:"openPullRequestNumbers"`
 }
 
 func NewHandler(opts Options) http.Handler {
@@ -67,8 +67,8 @@ func NewHandler(opts Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
-			Repositories []repository `json:"repositories"`
-		}{buildSources(snapshot, cfg, upstream, opts.Now())})
+			Forks []advisoryFork `json:"forks"`
+		}{listAdvisoryForks(snapshot, cfg, upstream, opts.Now())})
 	})
 }
 
@@ -76,8 +76,8 @@ func fresh(now, observed time.Time) bool {
 	return !observed.IsZero() && !observed.After(now) && now.Sub(observed) <= maxObservationAge
 }
 
-func buildSources(snapshot onboarding.Ledger, cfg onboarding.Config, upstream string, now time.Time) []repository {
-	result := []repository{}
+func listAdvisoryForks(snapshot onboarding.Ledger, cfg onboarding.Config, upstream string, now time.Time) []advisoryFork {
+	result := []advisoryFork{}
 	for _, observation := range snapshot.Catalog {
 		record := snapshot.Records[observation.OperationID]
 		if record == nil || record.State != onboarding.AccessReady || record.BotID != cfg.BotID ||
@@ -85,24 +85,23 @@ func buildSources(snapshot onboarding.Ledger, cfg onboarding.Config, upstream st
 			continue
 		}
 		reg := record.Registration
-		if !strings.EqualFold(upstream, reg.Upstream) ||
-			!strings.EqualFold(reg.Fork, reg.Upstream+"-"+reg.GHSA) {
+		if !strings.EqualFold(upstream, reg.Upstream) {
 			continue
 		}
 		current, ok := snapshot.ResolveSource(cfg, reg.Fork, now)
 		if !ok || current.OperationID != reg.OperationID {
 			continue
 		}
-		var pulls []int
+		pulls := []int{}
 		for _, pull := range observation.Pulls {
 			if pull.State == "open" && pull.ForkHead && pull.Number > 0 {
 				pulls = append(pulls, pull.Number)
 			}
 		}
-		if len(pulls) > 0 {
-			slices.Sort(pulls)
-			result = append(result, repository{reg.Fork, reg.Upstream, slices.Compact(pulls)})
-		}
+		slices.Sort(pulls)
+		result = append(result, advisoryFork{
+			AdvisoryID: reg.GHSA, Repository: reg.Fork, OpenPullRequestNumbers: slices.Compact(pulls),
+		})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Repository < result[j].Repository })
 	return result

@@ -363,13 +363,14 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
   const submitted: unknown[] = [];
   let denyCatalog = true;
-  await page.route("**/web/api/gsa/build-sources/*", (route) => denyCatalog ||
-    !route.request().url().endsWith("/pingcap~tidb")
+  await page.route("**/web/api/gsa/upstreams/*/advisory-forks", (route) => denyCatalog ||
+    !route.request().url().endsWith("/pingcap~tidb/advisory-forks")
     ? route.fulfill({ status: 403 })
-    : route.fulfill({ json: { repositories: [
-      { repository: gsaBuild.spec.githubRepo, upstream: "pingcap/tidb", pullNumbers: [7, 8] },
-      { repository: otherRepo, upstream: "pingcap/tidb", pullNumbers: [15] },
-      { repository: "tikv/tikv-ghsa-aaaa-bbbb-cccc", upstream: "tikv/tikv", pullNumbers: [2] },
+    : route.fulfill({ json: { forks: [
+      { repository: gsaBuild.spec.githubRepo, advisoryId: "GHSA-aaaa-bbbb-cccc", openPullRequestNumbers: [7, 8] },
+      { repository: otherRepo, advisoryId: "GHSA-dddd-eeee-ffff", openPullRequestNumbers: [15] },
+      { repository: "pingcap/custom-fork", advisoryId: "GHSA-gggg-hhhh-iiii", openPullRequestNumbers: [2] },
+      { repository: "pingcap/tidb-ghsa-jjjj-kkkk-llll", advisoryId: "GHSA-jjjj-kkkk-llll", openPullRequestNumbers: [] },
     ] } }));
   await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
   await page.route("**/api/v2/devbuilds", async (route) => {
@@ -394,7 +395,9 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   const pull = dialog.getByRole("combobox", { name: /Pull request/ });
   await expect(dialog.getByRole("combobox", { name: "Ref type" })).toHaveCount(0);
   await expect(pull).toBeDisabled();
-  await repository.fill("tikv");
+  await repository.fill("custom-fork");
+  await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
+  await repository.fill("jjjj");
   await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
   await repository.fill("dddd");
   await page.getByRole("option", { name: otherRepo }).click();

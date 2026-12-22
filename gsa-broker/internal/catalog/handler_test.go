@@ -14,14 +14,29 @@ import (
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
 
-func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
+func TestAdvisoryForksForRequestedUpstream(t *testing.T) {
 	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	cfg := onboarding.Config{
 		AdminID: 1, BotID: 2, AdminTokenFile: "admin", InvitationTokenFile: "invites", SourceTokenFile: "source",
 	}
 	ledger := onboarding.Ledger{Version: 2, Records: map[string]*onboarding.Record{}, Catalog: map[string]*onboarding.Observation{}}
-	for i, upstream := range []string{"example/tidb", "example/other"} {
+	for i, fixture := range []struct {
+		upstream string
+		fork     string
+		pulls    []onboarding.PullSummary
+	}{
+		{"example/tidb", "example/tidb-ghsa-aaaa-bbbb-cccc", []onboarding.PullSummary{
+			{Number: 7, State: "open", ForkHead: true},
+			{Number: 3, State: "open", ForkHead: true},
+			{Number: 8, State: "closed", ForkHead: true},
+			{Number: 9, State: "open"},
+		}},
+		{"example/other", "example/private-security-fork", []onboarding.PullSummary{
+			{Number: 1, State: "closed", ForkHead: true},
+		}},
+	} {
+		upstream := fixture.upstream
 		upstreamID := int64(i + 10)
 		policy := onboarding.DiscoveryPolicy{
 			Upstream: upstream, UpstreamID: upstreamID, Owner: "ops", Revision: "r1", LeaseSeconds: 3600, RenewBefore: 600,
@@ -35,7 +50,7 @@ func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 		reg := onboarding.Registration{
 			OperationID: "operation-" + filepath.Base(upstream), ApprovedBy: "ops", ApprovedAt: now.Add(-time.Minute),
 			ExpiresAt: now.Add(time.Hour), Enabled: true, Upstream: upstream, UpstreamID: upstreamID,
-			GHSA: "GHSA-aaaa-bbbb-cccc", Fork: upstream + "-ghsa-aaaa-bbbb-cccc", ForkID: upstreamID + 10,
+			GHSA: "GHSA-aaaa-bbbb-cccc", Fork: fixture.fork, ForkID: upstreamID + 10,
 			InviterIDs: []int64{cfg.AdminID},
 		}
 		ledger.Records[reg.OperationID] = &onboarding.Record{
@@ -44,13 +59,8 @@ func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 		}
 		ledger.Catalog[reg.Scope()] = &onboarding.Observation{
 			UpstreamID: upstreamID, GHSA: reg.GHSA, OperationID: reg.OperationID, Status: "active", ObservedAt: now,
-			Fork: &onboarding.Repository{ID: reg.ForkID, FullName: reg.Fork, Private: true},
-			Pulls: []onboarding.PullSummary{
-				{Number: 7, State: "open", ForkHead: true},
-				{Number: 3, State: "open", ForkHead: true},
-				{Number: 8, State: "closed", ForkHead: true},
-				{Number: 9, State: "open"},
-			},
+			Fork:  &onboarding.Repository{ID: reg.ForkID, FullName: reg.Fork, Private: true},
+			Pulls: fixture.pulls,
 		}
 	}
 	configPath := filepath.Join(dir, "config.json")
@@ -66,8 +76,9 @@ func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 		response  string
 	}{
 		{"invalid repository key", "example~tidb~other", 400, ""},
-		{"unknown repository", "example~absent", 200, "{\"repositories\":[]}\n"},
-		{"requested repository", "example~tidb", 200, `{"repositories":[{"repository":"example/tidb-ghsa-aaaa-bbbb-cccc","upstream":"example/tidb","pullNumbers":[3,7]}]}` + "\n"},
+		{"unknown upstream", "example~absent", 200, "{\"forks\":[]}\n"},
+		{"requested upstream", "example~tidb", 200, `{"forks":[{"advisoryId":"GHSA-aaaa-bbbb-cccc","repository":"example/tidb-ghsa-aaaa-bbbb-cccc","openPullRequestNumbers":[3,7]}]}` + "\n"},
+		{"custom fork with no open PRs", "example~other", 200, `{"forks":[{"advisoryId":"GHSA-aaaa-bbbb-cccc","repository":"example/private-security-fork","openPullRequestNumbers":[]}]}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -86,7 +97,7 @@ func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 	cfg.Discovery[0].Paused = []string{"GHSA-aaaa-bbbb-cccc"}
 	writeJSON(t, configPath, cfg)
 	handler.ServeHTTP(res, req)
-	if res.Code != 200 || res.Body.String() != "{\"repositories\":[]}\n" {
+	if res.Code != 200 || res.Body.String() != "{\"forks\":[]}\n" {
 		t.Fatalf("paused registration appeared: %d %q", res.Code, res.Body.String())
 	}
 	cfg.Discovery[0].Paused = nil
@@ -94,7 +105,7 @@ func TestDirectoryListsEligiblePRsForRequestedUpstream(t *testing.T) {
 	now = now.Add(4 * time.Minute)
 	res = httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
-	if res.Code != 200 || res.Body.String() != "{\"repositories\":[]}\n" {
+	if res.Code != 200 || res.Body.String() != "{\"forks\":[]}\n" {
 		t.Fatalf("stale registration appeared: %d %q", res.Code, res.Body.String())
 	}
 }
