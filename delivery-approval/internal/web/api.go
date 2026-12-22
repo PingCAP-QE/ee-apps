@@ -194,16 +194,20 @@ func (h *handler) writeAPI(r *http.Request, actor *auth.Identity, path string) r
 		if !ok || actor.Subject == "" || len(r.Header.Values("Idempotency-Key")) != 1 || !keyPattern.MatchString(key) || body.Purpose != "customer-delivery" || body.TTLSeconds < 1 || body.TTLSeconds > h.config.Current().MaxTTLSeconds || utf8.RuneCountInString(body.Note) > maxNote || len(body.Files) > maxTargets {
 			return bad
 		}
-		lines := make([]string, 0, len(body.Files))
+		if len(body.Files) == 0 {
+			return bad
+		}
+		targets := make([]store.File, 0, len(body.Files))
+		seen := make(map[target]bool, len(body.Files))
 		for _, f := range body.Files {
-			if strings.ContainsFunc(f.Repository+f.Tag+f.Filename, unicode.IsSpace) {
+			if !validRepository(f.Repository) || !tagPattern.MatchString(f.Tag) || !validFilename(f.Filename) || strings.ContainsFunc(f.Filename, unicode.IsSpace) {
 				return bad
 			}
-			lines = append(lines, f.Repository+" "+f.Tag+" "+f.Filename)
-		}
-		targets, err := parseTargets(strings.Join(lines, "\n"))
-		if err != nil {
-			return bad
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			targets = append(targets, store.File{Repository: f.Repository, Tag: f.Tag, Filename: f.Filename})
 		}
 		// Reuse the immutable request PK and the store's transaction as the
 		// cross-replica uniqueness constraint. No plaintext keys are persisted.
