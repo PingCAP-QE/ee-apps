@@ -1,16 +1,29 @@
-import { Alert, Button, Checkbox, FormControlLabel, LinearProgress, Paper, TextField } from "@mui/material";
+import { Alert, Button, Checkbox, FormControlLabel, LinearProgress, MenuItem, Paper, TextField } from "@mui/material";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { requireOnline, loadTargets, write, type Account, type Target } from "./api";
-
+import { formatLifetime, parseLifetime } from "./lifetime";
 import { legacyDraft } from "./prefill";
 
 const keyOf = (item: Target) => JSON.stringify(item);
+const lifetimePresets = [1800, 3600, 7200, 14400, 28800, 86400, 259200, 604800];
 
 export function NewRequest({ me }: { me: Account }) {
   const [params] = useSearchParams();
+  const artifactTypes = params.getAll("artifact");
+  if (artifactTypes.length > 1 || (artifactTypes.length === 1 && artifactTypes[0] !== "file")) {
+    return (
+      <Alert severity="warning">
+        This delivery link uses an unavailable artifact type. <Link to="/delivery/requests">View requests</Link>
+      </Alert>
+    );
+  }
+  return <FileRequest me={me} params={params} />;
+}
+
+function FileRequest({ me, params }: { me: Account; params: URLSearchParams }) {
   const ref = params.get("buildId");
   const id = Number(ref);
   const draft = legacyDraft(params);
@@ -54,7 +67,8 @@ function Form({
   const navigate = useNavigate();
   const [selection, setSelection] = useState<string[]>([]);
   const [raw, setRaw] = useState(draft?.raw ?? "");
-  const [ttl, setTTL] = useState(String(me.defaultTTLSeconds));
+  const [lifetime, setLifetime] = useState(String(me.defaultTTLSeconds));
+  const [customLifetime, setCustomLifetime] = useState("");
   const [note, setNote] = useState(draft?.note ?? "");
   const [changed, setChanged] = useState(false);
   const lines = raw
@@ -71,6 +85,18 @@ function Form({
     files.length > 30 ||
     lines.some((line) => line.split(/\s+/).length !== 3) ||
     new Set(files.map(keyOf)).size !== files.length;
+  const custom = lifetime === "custom";
+  const lifetimeOptions = [
+    ...new Set([...lifetimePresets, me.defaultTTLSeconds, me.maxTTLSeconds, Number(lifetime)]),
+  ]
+    .filter((seconds) => seconds > 0 && seconds <= me.maxTTLSeconds)
+    .sort((a, b) => a - b);
+  const ttlSeconds = custom ? parseLifetime(customLifetime) : Number(lifetime);
+  const maxLifetime = formatLifetime(me.maxTTLSeconds);
+  const validLifetime = Number.isSafeInteger(ttlSeconds) && ttlSeconds > 0 && ttlSeconds <= me.maxTTLSeconds;
+  const customHint = ttlSeconds > me.maxTTLSeconds
+    ? `Enter a duration of at most ${maxLifetime}.`
+    : "Use a positive duration such as 1d, 30m or 1h 30m. Units are d, h, m and s.";
   const submit = useMutation({
     retry: false,
     networkMode: "always",
@@ -86,7 +112,7 @@ function Form({
       const result = await write(
         me.email,
         "",
-        { files, note, purpose: "customer-delivery", ttlSeconds: Number(ttl) },
+        { files, note, purpose: "customer-delivery", ttlSeconds },
         crypto.randomUUID(),
       );
       if (!result.id) throw new Error("Missing receipt.");
@@ -97,6 +123,7 @@ function Form({
   const uncertain =
     submit.isError &&
     (!(submit.error instanceof APIError) || submit.error.status >= 500 || submit.error.status === 409);
+  const canSubmit = files.length > 0 && !invalid && validLifetime && !submit.isPending && !uncertain;
   return (
     <Paper
       component="form"
@@ -104,7 +131,7 @@ function Form({
       className="delivery-panel"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!submit.isPending && !uncertain && files.length && !invalid) submit.mutate();
+        if (canSubmit) submit.mutate();
       }}
     >
       <h2>New delivery request</h2>
@@ -155,14 +182,33 @@ function Form({
       )}
       {invalid && <Alert severity="warning">Provide up to 30 unique files with three fields each.</Alert>}
       <TextField
-        label="Lifetime in seconds"
-        type="number"
-        required
-        value={ttl}
-        slotProps={{ htmlInput: { min: 1, max: me.maxTTLSeconds, step: 1 } }}
-        helperText={"Maximum " + me.maxTTLSeconds + " seconds"}
-        onChange={(e) => setTTL(e.target.value)}
-      />
+        id="delivery-lifetime"
+        select
+        label="Lifetime"
+        value={custom || validLifetime ? lifetime : ""}
+        helperText={`Maximum ${maxLifetime}`}
+        disabled={submit.isPending}
+        onChange={(e) => setLifetime(e.target.value)}
+      >
+        {lifetimeOptions.map((seconds) => (
+          <MenuItem key={seconds} value={String(seconds)}>
+            {formatLifetime(seconds)}{seconds === me.defaultTTLSeconds ? " (default)" : ""}
+          </MenuItem>
+        ))}
+        <MenuItem value="custom">Custom duration</MenuItem>
+      </TextField>
+      {custom && (
+        <TextField
+          label="Custom lifetime"
+          required
+          value={customLifetime}
+          placeholder="1h 30m"
+          helperText={customHint}
+          error={!!customLifetime.trim() && !validLifetime}
+          disabled={submit.isPending}
+          onChange={(e) => setCustomLifetime(e.target.value)}
+        />
+      )}
       <TextField
         label="Note"
         multiline
@@ -184,7 +230,7 @@ function Form({
         <Button
           type="submit"
           variant="contained"
-          disabled={invalid || !files.length || submit.isPending || uncertain}
+          disabled={!canSubmit}
         >
           Submit request
         </Button>

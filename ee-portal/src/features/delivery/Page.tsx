@@ -6,6 +6,7 @@ import { APIError } from "../../shared/api/createClient";
 import { formatTimestamp } from "../tibuild/devbuild/display";
 import { Access } from "./access";
 import { detail, list, write, type Account, type Delivery } from "./api";
+import { formatLifetime } from "./lifetime";
 import { NewRequest } from "./NewRequest";
 import "./delivery.css";
 
@@ -212,7 +213,7 @@ function RequestDetail({ me }: { me: Account }) {
         <dd>{row.note || "—"}</dd>
         <dt>Lifetime</dt>
         <dd>
-          {row.ttlSeconds} seconds · Expires {formatTimestamp(row.expiresAt)}
+          {formatLifetime(row.ttlSeconds)} · Expires {formatTimestamp(row.expiresAt)}
         </dd>
         {row.approver && (
           <>

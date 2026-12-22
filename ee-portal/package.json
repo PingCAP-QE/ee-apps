@@ -25,6 +25,8 @@
     "@mui/material": "^9.4.0",
     "@tanstack/react-query": "^5.0.0",
     "openapi-fetch": "^0.17.0",
+    "parse-duration-ms": "^0.1.0",
+    "pretty-ms": "^10.0.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.13.1"

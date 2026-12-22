@@ -89,6 +89,42 @@ test.describe("Delivery", () => {
     ]);
     await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Revoke", exact: true })).toBeVisible();
+    await expect(page.getByText(/^1 hour · Expires/)).toBeVisible();
+  });
+
+  test("lifetime choices honor the configured limits and submit exact seconds", async ({ page }) => {
+    await setup(page);
+    await page.route("**" + api + "/me", (r) =>
+      r.fulfill({ json: { email, approver: false, defaultTTLSeconds: 1837, maxTTLSeconds: 7201 } }),
+    );
+    await page.route("**" + api + "/requests", (r) =>
+      r.fulfill({ status: 201, json: { id: "aa01" } }),
+    );
+    await page.route("**" + api + "/requests/aa01", (r) =>
+      r.fulfill({ json: { ...request, ttlSeconds: 7201 } }),
+    );
+    await page.goto("/web/delivery/new");
+    await page.getByRole("textbox", { name: "Files" }).fill("registry.example.com/team/pd master pd.tar.gz");
+    const lifetime = page.getByRole("combobox", { name: "Lifetime" });
+    await expect(lifetime).toHaveText("30 minutes 37 seconds (default)");
+    await expect(page.getByText("Maximum 2 hours 1 second")).toBeVisible();
+    await lifetime.click();
+    await expect(page.getByRole("option", { name: "2 hours", exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: "4 hours", exact: true })).toHaveCount(0);
+    await page.getByRole("option", { name: "Custom duration" }).click();
+    const custom = page.getByRole("textbox", { name: "Custom lifetime" });
+    const submit = page.getByRole("button", { name: "Submit request" });
+    await expect(submit).toBeDisabled();
+    await custom.fill("1.5h");
+    await expect(submit).toBeDisabled();
+    await custom.fill("2h 2s");
+    await expect(page.getByText("Enter a duration of at most 2 hours 1 second.")).toBeVisible();
+    await expect(submit).toBeDisabled();
+    await custom.fill("2h 1s");
+    const write = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === api + "/requests");
+    await submit.click();
+    expect((await write).postDataJSON().ttlSeconds).toBe(7201);
+    await expect(page.getByText(/^2 hours 1 second · Expires/)).toBeVisible();
   });
 
   test("a competing decision refreshes the detail without replay", async ({ page }) => {
@@ -315,7 +351,7 @@ test.describe("historical delivery links", () => {
       ["a.tar.gz", "b", "c", "d"].map((n) => "r.example.org/pd v1 " + n).join("\n"),
     );
     await expect(page.getByLabel("Note")).toHaveValue("Check & confirm");
-    await expect(page.getByRole("spinbutton")).toHaveValue("3600");
+    await expect(page.getByRole("combobox", { name: "Lifetime" })).toHaveText("1 hour (default)");
     await expect(page.getByText(/Requested by owner@example.com/)).toBeVisible();
     expect(writes).toEqual([]);
   });
@@ -331,6 +367,17 @@ test.describe("historical delivery links", () => {
     ]) {
       await page.goto("/web/delivery/new?repository=r.example.org/pd&tag=v1&file=" + invalid);
       await expect(page.getByText(/Invalid delivery link/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Submit request" })).toHaveCount(0);
+    }
+  });
+  test("unavailable artifact types cannot open the file form", async ({ page }) => {
+    await setup(page);
+    const fileQuery = "repository=r.example.org%2Fpd&tag=v1&file=pd.tar.gz";
+    await page.goto("/web/delivery/new?artifact=file&" + fileQuery);
+    await expect(page.getByRole("textbox", { name: "Files" })).toHaveValue("r.example.org/pd v1 pd.tar.gz");
+    for (const artifact of ["image", "other", "file&artifact=image"]) {
+      await page.goto("/web/delivery/new?artifact=" + artifact + "&" + fileQuery);
+      await expect(page.getByText(/unavailable artifact type/)).toBeVisible();
       await expect(page.getByRole("button", { name: "Submit request" })).toHaveCount(0);
     }
   });
