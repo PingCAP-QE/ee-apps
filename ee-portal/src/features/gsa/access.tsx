@@ -2,9 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { expireSession } from "../../shared/api/session";
+import { gsaBuildsEnabled } from "../tibuild/devbuild/buildScenarios";
 import type { paths } from "./schema";
 
 export const gsaEnabled = import.meta.env.VITE_GSA === "true";
+export const snapshotListPath = gsaBuildsEnabled ? "/gsa/snapshots" : "/gsa";
+
+export function isGsaSnapshotPath(path: string) {
+  const route = path.replace(/\/+$/, "");
+  return gsaEnabled && (route.startsWith("/gsa/") || (!gsaBuildsEnabled && route === "/gsa"));
+}
 type Path = keyof paths;
 type Result<P extends Path> = paths[P]["get"]["responses"][200]["content"]["application/json"];
 

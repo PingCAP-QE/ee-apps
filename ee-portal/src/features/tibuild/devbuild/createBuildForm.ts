@@ -1,6 +1,5 @@
 import type { BuildCapability, CreateBuildRequest } from "../api/devbuild";
-import type { GSABuildSource } from "../api/gsa";
-import type { BuildScenario } from "./buildScenarios";
+import type { GSABuildSelection } from "../api/gsa";
 
 export const refKinds = {
   branch: { label: "Branch", placeholder: "master" },
@@ -38,6 +37,11 @@ export function editionRepositories(product: BuildCapability | undefined, editio
     (product?.defaultRepository ? [product.defaultRepository] : []);
 }
 
+export function gsaEditions(product: BuildCapability | undefined, upstream: string) {
+  return product?.editions.filter((edition) => editionRepositories(product, edition).some((repository) =>
+    repository.toLowerCase() === upstream.toLowerCase())) ?? [];
+}
+
 export function platformTargets(platform: string) {
   if (!platform) return [];
   return platform === "linux" || platform === "darwin" ? [`${platform}/amd64`, `${platform}/arm64`] : [platform];
@@ -66,24 +70,21 @@ export function normalizedGitRef(kind: RefKind, input: string) {
   return validRefName(value) ? ref : undefined;
 }
 
-export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability, gsaSources?: GSABuildSource[]): FormErrors {
+export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability, selection?: GSABuildSelection): FormErrors {
   const errors: FormErrors = {};
   if (!product) errors.product = "Choose a product.";
-  if (product && !product.editions.includes(draft.edition)) {
+  const editions = selection ? gsaEditions(product, selection.source.upstream) : product?.editions;
+  if (product && !editions?.includes(draft.edition)) {
     errors.edition = "Choose a supported edition.";
   }
   if (product && !editionPlatforms(product, draft.edition).includes(draft.platform)) {
     errors.platform = "Choose a supported platform.";
   }
-  if (gsaSources) {
-    const source = gsaSources.find(({ repository }) => repository === draft.githubRepo);
-    if (!source) errors.githubRepo = "Choose a GSA repository.";
-    if (!source?.pullNumbers.includes(Number(draft.gitRef))) errors.gitRef = "Choose an open pull request.";
-  } else if (!normalizedGitRef(draft.kind, draft.gitRef)) {
+  if (!selection && !normalizedGitRef(draft.kind, draft.gitRef)) {
     const guidance = { branch: "branch name", tag: "tag name", pull: "positive pull request number", commit: "40-character commit SHA" };
     errors.gitRef = `Enter a valid ${guidance[draft.kind]}.`;
   }
-  if (!gsaSources && draft.githubRepo && !editionRepositories(product, draft.edition).includes(draft.githubRepo)) {
+  if (!selection && draft.githubRepo && !editionRepositories(product, draft.edition).includes(draft.githubRepo)) {
     errors.githubRepo = "Choose a repository supported by this edition.";
   }
   if (Array.from(draft.version.trim()).length > 128 || /\p{Cc}/u.test(draft.version.trim())) {
@@ -101,14 +102,14 @@ export function validateBuildDraft(draft: BuildDraft, product?: BuildCapability,
   return errors;
 }
 
-export function toCreateBuildRequest(draft: BuildDraft, scenario: BuildScenario): CreateBuildRequest {
+export function toCreateBuildRequest(draft: BuildDraft, selection?: GSABuildSelection): CreateBuildRequest {
   return {
     product: draft.product as CreateBuildRequest["product"],
     edition: draft.edition as CreateBuildRequest["edition"],
     platform: draft.platform as CreateBuildRequest["platform"],
-    scenario: scenario === "gsa" ? scenario : undefined,
-    gitRef: normalizedGitRef(scenario === "gsa" ? "pull" : draft.kind, draft.gitRef)!,
-    githubRepo: draft.githubRepo || undefined,
+    scenario: selection ? "gsa" : undefined,
+    gitRef: selection ? `pull/${selection.pullNumber}` : normalizedGitRef(draft.kind, draft.gitRef)!,
+    githubRepo: selection?.source.repository ?? (draft.githubRepo || undefined),
     version: draft.version.trim() || undefined,
     pluginGitRef: draft.pluginGitRef.trim() || undefined,
     builderImg: draft.builderImg || undefined,

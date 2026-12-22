@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMatch } from "react-router-dom";
+import { useLocation, useMatch } from "react-router-dom";
 import { account, sharedAccountKey, sharedDelivery } from "../../delivery/api";
 import { githubEnabled, githubReader } from "../../github/access";
-import { gsaEnabled, readerOptions } from "../../gsa/access";
+import { isGsaSnapshotPath, readerOptions } from "../../gsa/access";
 import { api, read } from "../api/client";
 
 export function useAccount() {
   const github = !!useMatch("/github/*") && githubEnabled;
-  const gsa = !!useMatch("/gsa/*") && gsaEnabled;
+  const gsa = isGsaSnapshotPath(useLocation().pathname);
   const delivery = !!useMatch("/delivery/*") && sharedDelivery;
   return useQuery(github ? githubReader : gsa ? readerOptions : {
     queryKey: delivery ? sharedAccountKey : ["account"],

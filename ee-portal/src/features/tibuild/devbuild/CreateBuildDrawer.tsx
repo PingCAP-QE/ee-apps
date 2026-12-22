@@ -1,24 +1,24 @@
 import CloseRounded from "@mui/icons-material/CloseRounded";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import { Alert, Autocomplete, Box, Button, Chip, CircularProgress, Collapse, Drawer, IconButton, MenuItem, TextField } from "@mui/material";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
 import { createBuild, type BuildCapability, type CreateBuildRequest, type DevBuild } from "../api/devbuild";
-import { getGSABuildSources } from "../api/gsa";
+import { verifyGSABuildSelection, type GSABuildSelection } from "../api/gsa";
 import {
-  builderOptions, editionPlatforms, editionRepositories, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
+  builderOptions, editionPlatforms, editionRepositories, gsaEditions, initialDraft, platformLabels, platformTargets, refKinds, toCreateBuildRequest, validateBuildDraft,
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
 import { LoadError } from "./BuildUI";
-import { buildScenarios, type BuildScenario } from "./buildScenarios";
+import { buildScenarios } from "./buildScenarios";
 
 const advancedFields: readonly BuildFormField[] = ["githubRepo", "version", "pluginGitRef", "builderImg"];
 
-export function CreateBuildDrawer({ scenario, products, optionsError, retryOptions, onClose, onCreated }: {
-  scenario: BuildScenario;
+export function CreateBuildDrawer({ selection, products, optionsError, retryOptions, onClose, onCreated }: {
+  selection?: GSABuildSelection;
   optionsError: Error | null;
   retryOptions: () => void;
   products: BuildCapability[];
@@ -32,22 +32,18 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
   const [remoteErrors, setRemoteErrors] = useState<FormErrors>({});
   const product = products.find(({ id }) => id === draft.product);
   const account = useAccount();
-  const gsa = scenario === "gsa";
+  const scenario = selection ? "gsa" : "dev";
   const upstreams = editionRepositories(product, draft.edition);
-  const catalog = useQuery({
-    queryKey: ["gsa-build-sources", account.data?.email, upstreams],
-    queryFn: ({ signal }) => getGSABuildSources(upstreams, signal),
-    enabled: gsa && account.isSuccess && upstreams.length > 0,
-    gcTime: 0,
-  });
+  const editions = selection ? gsaEditions(product, selection.source.upstream) : product?.editions ?? [];
   const mutation = useMutation({
-    mutationFn: (request: CreateBuildRequest) => createBuild(request, account.data?.email),
+    mutationFn: async (request: CreateBuildRequest) => {
+      if (selection) await verifyGSABuildSelection(selection);
+      return createBuild(request, account.data?.email);
+    },
     retry: false,
     networkMode: "always",
   });
-  const sources = catalog.isError ? [] : catalog.data ?? [];
-  const gsaSource = sources.find(({ repository }) => repository === draft.githubRepo);
-  const errors = validateBuildDraft(draft, product, gsa ? sources : undefined);
+  const errors = validateBuildDraft(draft, product, selection);
   const builders = builderOptions(product, draft.platform);
   const [defaultRepository, ...repositories] = upstreams;
   const selectedRepository = draft.githubRepo || defaultRepository;
@@ -79,12 +75,11 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
   }
 
   function focusField(name: string) {
-    if ((!gsa || name !== "githubRepo") && advancedFields.some((field) => field === name)) setAdvanced(true);
+    if ((!selection || name !== "githubRepo") && advancedFields.some((field) => field === name)) setAdvanced(true);
     requestAnimationFrame(() => document.getElementById(`create-build-${name}`)?.focus());
   }
 
-  const blocked = mutation.isPending || uncertain || !account.isSuccess || !products.length ||
-    (gsa && (!catalog.data || catalog.isError));
+  const blocked = mutation.isPending || uncertain || !account.isSuccess || !products.length;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -96,7 +91,7 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
       return;
     }
     setRemoteErrors({});
-    mutation.mutate(toCreateBuildRequest(draft, scenario), {
+    mutation.mutate(toCreateBuildRequest(draft, selection), {
       onSuccess: onCreated,
       onError: (error) => {
         if (error instanceof APIError && error.field && Object.hasOwn(draft, error.field) && error.field !== "kind") {
@@ -117,7 +112,7 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
     }}>
       <Box component="form" className="create-build-form" noValidate onSubmit={submit} aria-busy={mutation.isPending}>
         <header className="create-build-heading">
-          <h2 id="create-build-heading">{gsa ? "New GSA build" : "New development build"}</h2>
+          <h2 id="create-build-heading">{selection ? "New GSA build" : "New development build"}</h2>
           <IconButton aria-label="Close create build" disabled={mutation.isPending} onClick={close}><CloseRounded /></IconButton>
         </header>
         <div className="create-build-fields">
@@ -125,8 +120,6 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
             <LoadError error={account.error} retry={() => void account.refetch()} />
           ) : optionsError ? (
             <LoadError error={optionsError} retry={retryOptions} />
-          ) : gsa && catalog.isError ? (
-            <LoadError error={catalog.error} retry={() => void catalog.refetch()} />
           ) : null}
           {generalError && (
             <Alert severity="error" action={(uncertain || mutation.error instanceof APIError && mutation.error.status === 401) && (
@@ -140,6 +133,13 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
                   : mutation.error?.message}
             </Alert>
           )}
+          {selection && (
+            <dl className="create-build-source">
+              <dt>Advisory</dt><dd>{selection.source.advisoryId}</dd>
+              <dt>GSA repository</dt><dd>{selection.source.repository}</dd>
+              <dt>Pull request</dt><dd>#{selection.pullNumber}</dd>
+            </dl>
+          )}
           <Autocomplete
             id="create-build-product"
             options={products}
@@ -148,8 +148,16 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
             isOptionEqualToValue={(option, value) => option.id === value.id}
             disabled={mutation.isPending}
             onChange={(_, option) => {
+              let edition = option?.defaultEdition ?? "";
+              let platform = option?.defaultPlatform ?? "";
+              if (selection && option) {
+                const supported = gsaEditions(option, selection.source.upstream);
+                if (!supported.includes(edition)) edition = supported[0] ?? "";
+                const platforms = editionPlatforms(option, edition);
+                if (!platforms.includes(platform)) platform = platforms[0] ?? "";
+              }
               update({
-                product: option?.id ?? "", edition: option?.defaultEdition ?? "", platform: option?.defaultPlatform ?? "",
+                product: option?.id ?? "", edition, platform,
                 gitRef: "", githubRepo: "", pluginGitRef: "", builderImg: "",
               });
               setTouched({});
@@ -171,7 +179,7 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
                   builderImg: platform === draft.platform ? draft.builderImg : "",
                 });
               }}>
-              {product ? product.editions.map((value) => (
+              {product ? editions.map((value) => (
                 <MenuItem key={value} value={value}>
                   {product.editionLabels?.[value] ?? value}
                 </MenuItem>
@@ -182,32 +190,7 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
               {product ? editionPlatforms(product, draft.edition).map((value) => <MenuItem key={value} value={value}>{platformLabels[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
             </TextField>
           </div>
-          {gsa ? (
-            <>
-              <Autocomplete
-                id="create-build-githubRepo"
-                options={sources}
-                value={gsaSource ?? null}
-                getOptionLabel={({ repository }) => repository}
-                isOptionEqualToValue={(option, value) => option.repository === value.repository}
-                disabled={!product || mutation.isPending || catalog.isError}
-                loading={catalog.isFetching}
-                noOptionsText="No eligible GSA repositories for this edition"
-                onChange={(_, source) => update({ githubRepo: source?.repository ?? "", gitRef: "" })}
-                renderInput={(params) => <TextField {...params} {...fieldProps("githubRepo",
-                  product && (catalog.isSuccess || upstreams.length === 0) && sources.length === 0
-                    ? "No eligible GSA repositories for this edition." : undefined)}
-                  label="GSA repository" required />}
-              />
-              <TextField {...fieldProps("gitRef")} select label="Pull request" required
-                disabled={!gsaSource || mutation.isPending}
-                value={gsaSource?.pullNumbers.includes(Number(draft.gitRef)) ? draft.gitRef : ""}
-                onChange={(event) => update({ gitRef: event.target.value })}>
-                {gsaSource ? gsaSource.pullNumbers.map((number) => <MenuItem key={number} value={String(number)}>#{number}</MenuItem>)
-                  : <MenuItem value="" disabled>Choose a GSA repository first</MenuItem>}
-              </TextField>
-            </>
-          ) : (
+          {!selection && (
             <div className="create-build-ref">
               <TextField select label="Ref type" size="small" value={draft.kind} disabled={mutation.isPending}
                 onChange={(event) => update({ kind: event.target.value as RefKind, gitRef: "" })}>
@@ -233,7 +216,7 @@ export function CreateBuildDrawer({ scenario, products, optionsError, retryOptio
             </Button>
             <Collapse in={advanced} id="create-build-advanced">
               <div className="create-build-advanced-fields">
-                {!gsa && <TextField {...fieldProps("githubRepo")} select label="GitHub repository" value={draft.githubRepo}
+                {!selection && <TextField {...fieldProps("githubRepo")} select label="GitHub repository" value={draft.githubRepo}
                   slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
                   disabled={!product || mutation.isPending}
                   onChange={(event) => update({ githubRepo: event.target.value, gitRef: "", pluginGitRef: "" })}>

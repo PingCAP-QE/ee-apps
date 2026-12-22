@@ -14,3 +14,4 @@
 @media (max-width: 760px) {
   .gsa-row { grid-template-columns: 1fr; gap: 6px; }
 }
+.gsa-build-row { display: flex; flex-wrap: wrap; justify-content: space-between; }
