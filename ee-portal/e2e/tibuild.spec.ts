@@ -31,6 +31,12 @@ const build = {
   permissions: { canRerun: true },
 } satisfies components["schemas"]["DevBuild"];
 
+const gsaBuild = {
+  ...build,
+  id: 2042,
+  spec: { ...build.spec, scenario: "gsa", githubRepo: "pingcap/tidb-ghsa-aaaa-bbbb-cccc", gitRef: "pull/7" },
+} satisfies components["schemas"]["DevBuild"];
+
 async function mockAPI(page: Page, baseURL: string) {
   await page.route(new URL("/tibuild/api/v2/me", baseURL).href, (route) => route.fulfill({
     json: { name: "Alex Lin", email: build.meta.createdBy },
@@ -48,8 +54,10 @@ async function mockAPI(page: Page, baseURL: string) {
         },
       });
     }
+    if (path.endsWith(`/${gsaBuild.id}`)) return route.fulfill({ json: gsaBuild });
     if (path.endsWith("/42")) return route.fulfill({ json: build });
     if (path.endsWith("/404")) return route.fulfill({ status: 404, json: { code: 404, message: "build not found" } });
+    if (url.searchParams.get("scenario") === "gsa") return route.fulfill({ json: [gsaBuild] });
     if (url.searchParams.get("q") === "outcomes") {
       if (url.searchParams.get("page") === "2") return route.fulfill({
         json: [{ ...build, status: { status: "PROCESSING" } }],
@@ -70,6 +78,44 @@ async function mockAPI(page: Page, baseURL: string) {
 test.beforeEach(async ({ page, baseURL }) => {
   if (!baseURL) throw new Error("The TiBuild preview URL is required.");
   await mockAPI(page, baseURL);
+});
+
+test("keeps ordinary and GSA build lists separate and returns to GSA from a shared detail URL", async ({ page }) => {
+  await page.goto("web/tibuild");
+  const buildResults = page.getByRole("region", { name: "Build results" });
+  const scenarios = page.getByRole("navigation", { name: "Build scenario" });
+  const ordinary = buildResults.getByRole("link", { name: "#42", exact: true });
+  const gsa = buildResults.getByRole("link", { name: `#${gsaBuild.id}`, exact: true });
+  await expect(ordinary).toBeVisible();
+  await expect(gsa).toHaveCount(0);
+
+  const list = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === "/tibuild/api/v2/devbuilds" &&
+      url.searchParams.get("scenario") === "gsa" && url.searchParams.get("scope") === "mine";
+  });
+  await scenarios.getByRole("link", { name: "GSA builds" }).click();
+  await list;
+  await expect(page).toHaveURL(/\/web\/tibuild\/gsa$/);
+  await expect(scenarios.getByRole("link", { name: "GSA builds" })).toHaveAttribute("aria-current", "page");
+  await expect(gsa).toBeVisible();
+  await expect(ordinary).toHaveCount(0);
+  await expect(buildResults.getByText(gsaBuild.spec.githubRepo, { exact: true }).filter({ visible: true })).toBeVisible();
+
+  const search = page.getByRole("searchbox", { name: "Search builds" });
+  await search.fill("pull/7");
+  await search.press("Enter");
+  await gsa.click();
+  await expect(page).toHaveURL(/\/web\/tibuild\/2042\?q=pull%2F7$/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Build #2042" })).toBeVisible();
+  await expect(page.getByText("GSA", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "GSA builds" }).click();
+  await expect(page).toHaveURL(/\/web\/tibuild\/gsa\?q=pull%2F7$/);
+  await expect(search).toHaveValue("pull/7");
+  await scenarios.getByRole("link", { name: "Development builds" }).click();
+  await expect(ordinary).toBeVisible();
+  await expect(gsa).toHaveCount(0);
 });
 
 test("opens the list and detail, preserving search", async ({ page, baseURL }, testInfo) => {
@@ -312,6 +358,70 @@ async function chooseTiDB(dialog: Locator) {
   await dialog.getByRole("combobox", { name: /Product/ }).fill("TiDB");
   await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
 }
+
+test("selects an authorized GSA repository and its PR, then submits a GSA build", async ({ page }) => {
+  const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
+  const submitted: unknown[] = [];
+  let denyCatalog = true;
+  await page.route("**/gsa/api/v1/upstreams/*/advisory-forks", (route) => denyCatalog ||
+    !route.request().url().endsWith("/pingcap~tidb/advisory-forks")
+    ? route.fulfill({ status: 403 })
+    : route.fulfill({ json: { forks: [
+      { repository: gsaBuild.spec.githubRepo, advisoryId: "GHSA-aaaa-bbbb-cccc", openPullRequestNumbers: [7, 8] },
+      { repository: otherRepo, advisoryId: "GHSA-dddd-eeee-ffff", openPullRequestNumbers: [15] },
+      { repository: "pingcap/custom-fork", advisoryId: "GHSA-gggg-hhhh-iiii", openPullRequestNumbers: [2] },
+      { repository: "pingcap/tidb-ghsa-jjjj-kkkk-llll", advisoryId: "GHSA-jjjj-kkkk-llll", openPullRequestNumbers: [] },
+    ] } }));
+  await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
+  await page.route("**/api/v2/devbuilds", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    submitted.push(body);
+    await route.fulfill({ status: 201, json: { ...gsaBuild, spec: { ...gsaBuild.spec, ...body.request } } });
+  });
+
+  await page.goto("web/tibuild/gsa");
+  await page.getByRole("button", { name: "New GSA build" }).click();
+  await expect(page).toHaveURL(/\/web\/tibuild\/gsa\/new$/);
+  await page.reload();
+  const dialog = page.getByRole("dialog", { name: "New GSA build" });
+  const create = dialog.getByRole("button", { name: "Create build", exact: true });
+  await chooseTiDB(dialog);
+  await expect(dialog.getByText("You don’t have access to build data.")).toBeVisible();
+  await expect(create).toBeDisabled();
+  denyCatalog = false;
+  await dialog.getByRole("button", { name: "Retry" }).click();
+  const repository = dialog.getByRole("combobox", { name: /GSA repository/ });
+  const pull = dialog.getByRole("combobox", { name: /Pull request/ });
+  await expect(dialog.getByRole("combobox", { name: "Ref type" })).toHaveCount(0);
+  await expect(pull).toBeDisabled();
+  await repository.fill("custom-fork");
+  await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
+  await repository.fill("jjjj");
+  await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
+  await repository.fill("dddd");
+  await page.getByRole("option", { name: otherRepo }).click();
+  await pull.click();
+  await page.getByRole("option", { name: "#15" }).click();
+
+  await repository.fill("aaaa");
+  await page.getByRole("option", { name: gsaBuild.spec.githubRepo }).click();
+  await create.click();
+  await expect(dialog.getByText("Choose an open pull request.")).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await pull.click();
+  await expect(page.getByRole("option", { name: "#15" })).toHaveCount(0);
+  await page.getByRole("option", { name: "#7" }).click();
+  await create.click();
+
+  await expect(page).toHaveURL(/\/web\/tibuild\/2042$/);
+  await expect(page.getByText("Build request submitted.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "GSA builds" })).toHaveAttribute("href", "/web/tibuild/gsa");
+  expect(submitted).toEqual([{ request: {
+    scenario: "gsa", product: "tidb", edition: "community", platform: "linux",
+    githubRepo: gsaBuild.spec.githubRepo, gitRef: "pull/7",
+  } }]);
+});
 
 test("validates dependent create inputs before submitting and opens the new build", async ({ page, baseURL }) => {
   const submitted: unknown[] = [];

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
 )
 
 type reviewerStub struct{}
@@ -94,6 +95,58 @@ func writeJSON(t *testing.T, path string, v any) {
 		t.Fatal(e)
 	}
 }
+
+func TestCredentialHTTPContract(t *testing.T) {
+	policy := filepath.Join(t.TempDir(), "policy.json")
+	writeJSON(t, policy, Policy{Relay: Identity{"broker", "relay"}, Callers: []Identity{{"ee-cd", "gsa-checkout"}}})
+	handler := NewHandler(Options{PolicyFile: policy, Reviewer: reviewerStub{}})
+	const exchange = "/v1/source-credential"
+	for _, tc := range []struct {
+		name, method, path, body string
+		relay, caller            bool
+		status                   int
+	}{
+		{"health", http.MethodGet, "/healthz", "", false, false, 200},
+		{"encoded health path", http.MethodGet, "/%68ealthz", "", false, false, 404},
+		{"wrong health method", http.MethodHead, "/healthz", "", false, false, 404},
+		{"wrong exchange method", http.MethodGet, exchange, "", false, false, 404},
+		{"unknown route", http.MethodPost, exchange + "/", "", false, false, 404},
+		{"duplicate separator", http.MethodPost, "/v1//source-credential", "", false, false, 404},
+		{"encoded slash", http.MethodPost, "/v1%2Fsource-credential", "", false, false, 404},
+		{"encoded exchange path", http.MethodPost, "/v1/source%2Dcredential", "{", false, true, 404},
+		{"unsupported method", "BREW", exchange, "", false, false, 404},
+		{"relay before decode", http.MethodPost, exchange, "{", false, true, 401},
+		{"caller before decode", http.MethodPost, exchange, "{", true, false, 403},
+		{"empty body", http.MethodPost, exchange, "", true, true, 400},
+		{"unknown attribute", http.MethodPost, exchange, `{"repo":"org/repo","detail":"private input"}`, true, true, 400},
+		{"trailing value", http.MethodPost, exchange, `{"repo":"org/repo"} {}`, true, true, 400},
+		{"oversized body", http.MethodPost, exchange, `{"repo":"org/repo"}` + strings.Repeat(" ", 4096), true, true, 400},
+		{"empty repo", http.MethodPost, exchange, `{"repo":""}`, true, true, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Accept", "application/xml")
+			if tc.relay {
+				req.Header.Set("Authorization", "Bearer relay-proof")
+			}
+			if tc.caller {
+				req.Header.Set("X-GSA-Caller-Token", "caller-proof")
+			}
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			body := `{"error":"credential_unavailable"}`
+			if tc.status == 200 {
+				body = `{"status":"ok"}`
+			}
+			if res.Code != tc.status || res.Body.String() != body || res.Header().Get("Content-Type") != "application/json" ||
+				res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Pragma") != "no-cache" ||
+				res.Header().Get("Goa-Error") != "" || res.Header().Get("Allow") != "" {
+				t.Fatalf("unexpected response: %d %s %v", res.Code, res.Body, res.Header())
+			}
+		})
+	}
+}
+
 func TestCredentialEndpointAuthorizationAndRevocation(t *testing.T) {
 	for _, tc := range []string{"ok", "no relay", "no caller", "builder", "unregistered", "disabled", "expired", "stale", "blocked", "fingerprint", "identity", "repo", "public", "published", "removed", "concurrent revoke", "rotation", "pre-request rotation", "legacy readiness", "identity outage", "repo outage", "advisory outage", "rate limit", "rate limit 403", "github forbidden", "source missing"} {
 		t.Run(tc, func(t *testing.T) {
@@ -173,10 +226,10 @@ func TestCredentialEndpointAuthorizationAndRevocation(t *testing.T) {
 			response := httptest.NewRecorder()
 			NewHandler(opts).ServeHTTP(response, req)
 			if tc == "ok" {
-				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"source":"gsa"`) {
-					t.Fatalf("valid request denied: %d", response.Code)
+				if response.Code != http.StatusOK || response.Body.String() != `{"token":"private-source-credential","source":"gsa"}`+"\n" {
+					t.Fatalf("unexpected credential success response: %d", response.Code)
 				}
-			} else if response.Code == 200 || strings.Contains(response.Body.String(), "private-source-credential") {
+			} else if response.Code == 200 || response.Body.String() != `{"error":"credential_unavailable"}` {
 				t.Fatalf("denied request exposed credential: %d", response.Code)
 			}
 			if strings.HasSuffix(tc, "outage") || strings.HasPrefix(tc, "rate limit") || tc == "source missing" {

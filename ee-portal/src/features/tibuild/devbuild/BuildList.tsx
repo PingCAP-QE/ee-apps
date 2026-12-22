@@ -13,18 +13,21 @@ import { BuildTable } from "./BuildTable";
 import { CreateBuildDrawer } from "./CreateBuildDrawer";
 import { BuildStatusChip, LoadError } from "./BuildUI";
 import type { Direction } from "./buildColumns";
+import { buildScenarios, type BuildScenario } from "./buildScenarios";
 import { buildStatuses, formatTimestamp, isActiveBuild, parseBuildStatus } from "./display";
 
 const pageSize = 30;
 const statusOptions = Object.entries(buildStatuses).map(([value, { label }]) => ({ value, label }));
 
-export function BuildList({ creating }: { creating: boolean }) {
+export function BuildList({ creating, scenario }: { creating: boolean; scenario: BuildScenario }) {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const account = useAccount();
   const navigate = useNavigate();
+  const { path, label } = buildScenarios[scenario];
+  const gsa = scenario === "gsa";
   const setCreating = (open: boolean) => navigate({
-    pathname: open ? "/tibuild/new" : "/tibuild", search: params.toString(),
+    pathname: open ? `${path}/new` : path, search: params.toString(),
   }, { replace: !open });
   const scope = params.get("scope") === "all" ? "all" : "mine";
   const createdBy = scope === "all" ? params.get("createdBy") ?? "" : "";
@@ -44,20 +47,21 @@ export function BuildList({ creating }: { creating: boolean }) {
   const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
   if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
 
+  const needsAccount = gsa || scope === "mine";
   const listKey = ["devbuilds", {
-    scope, createdBy, search, status, product, direction, account: scope === "mine" ? account.data?.email : undefined,
+    scenario, scope, createdBy, search, status, product, direction, account: needsAccount ? account.data?.email : undefined,
   }] as const;
   const builds = useQuery({
     queryKey: [...listKey, page],
     queryFn: ({ signal }) => listBuilds({
       page, pageSize, scope, createdBy: createdBy || undefined, q: search || undefined, status, product: product || undefined,
-      sort: "createdAt", direction,
+      sort: "createdAt", direction, scenario: gsa ? scenario : undefined,
     }, signal),
-    enabled: scope === "all" || account.isSuccess,
+    enabled: !needsAccount || account.isSuccess,
     refetchInterval: ({ state }) => state.data?.some((build) => isActiveBuild(build.status.status)) ? 10_000 : false,
   });
   const rows = builds.isError ? [] : builds.data ?? [];
-  const accountRequired = scope === "mine" && account.isError;
+  const accountRequired = needsAccount && account.isError;
   const cachedPages = queryClient.getQueriesData<DevBuild[]>({ queryKey: listKey });
   const lastKnownPage = cachedPages.reduce((last, [key, data]) => data?.length ? Math.max(last, Number(key[2])) : last, page);
   const knownEmptyNextPage = cachedPages.some(([key, data]) => key[2] === page + 1 && data?.length === 0);
@@ -115,11 +119,18 @@ export function BuildList({ creating }: { creating: boolean }) {
   return (
     <>
       <div className="page-heading">
-        <h1>Development builds</h1>
-        <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>
+        <h1>{label}</h1>
+        <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>
+          {gsa ? "New GSA build" : "New build"}
+        </Button>
       </div>
+      <nav className="build-scenarios" aria-label="Build scenario">
+        {Object.values(buildScenarios).map(({ path: listPath, label: listLabel }) => (
+          <Link key={listPath} to={listPath} aria-current={listPath === path ? "page" : undefined}>{listLabel}</Link>
+        ))}
+      </nav>
       {creating && (
-        <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
+        <CreateBuildDrawer scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
           optionsError={choices.error} retryOptions={() => void choices.refetch()} />
       )}
       <BuildSuccessRate rows={accountRequired || builds.isError ? undefined : builds.data} />
@@ -173,7 +184,7 @@ export function BuildList({ creating }: { creating: boolean }) {
       )}
       {!accountRequired && (
         <section className="build-list" aria-label="Build results" aria-busy={builds.isPending}>
-          <BuildTable rows={rows} direction={direction} onSort={sort} filters={filters} productLabels={labels}
+          <BuildTable rows={rows} label={label} direction={direction} onSort={sort} filters={filters} productLabels={labels}
             buildLink={buildLink} creatorLink={creatorFilter}
           />
           {builds.isPending && <LinearProgress aria-label="Loading builds" />}
@@ -186,6 +197,7 @@ export function BuildList({ creating }: { creating: boolean }) {
                     <li key={build.id}>
                       <div className="mobile-card-heading">{buildLink(build)}<BuildStatusChip status={build.status.status} /></div>
                       <code className="git-ref">{build.spec.gitRef}</code>
+                      {gsa && build.spec.githubRepo && <code className="git-ref">{build.spec.githubRepo}</code>}
                       <div className="mobile-card-meta">
                         <span>{labels.get(build.spec.product) ?? build.spec.product}</span>
                         <code>{build.spec.platform ?? "—"}</code>

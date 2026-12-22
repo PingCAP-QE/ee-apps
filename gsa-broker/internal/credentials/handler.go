@@ -14,6 +14,10 @@ import (
 	"time"
 
 	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
+	api "github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/credential"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/service/gen/http/credential/server"
+	"github.com/go-chi/chi/v5/middleware"
+	goahttp "goa.design/goa/v3/http"
 )
 
 // ReadinessMaxAge expires controller checks; the listener leaves two thirds
@@ -51,6 +55,14 @@ type Options struct {
 	Now                                func() time.Time
 }
 
+type service struct{ opts Options }
+
+type exchangeScopeKey struct{}
+
+type exchangeScope struct{ unlock func() }
+
+const failureCode = "credential_unavailable"
+
 func NewHandler(opts Options) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -58,90 +70,157 @@ func NewHandler(opts Options) http.Handler {
 	if opts.NewSource == nil {
 		opts.NewSource = func(token string) Source { return onboarding.NewClient(token) }
 	}
+	mux := goahttp.NewMuxer()
+	mux.Use(middleware.SetHeader("Cache-Control", "no-store"))
+	mux.Use(middleware.SetHeader("Pragma", "no-cache"))
+	endpoints := api.NewEndpoints(&service{opts: opts})
+	srv := server.New(endpoints, mux, requestDecoder, responseEncoder, nil, formatError)
+	srv.Exchange = authorize(opts, srv.Exchange)
+	server.Mount(mux, srv)
+	router := mux.(interface {
+		NotFound(http.HandlerFunc)
+		MethodNotAllowed(http.HandlerFunc)
+	})
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		deny(w, r, http.StatusNotFound)
+	}
+	router.NotFound(notFound)
+	router.MethodNotAllowed(notFound)
+	return mux
+}
+
+func authorize(opts Options, next http.Handler) http.Handler {
 	// Bound expensive live GitHub/TokenReview operations without storing tokens.
 	slots := make(chan struct{}, 4)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
-			w.Write([]byte(`{"status":"ok"}`))
-			return
-		}
-		if r.URL.Path != "/v1/source-credential" || r.Method != http.MethodPost {
-			deny(w, http.StatusNotFound)
-			return
-		}
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			deny(w, http.StatusServiceUnavailable)
+			deny(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		policy, err := loadPolicy(opts.PolicyFile)
 		if err != nil || opts.Reviewer == nil {
-			deny(w, http.StatusServiceUnavailable)
+			deny(w, r, http.StatusServiceUnavailable)
 			return
 		}
 		relayToken, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || relayToken == "" {
-			deny(w, http.StatusUnauthorized)
+			deny(w, r, http.StatusUnauthorized)
 			return
 		}
 		relay, err := opts.Reviewer.Review(ctx, relayToken)
 		if err != nil || relay != policy.Relay {
-			denyDependency(w, err, http.StatusUnauthorized)
+			deny(w, r, dependencyStatus(err, http.StatusUnauthorized))
 			return
 		}
 		caller, err := opts.Reviewer.Review(ctx, r.Header.Get("X-GSA-Caller-Token"))
 		if err != nil || !allowed(policy.Callers, caller) {
-			denyDependency(w, err, http.StatusForbidden)
+			deny(w, r, dependencyStatus(err, http.StatusForbidden))
 			return
 		}
-		var req struct {
-			Repo string `json:"repo"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Repo == "" {
-			deny(w, http.StatusBadRequest)
-			return
-		}
-		cfg, reg, token, err := readyRegistration(opts, req.Repo)
-		if err != nil {
-			denyDependency(w, err, http.StatusForbidden)
-			return
-		}
-		source := opts.NewSource(token)
-		if err := verifySource(ctx, source, cfg.BotID, reg); err != nil {
-			denyDependency(w, err, http.StatusForbidden)
-			return
-		}
-		// A concurrent config/ledger change must not reuse the approval checked
-		// before the live GitHub calls. Token rotation also requires a new check.
-		if opts.SnapshotGuard != nil {
-			opts.SnapshotGuard.Lock()
-			defer opts.SnapshotGuard.Unlock()
-		}
-		latest, latestReg, currentToken, err := readyRegistration(opts, req.Repo)
-		if err != nil || latest.BotID != cfg.BotID || latest.SourceTokenFile != cfg.SourceTokenFile || latestReg.Fingerprint() != reg.Fingerprint() || currentToken != token {
-			denyDependency(w, err, http.StatusForbidden)
-			return
-		}
-		json.NewEncoder(w).Encode(struct {
-			Token  string `json:"token"`
-			Source string `json:"source"`
-		}{token, "gsa"})
+		scope := &exchangeScope{}
+		defer func() {
+			if scope.unlock != nil {
+				scope.unlock()
+			}
+		}()
+		r = r.WithContext(context.WithValue(ctx, exchangeScopeKey{}, scope))
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		next.ServeHTTP(w, r)
 	})
 }
 
-func deny(w http.ResponseWriter, status int) {
-	w.WriteHeader(status)
-	// No registration names, upstream error bodies, tokens or caller proofs.
-	w.Write([]byte(`{"error":"credential_unavailable"}`))
+func requestDecoder(r *http.Request) goahttp.Decoder {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	return goahttp.EncodingFunc(func(body any) error {
+		if err := decoder.Decode(body); err != nil {
+			return err
+		}
+		if decoder.Decode(new(any)) != io.EOF {
+			return errors.New("invalid_credential_payload")
+		}
+		return nil
+	})
+}
+
+func responseEncoder(ctx context.Context, w http.ResponseWriter) goahttp.Encoder {
+	if ctx.Value(goahttp.ContentTypeKey) == nil {
+		ctx = context.WithValue(ctx, goahttp.ContentTypeKey, "application/json")
+	}
+	encoder := goahttp.ResponseEncoder(ctx, w)
+	return goahttp.EncodingFunc(func(body any) error {
+		if _, ok := body.(*server.ExchangeResponseBody); ok {
+			return encoder.Encode(body)
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	})
+}
+
+// The unnamed error uses Goa's default error encoder with the legacy body.
+type errorResponse struct {
+	Code   string `json:"error"`
+	status int
+}
+
+func (r errorResponse) StatusCode() int { return r.status }
+
+func (r errorResponse) Error() string { return r.Code }
+
+func formatError(ctx context.Context, err error) goahttp.Statuser {
+	var response errorResponse
+	if errors.As(err, &response) {
+		return response
+	}
+	return errorResponse{Code: failureCode, status: goahttp.NewErrorResponse(ctx, err).StatusCode()}
+}
+
+func deny(w http.ResponseWriter, r *http.Request, status int) {
+	encodeError := goahttp.ErrorEncoder(responseEncoder, formatError)
+	_ = encodeError(r.Context(), w, errorResponse{Code: failureCode, status: status})
+}
+
+func (s *service) Health(context.Context) (*api.HealthResult, error) {
+	return &api.HealthResult{Status: "ok"}, nil
+}
+
+func (s *service) Exchange(ctx context.Context, payload *api.ExchangePayload) (*api.ExchangeResult, error) {
+	scope, _ := ctx.Value(exchangeScopeKey{}).(*exchangeScope)
+	if scope == nil {
+		return nil, errorResponse{Code: failureCode, status: http.StatusUnauthorized}
+	}
+	opts := s.opts
+	cfg, reg, token, err := readyRegistration(opts, payload.Repo)
+	if err != nil {
+		return nil, exchangeError(err)
+	}
+	if err := verifySource(ctx, opts.NewSource(token), cfg.BotID, reg); err != nil {
+		return nil, exchangeError(err)
+	}
+	// Hold the final snapshot guard until the response is written. A concurrent
+	// revocation or token rotation must not reuse the approval checked above.
+	if opts.SnapshotGuard != nil {
+		opts.SnapshotGuard.Lock()
+		scope.unlock = opts.SnapshotGuard.Unlock
+	}
+	latest, latestReg, currentToken, err := readyRegistration(opts, payload.Repo)
+	if err != nil || latest.BotID != cfg.BotID || latest.SourceTokenFile != cfg.SourceTokenFile || latestReg.Fingerprint() != reg.Fingerprint() || currentToken != token {
+		return nil, exchangeError(err)
+	}
+	return &api.ExchangeResult{Token: token, Source: "gsa"}, nil
+}
+
+func exchangeError(err error) error {
+	return errorResponse{Code: failureCode, status: dependencyStatus(err, http.StatusForbidden)}
 }
 
 func loadPolicy(path string) (Policy, error) {
@@ -215,12 +294,11 @@ func dependencyError(err error) error {
 	return ErrUnavailable
 }
 
-func denyDependency(w http.ResponseWriter, err error, deniedStatus int) {
+func dependencyStatus(err error, deniedStatus int) int {
 	if errors.Is(err, ErrUnavailable) {
-		deny(w, http.StatusServiceUnavailable)
-		return
+		return http.StatusServiceUnavailable
 	}
-	deny(w, deniedStatus)
+	return deniedStatus
 }
 
 func verifySource(ctx context.Context, source Source, botID int64, reg onboarding.Registration) error {

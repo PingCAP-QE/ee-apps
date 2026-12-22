@@ -77,6 +77,7 @@ type PullSummary struct {
 	Base      string    `json:"base"`
 	Head      string    `json:"head_sha"`
 	UpdatedAt time.Time `json:"updated_at"`
+	ForkHead  bool      `json:"fork_head,omitempty"`
 }
 
 type Observation struct {

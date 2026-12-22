@@ -11,13 +11,25 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
+func fixtureClient(t *testing.T, token, baseURL string) *Client {
+	t.Helper()
+	client, err := newClient(token, &baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestHTTPClientDoesNotFollowRedirectsOrExposeBodies(t *testing.T) {
-	leaked := false
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked = true; w.WriteHeader(204) }))
+	var leaked atomic.Bool
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Store(true); w.WriteHeader(204) }))
 	defer destination.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
@@ -26,7 +38,7 @@ func TestHTTPClientDoesNotFollowRedirectsOrExposeBodies(t *testing.T) {
 		if r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
 			t.Error("API version not pinned")
 		}
-		if r.URL.Path == "/redirect" {
+		if r.URL.Path == "/user" {
 			http.Redirect(w, r, destination.URL, 302)
 			return
 		}
@@ -35,12 +47,11 @@ func TestHTTPClientDoesNotFollowRedirectsOrExposeBodies(t *testing.T) {
 		fmt.Fprint(w, `{"message":"private response with test-token"}`)
 	}))
 	defer server.Close()
-	client := NewClient("test-token")
-	client.base = server.URL
-	if _, err := client.call(context.Background(), "GET", "/redirect", nil, nil); err == nil || leaked {
+	client := fixtureClient(t, "test-token", server.URL)
+	if _, err := client.Identity(context.Background()); err == nil || leaked.Load() {
 		t.Fatal("redirect followed")
 	}
-	_, err := client.call(context.Background(), "GET", "/limited", nil, nil)
+	_, err := client.Repo(context.Background(), "org/limited")
 	var api *APIError
 	if !errors.As(err, &api) || api.Status != 429 || !api.RetryAt.After(time.Now()) || strings.Contains(err.Error(), "test-token") {
 		t.Fatal("unsafe rate-limit error")
@@ -72,8 +83,7 @@ func TestHTTPInvitationPaginationAndEmptyWithdrawal(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := NewClient("test-token")
-	client.base = server.URL
+	client := fixtureClient(t, "test-token", server.URL)
 	items, err := client.Invitations(context.Background())
 	if err != nil || len(items) != 101 || pages != 2 {
 		t.Fatalf("incomplete pagination: %v", err)
@@ -134,12 +144,33 @@ func TestConfigAndCredentialIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(cfg.SourceTokenFile, []byte("rotated-source-credential"), 0600)
-	if controller.Source.(*Client).token != "test-credential-2" {
-		t.Fatal("identity-bound token changed mid-reconcile")
-	}
 	rotated, err := NewController(cfg, store)
-	if err != nil || rotated.Source.(*Client).token != "rotated-source-credential" {
-		t.Fatal("rotation not picked up next reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids := map[string]int64{"test-credential-0": 1, "test-credential-1": 2, "test-credential-2": 3, "rotated-source-credential": 4}
+		id := ids[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		_ = json.NewEncoder(w).Encode(User{ID: id})
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		client *Client
+		id     int64
+	}{
+		{controller.Admin.(*Client), 1},
+		{controller.Inviter.(*Client), 2},
+		{controller.Source.(*Client), 3},
+		{rotated.Source.(*Client), 4},
+	} {
+		sdk, err := tc.client.github.Clone(github.WithURLs(&server.URL, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := (&Client{github: sdk}).Identity(context.Background())
+		if err != nil || identity.ID != tc.id {
+			t.Fatalf("wrong credential snapshot for fixture ID %d: %v", tc.id, err)
+		}
 	}
 	os.WriteFile(cfg.SourceTokenFile, []byte("test-credential-1"), 0600)
 	if _, err := NewController(cfg, store); err == nil {

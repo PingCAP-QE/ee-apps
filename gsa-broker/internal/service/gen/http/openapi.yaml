@@ -1,0 +1,287 @@
+swagger: "2.0"
+info:
+    title: GSA Broker
+    description: Advisory fork catalog and internal source credential service.
+    version: 0.0.1
+host: localhost:8444
+consumes:
+    - application/json
+    - application/xml
+    - application/gob
+produces:
+    - application/json
+    - application/xml
+    - application/gob
+paths:
+    /healthz:
+        get:
+            tags:
+                - credential
+            summary: health credential
+            operationId: credential#health
+            produces:
+                - application/json
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CredentialHealthResponseBody'
+                        required:
+                            - status
+            schemes:
+                - https
+    /v1/source-credential:
+        post:
+            tags:
+                - credential
+            summary: exchange credential
+            operationId: credential#exchange
+            produces:
+                - application/json
+            parameters:
+                - name: Authorization
+                  in: header
+                  description: Relay Kubernetes proof with Bearer scheme.
+                  required: false
+                  type: string
+                - name: X-GSA-Caller-Token
+                  in: header
+                  description: Original workload's Kubernetes proof.
+                  required: false
+                  type: string
+                - name: ExchangeRequestBody
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/CredentialExchangeRequestBody'
+                    required:
+                        - repo
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeResponseBody'
+                        required:
+                            - token
+                            - source
+                "400":
+                    description: Bad Request response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeBadRequestResponseBody'
+                        required:
+                            - error
+                "401":
+                    description: Unauthorized response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeUnauthorizedResponseBody'
+                        required:
+                            - error
+                "403":
+                    description: Forbidden response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeForbiddenResponseBody'
+                        required:
+                            - error
+                "503":
+                    description: Service Unavailable response.
+                    schema:
+                        $ref: '#/definitions/CredentialExchangeUnavailableResponseBody'
+                        required:
+                            - error
+            schemes:
+                - https
+    /v1/upstreams/{upstream}/advisory-forks:
+        get:
+            tags:
+                - catalog
+            summary: list_advisory_forks catalog
+            operationId: catalog#list_advisory_forks
+            produces:
+                - application/json
+            parameters:
+                - name: upstream
+                  in: path
+                  description: Upstream repository in owner~repository form.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}~[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/CatalogListAdvisoryForksResponseBody'
+                        required:
+                            - forks
+                "400":
+                    description: Bad Request response.
+                "503":
+                    description: Service Unavailable response.
+            schemes:
+                - https
+definitions:
+    AdvisoryFork:
+        title: AdvisoryFork
+        type: object
+        properties:
+            advisoryId:
+                type: string
+                example: Sint placeat inventore praesentium expedita quae.
+            openPullRequestNumbers:
+                type: array
+                items:
+                    type: integer
+                    example: 3207233450176085632
+                    format: int64
+                example:
+                    - 197510231347371854
+                    - 6841978663029769005
+            repository:
+                type: string
+                example: Laudantium asperiores dolorem ducimus.
+        example:
+            advisoryId: Perspiciatis itaque et.
+            openPullRequestNumbers:
+                - 7891617924375286728
+                - 8167244951720796605
+                - 2117343312891301477
+                - 6500059720015368605
+            repository: Sit sunt quo asperiores et autem.
+        required:
+            - advisoryId
+            - repository
+            - openPullRequestNumbers
+    CatalogListAdvisoryForksResponseBody:
+        title: CatalogListAdvisoryForksResponseBody
+        type: object
+        properties:
+            forks:
+                type: array
+                items:
+                    $ref: '#/definitions/AdvisoryFork'
+                example:
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+                    - advisoryId: Officia eos natus.
+                      openPullRequestNumbers:
+                        - 4615105285560774153
+                        - 952308813057502641
+                        - 297811917934615764
+                      repository: Laborum earum voluptatem.
+        example:
+            forks:
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+                - advisoryId: Officia eos natus.
+                  openPullRequestNumbers:
+                    - 4615105285560774153
+                    - 952308813057502641
+                    - 297811917934615764
+                  repository: Laborum earum voluptatem.
+        required:
+            - forks
+    CredentialExchangeBadRequestResponseBody:
+        title: CredentialExchangeBadRequestResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Qui aut enim natus modi sunt.
+        example:
+            error: Dolores sit voluptatum aut dolor non.
+        required:
+            - error
+    CredentialExchangeForbiddenResponseBody:
+        title: CredentialExchangeForbiddenResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Occaecati voluptas aperiam incidunt eveniet minus.
+        example:
+            error: Voluptatibus et quasi eius.
+        required:
+            - error
+    CredentialExchangeRequestBody:
+        title: CredentialExchangeRequestBody
+        type: object
+        properties:
+            repo:
+                type: string
+                description: Source fork repository.
+                example: vi2
+                minLength: 1
+        example:
+            repo: "45"
+        required:
+            - repo
+    CredentialExchangeResponseBody:
+        title: CredentialExchangeResponseBody
+        type: object
+        properties:
+            source:
+                type: string
+                example: gsa
+                enum:
+                    - gsa
+            token:
+                type: string
+                example: Vel officia quam.
+        example:
+            source: gsa
+            token: Ullam eum a exercitationem et.
+        required:
+            - token
+            - source
+    CredentialExchangeUnauthorizedResponseBody:
+        title: CredentialExchangeUnauthorizedResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Labore dicta nam voluptas esse est.
+        example:
+            error: Omnis voluptatem ut quis id reiciendis.
+        required:
+            - error
+    CredentialExchangeUnavailableResponseBody:
+        title: CredentialExchangeUnavailableResponseBody
+        type: object
+        properties:
+            error:
+                type: string
+                example: Reprehenderit omnis magni ab qui laboriosam voluptate.
+        example:
+            error: Et qui quibusdam optio tempore illo.
+        required:
+            - error
+    CredentialHealthResponseBody:
+        title: CredentialHealthResponseBody
+        type: object
+        properties:
+            status:
+                type: string
+                example: Quam eius tempore porro et.
+        example:
+            status: Consequatur veritatis nostrum porro rerum voluptatibus.
+        required:
+            - status
