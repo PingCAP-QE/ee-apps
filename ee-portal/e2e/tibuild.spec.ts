@@ -1,7 +1,9 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { components } from "../src/features/tibuild/api/schema";
 
-const logoutLabel = process.env.VITE_DELIVERY_SHARED === "true"
+const logoutLabel = process.env.VITE_GSA === "true"
+  ? "Sign out of all EE Portal services, including GSA"
+  : process.env.VITE_DELIVERY_SHARED === "true"
   ? "Sign out of EE Portal, TiBuild and Delivery Approval"
   : "Sign out of EE Portal and TiBuild";
 

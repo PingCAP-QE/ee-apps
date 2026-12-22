@@ -119,3 +119,16 @@ TiBuild data. Keep Portal details available once new card links are issued.
 The new request page accepts repository, tag, file, files and note as a draft.
 Check every target before submitting. Neither the query nor the request ID
 grants permission.
+
+### GSA read-only pilot
+
+Enable the `gsa` input (locally `VITE_GSA=true`) only after the dedicated
+management API and gateway session are verified. Keep `delivery_shared` on
+in production. No pilot identifiers or private repository settings enter
+this build. The link appears only when the management account check passes.
+
+`/web/gsa` lists the reader's visible scope, `/web/gsa/policies` shows lease
+settings and `/web/gsa/<opaque-id>` shows observed progress. These pages
+perform only same-origin GETs to `/gsa-broker/api/v1`. The snapshot cannot
+authorize credential issuance. Disable the API route to revoke access.
+Run `npm run api:gsa` after updating the broker contract.

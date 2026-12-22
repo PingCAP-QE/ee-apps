@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "api:gsa": "openapi-typescript ../gsa-broker/api/management.openapi.yaml -o src/features/gsa/schema.d.ts",
     "api:delivery": "openapi-typescript ../delivery-approval/api/openapi.yaml -o src/features/delivery/schema.d.ts",
     "api:generate": "openapi-typescript ../tibuild/internal/service/gen/http/openapi3.yaml -o src/features/tibuild/api/schema.d.ts",
     "predev": "npm run api:generate",

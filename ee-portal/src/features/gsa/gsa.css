@@ -1,0 +1,16 @@
+.gsa { max-width: 1020px; margin-inline: auto; overflow-wrap: anywhere; }
+.gsa .page-heading { flex-wrap: wrap; gap: 8px; }
+.gsa .MuiPaper-outlined { padding: clamp(14px, 3vw, 24px); margin-block: 14px; }
+.gsa h2 { margin: 0 0 12px; font-size: 1.07rem; }
+.gsa small, .gsa dt, .gsa > p, .gsa-meta { color: var(--mui-palette-text-secondary); }
+.gsa small { display: block; margin-top: 4px; }
+.gsa dl { display: grid; grid-template-columns: minmax(100px, 28%) minmax(0, 1fr); gap: 12px; margin-bottom: 0; }
+.gsa dd { margin: 0; }
+.gsa-meta, .gsa-status, .gsa-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.gsa-meta, .gsa-pages { justify-content: space-between; font-size: .875rem; }
+.gsa-row { display: grid; align-items: center; grid-template-columns: 1.2fr 1.4fr 1fr; gap: 12px; padding-block: 14px; }
+.gsa-row + .gsa-row { border-top: 1px solid var(--mui-palette-divider); }
+.gsa-row a { font-family: var(--mono); font-weight: 600; color: var(--mui-palette-primary-main); }
+@media (max-width: 760px) {
+  .gsa-row { grid-template-columns: 1fr; gap: 6px; }
+}
