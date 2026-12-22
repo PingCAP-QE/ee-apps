@@ -157,3 +157,9 @@ serviceMonitor:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Internal snapshot reader. Requires TLS, network isolation and a dedicated
+# Secret with a random "proof" key shared only with the diagnostic workload.
+management:
+  enabled: false
+  proofSecret: ""

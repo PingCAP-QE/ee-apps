@@ -58,7 +58,24 @@ spec:
           env:
             - name: LOG_LEVEL
               value: {{ .Values.logLevel | quote }}
+            {{- if .Values.management.enabled }}
+            - name: BROKER_READ_ENABLED
+              value: "true"
+            - name: BROKER_READ_PROOF
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "management.proofSecret required" .Values.management.proofSecret | quote }}
+                  key: proof
+            - name: BROKER_INSTANCE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.uid}
+            {{- end }}
           ports:
+            {{- if .Values.management.enabled }}
+            - name: reader
+              containerPort: 9443
+              protocol: TCP
+            {{- end }}
             {{- if not $loopbackHTTP }}
             - name: http
               containerPort: 8080

@@ -16,6 +16,14 @@ import (
 // Serve runs HTTP and, when enabled, HTTPS with the same handler. It binds all
 // listeners before serving and returns listener failures to the caller.
 func Serve(ctx context.Context, cfg config.Server, handler http.Handler, logger *slog.Logger) error {
+	return ServeWithReader(ctx, cfg, handler, nil, logger)
+}
+
+// ServeWithReader keeps management off both issuance listeners.
+func ServeWithReader(ctx context.Context, cfg config.Server, handler, reader http.Handler, logger *slog.Logger) error {
+	if reader != nil && !cfg.TLS.Enabled {
+		return errors.New("management requires native TLS")
+	}
 	newServer := func(address string) *http.Server {
 		return &http.Server{
 			Addr: address, Handler: handler,
@@ -47,6 +55,12 @@ func Serve(ctx context.Context, cfg config.Server, handler http.Handler, logger 
 			},
 		}
 		servers = append(servers, https)
+		if reader != nil {
+			api := newServer(":9443")
+			api.Handler = reader
+			api.TLSConfig = https.TLSConfig.Clone()
+			servers = append(servers, api)
+		}
 	}
 
 	listeners := make([]net.Listener, 0, len(servers))

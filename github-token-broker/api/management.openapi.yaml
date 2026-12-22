@@ -1,0 +1,257 @@
+openapi: 3.0.3
+info:
+  title: GitHub policy diagnostics
+  version: 1.0.0
+paths:
+  /github-broker/api/v1/me:
+    get:
+      operationId: me
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Identity'
+        default:
+          description: Rejected or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /github-broker/api/v1/policies:
+    get:
+      operationId: policies
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policies'
+        default:
+          description: Rejected or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      - in: query
+        name: caller
+        schema:
+          type: string
+      - in: query
+        name: repo
+        schema:
+          type: string
+  /github-broker/api/v1/status:
+    get:
+      operationId: status
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        default:
+          description: Rejected or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /github-broker/api/v1/simulations:
+    post:
+      operationId: simulations
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Decision'
+        default:
+          description: Rejected or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Simulation'
+components:
+  schemas:
+    Caller:
+      type: object
+      required:
+      - namespace
+      - serviceAccount
+      properties:
+        namespace:
+          type: string
+        serviceAccount:
+          type: string
+    Grant:
+      type: object
+      required:
+      - rule
+      - entry
+      - owner
+      - caller
+      - repositories
+      - maxPermissions
+      properties:
+        rule:
+          type: integer
+        entry:
+          type: integer
+        owner:
+          type: string
+        caller:
+          $ref: '#/components/schemas/Caller'
+        repositories:
+          type: array
+          items:
+            type: string
+        maxPermissions:
+          type: object
+          additionalProperties:
+            type: string
+    Identity:
+      type: object
+      required:
+      - email
+      properties:
+        email:
+          type: string
+    Policies:
+      type: object
+      required:
+      - digest
+      - total
+      - entries
+      properties:
+        digest:
+          type: string
+        total:
+          type: integer
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/Grant'
+    Simulation:
+      type: object
+      required:
+      - caller
+      - repo
+      properties:
+        caller:
+          $ref: '#/components/schemas/Caller'
+        repo:
+          type: string
+        repositories:
+          type: array
+          items:
+            type: string
+        permissions:
+          type: object
+          additionalProperties:
+            type: string
+        digest:
+          type: string
+    Decision:
+      type: object
+      required:
+      - digest
+      - allowed
+      - gsaCandidate
+      - reason
+      - permissions
+      properties:
+        digest:
+          type: string
+        allowed:
+          type: boolean
+        gsaCandidate:
+          type: boolean
+        reason:
+          type: string
+        permissions:
+          type: object
+          additionalProperties:
+            type: string
+        match:
+          $ref: '#/components/schemas/Grant'
+    Instance:
+      type: object
+      required:
+      - instance
+      - digest
+      - attemptedAt
+      - loadedAt
+      - observedAt
+      - failure
+      - target
+      properties:
+        instance:
+          type: string
+        digest:
+          type: string
+        attemptedAt:
+          type: string
+        loadedAt:
+          type: string
+        observedAt:
+          type: string
+        failure:
+          type: string
+        target:
+          type: string
+    Status:
+      type: object
+      required:
+      - cluster
+      - observedAt
+      - expected
+      - discovered
+      - coverage
+      - reports
+      properties:
+        cluster:
+          type: string
+        observedAt:
+          type: string
+        expected:
+          type: integer
+        discovered:
+          type: integer
+        coverage:
+          type: string
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/Instance'
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      - requestId
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string

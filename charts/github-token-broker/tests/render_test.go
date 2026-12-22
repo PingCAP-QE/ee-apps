@@ -359,3 +359,22 @@ func TestGSARepositoryPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyReaderOptIn(t *testing.T) {
+	if _, err := render(t, "management.enabled=true"); err == nil {
+		t.Fatal("must require TLS and proof")
+	}
+	docs, err := render(t, "management.enabled=true", "management.proofSecret=test-proof", "server.tls.enabled=true", "server.tls.existingSecret=machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, d := range docs {
+		if d["kind"] == "Service" && mapping(d, "spec")["clusterIP"] == "None" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing headless reader service")
+	}
+}

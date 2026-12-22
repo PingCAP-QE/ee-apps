@@ -5,13 +5,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -295,12 +299,60 @@ func (p StaticProvider) Current() *Config {
 	return p.Cfg
 }
 
+// Snapshot publishes policy and reload health together. Never serialize Config.
+type Snapshot struct {
+	Config      *Config   `json:"-"`
+	Digest      string    `json:"digest"`
+	LoadedAt    time.Time `json:"loadedAt"`
+	AttemptedAt time.Time `json:"attemptedAt"`
+	Failure     string    `json:"failure"`
+}
+
+func observed(cfg *Config) Snapshot {
+	now := time.Now().UTC()
+	// Include all non-secret routing inputs consulted during simulation.
+	patterns := make([]string, 0, len(cfg.GSA.RepositoryPatterns))
+	for _, v := range cfg.GSA.RepositoryPatterns {
+		patterns = append(patterns, strings.ToLower(v))
+	}
+	slices.Sort(patterns)
+	data, _ := json.Marshal(struct {
+		Policy            *authz.Policy
+		DelegationEnabled bool
+		Patterns          []string
+	}{cfg.EffectivePolicy(), cfg.GSA.URL != "", slices.Compact(patterns)})
+	return Snapshot{Config: cfg, Digest: fmt.Sprintf("%x", sha256.Sum256(data)), LoadedAt: now, AttemptedAt: now}
+}
+
+func (s *Store) Snapshot() Snapshot { return *s.current.Load() }
+
+// ProjectedDigest reads the local projection independently of the last valid load.
+// It cannot prove that the external secret provider has finished synchronizing.
+func (s *Store) ProjectedDigest() string {
+	cfg, err := Load(s.path)
+	if err != nil {
+		return ""
+	}
+	return observed(cfg).Digest
+}
+func (s *Store) failed(err error) {
+	last := s.Snapshot()
+	last.Failure = "invalid"
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		last.Failure = "unreadable"
+	}
+	last.AttemptedAt = time.Now().UTC()
+	s.current.Store(&last)
+}
+
 // Store keeps an atomically replaceable configuration and reloads it when the
 // configuration or policy file changes on disk.
 type Store struct {
 	path    string
 	logger  *slog.Logger
-	current atomic.Pointer[Config]
+	mu      sync.Mutex
+	current atomic.Pointer[Snapshot]
 }
 
 // NewStore loads the initial configuration and returns a store for it.
@@ -313,24 +365,29 @@ func NewStore(path string, logger *slog.Logger) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{path: path, logger: logger}
-	store.current.Store(cfg)
+	state := observed(cfg)
+	store.current.Store(&state)
 	return store, nil
 }
 
 // Current returns the current configuration.
 func (s *Store) Current() *Config {
-	return s.current.Load()
+	return s.current.Load().Config
 }
 
 // Reload loads the configuration again. Invalid configurations are rejected and
 // the previous configuration is kept.
 func (s *Store) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	cfg, err := Load(s.path)
 	if err != nil {
+		s.failed(err)
 		return err
 	}
 	s.warnImmutable(s.Current(), cfg)
-	s.current.Store(cfg)
+	state := observed(cfg)
+	s.current.Store(&state)
 	return nil
 }
 
@@ -343,10 +400,8 @@ func (s *Store) Watch(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	last, err := s.digest()
-	if err != nil {
-		s.logger.Warn("failed to digest configuration files", "error", err)
-	}
+	// Always recheck on the first tick, including changes between startup and Watch.
+	var last string
 
 	for {
 		select {
@@ -355,14 +410,17 @@ func (s *Store) Watch(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 			digest, err := s.digest()
 			if err != nil {
-				s.logger.Warn("failed to digest configuration files", "error", err)
+				s.mu.Lock()
+				s.failed(err)
+				s.mu.Unlock()
+				s.logger.Warn("failed to digest configuration files")
 				continue
 			}
-			if digest == last {
+			if digest == last && s.Snapshot().Failure == "" {
 				continue
 			}
 			if err := s.Reload(); err != nil {
-				s.logger.Error("configuration reload failed; keeping previous configuration", "error", err)
+				s.logger.Error("configuration reload failed; keeping previous configuration", "category", s.Snapshot().Failure)
 				continue
 			}
 			last = digest
@@ -406,4 +464,11 @@ func (s *Store) warnImmutable(old, updated *Config) {
 	if old.Auth != updated.Auth {
 		s.logger.Warn("authentication settings changed; restart required to apply them")
 	}
+}
+
+// CanDelegate is only a routing candidate. It grants no access.
+func (cfg GSA) CanDelegate(owner, repository string, repositories []string, permissions map[string]string) bool {
+	return cfg.URL != "" && cfg.MatchesRepository(owner+"/"+repository) &&
+		len(repositories) == 1 && strings.EqualFold(repositories[0], repository) &&
+		len(permissions) == 1 && permissions["contents"] == "read"
 }

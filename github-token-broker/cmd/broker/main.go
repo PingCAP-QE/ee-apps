@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
+	"github.com/PingCAP-QE/ee-apps/github-token-broker/internal/management"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	goahttp "goa.design/goa/v3/http"
 
@@ -26,9 +30,20 @@ import (
 
 func main() {
 	configPath := flag.String("config", envOrDefault("BROKER_CONFIG", "/etc/github-token-broker/config.yaml"), "path to the configuration file")
+	diagnostics := flag.Bool("diagnostics", false, "run only the GCP diagnostic service")
 	flag.Parse()
 
 	logger := newLogger()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	proof := os.Getenv("BROKER_READ_PROOF")
+	if *diagnostics {
+		if runDiagnostics(ctx, proof) != nil {
+			logger.Error("diagnostic service failed")
+			os.Exit(1)
+		}
+		return
+	}
 	store, err := config.NewStore(*configPath, logger)
 	if err != nil {
 		logger.Error("failed to load configuration", "error", err)
@@ -79,14 +94,21 @@ func main() {
 		handler.ServeHTTP(w, r)
 	})
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	var reader http.Handler
+	if os.Getenv("BROKER_READ_ENABLED") == "true" {
+		instance := os.Getenv("BROKER_INSTANCE")
+		if len(proof) < 32 || instance == "" {
+			logger.Error("missing reader configuration")
+			os.Exit(1)
+		}
+		reader = management.Reader(store, instance, proof)
+	}
 
 	if !cfg.Reload.Disabled {
 		go store.Watch(ctx, cfg.Reload.Interval)
 	}
 
-	if err := server.Serve(ctx, cfg.Server, root, logger); err != nil {
+	if err := server.ServeWithReader(ctx, cfg.Server, root, reader, logger); err != nil {
 		logger.Error("broker server failed", "error", err)
 		os.Exit(1)
 	}
@@ -111,4 +133,31 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// runDiagnostics runs in a separate workload, without initializing the issuer.
+func runDiagnostics(ctx context.Context, proof string) error {
+	audience := os.Getenv("GOOGLE_AUDIENCE")
+	expected, err := strconv.Atoi(os.Getenv("EXPECTED_REPLICAS"))
+	if err != nil || audience == "" || len(proof) < 32 {
+		return http.ErrServerClosed
+	}
+	cluster, err := management.Cluster(proof, expected, "/etc/broker-ca/ca.crt")
+	if err != nil {
+		return err
+	}
+	handler := management.Gateway(management.Google(ctx, audience), cluster)
+	load := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		pair, err := tls.LoadX509KeyPair("/etc/diagnostic-tls/tls.crt", "/etc/diagnostic-tls/tls.key")
+		return &pair, err
+	}
+	if _, err := load(nil); err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: ":9443", Handler: handler, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: time.Minute, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: load}}
+	go func() { <-ctx.Done(); _ = srv.Close() }()
+	if err := srv.ListenAndServeTLS("", ""); err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
