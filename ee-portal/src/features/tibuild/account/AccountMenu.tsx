@@ -1,3 +1,4 @@
+import { gsaEnabled } from "../../gsa/access";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import LogoutRounded from "@mui/icons-material/LogoutRounded";
 import { Avatar, Button, Divider, ListItemIcon, ListSubheader, Menu, MenuItem, Skeleton } from "@mui/material";
@@ -6,7 +7,9 @@ import { expireSession } from "../../../shared/api/session";
 import { sharedDelivery } from "../../delivery/api";
 import { useAccount } from "./useAccount";
 
-const logoutLabel = sharedDelivery
+const logoutLabel = gsaEnabled
+  ? (sharedDelivery ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
+  : sharedDelivery
   ? "Sign out of EE Portal, TiBuild and Delivery Approval"
   : "Sign out of EE Portal and TiBuild";
 

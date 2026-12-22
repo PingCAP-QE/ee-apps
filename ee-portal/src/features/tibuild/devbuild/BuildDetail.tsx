@@ -7,7 +7,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
-import { buildScenarios } from "./buildScenarios";
+import { buildScenarios, gsaBuildsEnabled } from "./buildScenarios";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
 
 export function BuildDetail({ buildID }: { buildID: string }) {
@@ -28,7 +28,7 @@ export function BuildDetail({ buildID }: { buildID: string }) {
   });
   const build = query.isError ? undefined : query.data;
   const gsa = build?.spec.scenario === "gsa";
-  const { path, label } = buildScenarios[gsa ? "gsa" : "dev"];
+  const { path, label } = buildScenarios[gsa && gsaBuildsEnabled ? "gsa" : "dev"];
   const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
   return (
     <>

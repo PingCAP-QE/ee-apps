@@ -1,7 +1,9 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { components } from "../src/features/tibuild/api/schema";
 
-const logoutLabel = process.env.VITE_DELIVERY_SHARED === "true"
+const logoutLabel = process.env.VITE_GSA === "true"
+  ? (process.env.VITE_DELIVERY_SHARED === "true" ? "Sign out of EE Portal, TiBuild, Delivery Approval and GSA" : "Sign out of EE Portal, TiBuild and GSA")
+  : process.env.VITE_DELIVERY_SHARED === "true"
   ? "Sign out of EE Portal, TiBuild and Delivery Approval"
   : "Sign out of EE Portal and TiBuild";
 
@@ -80,7 +82,27 @@ test.beforeEach(async ({ page, baseURL }) => {
   await mockAPI(page, baseURL);
 });
 
+const holdBuilds = process.env.VITE_HOLD_GSA_BUILDS === "true";
+
+test("the read-only rollout can exclude GSA builds independently", async ({ page }) => {
+  test.skip(!holdBuilds);
+  const requests: string[] = [];
+  page.on("request", r => {
+    if (/\/gsa\/api\/|scenario=gsa/.test(r.url())) requests.push(r.url());
+  });
+  await page.goto("web/tibuild");
+  await expect(page.getByRole("link", { name: "#42", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "GSA builds" })).toHaveCount(0);
+  for (const path of ["gsa", "gsa/new"]) {
+    await page.goto("web/tibuild/" + path);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(page.getByText("New GSA build")).toHaveCount(0);
+  }
+  expect(requests).toEqual([]);
+});
+
 test("keeps ordinary and GSA build lists separate and returns to GSA from a shared detail URL", async ({ page }) => {
+  test.skip(holdBuilds);
   await page.goto("web/tibuild");
   const buildResults = page.getByRole("region", { name: "Build results" });
   const scenarios = page.getByRole("navigation", { name: "Build scenario" });
@@ -360,6 +382,7 @@ async function chooseTiDB(dialog: Locator) {
 }
 
 test("selects an authorized GSA repository and its PR, then submits a GSA build", async ({ page }) => {
+  test.skip(holdBuilds);
   const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
   const submitted: unknown[] = [];
   let denyCatalog = true;

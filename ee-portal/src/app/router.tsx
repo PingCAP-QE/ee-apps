@@ -8,7 +8,8 @@ import { Overview } from "../features/overview/Overview";
 import { AccountMenu, PortalLogout } from "../features/tibuild/account/AccountMenu";
 import { useAccount } from "../features/tibuild/account/useAccount";
 import { expireSession, useExpired } from "../shared/api/session";
-import { deliveryEnabled, DeliveryPage, modules } from "./navigation";
+import { gsaEnabled, GsaLink } from "../features/gsa/access";
+import { deliveryEnabled, DeliveryPage, GsaPage, modules } from "./navigation";
 
 class ModuleBoundary extends Component<{ children: ReactNode }> {
   state = { failed: false };
@@ -27,6 +28,11 @@ export function Portal() {
   const { pathname } = useLocation();
   const client = useQueryClient();
   useEffect(() => { if (expired) client.clear(); }, [expired, client]);
+  if (expired && gsaEnabled && /^\/gsa(?:\/|$)/.test(pathname)) {
+    return <main><h1>Check your GSA account</h1>
+      <Button onClick={() => location.reload()}>Sign in again</Button><PortalLogout />
+    </main>;
+  }
   if (expired && sharedDelivery && /^\/delivery(?:\/|$)/.test(pathname)) {
     return <main><h1>Check your Delivery Approval account</h1>
       <p>Your session expired or the account changed. Check the current request before trying again.</p>
@@ -76,6 +82,7 @@ function Reconnect() {
 
 function Workspace() {
   const { pathname } = useLocation();
+  const gsa = gsaEnabled && /^\/gsa(?:\/|$)/.test(pathname);
   const { data, refetch } = useAccount();
   const [checking, setChecking] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -112,6 +119,11 @@ function Workspace() {
       }
       const result = await refetch();
       if (current !== generation) return;
+      if (result.isError && gsa) {
+        // A denied reader may indicate an account switch. Drop every module cache.
+        expireSession();
+        return;
+      }
       if (result.isError) {
         setFailed(true);
         return;
@@ -131,7 +143,7 @@ function Workspace() {
       document.removeEventListener("visibilitychange", verify);
       window.removeEventListener("pageshow", restore);
     };
-  }, [refetch]);
+  }, [refetch, gsa]);
 
   return (
     <>
@@ -152,6 +164,7 @@ function Workspace() {
         <nav aria-label="Main navigation">
           {modules.map(module => <NavLink className="app-nav-link" key={module.id} to={module.path}>{module.label}</NavLink>)}
           {deliveryEnabled && <NavLink className="app-nav-link delivery-link" to="/delivery">Delivery</NavLink>}
+          {gsaEnabled && <GsaLink />}
         </nav>
         {!checking && <AccountMenu />}
       </header>
@@ -162,6 +175,7 @@ function Workspace() {
               <Route index element={<Overview />} />
               {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/*`} element={<Page />} />)}
               {deliveryEnabled && <Route path="/delivery/*" element={<DeliveryPage />} />}
+              {gsaEnabled && <Route path="/gsa/:id?" element={checking ? null : <GsaPage />} />}
               <Route path="*" element={<><h1>Page not found</h1><Link to="/">Go home</Link></>} />
             </Routes>
           </Suspense>
