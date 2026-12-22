@@ -61,6 +61,12 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return cfg, errors.New("config_unavailable")
 	}
+	return ParseConfig(data)
+}
+
+// ParseConfig validates a complete source version without opening credential files.
+func ParseConfig(data []byte) (Config, error) {
+	var cfg Config
 	if err := uniqueJSONKeys(data); err != nil {
 		return cfg, errors.New("invalid_config_json")
 	}
