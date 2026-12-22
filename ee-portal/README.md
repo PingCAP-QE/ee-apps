@@ -125,6 +125,10 @@ grants permission.
 
 ### GSA read-only pilot
 
+The TiBuild fork catalog has a separate rollout. Set `hold_gsa_builds=true`
+(locally `VITE_HOLD_GSA_BUILDS=true`) to withhold its navigation and build
+forms until its API is ready. This does not change broker permissions.
+
 Enable the `gsa` input (locally `VITE_GSA=true`) only after the dedicated
 management API and gateway session are verified. Keep `delivery_shared` on
 in production. No pilot identifiers or private repository settings enter

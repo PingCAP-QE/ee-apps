@@ -13,7 +13,7 @@ import { BuildTable } from "./BuildTable";
 import { CreateBuildDrawer } from "./CreateBuildDrawer";
 import { BuildStatusChip, LoadError } from "./BuildUI";
 import type { Direction } from "./buildColumns";
-import { buildScenarios, type BuildScenario } from "./buildScenarios";
+import { buildScenarios, gsaBuildsEnabled, type BuildScenario } from "./buildScenarios";
 import { buildStatuses, formatTimestamp, isActiveBuild, parseBuildStatus } from "./display";
 
 const pageSize = 30;
@@ -124,11 +124,11 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
           {gsa ? "New GSA build" : "New build"}
         </Button>
       </div>
-      <nav className="build-scenarios" aria-label="Build scenario">
+      {gsaBuildsEnabled && <nav className="build-scenarios" aria-label="Build scenario">
         {Object.values(buildScenarios).map(({ path: listPath, label: listLabel }) => (
           <Link key={listPath} to={listPath} aria-current={listPath === path ? "page" : undefined}>{listLabel}</Link>
         ))}
-      </nav>
+      </nav>}
       {creating && (
         <CreateBuildDrawer scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
           optionsError={choices.error} retryOptions={() => void choices.refetch()} />

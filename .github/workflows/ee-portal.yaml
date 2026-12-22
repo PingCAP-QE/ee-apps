@@ -14,6 +14,10 @@ on:
         description: Enable the read-only GSA pilot (requires the shared gateway session)
         type: boolean
         default: false
+      hold_gsa_builds:
+        description: Hide TiBuild GSA builds until the independent fork catalog is live
+        type: boolean
+        default: false
       delivery_shared:
         description: Enable Delivery Approval with shared sign-in (requires the shared gateway policy)
         type: boolean
@@ -45,6 +49,7 @@ concurrency:
 
 # Test the same configuration we publish. A push never activates Delivery.
 env:
+  VITE_HOLD_GSA_BUILDS: ${{ github.event_name == 'workflow_dispatch' && inputs.hold_gsa_builds && 'true' || 'false' }}
   VITE_GSA: ${{ github.event_name == 'workflow_dispatch' && inputs.gsa && 'true' || 'false' }}
   VITE_DELIVERY: ${{ github.event_name == 'workflow_dispatch' && (inputs.delivery || inputs.delivery_shared) && 'true' || 'false' }}
   VITE_DELIVERY_SHARED: ${{ github.event_name == 'workflow_dispatch' && inputs.delivery_shared && 'true' || 'false' }}
@@ -85,6 +90,7 @@ jobs:
           VITE_DELIVERY: 'true'
           VITE_DELIVERY_SHARED: 'true'
           VITE_GSA: 'true'
+          VITE_HOLD_GSA_BUILDS: 'true'
         run: npm run build && bash test-image.sh
       - run: helm lint ../charts/ee-portal
   publish:
