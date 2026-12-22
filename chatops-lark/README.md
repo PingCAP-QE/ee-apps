@@ -15,6 +15,10 @@ You can run it by following steps:
   cherry_pick_invite:
     audit_webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
     github_token: "ghp_xxx"
+    # off | observe | enforce. Roll out observe first, then enforce with the
+    # people who actually use the command in allowed_users.
+    mode: "off"
+    allowed_users: []
 
   # Ask command configuration
   ask:

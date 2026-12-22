@@ -9,6 +9,8 @@ import (
 const (
 	ctxKeyGitHubClient    = "github.client"
 	ctxKeyLarkSenderEmail = "lark.sender.email"
+	ctxKeyCommandActor    = "lark.command.actor"
+	ctxKeyRoleGate        = "command.role.gate"
 
 	// Message types
 	msgTypePrivate = "private"
