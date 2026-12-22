@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { formatTimestamp } from "../tibuild/devbuild/display";
-import { get, readerOptions } from "./access";
+import { get, readerOptions, snapshotListPath } from "./access";
 import type { components } from "./schema";
 import "./gsa.css";
 
@@ -108,7 +108,8 @@ async function load(id: string | undefined, page: number, signal: AbortSignal) {
 }
 
 function Snapshot({email}: {email:string}) {
-  const {id} = useParams();
+  const {id: routeID} = useParams();
+  const id = routeID === "snapshots" ? undefined : routeID;
   const [params, setParams] = useSearchParams();
   const n = Number(params.get("page"));
   const page = Number.isInteger(n) && n > 0 && n <= 1000000 ? n : 1;
@@ -154,7 +155,8 @@ export default function Page() {
   const {id} = useParams();
   return <section className="gsa">
     <div className="page-heading"><h1>GSA {id==="policies" ? "policies" : "advisories"}</h1>
-      <div>{id && <Button component={Link} to="/gsa">Advisories</Button>}
+      <div>{id !== "snapshots" && id && <Button component={Link} to={snapshotListPath}>Advisories</Button>}
+        {snapshotListPath !== "/gsa" && <Button component={Link} to="/gsa">Build advisories</Button>}
         {id!=="policies" && <Button component={Link} to="/gsa/policies">Policies</Button>}
       </div>
     </div>

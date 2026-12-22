@@ -131,7 +131,7 @@ test("keeps ordinary and GSA build lists separate and returns to GSA from a shar
   await expect(page).toHaveURL(/\/web\/tibuild\/2042\?q=pull%2F7$/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Build #2042" })).toBeVisible();
-  await expect(page.getByText("GSA", { exact: true })).toBeVisible();
+  await expect(page.getByRole("main").getByText("GSA", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "GSA builds" }).click();
   await expect(page).toHaveURL(/\/web\/tibuild\/gsa\?q=pull%2F7$/);
   await expect(search).toHaveValue("pull/7");
@@ -381,16 +381,18 @@ async function chooseTiDB(dialog: Locator) {
   await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
 }
 
-test("selects an authorized GSA repository and its PR, then submits a GSA build", async ({ page }) => {
+test("submits a GSA build from an advisory and rechecks that its PR is open", async ({ page }) => {
   test.skip(holdBuilds);
   const otherRepo = "pingcap/tidb-ghsa-dddd-eeee-ffff";
   const submitted: unknown[] = [];
   let denyCatalog = true;
+  let pullOpen = true;
+  await page.route("**/gsa-broker/api/v1/me", (route) => route.fulfill({ status: 403 }));
   await page.route("**/gsa/api/v1/upstreams/*/advisory-forks", (route) => denyCatalog ||
     !route.request().url().endsWith("/pingcap~tidb/advisory-forks")
     ? route.fulfill({ status: 403 })
     : route.fulfill({ json: { forks: [
-      { repository: gsaBuild.spec.githubRepo, advisoryId: "GHSA-aaaa-bbbb-cccc", openPullRequestNumbers: [7, 8] },
+      { repository: gsaBuild.spec.githubRepo, advisoryId: "GHSA-aaaa-bbbb-cccc", openPullRequestNumbers: pullOpen ? [7, 8] : [8] },
       { repository: otherRepo, advisoryId: "GHSA-dddd-eeee-ffff", openPullRequestNumbers: [15] },
       { repository: "pingcap/custom-fork", advisoryId: "GHSA-gggg-hhhh-iiii", openPullRequestNumbers: [2] },
       { repository: "pingcap/tidb-ghsa-jjjj-kkkk-llll", advisoryId: "GHSA-jjjj-kkkk-llll", openPullRequestNumbers: [] },
@@ -404,37 +406,40 @@ test("selects an authorized GSA repository and its PR, then submits a GSA build"
   });
 
   await page.goto("web/tibuild/gsa");
-  await page.getByRole("button", { name: "New GSA build" }).click();
-  await expect(page).toHaveURL(/\/web\/tibuild\/gsa\/new$/);
-  await page.reload();
+  await page.getByRole("link", { name: "Browse GSA advisories" }).click();
+  await expect(page).toHaveURL(/\/web\/gsa$/);
+  await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Build PR/ })).toHaveCount(0);
+
+  denyCatalog = false;
+  await page.getByRole("button", { name: "Retry" }).click();
+  const advisory = page.getByRole("group", { name: "GHSA-aaaa-bbbb-cccc" });
+  const other = page.getByRole("group", { name: "GHSA-dddd-eeee-ffff" });
+  await expect(advisory.getByText(gsaBuild.spec.githubRepo)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Controller snapshots" })).toHaveCount(0);
+  await expect(advisory.getByRole("button", { name: "Build PR #8" })).toBeVisible();
+  await expect(other.getByRole("button", { name: "Build PR #15" })).toBeVisible();
+  await expect(advisory.getByRole("button", { name: "Build PR #15" })).toHaveCount(0);
+  await expect(page.getByText("pingcap/custom-fork")).toHaveCount(0);
+  await expect(page.getByText("pingcap/tidb-ghsa-jjjj-kkkk-llll")).toHaveCount(0);
+
+  await advisory.getByRole("button", { name: "Build PR #7" }).click();
   const dialog = page.getByRole("dialog", { name: "New GSA build" });
   const create = dialog.getByRole("button", { name: "Create build", exact: true });
-  await chooseTiDB(dialog);
-  await expect(dialog.getByText("You don’t have access to build data.")).toBeVisible();
-  await expect(create).toBeDisabled();
-  denyCatalog = false;
-  await dialog.getByRole("button", { name: "Retry" }).click();
-  const repository = dialog.getByRole("combobox", { name: /GSA repository/ });
-  const pull = dialog.getByRole("combobox", { name: /Pull request/ });
-  await expect(dialog.getByRole("combobox", { name: "Ref type" })).toHaveCount(0);
-  await expect(pull).toBeDisabled();
-  await repository.fill("custom-fork");
-  await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
-  await repository.fill("jjjj");
-  await expect(page.getByText("No eligible GSA repositories for this edition", { exact: true })).toBeVisible();
-  await repository.fill("dddd");
-  await page.getByRole("option", { name: otherRepo }).click();
-  await pull.click();
-  await page.getByRole("option", { name: "#15" }).click();
-
-  await repository.fill("aaaa");
-  await page.getByRole("option", { name: gsaBuild.spec.githubRepo }).click();
-  await create.click();
-  await expect(dialog.getByText("Choose an open pull request.")).toBeVisible();
+  await expect(dialog.getByText(gsaBuild.spec.githubRepo)).toBeVisible();
+  await expect(dialog.getByText("#7", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: /GSA repository|Pull request|Ref type/ })).toHaveCount(0);
   expect(submitted).toHaveLength(0);
-  await pull.click();
-  await expect(page.getByRole("option", { name: "#15" })).toHaveCount(0);
-  await page.getByRole("option", { name: "#7" }).click();
+
+  await chooseTiDB(dialog);
+  await dialog.getByRole("combobox", { name: /Edition/ }).click();
+  await expect(page.getByRole("option", { name: "NextGen" })).toHaveCount(0);
+  await page.getByRole("option", { name: "Community" }).click();
+  pullOpen = false;
+  await create.click();
+  await expect(dialog.getByText(/This pull request is no longer available/)).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  pullOpen = true;
   await create.click();
 
   await expect(page).toHaveURL(/\/web\/tibuild\/2042$/);

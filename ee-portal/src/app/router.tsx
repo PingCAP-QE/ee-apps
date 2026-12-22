@@ -8,8 +8,9 @@ import { Overview } from "../features/overview/Overview";
 import { AccountMenu, PortalLogout } from "../features/tibuild/account/AccountMenu";
 import { useAccount } from "../features/tibuild/account/useAccount";
 import { expireSession, useExpired } from "../shared/api/session";
-import { gsaEnabled, GsaLink } from "../features/gsa/access";
-import { deliveryEnabled, DeliveryPage, GsaPage, modules } from "./navigation";
+import { gsaEnabled, GsaLink, isGsaSnapshotPath } from "../features/gsa/access";
+import { gsaBuildsEnabled } from "../features/tibuild/devbuild/buildScenarios";
+import { deliveryEnabled, DeliveryPage, GsaBuildAdvisories, GsaPage, modules } from "./navigation";
 
 class ModuleBoundary extends Component<{ children: ReactNode }> {
   state = { failed: false };
@@ -28,7 +29,7 @@ export function Portal() {
   const { pathname } = useLocation();
   const client = useQueryClient();
   useEffect(() => { if (expired) client.clear(); }, [expired, client]);
-  if (expired && gsaEnabled && /^\/gsa(?:\/|$)/.test(pathname)) {
+  if (expired && (gsaEnabled || gsaBuildsEnabled) && /^\/gsa(?:\/|$)/.test(pathname)) {
     return <main><h1>Check your GSA account</h1>
       <Button onClick={() => location.reload()}>Sign in again</Button><PortalLogout />
     </main>;
@@ -82,7 +83,7 @@ function Reconnect() {
 
 function Workspace() {
   const { pathname } = useLocation();
-  const gsa = gsaEnabled && /^\/gsa(?:\/|$)/.test(pathname);
+  const gsa = isGsaSnapshotPath(pathname);
   const { data, refetch } = useAccount();
   const [checking, setChecking] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -164,7 +165,9 @@ function Workspace() {
         <nav aria-label="Main navigation">
           {modules.map(module => <NavLink className="app-nav-link" key={module.id} to={module.path}>{module.label}</NavLink>)}
           {deliveryEnabled && <NavLink className="app-nav-link delivery-link" to="/delivery">Delivery</NavLink>}
-          {gsaEnabled && <GsaLink />}
+          {gsaBuildsEnabled
+            ? <NavLink className="app-nav-link gsa-link" to="/gsa">GSA</NavLink>
+            : gsaEnabled && <GsaLink />}
         </nav>
         {!checking && <AccountMenu />}
       </header>
@@ -175,7 +178,8 @@ function Workspace() {
               <Route index element={<Overview />} />
               {modules.map(({ id, path, Page }) => <Route key={id} path={`${path}/*`} element={<Page />} />)}
               {deliveryEnabled && <Route path="/delivery/*" element={<DeliveryPage />} />}
-              {gsaEnabled && <Route path="/gsa/:id?" element={checking ? null : <GsaPage />} />}
+              {gsaBuildsEnabled && <Route path="/gsa" element={checking ? null : <GsaBuildAdvisories />} />}
+              {gsaEnabled && <Route path={gsaBuildsEnabled ? "/gsa/:id" : "/gsa/:id?"} element={checking ? null : <GsaPage />} />}
               <Route path="*" element={<><h1>Page not found</h1><Link to="/">Go home</Link></>} />
             </Routes>
           </Suspense>

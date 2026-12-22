@@ -3,7 +3,7 @@
 A static React workspace at `https://prow.pingcap.net/web`. The home page lists
 recent builds. `/web/tibuild`, `/web/tibuild/new` and `/web/tibuild/<id>` use
 the TiBuild browser API.
-`/web/tibuild/gsa` and `/web/tibuild/gsa/new` list and create GSA builds.
+`/web/tibuild/gsa` lists GSA builds. Start a build from an open pull request on an advisory at `/web/gsa`.
 The GSA form selects a private fork and an open PR from the same-origin
 directory. Gateway routing and authzd govern repository-scoped access.
 
@@ -132,9 +132,10 @@ forms until its API is ready. This does not change broker permissions.
 Enable the `gsa` input (locally `VITE_GSA=true`) only after the dedicated
 management API and gateway session are verified. Keep `delivery_shared` on
 in production. No pilot identifiers or private repository settings enter
-this build. The link appears only when the management account check passes.
+this build. The snapshot entry appears only when the management account check passes.
 
-`/web/gsa` lists the reader's visible scope, `/web/gsa/policies` shows lease
+`/web/gsa/snapshots` lists the trial reader's visible scope while GSA builds are enabled.
+The snapshot list is at `/web/gsa` when builds are held. `/web/gsa/policies` shows lease
 settings and `/web/gsa/<opaque-id>` shows observed progress. These pages
 perform only same-origin GETs to `/gsa-broker/api/v1`. The snapshot cannot
 authorize credential issuance. Disable the API route to revoke access.

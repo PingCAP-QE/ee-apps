@@ -120,17 +120,17 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
     <>
       <div className="page-heading">
         <h1>{label}</h1>
-        <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>
-          {gsa ? "New GSA build" : "New build"}
-        </Button>
+        {gsa
+          ? <Button component={Link} to="/gsa" variant="outlined">Browse GSA advisories</Button>
+          : <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>}
       </div>
       {gsaBuildsEnabled && <nav className="build-scenarios" aria-label="Build scenario">
         {Object.values(buildScenarios).map(({ path: listPath, label: listLabel }) => (
           <Link key={listPath} to={listPath} aria-current={listPath === path ? "page" : undefined}>{listLabel}</Link>
         ))}
       </nav>}
-      {creating && (
-        <CreateBuildDrawer scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
+      {creating && !gsa && (
+        <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
           optionsError={choices.error} retryOptions={() => void choices.refetch()} />
       )}
       <BuildSuccessRate rows={accountRequired || builds.isError ? undefined : builds.data} />

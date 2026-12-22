@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const enabled = process.env.VITE_GSA === "true";
+const holdBuilds = process.env.VITE_HOLD_GSA_BUILDS === "true";
+const snapshotList = holdBuilds ? "/web/gsa" : "/web/gsa/snapshots";
 const email = "reader@example.test";
 const id = "a".repeat(32);
 const key = "b".repeat(32);
@@ -46,7 +48,7 @@ test.describe("GSA", () => {
   test.skip(!enabled, "pilot build only");
   test("read-only list, deep link, progress and policies", async ({page}) => {
     const o = await setup(page);
-    await page.goto("/web/gsa");
+    await page.goto(snapshotList);
     await page.getByRole("link", {name:item.advisory}).click();
     await expect(page).toHaveURL(/\/web\/gsa\/[a-f0-9]{32}$/);
     await page.reload();
@@ -64,7 +66,7 @@ test.describe("GSA", () => {
   test("distinguish empty, disabled and partial snapshots", async ({page}) => {
     const o = await setup(page);
     o.entries = []; o.total = 0;
-    await page.goto("/web/gsa");
+    await page.goto(snapshotList);
     await expect(page.getByText("No advisories in your scope.")).toBeVisible();
     o.expired = true;
     await page.reload();
@@ -87,7 +89,7 @@ test.describe("GSA", () => {
     o.entries = ["waiting_fork","waiting_pr"].map((status,i) => ({...item, status, paused:false,
       id: String(i).repeat(32), advisory:"Example "+i, operation: {...operation,cleanupPending:false}}));
     o.total = 26;
-    await page.goto("/web/gsa");
+    await page.goto(snapshotList);
     await expect(page.getByText("Waiting for fork")).toBeVisible();
     await expect(page.getByText("Waiting for PR")).toBeVisible();
     await page.getByRole("button", {name:"Next"}).click();
@@ -111,6 +113,7 @@ test.describe("GSA", () => {
     const o = await setup(page);
     await page.goto("/web/");
     await page.getByRole("link", { name: "GSA", exact: true }).click();
+    if (!holdBuilds) await page.getByRole("link", { name: "Controller snapshots" }).click();
     await page.getByRole("link", { name: item.advisory }).click();
     await expect(page.getByText("private/test")).toBeVisible();
     o.denied = true;
@@ -133,7 +136,7 @@ test("GSA pilot navigation, logout and deep link boundaries", async ({page,reque
   state.denied = true;
   await page.goto("/web/");
   await expect(page.getByRole("heading", {name:"My builds"})).toBeVisible();
-  await expect(page.getByRole("link", {name:"GSA",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("link", {name:"GSA",exact:true})).toHaveCount(holdBuilds ? 0 : 1);
   if (process.env.PORTAL_URL) {
     for (const path of ["/web/gsa/not-an-id","/web/gsa/token/new","/gsa-broker/api/v1/me"]) {
       expect((await request.get(path)).status()).toBe(404);
