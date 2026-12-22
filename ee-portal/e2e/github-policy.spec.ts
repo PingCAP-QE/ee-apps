@@ -72,6 +72,10 @@ test.describe("GitHub policy", () => {
     await expect(page.getByText("App policy allows this request")).toHaveCount(0);
     await simulate.click();
     await expect(page.getByText(/requested write · ceiling read · exceeds ceiling/)).toBeVisible();
+    await expect(page.getByText(/not eligible for GSA delegation/)).toBeVisible();
+    await page.getByLabel("Additional repositories").fill("other,repo-xyz");
+    await simulate.click();
+    await expect(page.getByText("Missing explicit grant: repo-xyz",{exact:true})).toBeVisible();
     o.phase = 409;
     await simulate.click();
     await expect(page.getByText(/Snapshot changed/)).toBeVisible();

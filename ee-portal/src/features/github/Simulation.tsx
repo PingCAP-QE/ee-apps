@@ -40,11 +40,14 @@ function Comparison({input, decision, entries}: {input: Schema["Simulation"]; de
       {!decision.allowed && <div>{explanation[decision.reason] ?? "No matching grant."}</div>}
     </Alert>
     <p>{decision.gsaCandidate ? "GSA requires runtime checks. A delegation pattern is not an authorization." :
-      "No GSA delegation pattern matched."} Installation coverage is checked at runtime.</p>
+      "This request is not eligible for GSA delegation."} Installation coverage is checked at runtime.</p>
     <div>Requested {Object.entries(decision.permissions).map(([key,v]) => key+":"+v).join(", ")}</div>
     {!decision.match && !!candidates.length && <p>Primary repository candidates only. Grants cannot be combined.</p>}
     {candidates.map(g => <div className="gh-instance" key={g.rule+"-"+g.entry}>
       <strong>{decision.match ? "Matched" : "Candidate"} rule {g.rule} · Entry {g.entry}</strong>
+      {input.repositories?.filter(repo => repo.toLowerCase() !== input.repo.split("/")[1].toLowerCase() &&
+        !g.repositories.some(name => name.toLowerCase() === repo.toLowerCase()))
+        .map((repo,i) => <div key={i}>Missing explicit grant: {repo}</div>)}
       {Object.entries(decision.permissions).map(([key,value]) => {
         const max = Object.hasOwn(g.maxPermissions,key) ? g.maxPermissions[key] : undefined;
         const over = !max || (value === "write" && max !== "write");
