@@ -58,3 +58,26 @@ func TestReadProjection(t *testing.T) {
 		t.Fatal("removed upstream still visible")
 	}
 }
+
+func TestReplacementAndFailedRefresh(t *testing.T) {
+	r := registration()
+	rec := &Record{Registration: r, State: AccessReady, Reason: "redacted", ManagedGrant: true}
+	s := &Store{Ledger: Ledger{Records: map[string]*Record{r.OperationID: rec}}}
+	cfg := Config{Registrations: []Registration{r}}
+	current := func() Item { return s.Project(cfg, r.UpstreamID, testNow, false).Items[0] }
+	if current().Status != "access_unavailable" {
+		t.Error("failed check still marked ready")
+	}
+	rec.RetryAt = testNow.Add(time.Hour)
+	if current().Status != "backoff" {
+		t.Error("retry invisible")
+	}
+	old := current().Operation.ID
+	rec.State = Revoked
+	rec.Lease = &Lease{ExpiresAt: testNow, EndReason: "policy_disabled"}
+	cfg.Registrations[0].OperationID = "new"
+	a := current()
+	if a.Status != "cleanup_pending" || a.Operation == nil || a.Operation.ID != old || !a.Operation.CleanupPending {
+		t.Error("lost previous cleanup")
+	}
+}

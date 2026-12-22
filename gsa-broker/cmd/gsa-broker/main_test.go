@@ -1,6 +1,10 @@
 package main
 
 import (
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/management"
+	"github.com/PingCAP-QE/ee-apps/gsa-broker/internal/onboarding"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,5 +58,23 @@ func TestIncompleteManagementConfiguration(t *testing.T) {
 	}
 	if _, err := os.Stat(ledger); !os.IsNotExist(err) {
 		t.Error("ledger created before config validation")
+	}
+}
+
+func TestManagementBoundary(t *testing.T) {
+	var s management.Snapshots
+	cfg := onboarding.Config{Discovery: []onboarding.DiscoveryPolicy{{UpstreamID: 123}}}
+	s.Store(&onboarding.Snapshot{})
+	invalidateChanged(&s, cfg, cfg)
+	if s.Load() == nil {
+		t.Fatal("unchanged round lost snapshot")
+	}
+	invalidateChanged(&s, cfg, onboarding.Config{})
+	if s.Load() != nil {
+		t.Fatal("old data visible during next round")
+	}
+	srv := managementServer(http.NotFoundHandler())
+	if srv.ErrorLog == nil || srv.ErrorLog.Writer() != io.Discard {
+		t.Fatal("TLS logs may expose raw errors")
 	}
 }

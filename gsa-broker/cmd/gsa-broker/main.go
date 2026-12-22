@@ -6,11 +6,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"time"
 
@@ -94,7 +97,7 @@ func main() {
 	var snapshots management.Snapshots
 	if *managementListen != "" {
 		handler := management.Handler(&snapshots, *pilot, management.Google(ctx, *audience))
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
+		srv := managementServer(handler)
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			cert, err := tls.LoadX509KeyPair(*managementCert, *managementKey)
 			return &cert, err
@@ -112,9 +115,14 @@ func main() {
 		}()
 		defer srv.Close()
 	}
+	var last onboarding.Config
 	exitCode := 0
 	for {
 		cfg, err := onboarding.LoadConfig(*configPath)
+		if *managementListen != "" {
+			invalidateChanged(&snapshots, last, cfg)
+			last = cfg
+		}
 		var controller *onboarding.Controller
 		if err == nil {
 			controller, err = onboarding.NewController(cfg, store)
@@ -152,4 +160,15 @@ func main() {
 		store.Close()
 		os.Exit(exitCode)
 	}
+}
+
+func invalidateChanged(s *management.Snapshots, old, next onboarding.Config) {
+	if !reflect.DeepEqual(old, next) {
+		s.Store(nil)
+	}
+}
+
+func managementServer(handler http.Handler) *http.Server {
+	// Handshake errors may contain certificate paths and untrusted text.
+	return &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 }

@@ -104,6 +104,14 @@ func (s *Store) Project(cfg Config, upstream int64, now time.Time, incomplete bo
 		discovery = p
 		policy = PolicyView{Upstream: p.Upstream, Revision: p.Revision, LeaseSeconds: p.LeaseSeconds, RenewBefore: p.RenewBefore, NotAfter: p.NotAfter}
 	}
+	// A previous manual operation or automatic lease can block its
+	// replacement while GitHub cleanup is outstanding.
+	pending := map[string]*Record{}
+	for _, rec := range s.Records {
+		if rec.Registration.UpstreamID == upstream && rec.ManagedGrant && (rec.State == Revoked || rec.Lease != nil && rec.Lease.EndReason != "") {
+			pending[rec.Registration.Scope()] = rec
+		}
+	}
 	fixed := map[string]bool{}
 	for _, r := range cfg.Registrations {
 		if r.UpstreamID != upstream {
@@ -116,9 +124,21 @@ func (s *Store) Project(cfg Config, upstream int64, now time.Time, incomplete bo
 		if rec := s.Records[r.OperationID]; rec != nil && rec.Registration.Scope() == r.Scope() && rec.Lease == nil {
 			a.Operation = progress(rec)
 			a.Status = string(rec.State)
+			if rec.State == AccessReady {
+				switch {
+				case now.Before(rec.RetryAt):
+					a.Status = "backoff"
+				case rec.Reason != "" || rec.VerifiedAt.IsZero():
+					a.Status = "access_unavailable"
+				}
+			}
 		}
 		if !r.Enabled {
 			a.Status = "disabled"
+		}
+		if prior := pending[r.Scope()]; prior != nil {
+			a.Operation = progress(prior)
+			a.Status = "cleanup_pending"
 		}
 		view.Items = append(view.Items, a)
 	}
