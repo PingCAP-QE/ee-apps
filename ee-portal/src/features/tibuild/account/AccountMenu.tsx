@@ -58,7 +58,7 @@ export function AccountMenu() {
         <Divider component="li" />
         <MenuItem component="a" href="/web/logout" onClick={() => expireSession(true)}>
           <ListItemIcon><LogoutRounded fontSize="small" /></ListItemIcon>
-          {logoutLabel}
+          Sign out
         </MenuItem>
       </Menu>
     </>
