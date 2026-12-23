@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import AddRounded from "@mui/icons-material/AddRounded";
 import SearchRounded from "@mui/icons-material/SearchRounded";
 import { Alert, Button, InputAdornment, LinearProgress, MenuItem, Pagination, PaginationItem, TextField, ToggleButton, ToggleButtonGroup } from "@mui/material";
-import { type FormEvent } from "react";
+import { useRef, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
@@ -21,6 +21,7 @@ const statusOptions = Object.entries(buildStatuses).map(([value, { label }]) => 
 
 export function BuildList({ creating, scenario }: { creating: boolean; scenario: BuildScenario }) {
   const [params, setParams] = useSearchParams();
+  const searchForm = useRef<HTMLFormElement>(null);
   const queryClient = useQueryClient();
   const account = useAccount();
   const navigate = useNavigate();
@@ -147,7 +148,7 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
           <ToggleButton value="mine">My builds</ToggleButton>
           <ToggleButton value="all">All builds</ToggleButton>
         </ToggleButtonGroup>
-        <form className="build-search" onSubmit={submit}>
+        <form className="build-search" ref={searchForm} onSubmit={submit}>
           <TextField key={search} defaultValue={search} name="q" type="search" placeholder="Build ID, Git ref, or creator" size="small" fullWidth
             slotProps={{
               htmlInput: { "aria-label": "Search builds" },
@@ -168,7 +169,10 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
           </TextField>
         </div>
         {(search || status || product || createdBy) && (
-          <Button onClick={() => update({ q: "", status: "", product: "", createdBy: "" })}>Clear filters</Button>
+          <Button onClick={() => {
+            searchForm.current?.reset();
+            update({ q: "", status: "", product: "", createdBy: "" });
+          }}>Clear filters</Button>
         )}
       </div>
       {choices.isError && <p className="muted" role="status">Product filters are unavailable. <Button size="small" onClick={() => void choices.refetch()}>Retry</Button></p>}

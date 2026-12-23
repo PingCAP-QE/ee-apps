@@ -95,6 +95,18 @@ test.describe("GSA", () => {
     await page.getByRole("button", {name:"Next"}).click();
     await expect.poll(() => o.calls.some(x => x.includes("page=2"))).toBe(true);
   });
+  test("returns from advisory detail to the originating snapshot page after reload", async ({page}) => {
+    const o = await setup(page);
+    o.total = 26;
+    await page.goto(snapshotList);
+    await page.getByRole("button", {name:"Next"}).click();
+    await expect(page.getByText("Page 2 · 26 total")).toBeVisible();
+    await page.getByRole("link", {name:item.advisory}).click();
+    await expect(page.getByRole("heading", {name:"Operation progress"})).toBeVisible();
+    await page.reload();
+    await page.getByRole("link", {name:"Advisories", exact:true}).click();
+    await expect(page.getByText("Page 2 · 26 total")).toBeVisible();
+  });
   test("direct denial and unexpected upstream errors stay private", async ({page}) => {
     const o = await setup(page);
     o.denied = true;

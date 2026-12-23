@@ -110,12 +110,9 @@ async function load(id: string | undefined, page: number, signal: AbortSignal) {
   return {...data, discovery, incomplete: data.incomplete || policy.incomplete};
 }
 
-function Snapshot({email}: {email:string}) {
+function Snapshot({email, page, goToPage}: {email:string; page:number; goToPage:(page:number) => void}) {
   const {id: routeID} = useParams();
   const id = routeID === "snapshots" ? undefined : routeID;
-  const [params, setParams] = useSearchParams();
-  const n = Number(params.get("page"));
-  const page = Number.isInteger(n) && n > 0 && n <= 1000000 ? n : 1;
   const result = useQuery({
     queryKey:["gsa",email,id,page], queryFn:({signal})=>load(id,page,signal),
     retry: (i,e) => i < 1 && e instanceof APIError && e.status === 409,
@@ -139,33 +136,40 @@ function Snapshot({email}: {email:string}) {
         {data.discovery === "Expired" && <Alert severity="warning">Discovery policy expired.</Alert>}
         {data.items.length > 0 ? <Paper variant="outlined" className="gsa-list">
           {data.items.map(item=><div className="gsa-row" key={item.id}>
-            <div><Link to={`/gsa/${item.id}`}>{item.advisory}</Link><small>{item.upstream}</small></div>
+            <div><Link to={{pathname: `/gsa/${item.id}`, search: pageSearch(page)}}>{item.advisory}</Link><small>{item.upstream}</small></div>
             <Status item={item}/>
             <small>{item.source === "fixed" ? "Fixed" : "Discovered"} · {time(item.observedAt ?? item.operation?.verifiedAt)}</small>
           </div>)}
         </Paper> : !data.incomplete && !old(data.capturedAt) && data.discovery === "Configured" && page===1 &&
           <Paper variant="outlined">No advisories in your scope.</Paper>}
         {(data.total > 25 || page>1) && <div className="gsa-pages">
-          <Button disabled={page===1} onClick={()=>setParams({page:String(page-1)})}>Previous</Button>
+          <Button disabled={page===1} onClick={()=>goToPage(page-1)}>Previous</Button>
           <span>Page {page} · {data.total} total</span>
-          <Button disabled={page*25>=data.total} onClick={()=>setParams({page:String(page+1)})}>Next</Button>
+          <Button disabled={page*25>=data.total} onClick={()=>goToPage(page+1)}>Next</Button>
         </div>}
       </>}
   </>;
 }
 
+const pageSearch = (page: number) => page > 1 ? `?page=${page}` : "";
+
 export default function Page() {
   const reader = useQuery(readerOptions);
   const {id} = useParams();
+  const [params, setParams] = useSearchParams();
+  const requestedPage = Number(params.get("page"));
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1000000 ? requestedPage : 1;
+  const search = pageSearch(page);
   return <section className="gsa">
     <div className="page-heading"><h1>GSA {id==="policies" ? "policies" : "advisories"}</h1>
-      <div>{id !== "snapshots" && id && <Button component={Link} to={snapshotListPath}>Advisories</Button>}
+      <div>{id !== "snapshots" && id && <Button component={Link} to={{pathname:snapshotListPath, search}}>Advisories</Button>}
         {snapshotListPath !== "/gsa" && <Button component={Link} to="/gsa">Build advisories</Button>}
-        {id!=="policies" && <Button component={Link} to="/gsa/policies">Policies</Button>}
+        {id!=="policies" && <Button component={Link} to={{pathname:"/gsa/policies", search}}>Policies</Button>}
       </div>
     </div>
     <p>Read only · The controller records past checks. Each credential request requires a fresh authorization decision.</p>
     {reader.isError ? <Failure error={reader.error}/> : reader.isPending || reader.isFetching ?
-      <LinearProgress aria-label="Checking GSA access"/> : <Snapshot key={reader.data.email} email={reader.data.email}/>}
+      <LinearProgress aria-label="Checking GSA access"/> : <Snapshot key={reader.data.email} email={reader.data.email}
+        page={page} goToPage={(next) => setParams(pageSearch(next))}/>}
   </section>;
 }

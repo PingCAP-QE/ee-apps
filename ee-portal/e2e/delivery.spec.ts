@@ -35,6 +35,25 @@ async function setup(page: Page, approver = false) {
 
 test.describe("Delivery", () => {
   test.skip(process.env.VITE_DELIVERY !== "true", "opt-in release");
+  test("retries an unavailable build without treating it as an empty artifact list", async ({ page }) => {
+    await setup(page);
+    let unavailable = true;
+    await page.route("**/tibuild/api/v2/builds/dev/42", (r) => unavailable
+      ? r.fulfill({ status: 503, json: {} })
+      : r.fulfill({ json: {
+        id: 42,
+        status: { status: "SUCCESS", buildReport: { binaries: [{
+          approvalURL: "/web/delivery/new",
+          ociFile: { repo: file.repository, tag: file.tag, file: file.filename },
+        }] } },
+      } }));
+    await page.goto("/web/delivery/new?buildId=42");
+    await expect(page.getByText("Could not load files from this build.")).toBeVisible();
+    unavailable = false;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(page.getByRole("checkbox", { name: /pd.tar.gz/ })).toBeVisible();
+  });
+
   test("build artifacts are selected explicitly and only sent once", async ({ page }) => {
     await setup(page);
     const writes: unknown[] = [];
