@@ -182,7 +182,9 @@ invokes the simulation, token issuance, build, delivery or approval APIs.
 GitHub comparisons use the GCP snapshot. The shared source affects GCP and
 Tencent Cloud, but the latter is unobserved. Exact names and permission levels
 are checked locally. Repository eligibility, overlapping grants and propagation
-are not certified. GSA revision previews keep the cutoff unchanged. Resuming
+are not certified. GSA revision previews keep the cutoff unchanged.
+An existing lease longer than one day may be retained. Changed durations
+are capped at one day. The renewal window must stay shorter than the lease. Resuming
 requires a new generation and proof of cleanup. An actual change would need
 fresh source validation and independent approval. No change history or write
 route is connected. See [the isolated rehearsal](../policy-changes/README.md).
