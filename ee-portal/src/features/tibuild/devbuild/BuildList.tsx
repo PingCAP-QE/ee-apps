@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import AddRounded from "@mui/icons-material/AddRounded";
 import SearchRounded from "@mui/icons-material/SearchRounded";
 import { Alert, Button, InputAdornment, LinearProgress, MenuItem, Pagination, PaginationItem, TextField, ToggleButton, ToggleButtonGroup } from "@mui/material";
-import { useRef, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAccount } from "../account/useAccount";
 import { APIError } from "../api/client";
@@ -21,7 +21,7 @@ const statusOptions = Object.entries(buildStatuses).map(([value, { label }]) => 
 
 export function BuildList({ creating, scenario }: { creating: boolean; scenario: BuildScenario }) {
   const [params, setParams] = useSearchParams();
-  const searchForm = useRef<HTMLFormElement>(null);
+  const [searchReset, setSearchReset] = useState(0);
   const queryClient = useQueryClient();
   const account = useAccount();
   const navigate = useNavigate();
@@ -148,8 +148,8 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
           <ToggleButton value="mine">My builds</ToggleButton>
           <ToggleButton value="all">All builds</ToggleButton>
         </ToggleButtonGroup>
-        <form className="build-search" ref={searchForm} onSubmit={submit}>
-          <TextField key={search} defaultValue={search} name="q" type="search" placeholder="Build ID, Git ref, or creator" size="small" fullWidth
+        <form className="build-search" onSubmit={submit}>
+          <TextField key={`${searchReset}:${search}`} defaultValue={search} name="q" type="search" placeholder="Build ID, Git ref, or creator" size="small" fullWidth
             slotProps={{
               htmlInput: { "aria-label": "Search builds" },
               input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small" /></InputAdornment> },
@@ -170,7 +170,7 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
         </div>
         {(search || status || product || createdBy) && (
           <Button onClick={() => {
-            searchForm.current?.reset();
+            setSearchReset(value => value + 1);
             update({ q: "", status: "", product: "", createdBy: "" });
           }}>Clear filters</Button>
         )}

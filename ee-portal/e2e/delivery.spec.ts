@@ -37,20 +37,32 @@ test.describe("Delivery", () => {
   test.skip(process.env.VITE_DELIVERY !== "true", "opt-in release");
   test("retries an unavailable build without treating it as an empty artifact list", async ({ page }) => {
     await setup(page);
-    let unavailable = true;
-    await page.route("**/tibuild/api/v2/builds/dev/42", (r) => unavailable
-      ? r.fulfill({ status: 503, json: {} })
-      : r.fulfill({ json: {
+    let failure: "unavailable" | "network" | undefined = "unavailable";
+    let networkFailures = 0;
+    await page.route("**/tibuild/api/v2/builds/dev/42", (r) => {
+      if (failure === "unavailable") return r.fulfill({ status: 503, json: {} });
+      if (failure === "network") {
+        networkFailures += 1;
+        return r.abort();
+      }
+      return r.fulfill({ json: {
         id: 42,
         status: { status: "SUCCESS", buildReport: { binaries: [{
           approvalURL: "/web/delivery/new",
           ociFile: { repo: file.repository, tag: file.tag, file: file.filename },
         }] } },
-      } }));
+      } });
+    });
     await page.goto("/web/delivery/new?buildId=42");
+    const retry = page.getByRole("button", { name: "Retry" });
     await expect(page.getByText("Could not load files from this build.")).toBeVisible();
-    unavailable = false;
-    await page.getByRole("button", { name: "Retry" }).click();
+    failure = "network";
+    await retry.click();
+    await expect.poll(() => networkFailures).toBeGreaterThan(0);
+    await expect(page.getByText("Could not load files from this build.")).toBeVisible();
+    await expect(retry).toBeEnabled();
+    failure = undefined;
+    await retry.click();
     await expect(page.getByRole("checkbox", { name: /pd.tar.gz/ })).toBeVisible();
   });
 
