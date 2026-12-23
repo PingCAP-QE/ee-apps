@@ -6,10 +6,12 @@ Internal tooling and services for PingCAP Engineering Effectiveness.
 
 | Directory | Description | Language | Docs |
 |-----------|-------------|----------|------|
+| [`ee-portal/`](ee-portal/) | [Workspace](https://prow.pingcap.net/web) for builds, Delivery Approval and read-only broker diagnostics | React | [Release and handoff](ee-portal/README.md) |
 | [`tibuild/`](tibuild/) | Build orchestration platform (DevBuild, Hotfix, Tekton/Jenkins triggers) — Goa + Ent ORM | Go | [README](tibuild/README.md) |
 | [`cloudevents-server/`](cloudevents-server/) | CloudEvents router — receives Tekton events, dispatches via Kafka | Go | [README](cloudevents-server/README.md) |
 | [`dl/`](dl/) | Download server for OCI artifacts and GCS objects | Go | [README](dl/README.md) |
 | [`delivery-approval/`](delivery-approval/) | Delivery request/approval service in front of dl capability links | Go | [README](delivery-approval/README.md) |
+| [`github-token-broker/`](github-token-broker/) | Workload token issuance and separate management reads | Go | [README](github-token-broker/README.md) |
 | [`gsa-broker/`](gsa-broker/) | Trusted, persisted GSA collaborator onboarding worker | Go | [README](gsa-broker/README.md) |
 | [`chatops-lark/`](chatops-lark/) | Lark (Feishu) ChatOps bot — devbuild, hotfix, cherry-pick commands | Go | [README](chatops-lark/README.md) |
 | [`ci-dashboard/`](ci-dashboard/) | CI metrics dashboard — FastAPI backend, React frontend | Python | [README](ci-dashboard/README.md) |

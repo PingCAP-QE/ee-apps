@@ -7,6 +7,30 @@ the TiBuild browser API.
 The GSA form selects a private fork and an open PR from the same-origin
 directory. Gateway routing and authzd govern repository-scoped access.
 
+## Supported links and ownership
+
+Use the same host for these paths. The static server handles GET and HEAD.
+A page URL never grants access. Each service owns authorization on its API.
+
+| Feature | Link targets for people and notifications | API or service owner |
+| --- | --- | --- |
+| Development builds | `/web/tibuild`, `/web/tibuild/new`, `/web/tibuild/<id>` | [TiBuild](../tibuild/README.md) |
+| Advisory builds | `/web/gsa`, `/web/tibuild/gsa` | TiBuild and the scoped GSA catalog |
+| Delivery | `/web/delivery/new`, `/web/delivery/requests`, `/web/delivery/requests/<id>`, `/web/delivery/pending` | [Delivery Approval](../delivery-approval/README.md) |
+| Discovery | `/web/gsa/snapshots`, `/web/gsa/policies` | [GSA Broker](../gsa-broker/README.md) |
+| Grants and simulation | `/web/github/policies`, `/web/github/permissions` | [GitHub Token Broker](../github-token-broker/README.md) |
+
+Replace bookmarks for the retired TiBuild console with the links above.
+Open My requests or Pending for old approval cards. Never republish a retired
+form, use the legacy YAML registry or send a browser to an API proxy.
+Keep machine endpoints and the independent Dashboard outside this change.
+
+[Portal maintainers](OWNERS) review dependencies, generated API clients,
+static packaging and browser compatibility. Route feature failures to the
+corresponding service above. Use the [GitOps handoff](https://github.com/PingCAP-QE/ee-ops/tree/main/apps/gcp/ee-portal)
+for access review, traffic investigation and recovery. Keep review assignments
+separate from production permissions.
+
 ## Local development
 
 Use Node 24 from this directory in an ee-apps checkout. The OpenAPI types
@@ -25,6 +49,7 @@ to change the local API target. Production Nginx has no proxy.
 
 ```sh
 npm test
+bash test-rollout.sh
 npm run build
 npx playwright install chromium
 bash test-image.sh
@@ -49,8 +74,8 @@ and TiBuild's OpenFGA create permission apply separately.
 
 ## Login and account recovery
 
-Portal and TiBuild share a Google session on `prow.pingcap.net`. Delivery
-Approval joins after the gateway rollout. All three authorize separately.
+Portal, TiBuild and Delivery Approval share a Google session on
+`prow.pingcap.net`. All three authorize separately.
 The account menu lists the affected services. Any member logout, including
 `/web/logout`, ends the shared session. Dashboard stays independent.
 In shared mode, sign in again on the original approval page. The TiBuild recovery
@@ -65,27 +90,27 @@ A failed check sends no POST. TiBuild still authorizes every write.
 
 ## Deploy and verify
 
-1. Dispatch the EE Portal workflow on main with the current deployed GHCR
-   image digest. It publishes `rollout-<run-id>-<attempt>-stage` and
-   `rollout-<run-id>-<attempt>-switch` with both sets of hashed assets.
-   Pin stage in GitOps and wait for all replicas and the Helm test, then
-   pin switch. Keep the clean build for the next release.
-2. Release the Workspace policy in ee-ops with the exact verified Google
-   `hd=pingcap.com` claim and no individual overrides. Check that Flux
-   reconciled the revision and the Gateway route and policy are accepted.
-3. Open the Portal URL directly as an eligible Workspace user outside the
-   original pilot. Verify account, list, detail and artifacts. Check an
-   anonymous login redirect, an excluded account denial, and TiBuild's
-   existing create grant with an authorized test build. The browser suite
-   uses mocked APIs and cannot verify live audience membership.
-
-If the UI regresses, restore the matching stage image to retain both sets
-of assets. If access regresses, revert the Workspace policy and its matching
-guard.
+1. Run the checks above. For the production bundle use `delivery_shared=true`,
+   `gsa=true`, `github_policy=true` and `hold_gsa_builds=false`. Confirm against
+   the last successful deployment before dispatching on main. A push image
+   omits opt-in features and cannot replace a production rollout.
+2. Supply the registry digest of the **currently serving** Portal image.
+   `prepare-rollout.sh` uses Python 3 to verify each shell's entry assets
+   and rejects conflicting filenames before publication. The workflow
+   produces `rollout-<run-id>-<attempt>-stage` and `-switch` with the same assets.
+3. Pin stage in GitOps. Wait for Flux, Helm tests and both replicas.
+   Check the previous shell and both asset sets. Only then pin switch in
+   a separate change. Compare both replicas with the intended image and
+   open deep links in a signed-in browser. Check anonymous redirects and
+   account recovery. Exercise writes only with synthetic data in isolation.
+4. For a UI regression restore the matching stage tag. Verify the old shell
+   and retained chunks before proceeding. Keep API authorization in place.
+   For suspected exposure stop the affected feature at its backend and
+   involve the service and authorization maintainers immediately.
 
 ### Delivery Approval releases
 
-Keep `VITE_DELIVERY` unset for normal releases. Run `VITE_DELIVERY=true npm run build` and
+Push builds leave `VITE_DELIVERY` unset. Run `VITE_DELIVERY=true npm run build` and
 `VITE_DELIVERY=true bash test-image.sh` to exercise the preview against simulated approvals.
 Refresh the checked-in browser types with `npm run api:delivery` when the sibling service
 contract is present. CI checks for drift and exercises both UI builds on pull requests.
@@ -132,7 +157,7 @@ grants permission.
   future container image form on the same path. Publish image links once that
   form is available. Unavailable or repeated artifact types show a message.
 - `/web/delivery/requests/{id}` is the permanent address for a submitted
-  request. Existing links and approval cards keep working as artifact types
+  request. Portal links and cards using this path keep working as artifact types
   are added. When adding a type, render its details using the artifact type
   returned by the request API. Treat responses without a type as file requests.
 

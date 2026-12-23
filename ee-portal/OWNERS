@@ -1,0 +1,10 @@
+approvers:
+  - wuhuizuo
+  - dillon-zheng
+
+reviewers:
+  - purelind
+  - lijie0123
+
+labels:
+  - area/ee-portal
