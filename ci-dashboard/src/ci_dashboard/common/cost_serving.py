@@ -8,6 +8,24 @@ from decimal import Decimal
 from sqlalchemy import inspect, text
 
 ESSD_SOURCE = ('tencent', '100050658403')
+ESSD_TABLES = ('cost_resource_serving_current_essd_disk', 'cost_resource_serving_current_essd_member')
+ESSD_FORMAT = 'essd_v2'
+
+
+def essd_tables_available(connection, vendor, account):
+    if (vendor, account) != ESSD_SOURCE:
+        return False
+    inspector = inspect(connection)
+    present = [inspector.has_table(table) for table in ESSD_TABLES]
+    if any(present) and not all(present):
+        raise ValueError('Incomplete ESSD current schema')
+    if all(present):
+        columns = set(connection.execute(text(f'SELECT * FROM {ESSD_TABLES[1]} LIMIT 0')).keys())
+        if columns != {'id', 'vendor', 'account_id', 'usage_date', 'allocation_fingerprint',
+                       'member_index', 'currency', 'owner_key', 'owner', 'group_id',
+                       'manager_id', 'project', 'list_cost', 'net_cost'}:
+            raise ValueError('Incompatible ESSD member schema; expected narrow 035')
+    return all(present)
 
 
 def current_enabled():
@@ -68,13 +86,9 @@ def verify_completion(connection, vendor, account, day, *, public_watermark=None
     payload.sort(key=lambda row: row['row_identity'])
     actual=hashlib.sha256(encode(payload).encode()).hexdigest()
     count=len(rows)
-    tables=('cost_resource_serving_current_essd_disk','cost_resource_serving_current_essd_member')
-    present=[(vendor,account)==ESSD_SOURCE and inspect(connection).has_table(table) for table in tables]
-    if any(present) and not all(present):
-        raise ValueError('Incomplete ESSD current schema')
     disks, members = [], []
-    if all(present):
-        for table, destination in zip(tables, (disks, members), strict=True):
+    if essd_tables_available(connection, vendor, account):
+        for table, destination in zip(ESSD_TABLES, (disks, members), strict=True):
             for raw_row in connection.execute(text(f'SELECT * FROM {table} WHERE '+clause),w).mappings():
                 row={key:value for key,value in raw_row.items() if key!='id'}
                 for key in ('detail_list_cost','fallback_list_cost','list_cost','effective_cost','credit_amount','net_cost'):
@@ -91,13 +105,13 @@ def verify_completion(connection, vendor, account, day, *, public_watermark=None
         if {disk['allocation_fingerprint'] for disk in disks} != set(counts):
             raise ValueError('Missing or orphaned ESSD allocation vector')
         count+=sum(counts[disk['allocation_fingerprint']] for disk in disks)
-    if (state['writer'].get('output_format') not in (None,'essd_v1')
-            or bool(disks)!=(state['writer'].get('output_format')=='essd_v1')):
+    if (state['writer'].get('output_format') not in (None,ESSD_FORMAT)
+            or bool(disks)!=(state['writer'].get('output_format')==ESSD_FORMAT)):
         raise ValueError('Current completion representation differs')
     if disks:
         # Canonical contract shared with the independent cost-insight writer;
         # stream encoding so a certificate never creates a day-sized JSON string.
-        content={'format':'essd_v1','ordinary':payload,
+        content={'format':ESSD_FORMAT,'ordinary':payload,
             'disks':sorted(disks,key=lambda row:row['resource_group_key']),
             'members':sorted(members,key=lambda row:(row['allocation_fingerprint'],row['member_index']))}
         hasher=hashlib.sha256()

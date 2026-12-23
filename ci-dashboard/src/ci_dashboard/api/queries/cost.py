@@ -21,7 +21,7 @@ from ci_dashboard.api.queries.ci_cost_categories import (
     get_ci_weekly_cost_category_share,
 )
 
-from ci_dashboard.common.cost_serving import ESSD_SOURCE, current_enabled, serving_tables
+from ci_dashboard.common.cost_serving import ESSD_SOURCE, ESSD_TABLES, current_enabled, essd_tables_available, serving_tables
 
 COST_STACK_LIMIT = 8
 COST_STACK_OTHERS_DIMENSION = "__cost_stack_others__"
@@ -3023,22 +3023,16 @@ def _get_published_unmatched_resources(
               AND s.usage_date BETWEEN :start_date AND :end_date
               AND ({source_clause}) AND {validity_clause} {branch_clause}
         )"""
-        compact_tables = ('cost_resource_serving_current_essd_disk', 'cost_resource_serving_current_essd_member')
         compact_scope = current and any((str(source['vendor']), str(source['account_id'])) == ESSD_SOURCE for source in sources)
-        compact_present = [compact_scope and _table_exists(connection, table) for table in compact_tables]
-        if any(compact_present) and not all(compact_present):
-            raise ValueError('Incomplete ESSD current schema')
-        if all(compact_present):
+        if compact_scope and essd_tables_available(connection, *ESSD_SOURCE):
             # Filter the frozen vector first, convert each original amount before
             # summing, and only then join disks. Never expand disks x members.
             filtered_cte += f""", allocation_totals AS (
                 SELECT s.vendor, s.account_id, s.usage_date, s.allocation_fingerprint,
                   SUM(s.list_cost) AS source_list_cost,
                   SUM({serving_list_cost_usd}) AS list_cost,
-                  SUM({serving_detail_cost_usd}) AS detail_list_cost,
-                  SUM({serving_fallback_cost_usd}) AS fallback_list_cost,
                   MAX(ABS({serving_list_cost_usd})) AS label_list_cost
-                FROM {compact_tables[1]} s
+                FROM {ESSD_TABLES[1]} s
                 {team_filter_join}
                 WHERE ({scope_clause}) AND ({source_clause})
                   AND s.usage_date BETWEEN :start_date AND :end_date
@@ -3049,9 +3043,9 @@ def _get_published_unmatched_resources(
                 UNION ALL
                 SELECT d.resource_group_key, d.resource_id, d.resource_name, d.service_name,
                   d.representative_labels_json, NULL AS usage_seconds, d.currency,
-                  a.source_list_cost, a.list_cost, a.detail_list_cost, a.fallback_list_cost,
+                  a.source_list_cost, a.list_cost, a.list_cost AS detail_list_cost, 0 AS fallback_list_cost,
                   a.label_list_cost, d.usage_date, '' AS resource_key, NULL AS target_branch
-                FROM {compact_tables[0]} d
+                FROM {ESSD_TABLES[0]} d
                 JOIN allocation_totals a ON a.vendor=d.vendor AND a.account_id=d.account_id
                   AND a.usage_date=d.usage_date AND a.allocation_fingerprint=d.allocation_fingerprint
             )"""
