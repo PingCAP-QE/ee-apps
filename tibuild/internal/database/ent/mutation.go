@@ -1057,43 +1057,41 @@ func (m *AlertLeaseMutation) ResetEdge(name string) error {
 // DevBuildMutation represents an operation that mutates the DevBuild nodes in the graph.
 type DevBuildMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *int
-	createdBy          *string
-	createdAt          *time.Time
-	updatedAt          *time.Time
-	product            *string
-	edition            *string
-	version            *string
-	githubRepo         *string
-	gitRef             *string
-	gitHash            *string
-	pluginGitRef       *string
-	scenario           *devbuild.Scenario
-	isHotfix           *bool
-	isPushGCR          *bool
-	targetImg          *string
-	pipelineEngine     *string
-	platform           *string
-	builderImg         *string
-	buildEnv           *string
-	features           *string
-	productBaseImg     *string
-	productDockerfile  *string
-	status             *string
-	errMsg             *string
-	notificationState  *schema.NotificationState
-	pipelineBuildID    *int
-	addpipelineBuildID *int
-	pipelineStartAt    *time.Time
-	pipelineEndAt      *time.Time
-	buildReport        *schema.BuildReport
-	tektonStatus       *schema.TektonStatus
-	clearedFields      map[string]struct{}
-	done               bool
-	oldValue           func(context.Context) (*DevBuild, error)
-	predicates         []predicate.DevBuild
+	op                Op
+	typ               string
+	id                *int
+	createdBy         *string
+	createdAt         *time.Time
+	updatedAt         *time.Time
+	product           *string
+	edition           *string
+	version           *string
+	githubRepo        *string
+	gitRef            *string
+	gitHash           *string
+	pluginGitRef      *string
+	scenario          *devbuild.Scenario
+	isHotfix          *bool
+	isPushGCR         *bool
+	targetImg         *string
+	pipelineEngine    *string
+	platform          *string
+	builderImg        *string
+	buildEnv          *string
+	features          *string
+	productBaseImg    *string
+	productDockerfile *string
+	status            *string
+	errMsg            *string
+	notificationState *schema.NotificationState
+	pipelineStartAt   *time.Time
+	pipelineEndAt     *time.Time
+	buildReport       *schema.BuildReport
+	tektonStatus      *schema.TektonStatus
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*DevBuild, error)
+	predicates        []predicate.DevBuild
 }
 
 var _ ent.Mutation = (*DevBuildMutation)(nil)
@@ -2331,76 +2329,6 @@ func (m *DevBuildMutation) ResetNotificationState() {
 	delete(m.clearedFields, devbuild.FieldNotificationState)
 }
 
-// SetPipelineBuildID sets the "pipelineBuildID" field.
-func (m *DevBuildMutation) SetPipelineBuildID(i int) {
-	m.pipelineBuildID = &i
-	m.addpipelineBuildID = nil
-}
-
-// PipelineBuildID returns the value of the "pipelineBuildID" field in the mutation.
-func (m *DevBuildMutation) PipelineBuildID() (r int, exists bool) {
-	v := m.pipelineBuildID
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldPipelineBuildID returns the old "pipelineBuildID" field's value of the DevBuild entity.
-// If the DevBuild object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *DevBuildMutation) OldPipelineBuildID(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldPipelineBuildID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldPipelineBuildID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldPipelineBuildID: %w", err)
-	}
-	return oldValue.PipelineBuildID, nil
-}
-
-// AddPipelineBuildID adds i to the "pipelineBuildID" field.
-func (m *DevBuildMutation) AddPipelineBuildID(i int) {
-	if m.addpipelineBuildID != nil {
-		*m.addpipelineBuildID += i
-	} else {
-		m.addpipelineBuildID = &i
-	}
-}
-
-// AddedPipelineBuildID returns the value that was added to the "pipelineBuildID" field in this mutation.
-func (m *DevBuildMutation) AddedPipelineBuildID() (r int, exists bool) {
-	v := m.addpipelineBuildID
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearPipelineBuildID clears the value of the "pipelineBuildID" field.
-func (m *DevBuildMutation) ClearPipelineBuildID() {
-	m.pipelineBuildID = nil
-	m.addpipelineBuildID = nil
-	m.clearedFields[devbuild.FieldPipelineBuildID] = struct{}{}
-}
-
-// PipelineBuildIDCleared returns if the "pipelineBuildID" field was cleared in this mutation.
-func (m *DevBuildMutation) PipelineBuildIDCleared() bool {
-	_, ok := m.clearedFields[devbuild.FieldPipelineBuildID]
-	return ok
-}
-
-// ResetPipelineBuildID resets all changes to the "pipelineBuildID" field.
-func (m *DevBuildMutation) ResetPipelineBuildID() {
-	m.pipelineBuildID = nil
-	m.addpipelineBuildID = nil
-	delete(m.clearedFields, devbuild.FieldPipelineBuildID)
-}
-
 // SetPipelineStartAt sets the "pipelineStartAt" field.
 func (m *DevBuildMutation) SetPipelineStartAt(t time.Time) {
 	m.pipelineStartAt = &t
@@ -2631,7 +2559,7 @@ func (m *DevBuildMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DevBuildMutation) Fields() []string {
-	fields := make([]string, 0, 29)
+	fields := make([]string, 0, 28)
 	if m.createdBy != nil {
 		fields = append(fields, devbuild.FieldCreatedBy)
 	}
@@ -2704,9 +2632,6 @@ func (m *DevBuildMutation) Fields() []string {
 	if m.notificationState != nil {
 		fields = append(fields, devbuild.FieldNotificationState)
 	}
-	if m.pipelineBuildID != nil {
-		fields = append(fields, devbuild.FieldPipelineBuildID)
-	}
 	if m.pipelineStartAt != nil {
 		fields = append(fields, devbuild.FieldPipelineStartAt)
 	}
@@ -2775,8 +2700,6 @@ func (m *DevBuildMutation) Field(name string) (ent.Value, bool) {
 		return m.ErrMsg()
 	case devbuild.FieldNotificationState:
 		return m.NotificationState()
-	case devbuild.FieldPipelineBuildID:
-		return m.PipelineBuildID()
 	case devbuild.FieldPipelineStartAt:
 		return m.PipelineStartAt()
 	case devbuild.FieldPipelineEndAt:
@@ -2842,8 +2765,6 @@ func (m *DevBuildMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldErrMsg(ctx)
 	case devbuild.FieldNotificationState:
 		return m.OldNotificationState(ctx)
-	case devbuild.FieldPipelineBuildID:
-		return m.OldPipelineBuildID(ctx)
 	case devbuild.FieldPipelineStartAt:
 		return m.OldPipelineStartAt(ctx)
 	case devbuild.FieldPipelineEndAt:
@@ -3029,13 +2950,6 @@ func (m *DevBuildMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetNotificationState(v)
 		return nil
-	case devbuild.FieldPipelineBuildID:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetPipelineBuildID(v)
-		return nil
 	case devbuild.FieldPipelineStartAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -3071,21 +2985,13 @@ func (m *DevBuildMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *DevBuildMutation) AddedFields() []string {
-	var fields []string
-	if m.addpipelineBuildID != nil {
-		fields = append(fields, devbuild.FieldPipelineBuildID)
-	}
-	return fields
+	return nil
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *DevBuildMutation) AddedField(name string) (ent.Value, bool) {
-	switch name {
-	case devbuild.FieldPipelineBuildID:
-		return m.AddedPipelineBuildID()
-	}
 	return nil, false
 }
 
@@ -3094,13 +3000,6 @@ func (m *DevBuildMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *DevBuildMutation) AddField(name string, value ent.Value) error {
 	switch name {
-	case devbuild.FieldPipelineBuildID:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddPipelineBuildID(v)
-		return nil
 	}
 	return fmt.Errorf("unknown DevBuild numeric field %s", name)
 }
@@ -3171,9 +3070,6 @@ func (m *DevBuildMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(devbuild.FieldNotificationState) {
 		fields = append(fields, devbuild.FieldNotificationState)
-	}
-	if m.FieldCleared(devbuild.FieldPipelineBuildID) {
-		fields = append(fields, devbuild.FieldPipelineBuildID)
 	}
 	if m.FieldCleared(devbuild.FieldPipelineStartAt) {
 		fields = append(fields, devbuild.FieldPipelineStartAt)
@@ -3263,9 +3159,6 @@ func (m *DevBuildMutation) ClearField(name string) error {
 		return nil
 	case devbuild.FieldNotificationState:
 		m.ClearNotificationState()
-		return nil
-	case devbuild.FieldPipelineBuildID:
-		m.ClearPipelineBuildID()
 		return nil
 	case devbuild.FieldPipelineStartAt:
 		m.ClearPipelineStartAt()
@@ -3358,9 +3251,6 @@ func (m *DevBuildMutation) ResetField(name string) error {
 		return nil
 	case devbuild.FieldNotificationState:
 		m.ResetNotificationState()
-		return nil
-	case devbuild.FieldPipelineBuildID:
-		m.ResetPipelineBuildID()
 		return nil
 	case devbuild.FieldPipelineStartAt:
 		m.ResetPipelineStartAt()

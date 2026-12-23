@@ -353,10 +353,8 @@ type DevBuildSpecResponse struct {
 type DevBuildStatusResponse struct {
 	BuildReport      *BuildReportResponse  `form:"buildReport,omitempty" json:"buildReport,omitempty" xml:"buildReport,omitempty"`
 	ErrMsg           *string               `form:"errMsg,omitempty" json:"errMsg,omitempty" xml:"errMsg,omitempty"`
-	PipelineBuildID  *int                  `form:"pipelineBuildID,omitempty" json:"pipelineBuildID,omitempty" xml:"pipelineBuildID,omitempty"`
 	PipelineStartAt  *string               `form:"pipelineStartAt,omitempty" json:"pipelineStartAt,omitempty" xml:"pipelineStartAt,omitempty"`
 	PipelineEndAt    *string               `form:"pipelineEndAt,omitempty" json:"pipelineEndAt,omitempty" xml:"pipelineEndAt,omitempty"`
-	PipelineViewURL  *string               `form:"pipelineViewURL,omitempty" json:"pipelineViewURL,omitempty" xml:"pipelineViewURL,omitempty"`
 	PipelineViewURLs []string              `form:"pipelineViewURLs,omitempty" json:"pipelineViewURLs,omitempty" xml:"pipelineViewURLs,omitempty"`
 	Status           *string               `form:"status,omitempty" json:"status,omitempty" xml:"status,omitempty"`
 	TektonStatus     *TektonStatusResponse `form:"tektonStatus,omitempty" json:"tektonStatus,omitempty" xml:"tektonStatus,omitempty"`
@@ -521,10 +519,8 @@ type DevBuildSpecResponseBody struct {
 type DevBuildStatusResponseBody struct {
 	BuildReport      *BuildReportResponseBody  `form:"buildReport,omitempty" json:"buildReport,omitempty" xml:"buildReport,omitempty"`
 	ErrMsg           *string                   `form:"errMsg,omitempty" json:"errMsg,omitempty" xml:"errMsg,omitempty"`
-	PipelineBuildID  *int                      `form:"pipelineBuildID,omitempty" json:"pipelineBuildID,omitempty" xml:"pipelineBuildID,omitempty"`
 	PipelineStartAt  *string                   `form:"pipelineStartAt,omitempty" json:"pipelineStartAt,omitempty" xml:"pipelineStartAt,omitempty"`
 	PipelineEndAt    *string                   `form:"pipelineEndAt,omitempty" json:"pipelineEndAt,omitempty" xml:"pipelineEndAt,omitempty"`
-	PipelineViewURL  *string                   `form:"pipelineViewURL,omitempty" json:"pipelineViewURL,omitempty" xml:"pipelineViewURL,omitempty"`
 	PipelineViewURLs []string                  `form:"pipelineViewURLs,omitempty" json:"pipelineViewURLs,omitempty" xml:"pipelineViewURLs,omitempty"`
 	Status           *string                   `form:"status,omitempty" json:"status,omitempty" xml:"status,omitempty"`
 	TektonStatus     *TektonStatusResponseBody `form:"tektonStatus,omitempty" json:"tektonStatus,omitempty" xml:"tektonStatus,omitempty"`
@@ -1745,9 +1741,6 @@ func ValidateDevBuildStatusResponse(body *DevBuildStatusResponse) (err error) {
 	if body.PipelineEndAt != nil {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineEndAt", *body.PipelineEndAt, goa.FormatDateTime))
 	}
-	if body.PipelineViewURL != nil {
-		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineViewURL", *body.PipelineViewURL, goa.FormatURI))
-	}
 	for _, e := range body.PipelineViewURLs {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineViewURLs[*]", e, goa.FormatURI))
 	}
@@ -2082,9 +2075,6 @@ func ValidateDevBuildStatusResponseBody(body *DevBuildStatusResponseBody) (err e
 	}
 	if body.PipelineEndAt != nil {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineEndAt", *body.PipelineEndAt, goa.FormatDateTime))
-	}
-	if body.PipelineViewURL != nil {
-		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineViewURL", *body.PipelineViewURL, goa.FormatURI))
 	}
 	for _, e := range body.PipelineViewURLs {
 		err = goa.MergeErrors(err, goa.ValidateFormat("body.pipelineViewURLs[*]", e, goa.FormatURI))

@@ -2,6 +2,7 @@ package impl
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -127,9 +128,9 @@ func TestBuildBuildReport_MultiArch(t *testing.T) {
 	report := buildBuildReport([]tknv1.PipelineRun{pr})
 	require.NotNil(t, report)
 	require.Len(t, report.Images, 2)
-	require.Equal(t, "linux/amd64", report.Images[0].Platform)
-	require.Equal(t, "multi-arch", report.Images[1].Platform)
-	require.Equal(t, "us-docker.pkg.dev/pingcap-testing-account/hotfix/pingcap/tidb/images/tidb-server:v8.5.7-20260819-5bc0f93", report.Images[1].URL)
+	require.Equal(t, "linux/amd64", report.Images[1].Platform)
+	require.Equal(t, "multi-arch", report.Images[0].Platform)
+	require.Equal(t, "us-docker.pkg.dev/pingcap-testing-account/hotfix/pingcap/tidb/images/tidb-server:v8.5.7-20260819-5bc0f93", report.Images[0].URL)
 }
 
 func TestBuildBuildReport_MultiArchDedup(t *testing.T) {
@@ -285,4 +286,110 @@ func TestTriggerTknBuild_CloudEventFailure(t *testing.T) {
 
 	_, err = s.triggerTknBuild(context.Background(), record, gitRefInfo{Ref: "refs/heads/master", SHA: "sha"})
 	require.Error(t, err)
+}
+
+func TestBuildReportBinaryTags(t *testing.T) {
+	const version = "v8.5.6-20250101-123abcd-2-gabcdef0123_linux_amd64"
+	const exact = "pull-1-abcdef0_linux_amd64"
+	const ref = "pull-1_linux_amd64"
+	pr := tknv1.PipelineRun{}
+	pr.Spec.Params = tknv1.Params{
+		{Name: "os", Value: *tknv1.NewStructuredValues("linux")},
+		{Name: "arch", Value: *tknv1.NewStructuredValues("amd64")},
+	}
+	result := fmt.Sprintf(`oci:
+  repo: registry:5000/tidb/package
+  tag: %[1]s
+  tags: [%[1]s, %[2]s, %[3]s, ""]
+files: [tidb.tar.gz, tidb.tar.gz.sha256]
+`, exact, ref, version)
+	pr.Status.Results = []tknv1.PipelineRunResult{{Name: "pushed-binaries", Value: *tknv1.NewStructuredValues(result)}}
+	artifacts, _ := extractArtifactsFromResults(pr.Status.Results, pr.Spec.Params)
+	require.Len(t, artifacts, 3)
+	require.Equal(t, exact, artifacts[0].Tag)
+
+	report := buildBuildReport([]tknv1.PipelineRun{pr})
+	require.Len(t, report.Binaries, 3)
+	info := buildNotificationInfo(&ent.DevBuild{Status: "SUCCESS", BuildReport: *report})
+	require.Len(t, info.Binaries, 1)
+	require.Equal(t, "registry:5000/tidb/package:"+version+"/tidb.tar.gz", info.Binaries[0].OciReference)
+	api := transformBuildReport(report)
+	require.Len(t, api.Binaries, 3)
+	for i, tag := range []string{version, exact, ref} {
+		require.Equal(t, tag, report.Binaries[i].Tag)
+		bin := api.Binaries[i]
+		require.Equal(t, LinuxAmd64, *bin.Platform)
+		require.Equal(t, tag, bin.OciFile.Tag)
+		require.Equal(t, tag, bin.Sha256OCIFile.Tag)
+		require.Equal(t, "tidb.tar.gz.sha256", bin.Sha256OCIFile.File)
+	}
+}
+
+func TestTransformBuildReportPriorities(t *testing.T) {
+	// Old rows can contain artifacts in PipelineRun completion order.
+	type entry struct{ platform, tag, repo string }
+	want := []entry{
+		{MultiArch, "v8.5.6-20250101-123abcd-2-gabcdef0123", "tidb"},
+		{MultiArch, "v8.5.6-2-gabcdef0123", "br"},
+		{MultiArch, "v8.5.6-2-gabcdef0123", "tidb"},
+		{MultiArch, "v8.5.6-20250101-123abcd", "tidb"},
+		{MultiArch, "v8.5.6", "tidb"},
+		{MultiArch, "v8.5", "tidb"},
+		{MultiArch, "pull-1-abcdef0", "br"},
+		{MultiArch, "pull-1", "br"},
+		{MultiArch, "latest", "br"},
+		{LinuxAmd64, "v8.5.6_linux_amd64", "tidb"},
+		{LinuxAmd64, "release-8.5-abcdef0_linux_amd64", "tidb"},
+		{LinuxAmd64, "release-8.5_linux_amd64", "br"},
+		{LinuxArm64, "v8.5.6_linux_arm64", "br"},
+	}
+	record := &ent.DevBuild{}
+	for i := len(want) - 1; i >= 0; i-- {
+		e := want[i]
+		repo := "registry:5000/" + e.repo
+		record.BuildReport.Binaries = append(record.BuildReport.Binaries, schema.OciArtifact{
+			Platform: e.platform, Repo: repo, Tag: e.tag, Files: []string{"bin.tar.gz"},
+		})
+		record.BuildReport.Images = append(record.BuildReport.Images, schema.ImageArtifact{
+			Platform: e.platform, URL: repo + ":" + e.tag,
+		})
+	}
+	record.TektonStatus.Pipelines = []schema.TektonPipeline{{URL: "https://example.org/a"}, {}, {URL: "https://example.org/b"}}
+	status := transformDevBuild(record).Status
+	require.Equal(t, []string{"https://example.org/a", "https://example.org/b"}, status.PipelineViewURLs)
+	require.Len(t, status.BuildReport.Images, len(want))
+	require.Len(t, status.BuildReport.Binaries, len(want))
+	for i, e := range want {
+		bin, img := status.BuildReport.Binaries[i], status.BuildReport.Images[i]
+		require.Equal(t, e.platform, *bin.Platform)
+		require.Equal(t, e.platform, img.Platform)
+		require.Equal(t, "registry:5000/"+e.repo+":"+e.tag, img.URL)
+		require.Equal(t, img.URL, bin.OciFile.Repo+":"+bin.OciFile.Tag)
+	}
+	require.Equal(t, LinuxArm64, record.BuildReport.Images[0].Platform)
+	require.Equal(t, LinuxArm64, record.BuildReport.Binaries[0].Platform)
+}
+
+func TestExtractBinaryTagCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		oci  string
+		want []string
+	}{
+		{"tag: master", []string{"master"}},
+		{"tag: master, tags: [v8.5.6, v8.5.6]", []string{"master", "v8.5.6"}},
+		{"tags: [v8.5.6]", []string{"v8.5.6"}},
+		{"tags: []", nil},
+	} {
+		t.Run(tc.oci, func(t *testing.T) {
+			result := "oci: {repo: registry/pkg, " + tc.oci + "}\nfiles: [bin.tar.gz]"
+			binaries, _ := extractArtifactsFromResults([]tknv1.PipelineRunResult{
+				{Name: "pushed-binaries", Value: *tknv1.NewStructuredValues(result)},
+			}, nil)
+			var tags []string
+			for _, binary := range binaries {
+				tags = append(tags, binary.Tag)
+			}
+			require.Equal(t, tc.want, tags)
+		})
+	}
 }

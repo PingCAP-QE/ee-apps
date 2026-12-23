@@ -63,7 +63,7 @@ export function BuildDetail({ buildID, scenario }: { buildID: string; scenario?:
 function BuildResults({ build }: { build: DevBuild }) {
   const { meta, spec, status } = build;
   const pipelines = status.tektonStatus?.pipelines ?? [];
-  const pipelineLinks = [...new Set([status.pipelineViewURL, ...(status.pipelineViewURLs ?? [])])]
+  const pipelineLinks = [...new Set(status.pipelineViewURLs ?? [])]
     .filter((href) => externalURL(href));
   const images = status.buildReport?.images ?? [];
   const binaries = status.buildReport?.binaries ?? [];
@@ -130,6 +130,7 @@ function BuildResults({ build }: { build: DevBuild }) {
                       <code>{binary.platform}</code>
                     </div>
                     <div className="row-meta">
+                      {binary.ociFile?.tag && <code>{binary.ociFile.tag}</code>}
                       <ExternalLink href={binary.url}>Download for employees</ExternalLink>
                       <ExternalLink href={binary.sha256URL}>SHA256</ExternalLink>
                       <ExternalLink href={binary.approvalURL}>Request customer download</ExternalLink>

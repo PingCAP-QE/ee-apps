@@ -1158,10 +1158,8 @@ func unmarshalDevBuildSpecResponseToDevbuildDevBuildSpec(v *DevBuildSpecResponse
 func unmarshalDevBuildStatusResponseToDevbuildDevBuildStatus(v *DevBuildStatusResponse) *devbuild.DevBuildStatus {
 	res := &devbuild.DevBuildStatus{
 		ErrMsg:          v.ErrMsg,
-		PipelineBuildID: v.PipelineBuildID,
 		PipelineStartAt: v.PipelineStartAt,
 		PipelineEndAt:   v.PipelineEndAt,
-		PipelineViewURL: v.PipelineViewURL,
 		Status:          devbuild.BuildStatus(*v.Status),
 	}
 	if v.BuildReport != nil {
@@ -1571,10 +1569,8 @@ func unmarshalDevBuildSpecResponseBodyToDevbuildDevBuildSpec(v *DevBuildSpecResp
 func unmarshalDevBuildStatusResponseBodyToDevbuildDevBuildStatus(v *DevBuildStatusResponseBody) *devbuild.DevBuildStatus {
 	res := &devbuild.DevBuildStatus{
 		ErrMsg:          v.ErrMsg,
-		PipelineBuildID: v.PipelineBuildID,
 		PipelineStartAt: v.PipelineStartAt,
 		PipelineEndAt:   v.PipelineEndAt,
-		PipelineViewURL: v.PipelineViewURL,
 		Status:          devbuild.BuildStatus(*v.Status),
 	}
 	if v.BuildReport != nil {

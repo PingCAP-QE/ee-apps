@@ -195,10 +195,8 @@ type DevBuildSpec struct {
 type DevBuildStatus struct {
 	BuildReport      *BuildReport
 	ErrMsg           *string
-	PipelineBuildID  *int
 	PipelineStartAt  *string
 	PipelineEndAt    *string
-	PipelineViewURL  *string
 	PipelineViewURLs []string
 	Status           BuildStatus
 	TektonStatus     *TektonStatus

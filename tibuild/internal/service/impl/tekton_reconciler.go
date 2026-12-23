@@ -34,8 +34,9 @@ type (
 		Files []string    `yaml:"files"`
 	}
 	ociRefYAML struct {
-		Repo string `yaml:"repo"`
-		Tag  string `yaml:"tag"`
+		Repo string   `yaml:"repo"`
+		Tag  string   `yaml:"tag"`
+		Tags []string `yaml:"tags"`
 	}
 	imagesResultYAML struct {
 		Images []imageEntryYAML `yaml:"images"`
@@ -324,22 +325,28 @@ func parsePlatformFromParams(params tknv1.Params) string {
 // extractArtifactsFromResults extracts OCI artifacts and images from PipelineRun results.
 // The result values are YAML-formatted strings, not JSON.
 func extractArtifactsFromResults(results []tknv1.PipelineRunResult, params tknv1.Params) (ociArtifacts []schema.OciArtifact, images []schema.ImageArtifact) {
+	platform := parsePlatformFromParams(params)
 	for _, result := range results {
 		switch result.Name {
 		case "pushed-binaries":
 			var bin binariesResultYAML
 			if err := yaml.Unmarshal([]byte(result.Value.StringVal), &bin); err == nil && bin.Oci != nil {
-				ociArtifacts = append(ociArtifacts, schema.OciArtifact{
-					Repo:     bin.Oci.Repo,
-					Tag:      bin.Oci.Tag,
-					Files:    bin.Files,
-					Platform: parsePlatformFromParams(params),
-				})
+				// The publisher also includes the primary tag in tags. Older
+				// results may have only tag, or list only the aliases in tags.
+				seen := make(map[string]bool)
+				for _, tag := range append([]string{bin.Oci.Tag}, bin.Oci.Tags...) {
+					if tag == "" || seen[tag] {
+						continue
+					}
+					seen[tag] = true
+					ociArtifacts = append(ociArtifacts, schema.OciArtifact{
+						Repo: bin.Oci.Repo, Tag: tag, Files: bin.Files, Platform: platform,
+					})
+				}
 			}
 		case "pushed-images":
 			var imgs imagesResultYAML
 			if err := yaml.Unmarshal([]byte(result.Value.StringVal), &imgs); err == nil {
-				platform := parsePlatformFromParams(params)
 				for _, img := range imgs.Images {
 					images = append(images, schema.ImageArtifact{
 						Platform: platform,
@@ -363,7 +370,7 @@ func extractArtifactsFromResults(results []tknv1.PipelineRunResult, params tknv1
 // buildBuildReport builds a BuildReport from PipelineRun params and results.
 func buildBuildReport(pipelineRuns []tknv1.PipelineRun) *schema.BuildReport {
 	report := &schema.BuildReport{}
-	hasData := false
+	hasMetadata := false
 
 	for _, pr := range pipelineRuns {
 		// Extract git-revision param
@@ -371,63 +378,37 @@ func buildBuildReport(pipelineRuns []tknv1.PipelineRun) *schema.BuildReport {
 			if p.Name == "git-revision" && len(p.Value.StringVal) == 40 {
 				if report.GitHash == "" {
 					report.GitHash = p.Value.StringVal
-					hasData = true
+					hasMetadata = true
 				}
 			}
 		}
 
-		// Extract results (YAML-formatted strings)
+		binaries, images := extractArtifactsFromResults(pr.Status.Results, pr.Spec.Params)
+		report.Binaries = append(report.Binaries, binaries...)
+		for _, image := range images {
+			report.Images = appendUniqueImage(report.Images, image)
+		}
+
 		for _, r := range pr.Status.Results {
 			switch r.Name {
-			case "pushed-images":
-				var imgs imagesResultYAML
-				if err := yaml.Unmarshal([]byte(r.Value.StringVal), &imgs); err == nil {
-					platform := parsePlatformFromParams(pr.Spec.Params)
-					for _, img := range imgs.Images {
-						report.Images = appendUniqueImage(report.Images, schema.ImageArtifact{
-							Platform: platform,
-							URL:      img.Repo + ":" + img.Tag,
-						})
-						hasData = true
-						// If the image has multi-arch tags, append the multi-arch images
-						// for every tag (manifest list, no platform suffix).
-						// Both pipelines may report the same multi-arch tags, so dedupe.
-						for _, tag := range img.MultiArchTags {
-							report.Images = appendUniqueImage(report.Images, schema.ImageArtifact{
-								Platform: MultiArch,
-								URL:      img.Repo + ":" + tag,
-							})
-						}
-					}
-				}
-			case "pushed-binaries":
-				var bin binariesResultYAML
-				if err := yaml.Unmarshal([]byte(r.Value.StringVal), &bin); err == nil && bin.Oci != nil {
-					report.Binaries = append(report.Binaries, schema.OciArtifact{
-						Repo:     bin.Oci.Repo,
-						Tag:      bin.Oci.Tag,
-						Files:    bin.Files,
-						Platform: parsePlatformFromParams(pr.Spec.Params),
-					})
-					hasData = true
-				}
 			case "printed-version":
 				if report.PrintedVersion == "" {
 					report.PrintedVersion = r.Value.StringVal
-					hasData = true
+					hasMetadata = true
 				}
 			case "plugin-git-sha":
 				if report.PluginGitHash == "" {
 					report.PluginGitHash = r.Value.StringVal
-					hasData = true
+					hasMetadata = true
 				}
 			}
 		}
 	}
 
-	if !hasData {
+	if !hasMetadata && len(report.Binaries) == 0 && len(report.Images) == 0 {
 		return nil
 	}
+	sortReportArtifacts(report.Binaries, report.Images)
 	return report
 }
 

@@ -164,11 +164,6 @@ func ErrMsg(v string) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldEQ(FieldErrMsg, v))
 }
 
-// PipelineBuildID applies equality check predicate on the "pipelineBuildID" field. It's identical to PipelineBuildIDEQ.
-func PipelineBuildID(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldEQ(FieldPipelineBuildID, v))
-}
-
 // PipelineStartAt applies equality check predicate on the "pipelineStartAt" field. It's identical to PipelineStartAtEQ.
 func PipelineStartAt(v time.Time) predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldEQ(FieldPipelineStartAt, v))
@@ -1677,56 +1672,6 @@ func NotificationStateIsNil() predicate.DevBuild {
 // NotificationStateNotNil applies the NotNil predicate on the "notificationState" field.
 func NotificationStateNotNil() predicate.DevBuild {
 	return predicate.DevBuild(sql.FieldNotNull(FieldNotificationState))
-}
-
-// PipelineBuildIDEQ applies the EQ predicate on the "pipelineBuildID" field.
-func PipelineBuildIDEQ(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldEQ(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDNEQ applies the NEQ predicate on the "pipelineBuildID" field.
-func PipelineBuildIDNEQ(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNEQ(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDIn applies the In predicate on the "pipelineBuildID" field.
-func PipelineBuildIDIn(vs ...int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldIn(FieldPipelineBuildID, vs...))
-}
-
-// PipelineBuildIDNotIn applies the NotIn predicate on the "pipelineBuildID" field.
-func PipelineBuildIDNotIn(vs ...int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNotIn(FieldPipelineBuildID, vs...))
-}
-
-// PipelineBuildIDGT applies the GT predicate on the "pipelineBuildID" field.
-func PipelineBuildIDGT(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldGT(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDGTE applies the GTE predicate on the "pipelineBuildID" field.
-func PipelineBuildIDGTE(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldGTE(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDLT applies the LT predicate on the "pipelineBuildID" field.
-func PipelineBuildIDLT(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldLT(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDLTE applies the LTE predicate on the "pipelineBuildID" field.
-func PipelineBuildIDLTE(v int) predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldLTE(FieldPipelineBuildID, v))
-}
-
-// PipelineBuildIDIsNil applies the IsNil predicate on the "pipelineBuildID" field.
-func PipelineBuildIDIsNil() predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldIsNull(FieldPipelineBuildID))
-}
-
-// PipelineBuildIDNotNil applies the NotNil predicate on the "pipelineBuildID" field.
-func PipelineBuildIDNotNil() predicate.DevBuild {
-	return predicate.DevBuild(sql.FieldNotNull(FieldPipelineBuildID))
 }
 
 // PipelineStartAtEQ applies the EQ predicate on the "pipelineStartAt" field.

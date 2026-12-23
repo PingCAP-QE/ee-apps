@@ -357,20 +357,6 @@ func (_c *DevBuildCreate) SetNillableNotificationState(v *schema.NotificationSta
 	return _c
 }
 
-// SetPipelineBuildID sets the "pipelineBuildID" field.
-func (_c *DevBuildCreate) SetPipelineBuildID(v int) *DevBuildCreate {
-	_c.mutation.SetPipelineBuildID(v)
-	return _c
-}
-
-// SetNillablePipelineBuildID sets the "pipelineBuildID" field if the given value is not nil.
-func (_c *DevBuildCreate) SetNillablePipelineBuildID(v *int) *DevBuildCreate {
-	if v != nil {
-		_c.SetPipelineBuildID(*v)
-	}
-	return _c
-}
-
 // SetPipelineStartAt sets the "pipelineStartAt" field.
 func (_c *DevBuildCreate) SetPipelineStartAt(v time.Time) *DevBuildCreate {
 	_c.mutation.SetPipelineStartAt(v)
@@ -710,10 +696,6 @@ func (_c *DevBuildCreate) createSpec() (*DevBuild, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.NotificationState(); ok {
 		_spec.SetField(devbuild.FieldNotificationState, field.TypeJSON, value)
 		_node.NotificationState = value
-	}
-	if value, ok := _c.mutation.PipelineBuildID(); ok {
-		_spec.SetField(devbuild.FieldPipelineBuildID, field.TypeInt, value)
-		_node.PipelineBuildID = value
 	}
 	if value, ok := _c.mutation.PipelineStartAt(); ok {
 		_spec.SetField(devbuild.FieldPipelineStartAt, field.TypeTime, value)

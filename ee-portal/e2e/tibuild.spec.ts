@@ -12,7 +12,7 @@ const build = {
   spec: { product: "tidb", edition: "community", platform: "linux/amd64", gitRef: "branch/master", gitHash: "0123456789abcdef0123456789abcdef01234567" },
   status: {
     status: "SUCCESS",
-    pipelineViewURL: "https://tekton.example.com/build/42",
+    pipelineViewURLs: ["https://tekton.example.com/build/42"],
     tektonStatus: { pipelines: [{ name: "tidb-amd64", namespace: "ee-cd", platform: "linux/amd64", status: "Succeeded", url: "https://tekton.example.com/run/42" }] },
     buildReport: {
       images: [{
@@ -22,6 +22,7 @@ const build = {
       }],
       binaries: [{
         component: "tidb", platform: "linux/amd64",
+        ociFile: { repo: "registry.example.com/tidb", tag: "v8.5.4", file: "tidb.tar.gz" },
         url: "https://downloads.example.com/tidb.tar.gz",
         sha256URL: "https://downloads.example.com/tidb.sha256",
         approvalURL: "https://approvals.example.com/grants?repository=registry.example.com%2Ftidb&tag=v8.5.4&file=tidb.tar.gz",
@@ -80,6 +81,18 @@ async function mockAPI(page: Page, baseURL: string) {
 test.beforeEach(async ({ page, baseURL }) => {
   if (!baseURL) throw new Error("The TiBuild preview URL is required.");
   await mockAPI(page, baseURL);
+});
+
+test("shows distinct pipeline links when run details are unavailable", async ({ page }) => {
+  const urls = ["https://tekton.example.com/amd64", "https://tekton.example.com/arm64"];
+  await page.route("**/api/v2/builds/dev/42", route => route.fulfill({
+    json: { ...build, status: { status: "SUCCESS", pipelineViewURLs: [...urls, urls[0]] } },
+  }));
+  await page.goto("web/tibuild/42");
+  const links = page.getByRole("link", { name: /^Open pipeline/ });
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", urls[0]);
+  await expect(links.last()).toHaveAttribute("href", urls[1]);
 });
 
 const holdBuilds = process.env.VITE_HOLD_GSA_BUILDS === "true";
@@ -157,6 +170,7 @@ test("opens the list and detail, preserving search", async ({ page, baseURL }, t
   await expect(page).toHaveURL(`${baseURL}web/tibuild/42?q=42&product=tidb`);
   await expect(page.getByRole("heading", { name: "Build #42" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open pipeline" })).toHaveAttribute("href", "https://tekton.example.com/run/42");
+  await expect(page.getByText("v8.5.4", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download for employees" })).toHaveAttribute("href", "https://downloads.example.com/tidb.tar.gz");
   await expect(page.getByRole("link", { name: "SHA256" })).toHaveAttribute("href", "https://downloads.example.com/tidb.sha256");
   const syncImage = page.getByRole("link", { name: "[🧪] Sync image", exact: true });
