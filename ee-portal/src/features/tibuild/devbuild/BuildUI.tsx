@@ -42,21 +42,21 @@ export function ExternalLink({ href, hint, children }: { href?: string; hint?: s
   return hint ? <Tooltip title={hint} describeChild>{link}</Tooltip> : link;
 }
 
-export function CopyValue({ value, label }: { value: string; label: string }) {
-  const [message, setMessage] = useState("");
+export function CopyValue({ value, label, display }: { value: string; label: string; display?: ReactNode }) {
+  const [result, setResult] = useState<"copied" | "failed">();
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
-      setMessage("Copied");
+      setResult("copied");
     } catch {
-      setMessage("Select the value to copy it.");
+      setResult("failed");
     }
   }
   return (
     <span className="copy-value">
-      <code>{value}</code>
+      <code title={display ? value : undefined}>{result === "failed" ? value : display ?? value}</code>
       <IconButton size="small" aria-label={`Copy ${label}`} onClick={copy}><ContentCopyRounded fontSize="inherit" /></IconButton>
-      <span role="status">{message}</span>
+      <span role="status">{result === "copied" ? "Copied" : result === "failed" && "Select the value to copy it."}</span>
     </span>
   );
 }

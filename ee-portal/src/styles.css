@@ -258,7 +258,7 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 .status-dot.MuiChip-icon { display: inline-block; width: 6px; height: 6px; margin-left: 8px; color: inherit; background: currentColor; border-radius: 50%; }
 
 .build-detail { display: grid; grid-template-columns: minmax(0, 2fr) minmax(245px, 1fr); gap: 16px; align-items: start; }
-.build-results { display: grid; gap: 16px; }
+.build-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .detail-panel { padding: 16px; overflow-wrap: anywhere; }
 .detail-panel dl { margin: 0; }
 .detail-panel dt { color: var(--mui-palette-text-secondary); font-size: .8rem; margin-top: 10px; }
@@ -271,6 +271,70 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 .MuiAlert-root { overflow-wrap: anywhere; }
 .MuiAlert-root + .build-list, .MuiAlert-root + .build-detail { margin-top: 14px; }
 
+.artifact-section + .artifact-section { margin-top: 22px; }
+.artifact-section h3 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: .95rem; }
+.artifact-section h3 span {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--mui-palette-action-hover);
+  color: var(--mui-palette-text-secondary);
+  font-size: .75rem;
+}
+.artifact-section > details { margin-top: 6px; }
+.artifact-section summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.artifact-section summary::-webkit-details-marker { display: none; }
+.artifact-section details:not([open]) > summary svg { transform: rotate(-90deg); }
+.artifact-section summary code { font-weight: 600; }
+.artifact-section summary small { margin-left: auto; white-space: nowrap; font-size: .75rem; color: var(--mui-palette-text-secondary); }
+.artifact-section > details > summary { background: color-mix(in srgb, var(--mui-palette-primary-main) 7%, transparent); }
+.artifact-section summary:hover { background: var(--mui-palette-action-selected); }
+.artifact-section details details { margin-left: 18px; }
+.artifact-section details details summary code { color: var(--mui-palette-primary-main); font-size: .8125rem; }
+.artifact-section details details + details,
+.artifact-section li + li { border-top: 1px solid var(--mui-palette-divider); }
+.artifact-section ul {
+  margin: 0 0 10px 17px;
+  padding: 0 8px 0 16px;
+  border-left: 2px solid color-mix(in srgb, var(--mui-palette-primary-main) 20%, transparent);
+  list-style: none;
+}
+.artifact-section li { padding: 6px 0; }
+.artifact-section li code { font-size: .8125rem; }
+.artifact-image { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
+.artifact-image .copy-value { flex: 1 1 310px; min-width: 0; }
+.artifact-image .external-link { gap: 4px; font-size: .8125rem; }
+.artifact-path { color: var(--mui-palette-text-secondary); }
+.binary-row { display: flex; align-items: center; gap: 4px; }
+.binary-row + .binary-row { margin-top: 6px; }
+.checksum-badge {
+  font: bold .6875rem/1.25 var(--mono);
+  padding: 1px 3px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+.binary-name { min-width: 0; flex: 1; }
+.binary-name > code { display: block; }
+.binary-name a {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: .8125rem;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.binary-name a:hover, .binary-name a:focus-visible { text-decoration-color: currentColor; }
+
 @media (max-width: 680px) {
   .build-table-scroll { display: none; }
   .build-list-controls { flex-wrap: wrap; }
@@ -280,6 +344,9 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
   .mobile-cards { display: block; }
   .mobile-cards li { padding-inline: 13px; }
   .build-detail { grid-template-columns: minmax(0, 1fr); }
+  .artifact-section details details { margin-left: 4px; }
+  .artifact-section ul { margin-left: 12px; padding-inline: 9px 0; }
+  .artifact-section summary { padding-inline: 3px; }
   .build-search { flex-basis: 100%; }
   .mobile-cards .creator { margin-top: 4px; }
 }

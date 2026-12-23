@@ -1,5 +1,3 @@
-import { deliveryEnabled } from "../../../app/navigation";
-import { targets } from "../../delivery/api";
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import { Alert, Button, Chip, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
@@ -7,6 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { useAccount } from "../account/useAccount";
 import { getBuild, type DevBuild } from "../api/devbuild";
+import { BuildArtifacts } from "./BuildArtifacts";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
 import { buildScenarios, type BuildScenario } from "./buildScenarios";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
@@ -65,8 +64,6 @@ function BuildResults({ build }: { build: DevBuild }) {
   const pipelines = status.tektonStatus?.pipelines ?? [];
   const pipelineLinks = [...new Set(status.pipelineViewURLs ?? [])]
     .filter((href) => externalURL(href));
-  const images = status.buildReport?.images ?? [];
-  const binaries = status.buildReport?.binaries ?? [];
   const commit = spec.gitHash || status.buildReport?.gitHash;
   const failed = status.status === "FAILURE" || status.status === "ERROR";
 
@@ -100,50 +97,7 @@ function BuildResults({ build }: { build: DevBuild }) {
             <p className="muted">{isActiveBuild(status.status) ? "Waiting for pipeline runs." : "No pipeline runs reported."}</p>
           )}
         </section>
-        <section className="detail-panel" aria-labelledby="artifacts-heading">
-          <h2 id="artifacts-heading">Artifacts</h2>
-          {images.length > 0 && (
-            <>
-              <h3>Container images</h3>
-              <ul className="detail-rows">
-                {images.map((image, index) => (
-                  <li key={`${image.platform}/${image.url}/${index}`}>
-                    <span className="muted">{image.platform}</span>
-                    <CopyValue value={image.url} label="image reference" />
-                    {image.internalURL && <CopyValue value={image.internalURL} label="internal image reference" />}
-                    <ExternalLink href={image.syncURL} hint="Sync image to cloud registry for testing">[🧪] Sync image</ExternalLink>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {binaries.length > 0 && (
-            <>
-              <h3>Binary downloads</h3>
-              {deliveryEnabled && targets(build).length > 0 &&
-                <Button component={Link} to={"/delivery/new?buildId="+build.id}>Request delivery</Button>}
-              <ul className="detail-rows">
-                {binaries.map((binary, index) => (
-                  <li key={`${binary.platform}/${binary.url}/${index}`}>
-                    <div className="pipeline-row">
-                      <span>{binary.ociFile?.file || binary.component || "Binary artifact"}</span>
-                      <code>{binary.platform}</code>
-                    </div>
-                    <div className="row-meta">
-                      {binary.ociFile?.tag && <code>{binary.ociFile.tag}</code>}
-                      <ExternalLink href={binary.url}>Download for employees</ExternalLink>
-                      <ExternalLink href={binary.sha256URL}>SHA256</ExternalLink>
-                      <ExternalLink href={binary.approvalURL}>Request customer download</ExternalLink>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {!images.length && !binaries.length && (
-            <p className="muted">{isActiveBuild(status.status) ? "Artifacts will appear when available." : "No artifacts available."}</p>
-          )}
-        </section>
+        <BuildArtifacts build={build} />
       </div>
       <aside className="detail-panel" aria-labelledby="input-heading">
         <h2 id="input-heading">Build input</h2>
