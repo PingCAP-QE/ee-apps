@@ -483,33 +483,6 @@ func (_u *DevBuildUpdate) ClearNotificationState() *DevBuildUpdate {
 	return _u
 }
 
-// SetPipelineBuildID sets the "pipelineBuildID" field.
-func (_u *DevBuildUpdate) SetPipelineBuildID(v int) *DevBuildUpdate {
-	_u.mutation.ResetPipelineBuildID()
-	_u.mutation.SetPipelineBuildID(v)
-	return _u
-}
-
-// SetNillablePipelineBuildID sets the "pipelineBuildID" field if the given value is not nil.
-func (_u *DevBuildUpdate) SetNillablePipelineBuildID(v *int) *DevBuildUpdate {
-	if v != nil {
-		_u.SetPipelineBuildID(*v)
-	}
-	return _u
-}
-
-// AddPipelineBuildID adds value to the "pipelineBuildID" field.
-func (_u *DevBuildUpdate) AddPipelineBuildID(v int) *DevBuildUpdate {
-	_u.mutation.AddPipelineBuildID(v)
-	return _u
-}
-
-// ClearPipelineBuildID clears the value of the "pipelineBuildID" field.
-func (_u *DevBuildUpdate) ClearPipelineBuildID() *DevBuildUpdate {
-	_u.mutation.ClearPipelineBuildID()
-	return _u
-}
-
 // SetPipelineStartAt sets the "pipelineStartAt" field.
 func (_u *DevBuildUpdate) SetPipelineStartAt(v time.Time) *DevBuildUpdate {
 	_u.mutation.SetPipelineStartAt(v)
@@ -872,15 +845,6 @@ func (_u *DevBuildUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.NotificationStateCleared() {
 		_spec.ClearField(devbuild.FieldNotificationState, field.TypeJSON)
-	}
-	if value, ok := _u.mutation.PipelineBuildID(); ok {
-		_spec.SetField(devbuild.FieldPipelineBuildID, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedPipelineBuildID(); ok {
-		_spec.AddField(devbuild.FieldPipelineBuildID, field.TypeInt, value)
-	}
-	if _u.mutation.PipelineBuildIDCleared() {
-		_spec.ClearField(devbuild.FieldPipelineBuildID, field.TypeInt)
 	}
 	if value, ok := _u.mutation.PipelineStartAt(); ok {
 		_spec.SetField(devbuild.FieldPipelineStartAt, field.TypeTime, value)
@@ -1380,33 +1344,6 @@ func (_u *DevBuildUpdateOne) ClearNotificationState() *DevBuildUpdateOne {
 	return _u
 }
 
-// SetPipelineBuildID sets the "pipelineBuildID" field.
-func (_u *DevBuildUpdateOne) SetPipelineBuildID(v int) *DevBuildUpdateOne {
-	_u.mutation.ResetPipelineBuildID()
-	_u.mutation.SetPipelineBuildID(v)
-	return _u
-}
-
-// SetNillablePipelineBuildID sets the "pipelineBuildID" field if the given value is not nil.
-func (_u *DevBuildUpdateOne) SetNillablePipelineBuildID(v *int) *DevBuildUpdateOne {
-	if v != nil {
-		_u.SetPipelineBuildID(*v)
-	}
-	return _u
-}
-
-// AddPipelineBuildID adds value to the "pipelineBuildID" field.
-func (_u *DevBuildUpdateOne) AddPipelineBuildID(v int) *DevBuildUpdateOne {
-	_u.mutation.AddPipelineBuildID(v)
-	return _u
-}
-
-// ClearPipelineBuildID clears the value of the "pipelineBuildID" field.
-func (_u *DevBuildUpdateOne) ClearPipelineBuildID() *DevBuildUpdateOne {
-	_u.mutation.ClearPipelineBuildID()
-	return _u
-}
-
 // SetPipelineStartAt sets the "pipelineStartAt" field.
 func (_u *DevBuildUpdateOne) SetPipelineStartAt(v time.Time) *DevBuildUpdateOne {
 	_u.mutation.SetPipelineStartAt(v)
@@ -1799,15 +1736,6 @@ func (_u *DevBuildUpdateOne) sqlSave(ctx context.Context) (_node *DevBuild, err 
 	}
 	if _u.mutation.NotificationStateCleared() {
 		_spec.ClearField(devbuild.FieldNotificationState, field.TypeJSON)
-	}
-	if value, ok := _u.mutation.PipelineBuildID(); ok {
-		_spec.SetField(devbuild.FieldPipelineBuildID, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedPipelineBuildID(); ok {
-		_spec.AddField(devbuild.FieldPipelineBuildID, field.TypeInt, value)
-	}
-	if _u.mutation.PipelineBuildIDCleared() {
-		_spec.ClearField(devbuild.FieldPipelineBuildID, field.TypeInt)
 	}
 	if value, ok := _u.mutation.PipelineStartAt(); ok {
 		_spec.SetField(devbuild.FieldPipelineStartAt, field.TypeTime, value)

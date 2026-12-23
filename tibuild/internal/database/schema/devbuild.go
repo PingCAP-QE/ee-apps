@@ -193,10 +193,6 @@ func (DevBuildStatus) Fields() []ent.Field {
 			Optional().
 			Comment("Notification delivery state for each channel (Lark DM, group chat, etc.)"),
 
-		field.Int("pipelineBuildID").
-			Optional().
-			Comment("ID of the pipeline build"),
-
 		field.Time("pipelineStartAt").
 			Optional().
 			Comment("Build pipeline started time"),

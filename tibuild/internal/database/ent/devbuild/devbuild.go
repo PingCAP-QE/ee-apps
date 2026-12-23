@@ -62,8 +62,6 @@ const (
 	FieldErrMsg = "err_msg"
 	// FieldNotificationState holds the string denoting the notificationstate field in the database.
 	FieldNotificationState = "notification_state"
-	// FieldPipelineBuildID holds the string denoting the pipelinebuildid field in the database.
-	FieldPipelineBuildID = "pipeline_build_id"
 	// FieldPipelineStartAt holds the string denoting the pipelinestartat field in the database.
 	FieldPipelineStartAt = "pipeline_start_at"
 	// FieldPipelineEndAt holds the string denoting the pipelineendat field in the database.
@@ -103,7 +101,6 @@ var Columns = []string{
 	FieldStatus,
 	FieldErrMsg,
 	FieldNotificationState,
-	FieldPipelineBuildID,
 	FieldPipelineStartAt,
 	FieldPipelineEndAt,
 	FieldBuildReport,
@@ -316,11 +313,6 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByErrMsg orders the results by the errMsg field.
 func ByErrMsg(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldErrMsg, opts...).ToFunc()
-}
-
-// ByPipelineBuildID orders the results by the pipelineBuildID field.
-func ByPipelineBuildID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldPipelineBuildID, opts...).ToFunc()
 }
 
 // ByPipelineStartAt orders the results by the pipelineStartAt field.

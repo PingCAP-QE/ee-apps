@@ -43,6 +43,33 @@ Notification cards display every scenario uniformly in the title and Scenario
 field. Image sync shortcuts depend only on a configured valid sync URL, for all
 scenarios.
 
+## DevBuild results
+
+Use `status.pipelineViewURLs` for the list of run links. For run names, platforms
+and individual links, use `status.tektonStatus.pipelines`.
+
+Both lists in `status.buildReport` group artifacts by platform (multi-arch first),
+then tag, then repository. Version tags take precedence over Git refs. Within a
+family, commit-specific tags precede moving aliases. For example, the order is
+`v8.5.6-2-gabcdef0123`, `pull-1-abcdef0`, then `pull-1`.
+
+The binary publisher reports a primary `oci.tag` and may include `oci.tags`.
+Each distinct tag produces one entry per file with matching download, checksum
+and approval links. A moving ref may point to a later build. Use the version or
+commit-specific link to identify a particular build. Previously stored reports
+are sorted on read and retain only the tags recorded at build time.
+
+### Cleanup after rollout
+
+Ent leaves retired columns in existing databases. After all API and worker
+replicas have upgraded and the rollback window has closed, run the following
+once on databases that still contain the legacy Jenkins column. New databases
+already omit it.
+
+```sql
+ALTER TABLE dev_builds_v2 DROP COLUMN pipeline_build_id;
+```
+
 ## Unified event types
 
 All scenarios now use the existing `net.pingcap.tibuild.devbuild` prefix:

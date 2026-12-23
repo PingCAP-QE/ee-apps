@@ -525,14 +525,12 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 var DevBuildStatus = Type("DevBuildStatus", func() {
 	Attribute("buildReport", BuildReport)
 	Attribute("errMsg", String)
-	Attribute("pipelineBuildID", Int)
 	Attribute("pipelineStartAt", String, func() {
 		Format(FormatDateTime)
 	})
 	Attribute("pipelineEndAt", String, func() {
 		Format(FormatDateTime)
 	})
-	Attribute("pipelineViewURL", String, func() { Format(FormatURI) })
 	Attribute("pipelineViewURLs", ArrayOf(String, func() { Format(FormatURI) }))
 	Attribute("status", BuildStatus)
 	Attribute("tektonStatus", TektonStatus)

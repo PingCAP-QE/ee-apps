@@ -67,8 +67,6 @@ type DevBuild struct {
 	ErrMsg string `json:"errMsg,omitempty"`
 	// Notification delivery state for each channel (Lark DM, group chat, etc.)
 	NotificationState schema.NotificationState `json:"notificationState,omitempty"`
-	// ID of the pipeline build
-	PipelineBuildID int `json:"pipelineBuildID,omitempty"`
 	// Build pipeline started time
 	PipelineStartAt time.Time `json:"pipelineStartAt,omitempty"`
 	// Build pipeline completed time
@@ -89,7 +87,7 @@ func (*DevBuild) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case devbuild.FieldIsHotfix, devbuild.FieldIsPushGCR:
 			values[i] = new(sql.NullBool)
-		case devbuild.FieldID, devbuild.FieldPipelineBuildID:
+		case devbuild.FieldID:
 			values[i] = new(sql.NullInt64)
 		case devbuild.FieldCreatedBy, devbuild.FieldProduct, devbuild.FieldEdition, devbuild.FieldVersion, devbuild.FieldGithubRepo, devbuild.FieldGitRef, devbuild.FieldGitHash, devbuild.FieldPluginGitRef, devbuild.FieldScenario, devbuild.FieldTargetImg, devbuild.FieldPipelineEngine, devbuild.FieldPlatform, devbuild.FieldBuilderImg, devbuild.FieldBuildEnv, devbuild.FieldFeatures, devbuild.FieldProductBaseImg, devbuild.FieldProductDockerfile, devbuild.FieldStatus, devbuild.FieldErrMsg:
 			values[i] = new(sql.NullString)
@@ -263,12 +261,6 @@ func (_m *DevBuild) assignValues(columns []string, values []any) error {
 					return fmt.Errorf("unmarshal field notificationState: %w", err)
 				}
 			}
-		case devbuild.FieldPipelineBuildID:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field pipelineBuildID", values[i])
-			} else if value.Valid {
-				_m.PipelineBuildID = int(value.Int64)
-			}
 		case devbuild.FieldPipelineStartAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field pipelineStartAt", values[i])
@@ -406,9 +398,6 @@ func (_m *DevBuild) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("notificationState=")
 	builder.WriteString(fmt.Sprintf("%v", _m.NotificationState))
-	builder.WriteString(", ")
-	builder.WriteString("pipelineBuildID=")
-	builder.WriteString(fmt.Sprintf("%v", _m.PipelineBuildID))
 	builder.WriteString(", ")
 	builder.WriteString("pipelineStartAt=")
 	builder.WriteString(_m.PipelineStartAt.Format(time.ANSIC))

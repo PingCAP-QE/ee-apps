@@ -105,9 +105,18 @@ func buildNotificationInfo(build *ent.DevBuild) *NotificationInfo {
 			info.Images = images
 		}
 
+		// Cards show filenames only. Keep the first (highest-priority)
+		// link for each file when the publisher reports multiple aliases.
+		type binaryKey struct{ platform, repo, file string }
+		seen := make(map[binaryKey]bool)
 		for _, oci := range build.BuildReport.Binaries {
 			for _, bin := range ociArtifactToBinArtifacts(oci.Repo, oci.Tag, oci.Files, oci.Platform) {
 				f := bin.OciFile.File
+				key := binaryKey{oci.Platform, oci.Repo, f}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
 				checksum := ""
 				if bin.Sha256OCIFile != nil {
 					checksum = oci.Repo + ":" + oci.Tag + "/" + bin.Sha256OCIFile.File

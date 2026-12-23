@@ -1687,10 +1687,8 @@ definitions:
                     pluginGitHash: qal
                     printedVersion: Fugit molestias repellendus iste harum ratione.
                 errMsg: Totam suscipit pariatur.
-                pipelineBuildID: 7853596714332697561
                 pipelineEndAt: "2008-01-11T11:17:12Z"
                 pipelineStartAt: "1983-09-18T02:05:35Z"
-                pipelineViewURL: http://white.info/branson
                 pipelineViewURLs:
                     - http://robertsdurgan.com/howard
                     - http://dietrich.org/kian_breitenberg
@@ -2679,10 +2677,6 @@ definitions:
             errMsg:
                 type: string
                 example: Qui ut ex.
-            pipelineBuildID:
-                type: integer
-                example: 7649763564696038772
-                format: int64
             pipelineEndAt:
                 type: string
                 example: "2002-03-20T13:26:29Z"
@@ -2691,10 +2685,6 @@ definitions:
                 type: string
                 example: "1995-02-01T06:17:48Z"
                 format: date-time
-            pipelineViewURL:
-                type: string
-                example: http://schulist.net/brennan
-                format: uri
             pipelineViewURLs:
                 type: array
                 items:
@@ -2775,10 +2765,8 @@ definitions:
                 pluginGitHash: qal
                 printedVersion: Fugit molestias repellendus iste harum ratione.
             errMsg: Asperiores quidem adipisci est fugiat rerum sed.
-            pipelineBuildID: 3116708060610249602
             pipelineEndAt: "1985-04-30T10:04:51Z"
             pipelineStartAt: "1981-03-06T13:17:43Z"
-            pipelineViewURL: http://bogisich.org/jose.gaylord
             pipelineViewURLs:
                 - http://robel.com/summer
                 - http://spencer.biz/mary_leannon

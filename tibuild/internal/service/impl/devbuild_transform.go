@@ -2,6 +2,7 @@ package impl
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,24 +20,15 @@ func transformDevBuild(build *ent.DevBuild) *devbuild.DevBuild {
 	status := &devbuild.DevBuildStatus{
 		BuildReport:     transformBuildReport(&build.BuildReport),
 		ErrMsg:          safeErrorSummary(build.ErrMsg),
-		PipelineBuildID: &build.PipelineBuildID,
 		PipelineStartAt: formatTime(build.PipelineStartAt),
 		PipelineEndAt:   formatTime(build.PipelineEndAt),
 		Status:          devbuild.BuildStatus(build.Status),
 		TektonStatus:    transformTektonStatus(build.TektonStatus),
 	}
 
-	// Populate PipelineViewURLs from tekton pipeline URLs
-	if build.TektonStatus.Pipelines != nil {
-		var urls []string
-		for _, p := range build.TektonStatus.Pipelines {
-			if p.URL != "" {
-				urls = append(urls, p.URL)
-			}
-		}
-		if len(urls) > 0 {
-			status.PipelineViewURL = &urls[0]
-			status.PipelineViewURLs = urls
+	for _, p := range build.TektonStatus.Pipelines {
+		if p.URL != "" {
+			status.PipelineViewURLs = append(status.PipelineViewURLs, p.URL)
 		}
 	}
 
@@ -98,6 +90,9 @@ func transformBuildReport(report *schema.BuildReport) *devbuild.BuildReport {
 		return nil
 	}
 
+	// Sort historical reports too, without reordering the stored slices.
+	binaries, images := slices.Clone(report.Binaries), slices.Clone(report.Images)
+	sortReportArtifacts(binaries, images)
 	buildReport := &devbuild.BuildReport{}
 
 	if report.GitHash != "" {
@@ -111,13 +106,13 @@ func transformBuildReport(report *schema.BuildReport) *devbuild.BuildReport {
 	}
 
 	// Transform binaries (OciArtifact → BinArtifact)
-	for _, oci := range report.Binaries {
+	for _, oci := range binaries {
 		binArtifacts := ociArtifactToBinArtifacts(oci.Repo, oci.Tag, oci.Files, oci.Platform)
 		buildReport.Binaries = append(buildReport.Binaries, binArtifacts...)
 	}
 
 	// Transform images
-	for _, img := range report.Images {
+	for _, img := range images {
 		buildReport.Images = append(buildReport.Images, &devbuild.ImageArtifact{
 			Platform: img.Platform,
 			URL:      img.URL,
