@@ -89,21 +89,62 @@ func TestCreateGetAndList(t *testing.T) {
 	if n, err := st.CountRequestsSince(ctx, "requester@example.com", time.Now().UTC().Add(-time.Hour)); err != nil || n != 1 {
 		t.Fatalf("count recent = %d, err = %v", n, err)
 	}
-	pending, err := st.ListPending(ctx, 10)
+	pending, err := st.ListRequests(ctx, RequestList{Email: "approver@example.com", PendingAt: time.Now(), Limit: 10})
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending = %d, err = %v", len(pending), err)
 	}
-	mine, err := st.ListByRequester(ctx, "requester@example.com", 10)
+	mine, err := st.ListRequests(ctx, RequestList{Email: "requester@example.com", Limit: 10})
 	if err != nil || len(mine) != 1 {
 		t.Fatalf("by requester = %d, err = %v", len(mine), err)
 	}
-	other, err := st.ListByRequester(ctx, "other@example.com", 10)
+	other, err := st.ListRequests(ctx, RequestList{Email: "other@example.com", Limit: 10})
 	if err != nil || len(other) != 0 {
 		t.Fatalf("other requester = %d, err = %v", len(other), err)
 	}
 	if _, err := st.GetRequest(ctx, "missing"); err != ErrNotFound {
 		t.Fatalf("missing error = %v", err)
 	}
+}
+
+func TestListRequestsPagesAfterFiltering(t *testing.T) {
+	st := testTiDB(t)
+	ctx := context.Background()
+	stamp := time.Now().UTC().Truncate(time.Microsecond)
+	create := func(id, email, subject string, at, expires time.Time) {
+		t.Helper()
+		req := sampleRequest(email)
+		req.ID, req.RequesterSub, req.CreatedAt, req.ExpiresAt = id, subject, at, expires
+		if err := st.CreateRequest(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const requester = "requester@example.com"
+	const approver = "approver@example.com"
+	const subject = "approver-subject"
+	create("expired", requester, "other", stamp.Add(-2*time.Hour), stamp.Add(-time.Hour))
+	create("same-email", approver, "old-subject", stamp.Add(-time.Minute), stamp.Add(time.Hour))
+	create("same-subject", "previous@example.com", subject, stamp.Add(-time.Minute), stamp.Add(time.Hour))
+	for _, id := range []string{"request-b", "request-a"} {
+		create(id, requester, "other", stamp, stamp.Add(time.Hour))
+	}
+	page := func(list RequestList, want string) *RequestCursor {
+		t.Helper()
+		rows, err := st.ListRequests(ctx, list)
+		if err != nil || len(rows) != 1 || rows[0].ID != want {
+			t.Fatalf("want one row %s, got %+v, err %v", want, rows, err)
+		}
+		return &RequestCursor{CreatedAt: rows[0].CreatedAt, ID: rows[0].ID}
+	}
+	pending := RequestList{Email: approver, Subject: subject, PendingAt: stamp, Limit: 1}
+	pending.After = page(pending, "request-a")
+	if changed, err := st.Transition(ctx, "request-a", StatusPending, StatusApproved, approver, "", stamp); err != nil || !changed {
+		t.Fatalf("move cursor row out of pending: %v %v", changed, err)
+	}
+	page(pending, "request-b")
+	mine := RequestList{Email: requester, Limit: 1}
+	mine.After = page(mine, "request-b")
+	mine.After = page(mine, "request-a")
+	page(mine, "expired")
 }
 
 func TestTransitionIsConditional(t *testing.T) {

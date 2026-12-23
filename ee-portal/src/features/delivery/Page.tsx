@@ -1,5 +1,5 @@
 import { Alert, Button, Chip, LinearProgress, Paper, Stack, TextField } from "@mui/material";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
@@ -67,12 +67,17 @@ function Status({ value }: { value: string }) {
 }
 
 function Queue({ me, pending = false }: { me: Account; pending?: boolean }) {
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["delivery", me.email, "list", pending],
-    queryFn: ({ signal }) => list(me.email, pending, signal),
+    queryFn: ({ signal, pageParam }) => list(me.email, pending, signal, pageParam),
+    initialPageParam: "",
+    getNextPageParam: (page) => page.nextCursor,
     gcTime: 0,
     retry: false,
   });
+  const rows = query.data?.pages.flatMap((page) => page.rows) ?? [];
+  const accessLost = query.error instanceof APIError && [401, 403].includes(query.error.status);
+  const nextPageFailed = query.isFetchNextPageError && !accessLost;
   return (
     <Paper variant="outlined" className="delivery-panel">
       <div className="delivery-line">
@@ -82,31 +87,40 @@ function Queue({ me, pending = false }: { me: Account; pending?: boolean }) {
         </Button>
       </div>
       {query.isPending ? (
-        <LinearProgress />
-      ) : query.isError ? (
+        <LinearProgress aria-label="Loading delivery requests" />
+      ) : query.isError && !nextPageFailed ? (
         <Alert severity="error">{query.error.message}</Alert>
-      ) : !query.data.length ? (
-        <p>No requests to show.</p>
       ) : (
-        query.data.map((row) => (
-          <Link className="delivery-row" key={row.id} to={"/delivery/requests/" + encodeURIComponent(row.id)}>
-            <div>
-              <strong>
-                {row.files[0]?.filename}
-                {row.files.length > 1 && " +" + (row.files.length - 1)}
-              </strong>
-              <div className="muted">
-                {row.requester} · {formatTimestamp(row.createdAt)}
+        <>
+          {!rows.length && <p>No requests to show.</p>}
+          {rows.map((row) => (
+            <Link className="delivery-row" key={row.id} to={"/delivery/requests/" + encodeURIComponent(row.id)}>
+              <div>
+                <strong>
+                  {row.files[0]?.filename}
+                  {row.files.length > 1 && " +" + (row.files.length - 1)}
+                </strong>
+                <div className="muted">
+                  {row.requester} · {formatTimestamp(row.createdAt)}
+                </div>
               </div>
-            </div>
+              <div>
+                Approval <Status value={row.status} />
+              </div>
+              <div>
+                Delivery <Status value={row.deliveryStatus} />
+              </div>
+            </Link>
+          ))}
+          {nextPageFailed && <Alert severity="warning">Could not load more requests.</Alert>}
+          {query.hasNextPage && (
             <div>
-              Approval <Status value={row.status} />
+              <Button disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>
+                {nextPageFailed ? "Retry loading more requests" : "Load more requests"}
+              </Button>
             </div>
-            <div>
-              Delivery <Status value={row.deliveryStatus} />
-            </div>
-          </Link>
-        ))
+          )}
+        </>
       )}
     </Paper>
   );

@@ -37,13 +37,13 @@ export async function loadTargets(id: number, signal: AbortSignal) {
   return targets(build);
 }
 
-async function json<T>(
+async function request(
   path: string,
   signal: AbortSignal,
   email?: string,
   body?: object,
   headers?: Record<string, string>,
-): Promise<T> {
+): Promise<Response> {
   const response = await fetch(base + path, {
     signal,
     cache: "no-store",
@@ -80,7 +80,11 @@ async function json<T>(
   }
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("Unexpected approval service response.");
-  return response.json();
+  return response;
+}
+
+async function json<T>(...args: Parameters<typeof request>): Promise<T> {
+  return (await request(...args)).json();
 }
 
 export async function account(signal: AbortSignal) {
@@ -88,8 +92,13 @@ export async function account(signal: AbortSignal) {
   if (!profile?.email) throw new Error("No approval profile returned.");
   return { ...profile, name: undefined };
 }
-export const list = (email: string, pending: boolean, signal: AbortSignal) =>
-  json<Delivery[]>(pending ? "/pending" : "/requests", signal, email);
+export async function list(email: string, pending: boolean, signal: AbortSignal, cursor: string) {
+  const path = pending ? "/pending" : "/requests";
+  const search = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+  const response = await request(path + search, signal, email);
+  const rows: Delivery[] = await response.json();
+  return { rows, nextCursor: response.headers.get("X-Next-Cursor") || undefined };
+}
 export const detail = (email: string, id: string, signal: AbortSignal) =>
   json<Delivery>("/requests/" + encodeURIComponent(id), signal, email);
 

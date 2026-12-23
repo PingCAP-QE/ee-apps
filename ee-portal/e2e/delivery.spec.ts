@@ -174,6 +174,32 @@ test.describe("Delivery", () => {
     );
     expect(reads).toBe(0);
   });
+
+  for (const list of ["requests", "pending"]) {
+    test(`continues the ${list} queue and retries a failed next page`, async ({ page }) => {
+      await setup(page, true);
+      let fail = true;
+      await page.route("**" + api + "/" + list + "*", (r) => {
+        const cursor = new URL(r.request().url()).searchParams.get("cursor");
+        if (cursor === null) return r.fulfill({ json: [request], headers: { "X-Next-Cursor": "page-two" } });
+        expect(cursor).toBe("page-two");
+        return fail ? r.fulfill({ status: 503, json: {} }) : r.fulfill({ json: [{
+          ...request, id: "aa02", files: [{ ...file, filename: "tikv.tar.gz" }],
+        }] });
+      });
+      await page.goto("/web/delivery/" + list);
+      const first = page.getByRole("link", { name: /pd.tar.gz/ });
+      await expect(first).toBeVisible();
+      await page.getByRole("button", { name: "Load more requests" }).click();
+      await expect(page.getByText("Could not load more requests.")).toBeVisible();
+      await expect(first).toBeVisible();
+      fail = false;
+      await page.getByRole("button", { name: "Retry loading more requests" }).click();
+      await expect(page.getByRole("link", { name: /tikv.tar.gz/ })).toBeVisible();
+      await expect(first).toBeVisible();
+      await expect(page.getByRole("button", { name: "Load more requests" })).toHaveCount(0);
+    });
+  }
 });
 
 test.describe("Delivery safeguards", () => {

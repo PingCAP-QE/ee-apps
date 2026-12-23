@@ -102,17 +102,32 @@ type ApprovalCard struct {
 	MessageID     string
 }
 
+// RequestCursor identifies the last item seen, even if its status changes.
+type RequestCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// RequestList selects either the requester's history or the requests this
+// approver can decide at PendingAt. Both lists are ordered by creation and ID.
+type RequestList struct {
+	Email     string
+	Subject   string
+	PendingAt time.Time
+	Limit     int
+	After     *RequestCursor
+}
+
 // Store is the durable approval state. Transition is conditional on the
 // current status so concurrent approvers cannot both win.
 type Store interface {
 	Ready(ctx context.Context) error
 	CreateRequest(ctx context.Context, req *Request) error
 	GetRequest(ctx context.Context, id string) (*Request, error)
-	ListByRequester(ctx context.Context, email string, limit int) ([]*Request, error)
+	ListRequests(ctx context.Context, list RequestList) ([]*Request, error)
 	CountPendingByRequester(ctx context.Context, email string) (int, error)
 	CountRequestsSince(ctx context.Context, email string, since time.Time) (int, error)
 	ListExpired(ctx context.Context, before time.Time, limit int) ([]*Request, error)
-	ListPending(ctx context.Context, limit int) ([]*Request, error)
 	Transition(ctx context.Context, id string, from, to Status, actor, note string, decidedAt time.Time) (bool, error)
 	SetDelivery(ctx context.Context, id string, status DeliveryStatus, attempts int, errorClass string) error
 	AppendEvent(ctx context.Context, event *Event) error

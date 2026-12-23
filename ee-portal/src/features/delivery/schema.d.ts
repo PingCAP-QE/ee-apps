@@ -214,9 +214,15 @@ export interface components {
         };
     };
     responses: never;
-    parameters: never;
+    parameters: {
+        /** @description Continue from the X-Next-Cursor response header of this list. */
+        RequestCursor: string;
+    };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description Continuation for the next page. Omitted on the last page. */
+        NextRequestCursor: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -283,7 +289,10 @@ export interface operations {
     };
     mine: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Continue from the X-Next-Cursor response header of this list. */
+                cursor?: components["parameters"]["RequestCursor"];
+            };
             header: {
                 "X-Approval-Account": string;
             };
@@ -295,6 +304,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["NextRequestCursor"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -361,7 +371,10 @@ export interface operations {
     };
     pending: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Continue from the X-Next-Cursor response header of this list. */
+                cursor?: components["parameters"]["RequestCursor"];
+            };
             header: {
                 "X-Approval-Account": string;
             };
@@ -373,6 +386,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["NextRequestCursor"];
                     [name: string]: unknown;
                 };
                 content: {

@@ -143,6 +143,65 @@ func TestPortalErrorCorrelation(t *testing.T) {
 	}
 }
 
+func TestPortalRequestListContinuation(t *testing.T) {
+	stamp := time.Now().UTC().Truncate(time.Microsecond)
+	for _, path := range []string{"/requests", "/pending"} {
+		t.Run(path, func(t *testing.T) {
+			st := newFakeStore()
+			email := user
+			if path == "/pending" {
+				email = reviewer
+			}
+			calls := 0
+			st.list = func(list store.RequestList) ([]*store.Request, error) {
+				calls++
+				if list.Email != email || list.Limit != 101 || list.PendingAt.IsZero() != (path == "/requests") {
+					t.Fatalf("incorrect list scope: %+v", list)
+				}
+				if path == "/pending" && list.Subject != "subject-"+reviewer {
+					t.Fatalf("missing pending viewer subject: %+v", list)
+				}
+				first := 0
+				if list.After != nil {
+					if list.After.ID != "request-099" || !list.After.CreatedAt.Equal(stamp) {
+						t.Fatalf("incorrect boundary: %+v", list.After)
+					}
+					first = 100
+				}
+				var rows []*store.Request
+				for i := first; i <= 100; i++ {
+					rows = append(rows, &store.Request{
+						ID: fmt.Sprintf("request-%03d", i), RequesterEmail: user, Status: store.StatusPending,
+						CreatedAt: stamp, ExpiresAt: stamp.Add(time.Hour),
+					})
+				}
+				return rows, nil
+			}
+			h := portalHandler(t, st, email)
+			page := func(path string, size int, last string) string {
+				t.Helper()
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, portalRequest(email, path, ""))
+				var rows []struct{ ID string }
+				if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || w.Code != 200 || len(rows) != size || rows[size-1].ID != last {
+					t.Fatalf("incorrect page: got status %d and %d rows, err %v", w.Code, len(rows), err)
+				}
+				return w.Header().Get("X-Next-Cursor")
+			}
+			next := page(path, 100, "request-099")
+			if next == "" || page(path+"?cursor="+next, 1, "request-100") != "" {
+				t.Fatal("incorrect continuation headers")
+			}
+			for _, bad := range []string{"", "invalid", next + "&cursor=" + next} {
+				checkAPI(t, h, portalRequest(email, path+"?cursor="+bad, ""), 400)
+			}
+			if calls != 2 {
+				t.Fatalf("invalid cursors queried the store, got %d calls", calls)
+			}
+		})
+	}
+}
+
 func TestThirtyPortalTargets(t *testing.T) {
 	st := newFakeStore()
 	files := make([]string, 30)
