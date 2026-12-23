@@ -6,7 +6,7 @@ import { Avatar, Button, Divider, ListItemIcon, ListSubheader, Menu, MenuItem, S
 import { useState } from "react";
 import { expireSession } from "../../../shared/api/session";
 import { sharedDelivery } from "../../delivery/api";
-import { useAccount } from "./useAccount";
+import { useAccount, useAccountDisplayName } from "./useAccount";
 
 const sessionApps = ["EE Portal", "TiBuild", sharedDelivery && "Delivery Approval",
   gsaEnabled && "GSA", githubEnabled && "GitHub policy"].filter(Boolean);
@@ -14,6 +14,7 @@ const logoutLabel = "Sign out of " + sessionApps.slice(0, -1).join(", ") + " and
 
 export function AccountMenu() {
   const profile = useAccount();
+  const name = useAccountDisplayName(profile.isSuccess ? profile.data : undefined);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
   if (profile.isPending) return <Skeleton className="app-account" variant="rounded" width={112} height={30} />;
@@ -24,7 +25,7 @@ export function AccountMenu() {
     </>;
   }
 
-  const { name, email } = profile.data;
+  const { email } = profile.data;
   const initials = name ? name.split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("") : [...email][0];
   return (
     <>

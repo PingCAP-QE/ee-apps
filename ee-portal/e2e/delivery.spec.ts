@@ -441,10 +441,11 @@ test.describe("historical delivery links", () => {
   test("a shared-session card opens and approves with TiBuild unavailable", async ({ page }) => {
     test.skip(process.env.VITE_DELIVERY_SHARED !== "true", "after E7 only");
     await setup(page, true);
-    let builds = 0,
-      posts = 0;
+    const tibuildRequests: string[] = [];
+    let posts = 0;
     await page.route("**/tibuild/api/v2/**", (r) => {
-      builds++;
+      const req = r.request();
+      tibuildRequests.push(req.method() + " " + new URL(req.url()).pathname);
       return r.fulfill({ status: 503 });
     });
     await page.route("**" + api + "/requests/aa01", (r) =>
@@ -468,7 +469,7 @@ test.describe("historical delivery links", () => {
     await page.getByRole("button", { name: "Confirm approval" }).click();
     await expect(page.getByText("Approved", { exact: true })).toBeVisible();
     expect(posts).toBe(1);
-    expect(builds).toBe(0);
+    expect(tibuildRequests).toEqual(["GET /tibuild/api/v2/me"]);
   });
 });
 
