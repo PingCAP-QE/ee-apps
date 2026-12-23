@@ -1,0 +1,10 @@
+approvers:
+  - wuhuizuo
+  - dillon-zheng
+
+reviewers:
+  - wuhuizuo
+  - dillon-zheng
+
+labels:
+  - area/ee-portal

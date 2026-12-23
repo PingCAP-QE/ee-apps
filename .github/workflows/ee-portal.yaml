@@ -79,6 +79,7 @@ jobs:
           cache-dependency-path: ee-portal/package-lock.json
       - run: npm ci
       - run: npm test
+      - run: bash test-rollout.sh
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: bash test-image.sh

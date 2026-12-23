@@ -18,15 +18,34 @@ test("portal owns /web and the explicit TiBuild prefix survives refresh", async 
 
 test("static server only falls back for known pages", async ({request}) => {
   test.skip(!process.env.PORTAL_URL, "Nginx container");
-  for (const path of ["/web", "/web/", "/web/tibuild", "/web/tibuild/123", "/web/tibuild/new"]) {
+  for (const path of [
+    "/web", "/web/", "/web/tibuild", "/web/tibuild/123", "/web/tibuild/new", "/web/tibuild/gsa",
+    "/web/delivery/new", "/web/delivery/requests/test-id", "/web/delivery/pending",
+    "/web/gsa", "/web/gsa/snapshots", "/web/gsa/policies", "/web/github/policies", "/web/github/permissions",
+  ]) {
     const result = await request.get(path, {maxRedirects:0});
     expect(result.status(),path).toBe(200);
     expect(result.headers()["content-security-policy"]).toContain("script-src 'self'");
     expect(result.headers()["cache-control"]).toContain("no-cache");
     expect((await request.head(path)).status()).toBe(200);
   }
-  for (const path of ["/web/assets/missing.js", "/web/api/test", "/ee", "/web/not-found", "/web/oauth2/callback", "/tibuild/api/v2/me"]) {
-    expect((await request.get(path)).status(),path).toBe(404);
+  const html = await (await request.get("/web")).text();
+  const assets = Array.from(html.matchAll(/(?:src|href)="(\/web\/assets\/[\w.-]+)"/g));
+  expect(assets.length).toBeGreaterThan(0);
+  for (const [,path] of assets) {
+    const asset = await request.get(path, {maxRedirects:0});
+    expect(asset.status(),path).toBe(200);
+    expect(asset.headers()["cache-control"]).toContain("immutable");
+    expect(asset.headers()["content-type"]).not.toContain("text/html");
+  }
+  for (const path of [
+    "/web/assets/missing.js", "/web/api/test", "/web/not-found", "/web/oauth2/callback",
+    "/ee", "/ee/api/tibuild/v2", "/web/registry.json", "/tibuild/web", "/tibuild/assets/index.js",
+    "/dl/grants/requests/test-id", "/dl/grants/api/v1/me", "/tibuild/api/v2/me",
+    "/github-broker/api/v1/me", "/gsa-broker/api/v1/me",
+  ]) {
+    expect((await request.get(path, {maxRedirects:0})).status(),path).toBe(404);
+    expect((await request.head(path, {maxRedirects:0})).status(),path).toBe(404);
   }
   expect((await request.post("/web/tibuild")).status()).toBe(405);
 });
