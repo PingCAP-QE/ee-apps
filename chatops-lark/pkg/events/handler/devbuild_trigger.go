@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/go-resty/resty/v2"
@@ -112,6 +113,10 @@ func runCommandDevbuildTrigger(ctx context.Context, args []string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	apiURL, err = scenarioBuildURL(apiURL, params.hotfix)
+	if err != nil {
+		return "", err
+	}
 
 	triggerRequest := devbuildCreateRequest{
 		CreatedBy: ctx.Value(ctxKeyLarkSenderEmail).(string),
@@ -155,6 +160,28 @@ func runCommandDevbuildTrigger(ctx context.Context, args []string) (string, erro
 	result := resp.Result().(*triggerResult)
 
 	return fmt.Sprintf("build id is %d", result.ID), nil
+}
+
+func scenarioBuildURL(configured string, hotfix bool) (string, error) {
+	endpoint, err := url.Parse(configured)
+	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+		return "", fmt.Errorf("invalid TiBuild API URL")
+	}
+	path := strings.TrimRight(endpoint.Path, "/")
+	switch {
+	case strings.HasSuffix(path, "/api/v2/devbuilds"):
+		path = strings.TrimSuffix(path, "/devbuilds") + "/builds"
+	case strings.HasSuffix(path, "/api/v2/builds"):
+	default:
+		return "", fmt.Errorf("TiBuild API URL must end in /api/v2/builds or /api/v2/devbuilds")
+	}
+	scenario := "dev"
+	if hotfix {
+		scenario = "hotfix"
+	}
+	endpoint.Path = path + "/" + scenario
+	endpoint.RawPath = ""
+	return endpoint.String(), nil
 }
 
 func parseCommandDevbuildTrigger(args []string) (*triggerParams, error) {
