@@ -10,6 +10,7 @@ import (
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/stretchr/testify/require"
 	goahttp "goa.design/goa/v3/http"
 )
@@ -97,6 +98,51 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 			mux.ServeHTTP(response, req)
 			require.Equal(t, tc.status, response.Code, response.Body.String())
 			require.Equal(t, tc.email != "", called)
+		})
+	}
+}
+
+func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
+	gsa := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioGSA)
+	hotfix := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
+	legacy := devbuildsvr.CreateDevbuildPath()
+	const browserToken = "verified-browser"
+	credentials := identity.Credentials{BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+		if token != browserToken {
+			return identity.User{}, identity.ErrNotAuthenticated
+		}
+		return identity.User{Email: "reader@example.com"}, nil
+	})}
+	mux := goahttp.NewMuxer()
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
+	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	devbuildsvr.MountCreateHandler(mux, handler)
+	devbuildsvr.MountCreateByScenarioHandler(mux, handler)
+	devbuildsvr.MountListByScenarioHandler(mux, handler)
+	devbuildsvr.MountGetByScenarioHandler(mux, handler)
+	for _, tc := range []struct {
+		method, path, token string
+		status              int
+	}{
+		{http.MethodPost, gsa, browserToken, http.StatusNoContent},
+		{http.MethodPost, hotfix, browserToken, http.StatusNoContent},
+		{http.MethodGet, gsa, browserToken, http.StatusNoContent},
+		{http.MethodGet, gsa + "/42", browserToken, http.StatusNoContent},
+		{http.MethodPost, gsa, "", http.StatusUnauthorized},
+		{http.MethodPost, hotfix, "invalid", http.StatusUnauthorized},
+		{http.MethodPost, legacy, browserToken, http.StatusNotFound},
+		{http.MethodGet, hotfix, browserToken, http.StatusNotFound},
+	} {
+		t.Run(tc.method+" "+tc.path+" "+tc.token, func(t *testing.T) {
+			ctx := tibuildidentity.WithGatewayBuildListener(t.Context())
+			req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, nil)
+			req.Header.Set(browserIDTokenHeader, tc.token)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
 		})
 	}
 }

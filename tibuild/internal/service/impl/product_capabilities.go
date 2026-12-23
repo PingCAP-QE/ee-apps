@@ -135,7 +135,7 @@ func validateProductRequest(request *devbuild.DevBuildSpec) error {
 	if engine := derefString(request.PipelineEngine); engine != "" && !slices.Contains(capability.PipelineEngines, engine) {
 		return badRequest(fmt.Sprintf("supported engines are %v", capability.PipelineEngines))
 	}
-	if request.IsHotfix != nil && *request.IsHotfix && !capability.SupportsHotfix {
+	if (derefString(request.Scenario) == config.ScenarioHotfix || (request.IsHotfix != nil && *request.IsHotfix)) && !capability.SupportsHotfix {
 		return badRequest("hotfix builds are unsupported")
 	}
 	if derefString(request.PluginGitRef) != "" && !capability.SupportsPlugin {

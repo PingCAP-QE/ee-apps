@@ -5,30 +5,32 @@ import { Alert, Button, Chip, LinearProgress } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
+import { useAccount } from "../account/useAccount";
 import { getBuild, type DevBuild } from "../api/devbuild";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
-import { buildScenarios, gsaBuildsEnabled } from "./buildScenarios";
+import { buildScenarios, type BuildScenario } from "./buildScenarios";
 import { externalURL, formatTimestamp, isActiveBuild, pipelineStatuses } from "./display";
 
-export function BuildDetail({ buildID }: { buildID: string }) {
+export function BuildDetail({ buildID, scenario }: { buildID: string; scenario?: BuildScenario }) {
   const id = Number(buildID);
   const valid = /^\d+$/.test(buildID) && Number.isSafeInteger(id) && id > 0;
   const [params] = useSearchParams();
+  const account = useAccount();
   const submitted = useLocation().state?.createdBuildID === id;
   const listParams = new URLSearchParams(params);
   listParams.delete("build");
   const query = useQuery({
-    queryKey: ["devbuild", id],
-    queryFn: ({ signal }) => getBuild(id, signal),
-    enabled: valid,
+    queryKey: ["devbuild", id, scenario, account.data?.email],
+    queryFn: ({ signal }) => getBuild(id, signal, scenario),
+    enabled: valid && account.isSuccess,
     refetchInterval: ({ state }) => {
       if (isActiveBuild(state.data?.status.status)) return state.error ? 30_000 : 5_000;
       return false;
     },
   });
-  const build = query.isError ? undefined : query.data;
+  const build = query.isError || !account.isSuccess ? undefined : query.data;
   const gsa = build?.spec.scenario === "gsa";
-  const { path, label } = buildScenarios[gsa && gsaBuildsEnabled ? "gsa" : "dev"];
+  const { path, label } = buildScenarios[build?.spec.scenario ?? scenario ?? "dev"];
   const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
   return (
     <>
@@ -48,7 +50,8 @@ export function BuildDetail({ buildID }: { buildID: string }) {
       {submitted && build && <Alert severity="success" className="create-build-success">Build request submitted.</Alert>}
       {missing ? <p>The requested build could not be found.</p> : (
         <>
-          {query.isPending && <LinearProgress aria-label="Loading build" />}
+          {account.isError && <LoadError error={account.error} retry={() => void account.refetch()} />}
+          {!account.isError && query.isPending && <LinearProgress aria-label="Loading build" />}
           {query.isError && <LoadError error={query.error} retry={() => void query.refetch()} />}
           {build && <BuildResults build={build} />}
         </>

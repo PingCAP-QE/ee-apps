@@ -106,6 +106,13 @@ type ListBadRequestResponseBody struct {
 	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
+// ListForbiddenResponseBody is the type of the "devbuild" service "list"
+// endpoint HTTP response body for the "Forbidden" error.
+type ListForbiddenResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
 // ListInternalServerErrorResponseBody is the type of the "devbuild" service
 // "list" endpoint HTTP response body for the "InternalServerError" error.
 type ListInternalServerErrorResponseBody struct {
@@ -150,6 +157,13 @@ type CreateUnauthorizedResponseBody struct {
 	Message string `form:"message" json:"message" xml:"message"`
 }
 
+// GetForbiddenResponseBody is the type of the "devbuild" service "get"
+// endpoint HTTP response body for the "Forbidden" error.
+type GetForbiddenResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
 // GetInternalServerErrorResponseBody is the type of the "devbuild" service
 // "get" endpoint HTTP response body for the "InternalServerError" error.
 type GetInternalServerErrorResponseBody struct {
@@ -178,6 +192,13 @@ type ListByScenarioBadRequestResponseBody struct {
 	Message string `form:"message" json:"message" xml:"message"`
 	// Input field associated with this validation error
 	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
+// ListByScenarioForbiddenResponseBody is the type of the "devbuild" service
+// "listByScenario" endpoint HTTP response body for the "Forbidden" error.
+type ListByScenarioForbiddenResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
 }
 
 // ListByScenarioInternalServerErrorResponseBody is the type of the "devbuild"
@@ -223,6 +244,13 @@ type CreateByScenarioInternalServerErrorResponseBody struct {
 // service "createByScenario" endpoint HTTP response body for the
 // "Unauthorized" error.
 type CreateByScenarioUnauthorizedResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// GetByScenarioForbiddenResponseBody is the type of the "devbuild" service
+// "getByScenario" endpoint HTTP response body for the "Forbidden" error.
+type GetByScenarioForbiddenResponseBody struct {
 	Code    int    `form:"code" json:"code" xml:"code"`
 	Message string `form:"message" json:"message" xml:"message"`
 }
@@ -750,6 +778,16 @@ func NewListBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *ListB
 	return body
 }
 
+// NewListForbiddenResponseBody builds the HTTP response body from the result
+// of the "list" endpoint of the "devbuild" service.
+func NewListForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *ListForbiddenResponseBody {
+	body := &ListForbiddenResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
 // NewListInternalServerErrorResponseBody builds the HTTP response body from
 // the result of the "list" endpoint of the "devbuild" service.
 func NewListInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *ListInternalServerErrorResponseBody {
@@ -811,6 +849,16 @@ func NewCreateUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) 
 	return body
 }
 
+// NewGetForbiddenResponseBody builds the HTTP response body from the result of
+// the "get" endpoint of the "devbuild" service.
+func NewGetForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *GetForbiddenResponseBody {
+	body := &GetForbiddenResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
 // NewGetInternalServerErrorResponseBody builds the HTTP response body from the
 // result of the "get" endpoint of the "devbuild" service.
 func NewGetInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *GetInternalServerErrorResponseBody {
@@ -848,6 +896,16 @@ func NewListByScenarioBadRequestResponseBody(res *devbuild.DevBuildBadRequestErr
 		Code:    res.Code,
 		Message: res.Message,
 		Field:   res.Field,
+	}
+	return body
+}
+
+// NewListByScenarioForbiddenResponseBody builds the HTTP response body from
+// the result of the "listByScenario" endpoint of the "devbuild" service.
+func NewListByScenarioForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *ListByScenarioForbiddenResponseBody {
+	body := &ListByScenarioForbiddenResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
 	}
 	return body
 }
@@ -909,6 +967,16 @@ func NewCreateByScenarioInternalServerErrorResponseBody(res *devbuild.DevBuildIn
 // from the result of the "createByScenario" endpoint of the "devbuild" service.
 func NewCreateByScenarioUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *CreateByScenarioUnauthorizedResponseBody {
 	body := &CreateByScenarioUnauthorizedResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewGetByScenarioForbiddenResponseBody builds the HTTP response body from the
+// result of the "getByScenario" endpoint of the "devbuild" service.
+func NewGetByScenarioForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *GetByScenarioForbiddenResponseBody {
+	body := &GetByScenarioForbiddenResponseBody{
 		Code:    res.Code,
 		Message: res.Message,
 	}

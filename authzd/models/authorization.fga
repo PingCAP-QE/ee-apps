@@ -36,3 +36,8 @@ type capability
     define invoke: caller
     define read: caller
     define create: caller
+
+type tibuild_scenario
+  relations
+    define browser_builder: [user]
+    define access: browser_builder

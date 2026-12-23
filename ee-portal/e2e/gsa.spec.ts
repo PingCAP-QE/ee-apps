@@ -22,7 +22,7 @@ async function setup(page: Page) {
   const options = { denied: false, failure: 0, discovery: true, incomplete: false, expired: false, mismatch: false,
     entries: [item], total: 1, calls };
   await page.route("**/tibuild/api/v2/me", r => r.fulfill({ json: { email } }));
-  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({ json: [] }));
+  await page.route("**/tibuild/api/v2/builds/**", r => r.fulfill({ json: [] }));
   await page.route("**" + base + "/**", route => {
     const req = route.request();
     const url = new URL(req.url());

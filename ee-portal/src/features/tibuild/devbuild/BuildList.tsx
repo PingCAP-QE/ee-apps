@@ -53,9 +53,9 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
   }] as const;
   const builds = useQuery({
     queryKey: [...listKey, page],
-    queryFn: ({ signal }) => listBuilds({
+    queryFn: ({ signal }) => listBuilds(scenario, {
       page, pageSize, scope, createdBy: createdBy || undefined, q: search || undefined, status, product: product || undefined,
-      sort: "createdAt", direction, scenario: gsa ? scenario : undefined,
+      sort: "createdAt", direction,
     }, signal),
     enabled: !needsAccount || account.isSuccess,
     refetchInterval: ({ state }) => state.data?.some((build) => isActiveBuild(build.status.status)) ? 10_000 : false,
@@ -100,14 +100,13 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
   }
 
   function openCreatedBuild(build: DevBuild) {
-    queryClient.setQueryData(["devbuild", build.id], build);
     void queryClient.invalidateQueries({ queryKey: ["devbuilds"] });
-    navigate({ pathname: `/tibuild/${build.id}`, search: params.toString() },
+    navigate({ pathname: `${path}/${build.id}`, search: params.toString() },
       { replace: true, state: { createdBuildID: build.id } });
   }
 
   function buildLink(build: DevBuild) {
-    return <Link to={{ pathname: `/tibuild/${build.id}`, search: params.toString() }} className="build-id">#{build.id}</Link>;
+    return <Link to={{ pathname: `${path}/${build.id}`, search: params.toString() }} className="build-id">#{build.id}</Link>;
   }
 
   const filters = {
@@ -124,13 +123,13 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
           ? <Button component={Link} to="/gsa" variant="outlined">Browse GSA advisories</Button>
           : <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>New build</Button>}
       </div>
-      {gsaBuildsEnabled && <nav className="build-scenarios" aria-label="Build scenario">
-        {Object.values(buildScenarios).map(({ path: listPath, label: listLabel }) => (
+      <nav className="build-scenarios" aria-label="Build scenario">
+        {Object.entries(buildScenarios).filter(([name]) => name !== "gsa" || gsaBuildsEnabled).map(([, { path: listPath, label: listLabel }]) => (
           <Link key={listPath} to={listPath} aria-current={listPath === path ? "page" : undefined}>{listLabel}</Link>
         ))}
-      </nav>}
+      </nav>
       {creating && !gsa && (
-        <CreateBuildDrawer products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
+        <CreateBuildDrawer scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
           optionsError={choices.error} retryOptions={() => void choices.refetch()} />
       )}
       <BuildSuccessRate rows={accountRequired || builds.isError ? undefined : builds.data} />

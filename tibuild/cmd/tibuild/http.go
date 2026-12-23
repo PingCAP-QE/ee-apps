@@ -29,11 +29,12 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/rs/zerolog"
 )
 
 // handleHTTPServer mounts the API and health routes on the service listener.
-func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
+func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -124,11 +125,21 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		log.Printf(ctx, "HTTP %q mounted on %s %s", m.Method, m.Verb, m.Pattern)
 	}
 
-	srv := &http.Server{Addr: u.Host, Handler: mux, ReadHeaderTimeout: time.Second * 60}
+	serveHTTP(ctx, u.Host, mux, wg, errc)
+	if gatewayBuildAddr != "" {
+		serveHTTP(ctx, gatewayBuildAddr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			mux.ServeHTTP(w, r.WithContext(tibuildidentity.WithGatewayBuildListener(r.Context())))
+		}), wg, errc)
+	}
+}
+
+func serveHTTP(ctx context.Context, addr string, handler http.Handler, wg *sync.WaitGroup, errc chan error) {
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: time.Second * 60}
 	wg.Go(func() {
 		// Start HTTP server in a separate goroutine.
 		go func() {
-			log.Printf(ctx, "HTTP server listening on %q", u.Host)
+			log.Printf(ctx, "HTTP server listening on %q", addr)
 			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				select {
 				case errc <- err:
@@ -138,7 +149,7 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		}()
 
 		<-ctx.Done()
-		log.Printf(ctx, "shutting down HTTP server at %q", u.Host)
+		log.Printf(ctx, "shutting down HTTP server at %q", addr)
 
 		// Shutdown gracefully with a 30s timeout.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

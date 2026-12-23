@@ -100,6 +100,13 @@ type ListBadRequestResponseBody struct {
 	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
 }
 
+// ListForbiddenResponseBody is the type of the "devbuild" service "list"
+// endpoint HTTP response body for the "Forbidden" error.
+type ListForbiddenResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
 // ListInternalServerErrorResponseBody is the type of the "devbuild" service
 // "list" endpoint HTTP response body for the "InternalServerError" error.
 type ListInternalServerErrorResponseBody struct {
@@ -144,6 +151,13 @@ type CreateUnauthorizedResponseBody struct {
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
 
+// GetForbiddenResponseBody is the type of the "devbuild" service "get"
+// endpoint HTTP response body for the "Forbidden" error.
+type GetForbiddenResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
 // GetInternalServerErrorResponseBody is the type of the "devbuild" service
 // "get" endpoint HTTP response body for the "InternalServerError" error.
 type GetInternalServerErrorResponseBody struct {
@@ -172,6 +186,13 @@ type ListByScenarioBadRequestResponseBody struct {
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 	// Input field associated with this validation error
 	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
+// ListByScenarioForbiddenResponseBody is the type of the "devbuild" service
+// "listByScenario" endpoint HTTP response body for the "Forbidden" error.
+type ListByScenarioForbiddenResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
 
 // ListByScenarioInternalServerErrorResponseBody is the type of the "devbuild"
@@ -217,6 +238,13 @@ type CreateByScenarioInternalServerErrorResponseBody struct {
 // service "createByScenario" endpoint HTTP response body for the
 // "Unauthorized" error.
 type CreateByScenarioUnauthorizedResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// GetByScenarioForbiddenResponseBody is the type of the "devbuild" service
+// "getByScenario" endpoint HTTP response body for the "Forbidden" error.
+type GetByScenarioForbiddenResponseBody struct {
 	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
@@ -621,6 +649,16 @@ func NewListBadRequest(body *ListBadRequestResponseBody) *devbuild.DevBuildBadRe
 	return v
 }
 
+// NewListForbidden builds a devbuild service list endpoint Forbidden error.
+func NewListForbidden(body *ListForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
+	v := &devbuild.DevBuildForbiddenError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
 // NewListInternalServerError builds a devbuild service list endpoint
 // InternalServerError error.
 func NewListInternalServerError(body *ListInternalServerErrorResponseBody) *devbuild.DevBuildInternalServerError {
@@ -741,6 +779,16 @@ func NewGetDevBuildOK(body *GetResponseBody) *devbuild.DevBuild {
 	return v
 }
 
+// NewGetForbidden builds a devbuild service get endpoint Forbidden error.
+func NewGetForbidden(body *GetForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
+	v := &devbuild.DevBuildForbiddenError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
 // NewGetInternalServerError builds a devbuild service get endpoint
 // InternalServerError error.
 func NewGetInternalServerError(body *GetInternalServerErrorResponseBody) *devbuild.DevBuildInternalServerError {
@@ -794,6 +842,17 @@ func NewListByScenarioBadRequest(body *ListByScenarioBadRequestResponseBody) *de
 		Code:    *body.Code,
 		Message: *body.Message,
 		Field:   body.Field,
+	}
+
+	return v
+}
+
+// NewListByScenarioForbidden builds a devbuild service listByScenario endpoint
+// Forbidden error.
+func NewListByScenarioForbidden(body *ListByScenarioForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
+	v := &devbuild.DevBuildForbiddenError{
+		Code:    *body.Code,
+		Message: *body.Message,
 	}
 
 	return v
@@ -893,6 +952,17 @@ func NewGetByScenarioDevBuildOK(body *GetByScenarioResponseBody) *devbuild.DevBu
 	v.Status = unmarshalDevBuildStatusResponseBodyToDevbuildDevBuildStatus(body.Status)
 	if body.Permissions != nil {
 		v.Permissions = unmarshalDevBuildPermissionsResponseBodyToDevbuildDevBuildPermissions(body.Permissions)
+	}
+
+	return v
+}
+
+// NewGetByScenarioForbidden builds a devbuild service getByScenario endpoint
+// Forbidden error.
+func NewGetByScenarioForbidden(body *GetByScenarioForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
+	v := &devbuild.DevBuildForbiddenError{
+		Code:    *body.Code,
+		Message: *body.Message,
 	}
 
 	return v
@@ -1221,6 +1291,18 @@ func ValidateListBadRequestResponseBody(body *ListBadRequestResponseBody) (err e
 	return
 }
 
+// ValidateListForbiddenResponseBody runs the validations defined on
+// list_Forbidden_response_body
+func ValidateListForbiddenResponseBody(body *ListForbiddenResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
 // ValidateListInternalServerErrorResponseBody runs the validations defined on
 // list_InternalServerError_response_body
 func ValidateListInternalServerErrorResponseBody(body *ListInternalServerErrorResponseBody) (err error) {
@@ -1293,6 +1375,18 @@ func ValidateCreateUnauthorizedResponseBody(body *CreateUnauthorizedResponseBody
 	return
 }
 
+// ValidateGetForbiddenResponseBody runs the validations defined on
+// get_Forbidden_response_body
+func ValidateGetForbiddenResponseBody(body *GetForbiddenResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
 // ValidateGetInternalServerErrorResponseBody runs the validations defined on
 // get_InternalServerError_response_body
 func ValidateGetInternalServerErrorResponseBody(body *GetInternalServerErrorResponseBody) (err error) {
@@ -1332,6 +1426,18 @@ func ValidateGetUnauthorizedResponseBody(body *GetUnauthorizedResponseBody) (err
 // ValidateListByScenarioBadRequestResponseBody runs the validations defined on
 // listByScenario_BadRequest_response_body
 func ValidateListByScenarioBadRequestResponseBody(body *ListByScenarioBadRequestResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateListByScenarioForbiddenResponseBody runs the validations defined on
+// listByScenario_Forbidden_response_body
+func ValidateListByScenarioForbiddenResponseBody(body *ListByScenarioForbiddenResponseBody) (err error) {
 	if body.Code == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
 	}
@@ -1404,6 +1510,18 @@ func ValidateCreateByScenarioInternalServerErrorResponseBody(body *CreateByScena
 // ValidateCreateByScenarioUnauthorizedResponseBody runs the validations
 // defined on createByScenario_Unauthorized_response_body
 func ValidateCreateByScenarioUnauthorizedResponseBody(body *CreateByScenarioUnauthorizedResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateGetByScenarioForbiddenResponseBody runs the validations defined on
+// getByScenario_Forbidden_response_body
+func ValidateGetByScenarioForbiddenResponseBody(body *GetByScenarioForbiddenResponseBody) (err error) {
 	if body.Code == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
 	}

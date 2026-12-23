@@ -38,9 +38,8 @@ export default function BuildAdvisories() {
   });
 
   function openCreatedBuild(build: DevBuild) {
-    client.setQueryData(["devbuild", build.id], build);
     void client.invalidateQueries({ queryKey: ["devbuilds"] });
-    navigate(`/tibuild/${build.id}`, { replace: true, state: { createdBuildID: build.id } });
+    navigate(`/tibuild/gsa/${build.id}`, { replace: true, state: { createdBuildID: build.id } });
   }
 
   return <section className="gsa">
@@ -72,7 +71,7 @@ export default function BuildAdvisories() {
           </div>)}
         </Paper>}
     {selection && account.isSuccess && choices.isSuccess && !catalog.isError && (
-      <CreateBuildDrawer selection={selection}
+      <CreateBuildDrawer scenario="gsa" selection={selection}
         products={products.filter((product) => gsaEditions(product, selection.source.upstream).length > 0)}
         optionsError={choices.error} retryOptions={() => void choices.refetch()}
         onClose={() => setSelection(undefined)} onCreated={openCreatedBuild} />

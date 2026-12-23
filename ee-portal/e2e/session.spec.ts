@@ -13,7 +13,7 @@ test("concurrent expired requests show one prompt without a redirect loop", asyn
 
 test("session changes remove old cached builds across tabs", async ({context, page}) => {
   await context.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email:"pilot@example.org"}}));
-  await context.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
+  await context.route("**/tibuild/api/v2/builds/**", r => r.fulfill({json:[]}));
   await page.goto("/web/");
   await expect(page.getByText("No builds yet")).toBeVisible();
   const other = await context.newPage();
@@ -28,7 +28,7 @@ test("session changes remove old cached builds across tabs", async ({context, pa
 
 test("switching tabs does not discard an unfinished build for the same user", async ({page}) => {
   await page.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email:"pilot@example.org"}}));
-  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
+  await page.route("**/tibuild/api/v2/builds/**", r => r.fulfill({json:[]}));
   await page.goto("/web/tibuild/new");
   const input = page.getByRole("textbox", {name:/Git ref/});
   await input.fill("release-9");
@@ -48,7 +48,7 @@ test("connects an independent TiBuild session and returns to the original deep l
     return r.fulfill(connected
       ? {json:{email:"pilot@example.org"}} : {status:302, headers:{location:"/login"}});
   });
-  await context.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
+  await context.route("**/tibuild/api/v2/builds/**", r => r.fulfill({json:[]}));
   await page.goto("/web/tibuild?q=branch");
   const link = page.getByRole("link", {name:"Sign in to TiBuild"});
   await expect(link).toHaveAttribute("href", "/tibuild/api/v2/me");
@@ -70,7 +70,7 @@ test("connects an independent TiBuild session and returns to the original deep l
 test("account outages conceal stale content, allow logout and recover without losing the draft", async ({page}) => {
   let unavailable = false;
   await page.route("**/tibuild/api/v2/me", r => r.fulfill(unavailable ? {status:503} : {json:{email:"pilot@example.org"}}));
-  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
+  await page.route("**/tibuild/api/v2/builds/**", r => r.fulfill({json:[]}));
   await page.goto("/web/tibuild/new");
   const input = page.getByRole("textbox", {name:/Git ref/});
   await input.fill("release-9");
@@ -86,7 +86,7 @@ test("account outages conceal stale content, allow logout and recover without lo
 test("a different account clears the previous draft on return", async ({page}) => {
   let email = "first@example.org";
   await page.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email}}));
-  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill({json:[]}));
+  await page.route("**/tibuild/api/v2/builds/**", r => r.fulfill({json:[]}));
   await page.goto("/web/tibuild/new");
   const input = page.getByRole("textbox", {name:/Git ref/});
   await input.fill("private-ref");

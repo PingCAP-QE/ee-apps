@@ -39,13 +39,14 @@ func main() {
 	// Define command line flags, add any other flag required to configure the
 	// service.
 	var (
-		hostF       = flag.String("host", "development", "Server host (valid values: development, product)")
-		domainF     = flag.String("domain", "", "Host domain name (overrides host domain specified in service design)")
-		httpPortF   = flag.String("http-port", "", "HTTP port (overrides host HTTP port specified in service design)")
-		secureF     = flag.Bool("secure", false, "Use secure scheme (https or grpcs)")
-		dbgF        = flag.Bool("debug", false, "Log request and response bodies")
-		configFile  = flag.String("config", "config.yaml", "Path to config file")
-		metricsAddr = flag.String("metrics-addr", "", "Address for the /metrics endpoint, empty disables it")
+		hostF            = flag.String("host", "development", "Server host (valid values: development, product)")
+		domainF          = flag.String("domain", "", "Host domain name (overrides host domain specified in service design)")
+		httpPortF        = flag.String("http-port", "", "HTTP port (overrides host HTTP port specified in service design)")
+		secureF          = flag.Bool("secure", false, "Use secure scheme (https or grpcs)")
+		dbgF             = flag.Bool("debug", false, "Log request and response bodies")
+		configFile       = flag.String("config", "config.yaml", "Path to config file")
+		metricsAddr      = flag.String("metrics-addr", "", "Address for the /metrics endpoint, empty disables it")
+		gatewayBuildAddr = flag.String("gateway-build-addr", "", "Address for the restricted browser build listener behind authzd")
 	)
 	flag.Parse()
 
@@ -298,7 +299,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, *gatewayBuildAddr, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	case "product":
@@ -323,7 +324,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, *gatewayBuildAddr, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	default:
