@@ -1,12 +1,13 @@
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
-import { Button } from "@mui/material";
+import { Button, IconButton, SvgIcon, Tooltip } from "@mui/material";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { deliveryEnabled } from "../../../app/navigation";
 import { targets } from "../../delivery/api";
 import type { DevBuild } from "../api/devbuild";
+import type { components } from "../api/schema";
 import { CopyValue, ExternalLink } from "./BuildUI";
-import { isActiveBuild } from "./display";
+import { externalURL, isActiveBuild } from "./display";
 
 // Keep TiBuild's priority order, even when a group has non-adjacent entries.
 function groups<T>(items: T[], key: (item: T) => string) {
@@ -91,6 +92,47 @@ function ArtifactSection<T>({ title, unit, entries, action, render }: {
   );
 }
 
+function BinaryRow({ name, file, showRepo }: {
+  name: string;
+  file: components["schemas"]["BinArtifact"];
+  showRepo: boolean;
+}) {
+  const download = externalURL(file.url);
+  const checksum = externalURL(file.sha256URL);
+  const approval = externalURL(file.approvalURL);
+  return (
+    <div className="binary-row">
+      <div className="binary-name">
+        {showRepo && file.ociFile?.repo && <code className="artifact-path">{file.ociFile.repo}</code>}
+        {download ? (
+          <Tooltip describeChild title={`Download for PingCAP employees · ${name}`}>
+            <a href={download} target="_blank" rel="noreferrer"><code>{name}</code></a>
+          </Tooltip>
+        ) : <code>{name}</code>}
+      </div>
+      {checksum && (
+        <Tooltip describeChild title="Download the SHA256 checksum for this file">
+          <IconButton component="a" href={checksum} target="_blank" rel="noreferrer"
+            aria-label={`SHA256 for ${name}`} color="primary" size="small" sx={{ borderRadius: 1 }}>
+            <span className="checksum-badge">SHA256</span>
+          </IconButton>
+        </Tooltip>
+      )}
+      {approval && (
+        <Tooltip describeChild title="Request approval for a customer to download this file">
+          <IconButton component="a" href={approval} target="_blank" rel="noreferrer"
+            aria-label={`Request customer download for ${name}`} color="primary" size="small">
+            <SvgIcon sx={{ fontSize: 22 }} viewBox="0 0 24 24">
+              <path fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round"
+                strokeLinejoin="round" d="M11 21H4V3h10l4 4v3M13 3v5h5M7 11h5M7 15h2M12 19v-2h2.8c.8-1.1-.9-2.1-.3-3.8.7-2 3.8-2 4.5 0 .6 1.7-1.1 2.7-.3 3.8h2.8v2zM12.5 21.5h8.5" />
+            </SvgIcon>
+          </IconButton>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
 export function BuildArtifacts({ build }: { build: DevBuild }) {
   const { status, buildReport } = build.status;
   const { images = [], binaries = [] } = buildReport ?? {};
@@ -122,19 +164,9 @@ export function BuildArtifacts({ build }: { build: DevBuild }) {
         }))}
         action={deliveryEnabled && targets(build).length > 0 &&
           <Button component={Link} to={"/delivery/new?buildId="+build.id}>Request delivery</Button>}
-        render={(name, files) => (
-          <>
-            <code>{name}</code>
-            {files.map((binary, i) => (
-              <div className="row-meta" key={i}>
-                {files.length > 1 && binary.ociFile?.repo && <code>{binary.ociFile.repo}</code>}
-                <ExternalLink href={binary.url}>Download for employees</ExternalLink>
-                <ExternalLink href={binary.sha256URL}>SHA256</ExternalLink>
-                <ExternalLink href={binary.approvalURL}>Request customer download</ExternalLink>
-              </div>
-            ))}
-          </>
-        )}
+        render={(name, files) => files.map((file, i) => (
+          <BinaryRow key={i} name={name} file={file} showRepo={files.length > 1} />
+        ))}
       />
       {!images.length && !binaries.length && (
         <p className="muted">{isActiveBuild(status) ? "Artifacts will appear when available." : "No artifacts available."}</p>

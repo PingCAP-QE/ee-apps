@@ -139,15 +139,62 @@ test("groups binary filenames under the right platform and tag without dropping 
   await expect(tags.locator("summary code")).toHaveText(["v8.5.4", "master"]);
   const files = tags.first().getByRole("listitem");
   await expect(files).toHaveCount(2);
-  await expect(files.first().getByText("tidb.tar.gz")).toHaveCount(1);
   await expect(files.last().getByText("br.tar.gz")).toBeVisible();
   await expect(files.first().getByText(other.repo)).toBeVisible();
-  const links = files.first().getByRole("link", { name: "Download for employees" });
+  const links = files.first().getByRole("link", { name: "tidb.tar.gz", exact: true });
   await expect(links).toHaveCount(2);
   await expect(links.last()).toHaveAttribute("href", binaries[4].url);
   await platforms.last().locator(":scope > summary").click();
   await expect(platforms.last().getByText("Untagged")).toBeVisible();
   await expect(platforms.last().getByText("legacy", { exact: true })).toBeVisible();
+});
+
+test("keeps the binary download and its two icon actions on one line with tooltips", async ({ page }) => {
+  const original = build.status.buildReport.binaries[0];
+  const file = "tidb-lightning-ctl-v8.5.6-20260929-90b507c-2-g88d099730b-linux-amd64.tar.gz";
+  const binaries = [
+    { ...original, ociFile: { ...original.ociFile, file } },
+    { ...original, url: "javascript:void(0)", sha256URL: "file:///bad", approvalURL: undefined },
+  ];
+  await page.route("**/api/v2/builds/dev/42", route => route.fulfill({
+    json: { ...build, status: { ...build.status, buildReport: { binaries } } },
+  }));
+  await page.goto("web/tibuild/42");
+  const files = page.getByRole("region", { name: "Binary downloads" }).getByRole("listitem");
+  const row = files.first();
+  const download = row.getByRole("link", { name: file, exact: true });
+  const checksum = row.getByRole("link", { name: "SHA256 for " + file });
+  const approval = row.getByRole("link", { name: "Request customer download for " + file });
+  await expect(download).toHaveAttribute("href", original.url);
+  await expect(checksum).toHaveAttribute("href", original.sha256URL);
+  await expect(approval).toHaveAttribute("href", original.approvalURL);
+  await expect(download).toHaveText(file);
+  await expect(checksum).toHaveText("SHA256");
+  await expect(approval.locator("svg")).toBeVisible();
+  await expect(approval).toHaveText("");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(files.last().getByText("tidb.tar.gz")).toBeVisible();
+  await expect(files.last().getByRole("link")).toHaveCount(0);
+  const positions = await row.getByRole("link").evaluateAll(links => links.map(link => {
+    const { left, right, y, height } = link.getBoundingClientRect();
+    return { left, right, center: y + height / 2 };
+  }));
+  const [first, second, third] = positions;
+  expect(first.right).toBeLessThan(second.left);
+  expect(second.right).toBeLessThan(third.left);
+  expect(Math.abs(first.center - third.center)).toBeLessThan(2);
+  expect(Math.abs(second.center - third.center)).toBeLessThan(2);
+  expect(third.right).toBeCloseTo(await row.evaluate(el => el.getBoundingClientRect().right), 0);
+  for (const [link, hint] of [
+    [download, "Download for PingCAP employees · " + file],
+    [checksum, "Download the SHA256 checksum for this file"],
+    [approval, "Request approval for a customer to download this file"],
+  ] as const) {
+    await link.focus();
+    await expect(page.getByRole("tooltip")).toHaveText(hint);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  }
 });
 
 test("shows distinct pipeline links when run details are unavailable", async ({ page }) => {
@@ -238,7 +285,7 @@ test("opens the list and detail, preserving search", async ({ page, baseURL }, t
   await expect(page.getByRole("heading", { name: "Build #42" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open pipeline" })).toHaveAttribute("href", "https://tekton.example.com/run/42");
   await expect(page.getByText("v8.5.4", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Download for employees" })).toHaveAttribute("href", "https://downloads.example.com/tidb.tar.gz");
+  await expect(page.getByRole("link", { name: "tidb.tar.gz", exact: true })).toHaveAttribute("href", "https://downloads.example.com/tidb.tar.gz");
   await expect(page.getByRole("link", { name: "SHA256" })).toHaveAttribute("href", "https://downloads.example.com/tidb.sha256");
   const syncImage = page.getByRole("link", { name: "[🧪] Sync image", exact: true });
   await expect(syncImage).toHaveAttribute("href", build.status.buildReport.images[0].syncURL);

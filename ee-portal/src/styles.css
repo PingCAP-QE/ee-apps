@@ -258,7 +258,7 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 .status-dot.MuiChip-icon { display: inline-block; width: 6px; height: 6px; margin-left: 8px; color: inherit; background: currentColor; border-radius: 50%; }
 
 .build-detail { display: grid; grid-template-columns: minmax(0, 2fr) minmax(245px, 1fr); gap: 16px; align-items: start; }
-.build-results { display: grid; gap: 16px; }
+.build-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .detail-panel { padding: 16px; overflow-wrap: anywhere; }
 .detail-panel dl { margin: 0; }
 .detail-panel dt { color: var(--mui-palette-text-secondary); font-size: .8rem; margin-top: 10px; }
@@ -312,7 +312,28 @@ a:focus-visible { outline: 2px solid var(--mui-palette-primary-main); outline-of
 .artifact-image .copy-value { flex: 1 1 310px; min-width: 0; }
 .artifact-image .external-link { gap: 4px; font-size: .8125rem; }
 .artifact-path { color: var(--mui-palette-text-secondary); }
-.artifact-section .row-meta { gap: 4px 14px; }
+.binary-row { display: flex; align-items: center; gap: 4px; }
+.binary-row + .binary-row { margin-top: 6px; }
+.checksum-badge {
+  font: bold .6875rem/1.25 var(--mono);
+  padding: 1px 3px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+.binary-name { min-width: 0; flex: 1; }
+.binary-name > code { display: block; }
+.binary-name a {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: .8125rem;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.binary-name a:hover, .binary-name a:focus-visible { text-decoration-color: currentColor; }
 
 @media (max-width: 680px) {
   .build-table-scroll { display: none; }
