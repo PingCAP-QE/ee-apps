@@ -66,6 +66,7 @@ def run_materialize_resource_serving(
     publication_complete=None,
     publication_guard=None,
     defer_until_attribution: bool = False,
+    force: bool = False,
 ) -> MaterializeResourceServingSummary:
     """Stage and publish each daily source window independently.
 
@@ -82,6 +83,8 @@ def run_materialize_resource_serving(
         raise ValueError(f"unsupported resource serving basis: {basis!r}")
     if (vendor is None) != (account_id is None):
         raise ValueError("vendor and account_id must be supplied together")
+    if force and vendor is None:
+        raise ValueError('Forced repair requires an exact vendor/account scope')
 
     version = materialization_version or (now or datetime.now(UTC)).strftime(
         "resource_%Y%m%dT%H%M%S%f"
@@ -129,6 +132,9 @@ def run_materialize_resource_serving(
                         LOG.warning('Skipping public billing scope in legacy materializer')
                         continue
                 current_state = resource_current.load(connection, current_w) if resource_current.enabled() else None
+                if (current_state is not None and not dry_run and not force and not publication_complete
+                        and resource_current.current_certificate(connection, current_state) is not None):
+                    continue
                 if (defer_until_attribution and current_state is not None
                         and current_state['mode'] == 'live' and current_state['writer']['phase'] != 'rolled_back'
                         and all(current_state['inputs'].get(k, {}).get('status') == 'complete' for k in ('S', 'D'))

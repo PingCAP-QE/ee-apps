@@ -47,6 +47,8 @@ def run_sync_aws_kubernetes_workload_allocations(
     usage_end_date: date,
     dry_run: bool = False,
     batch_size: int = 1_000,
+    transaction_guard=None,
+    on_complete=None,
 ) -> SyncAwsKubernetesWorkloadAllocationsSummary:
     """Publish conservative EKS allocation facts from normalized AWS split-cost data."""
     if usage_start_date > usage_end_date:
@@ -130,6 +132,8 @@ def run_sync_aws_kubernetes_workload_allocations(
             usage_end_date=usage_end_date,
             dry_run=dry_run,
             batch_size=batch_size,
+            transaction_guard=transaction_guard,
+            on_complete=on_complete,
         )
         if not dry_run:
             with engine.begin() as connection:
@@ -245,12 +249,19 @@ def replace_aws_kubernetes_workload_allocations(
     usage_end_date: date,
     dry_run: bool,
     batch_size: int,
+    transaction_guard=None,
+    on_complete=None,
 ) -> int:
     if workload_source_row_count <= 0:
         LOG.warning(
             "skipped AWS Kubernetes allocation replacement because no EKS workload source rows were found",
             extra={"account_id": account_id, "usage_start_date": usage_start_date, "usage_end_date": usage_end_date},
         )
+        if on_complete and not dry_run:
+            with engine.begin() as connection:
+                if transaction_guard:
+                    transaction_guard(connection)
+                on_complete(connection)
         return 0
     if dry_run:
         return 0
@@ -258,6 +269,8 @@ def replace_aws_kubernetes_workload_allocations(
     rows_written = 0
     batch: list[dict[str, Any]] = []
     with engine.begin() as connection:
+        if transaction_guard:
+            transaction_guard(connection)
         assert_legacy_scope(connection, 'aws', account_id, usage_start_date, usage_end_date)
         connection.execute(
             _DELETE_ALLOCATIONS_FOR_USAGE_DATES,
@@ -276,6 +289,8 @@ def replace_aws_kubernetes_workload_allocations(
         if batch:
             _write_rows(connection, batch)
             rows_written += len(batch)
+        if on_complete:
+            on_complete(connection)
     return rows_written
 
 

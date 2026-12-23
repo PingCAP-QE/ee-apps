@@ -203,7 +203,7 @@ def run_sync_tencent_billing_summary(
             touched_usage_dates.update(usage_dates)
             outer_rows_seen += int(evidence["outer_row_count"])
             component_rows_seen += int(evidence["component_row_count"])
-            rows_written += int(evidence["component_row_count"])
+            rows_written += int(evidence.get('source_rows_written', evidence['component_row_count']))
             next_day += timedelta(days=1)
 
         if not explicit_range:
@@ -227,7 +227,7 @@ def run_sync_tencent_billing_summary(
                 completed_days.append(date.fromisoformat(str(evidence["bill_day"])))
                 outer_rows_seen += int(evidence["outer_row_count"])
                 component_rows_seen += int(evidence["component_row_count"])
-                rows_written += int(evidence["component_row_count"])
+                rows_written += int(evidence.get('source_rows_written', evidence['component_row_count']))
 
             _reconcile_closed_months(
                 engine,
@@ -269,6 +269,36 @@ def run_sync_tencent_billing_summary(
         touched_usage_dates=tuple(sorted(touched_usage_dates)),
         dry_run=False,
     )
+
+
+def resume_current_bill_day(engine, *, settings, scope):
+    """Resume the original durable bill-day checkpoint, never today's schedule."""
+    if not resource_current.enabled() or not isinstance(scope, dict) or scope.get('account') != settings.account_id:
+        raise resource_current.CurrentConflict('Tencent recovery requires its exact source scope')
+    day = date.fromisoformat(scope['bill_day'])
+    prefix = source_job_name(JOB_NAME, vendor=VENDOR, account_id=settings.account_id)
+    with engine.connect() as c:
+        candidates = c.execute(text('SELECT job_name,watermark_json FROM cost_job_state '
+            'WHERE job_name=:base OR SUBSTR(job_name,1,:length)=:prefix'),
+            {'base': prefix, 'prefix': prefix+':range:', 'length': len(prefix+':range:')}).mappings()
+        matches = []
+        for row in candidates:
+            watermark = state_store._parse_watermark(row['watermark_json'])
+            if watermark.get('inflight_bill_day') == str(day) and watermark.get('account_id') == settings.account_id:
+                matches.append((row['job_name'], watermark))
+    if len(matches) != 1:
+        raise resource_current.CurrentConflict('Tencent original bill-day checkpoint is absent or ambiguous')
+    name, watermark = matches[0]
+    result = _current_import_bill_day(engine, state_job_name=name, watermark=watermark, bill_day=day,
+        settings=settings, fetch_page=fetch_tencent_bill_detail_page, sleep=time.sleep,
+        completed_at=datetime.now(UTC), queue_attribution=True)
+    with engine.begin() as c:
+        current = state_store.get_job_state(c, name, for_update=True)
+        if current.watermark != watermark:
+            raise resource_current.CurrentConflict('Tencent original checkpoint superseded after source recovery')
+        # Only this bill day was resumed, not the schedule's month verification.
+        state_store.mark_job_failed(c, name, watermark, 'bill-day recovered; scheduled verification remains due')
+    return result
 
 
 def require_complete_tencent_raw_input(connection: Connection, *, account_id: str) -> None:
@@ -435,6 +465,8 @@ def _import_bill_day(
                     account_id=settings.account_id,
                     bill_day=bill_day,
                 )
+                if isinstance(engine, SourceEngine) and engine.manifest is not None:
+                    usage_dates = tuple(date.fromisoformat(w['usage_date']) for w in engine.manifest)
                 if queue_attribution:
                     enqueue_days(connection, VENDOR, settings.account_id, usage_dates)
                 pending = dict(watermark.get("pending_verification") or {})
@@ -462,6 +494,8 @@ def _import_bill_day(
             },
         )
         if final_page:
+            if isinstance(engine, SourceEngine):
+                usage_dates = tuple(engine.selected_days(usage_dates))
             return evidence, usage_dates
 
 
@@ -475,9 +509,14 @@ def _current_import_bill_day(engine, **options):
     with tempfile.TemporaryFile('w+b') as spool:
         positions = {}
         offset, context = 0,None
+        expected_total = None
+        outer_count = 0
         while True:
             page = _fetch_with_retry(options['fetch_page'],bill_day=day,offset=offset,
                 limit=settings.page_size,context=context,need_record_num=offset==0,sleep=options['sleep'])
+            if offset == 0:
+                expected_total = page.total
+            outer_count += len(page.details)
             positions[offset] = spool.tell()
             pickle.dump(page,spool)
             for raw in expand_tencent_bill_details(page.details,expected_bill_day=day,account_id=settings.account_id):
@@ -487,16 +526,31 @@ def _current_import_bill_day(engine, **options):
                 break
             offset += len(page.details)
             context = page.context
+        if type(expected_total) is not int or expected_total < 0 or outer_count != expected_total:
+            raise resource_current.CurrentConflict('Tencent partition EOF/count is not authoritative')
         with engine.connect() as c:
             windows.update(_partition_usage_dates(c,account_id=settings.account_id,bill_day=day))
         if not windows:
             raise ValueError('Tencent source has no proven usage-date scope')
-        source.register([resource_current.window(VENDOR,settings.account_id,d) for d in sorted(windows)],
-            scope={'bill_day':str(day),'account':settings.account_id},
+        def normalized_rows():
+            for position in positions.values():
+                spool.seek(position)
+                page = pickle.load(spool)
+                for raw in expand_tencent_bill_details(page.details, expected_bill_day=day, account_id=settings.account_id):
+                    yield _normalize_summary_row(raw, preserve_source_row_hash=True)
+        source.register_changed([resource_current.window(VENDOR,settings.account_id,d) for d in sorted(windows)],
+            scope={'bill_day':str(day),'account':settings.account_id}, rows=normalized_rows(),
+            replacement=True, partitions=(day, day),
             detail_profile=({'profile':'tencent_ci','vendor':VENDOR,'account_id':settings.account_id,
                 'evidence':{'entrypoint':'sync_tencent_billing_summary','bill_day':str(day)}}
                 if settings.account_id==TENCENT_CI_SOURCE[1] else None))
         source.name,source.eof,source.currency = options['state_job_name'],True,'CNY'
+        # Only this full, EOF-frozen bill partition authorizes removal. Ordinary
+        # incremental upserts elsewhere retain their existing absence semantics.
+        with source.begin() as c:
+            c.execute(text('DELETE FROM cost_bq_export_summary_daily WHERE vendor=:vendor '
+                'AND account_id=:account_id AND export_partition_date=:bill_day'),
+                {'vendor': VENDOR, 'account_id': settings.account_id, 'bill_day': day})
         watermark = options['watermark']
         watermark.update(next_offset=0,context=None,outer_rows_written=0,component_rows_written=0,expected_total=None)
         def frozen_page(**request):
@@ -505,7 +559,8 @@ def _current_import_bill_day(engine, **options):
                 raise ValueError('Tencent replay asked for an unfrozen page')
             spool.seek(position)
             return pickle.load(spool)
-        return _import_bill_day(source,**{**options,'fetch_page':frozen_page})
+        evidence, usage_dates = _import_bill_day(source,**{**options,'fetch_page':frozen_page})
+        return {**evidence, 'source_rows_written': source.rows_written}, usage_dates
 
 
 def _verify_pending_days(
@@ -548,7 +603,7 @@ def _verify_pending_days(
             raise ValueError(f"Tencent D+5 probe returned no Total for {bill_day}")
 
         imported_count = int(evidence["outer_row_count"])
-        if probe.total > imported_count:
+        if probe.total > imported_count or (resource_current.enabled() and probe.total == imported_count):
             _start_inflight_day(
                 engine,
                 state_job_name=state_job_name,
@@ -574,7 +629,7 @@ def _verify_pending_days(
                 watermark=watermark,
                 bill_day=bill_day,
                 observed_total=probe.total,
-                status="replayed-increase",
+                status='verified-content' if probe.total == imported_count else 'replayed-increase',
             )
             verified.append(bill_day)
             continue

@@ -24,7 +24,8 @@ def enqueue_days(connection, vendor: str, account: str, days: Iterable[date]) ->
     # predecessor may not acknowledge the new work after it finishes publishing.
     prefix = _prefix(vendor, account)
     stamp = json.dumps({"generation": uuid4().hex})
-    days = sorted(set(days))
+    source = getattr(connection, 'source', None)
+    days = sorted(set(source.selected_days(days) if source is not None else days))
     rows = [{"name": prefix + day.isoformat(), "stamp": stamp} for day in days]
     if not rows:
         return
@@ -87,18 +88,13 @@ def drain_days(
             failed.append(day)
             continue
         try:
+            if resource_current.enabled():
+                from cost_insight.jobs.current_refresh import resume_window
+                resume_window(engine, resource_current.window(vendor, account, day),
+                              refresh=refresh, expected_generation=stamp)
+                continue
             result = refresh(day)
             expected_version = result if isinstance(result, str) else None
-            if resource_current.enabled():
-                w = resource_current.window(vendor, account, day)
-                with engine.connect() as connection:
-                    state = resource_current.load(connection, w)
-                    cert = connection.execute(text(f'SELECT * FROM {resource_current.PUBLICATION} WHERE '+resource_current.where()),w).mappings().one()
-                    request = {"W": w,"q": stamp,"s": state['inputs']['S']['generation'],
-                        "run": state['writer']['run'],"epoch": cert['refresh_epoch'],
-                        "r": cert['source_revision'],"output_digest": cert['output_digest']}
-                resource_current.acknowledge(engine,w,request)
-                continue
             with engine.begin() as connection:
                 generation = (
                     "json_extract(watermark_json, '$.generation')"

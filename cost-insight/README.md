@@ -36,6 +36,7 @@ Current design:
 - [Resource utilization V4 design (draft): one GetMonitorData read path for every billed machine](docs/resource-utilization-design-v4.md)
 - [Resource utilization runbook: opt-in rollout, replay and cleanup](docs/resource-utilization-operations.md)
 - [AWS EC2 CPU utilization: billing planner and shared worker](docs/aws-ec2-utilization.md)
+- [Current cost refresh: real changes, durable stage recovery and historical fences](docs/current-refresh-operations.md)
 - [Azure resource utilization: contracts, evidence and opt-in operations](docs/azure-resource-utilization-design.md)
 - [Azure UTC machine-day collection: source contract, Kafka messages and recovery limits](docs/azure-utilization-backfill.md)
 

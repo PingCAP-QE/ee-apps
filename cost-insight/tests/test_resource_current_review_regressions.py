@@ -373,14 +373,14 @@ def test_f3_f04_warehouse_still_rejects_non_authoritative_empty_input(schema,mon
         assert c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily')).scalar_one()==1
 
 
-def test_f3_real_split_aws_detail_running_blocks_successful_attribution(schema,monkeypatch):
+def test_f3_unfetched_split_aws_detail_cannot_complete_publication(schema,monkeypatch):
     from cost_insight.jobs import refresh_attribution_daily as attribution
     from cost_insight.jobs.sync_aws_unmatched_resources import run_sync_aws_unmatched_resources
     full_attribution_schema(schema)
     monkeypatch.setenv('COST_RESOURCE_SERVING_MODE','new')
     day=date(2026,12,1)
     source=AwsBillingSource(account_id=ACCOUNT,billing_table='synthetic.aws.split',schema_version=AWS_SPLIT_COST_SCHEMA_VERSION)
-    row={**_summary_row(str(day)),'currency':'USD','source_schema_version':AWS_SPLIT_COST_SCHEMA_VERSION}
+    row={**_summary_row(str(day)),'export_partition_date':str(day),'currency':'USD','source_schema_version':AWS_SPLIT_COST_SCHEMA_VERSION}
     run_sync_aws_billing_summary(schema,settings=AwsBillingSettings(account_id=ACCOUNT),source=source,account_id=ACCOUNT,
         export_partition_start=day,export_partition_end=day,fetch_rows=lambda **_:iter([row]))
     entered,release=threading.Event(),threading.Event()
@@ -406,7 +406,8 @@ def test_f3_real_split_aws_detail_running_blocks_successful_attribution(schema,m
                 start_date=day,end_date=day,tcms_allocation_table='resource_allocation')
         with schema.connect() as c:
             state=current.load(c,current.window('aws',ACCOUNT,day))
-            assert state['inputs']['D']['status']=='running'
+            # Change admission waits for the frozen fetch. No D EOF exists yet.
+            assert 'D' not in state['inputs']
             assert state['inputs']['A']['status']=='complete'
             assert not current.complete(c,state)
             assert c.execute(text(f'SELECT COUNT(*) FROM {current.PUBLICATION}')).scalar_one()==0

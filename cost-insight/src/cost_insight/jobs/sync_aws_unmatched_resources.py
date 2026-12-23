@@ -9,11 +9,12 @@ from datetime import date, timedelta
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from cost_insight.common.config import AwsBillingSettings
 from cost_insight.common.db_retry import replay_safe_transaction
-from cost_insight.jobs import state_store
+from cost_insight.jobs import resource_current, state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
 from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
@@ -65,6 +66,9 @@ def run_sync_aws_unmatched_resources(
     validate_guardrail: bool = True,
     source: AwsBillingSource | None = None,
     fetch_rows: RowFetcher | None = None,
+    transaction_guard=None,
+    on_complete=None,
+    allow_empty_replacement: bool = False,
 ) -> SyncAwsUnmatchedResourcesSummary:
     if usage_start_date > usage_end_date:
         raise ValueError("usage_start_date must be before or equal to usage_end_date")
@@ -101,6 +105,9 @@ def run_sync_aws_unmatched_resources(
     )
     if split_replacement_by_day and (not replace_existing_usage_dates or limit is not None):
         raise ValueError("Daily detail replacement requires a complete, unlimited split source")
+    if allow_empty_replacement and (not resource_current.enabled() or not split_replacement_by_day
+            or transaction_guard is None or usage_start_date != usage_end_date):
+        raise ValueError('Empty detail replacement requires exact guarded current daily source evidence')
     if split_replacement_by_day:
         watermark["run_id"] = uuid4().hex
     with engine.begin() as connection:
@@ -152,7 +159,16 @@ def run_sync_aws_unmatched_resources(
                     ]
                     _dump_spooled_row(row_spool, normalized)
                 if rows_seen == 0:
-                    raise ValueError("usage-date replacement source returned no rows")
+                    if not allow_empty_replacement:
+                        raise ValueError("usage-date replacement source returned no rows")
+                    with engine.begin() as connection:
+                        transaction_guard(connection)
+                        count = connection.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily '
+                            'WHERE vendor=:vendor AND account_id=:account_id AND usage_date=:day'),
+                            {'vendor': 'aws', 'account_id': account_id, 'day': usage_start_date}).scalar_one()
+                        if count:
+                            raise resource_current.CurrentConflict('Empty D contradicts nonempty complete S')
+                    day_starts = [(usage_start_date, 0, 0)]
 
                 def replace(rows, count, start, end):
                     return replace_unmatched_resource_usage_dates(
@@ -210,7 +226,7 @@ def run_sync_aws_unmatched_resources(
                     state = _detail_owner(connection, job_name, watermark, allow_succeeded=True)
                     if state.last_status == 'succeeded':
                         return  # Lost success ACK for this run; proceed to native publication.
-                if source_billing_account_id:
+                if source_billing_account_id and getattr(engine, 'selected', None) != set():
                     upsert_cost_source(
                         connection,
                         vendor="aws",

@@ -1,6 +1,4 @@
 """Real daily/recovery CLI regressions; only provider/config boundaries are synthetic."""
-from functools import partial
-
 import pytest
 from sqlalchemy import event, text
 
@@ -9,9 +7,6 @@ from cost_insight.jobs import cli, state_store
 from cost_insight.jobs import resource_current as current
 from cost_insight.jobs.daily_attribution import drain_days
 from cost_insight.jobs.job_keys import source_job_name
-from cost_insight.jobs.sync_aws_parent_residual_allocations import (
-    run_sync_aws_parent_residual_allocations,
-)
 from test_public_billing_current import current_engine as current_engine  # noqa: PLC0414
 from test_public_billing_current import pub_engine as pub_engine  # noqa: PLC0414
 from test_resource_current import recovery_cli
@@ -41,8 +36,8 @@ def test_aws_split_daily_cli_waits_for_a_then_publishes_and_acks(schema, monkeyp
     monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
     monkeypatch.setattr(summary, 'fetch_aws_split_cost_summary_rows', lambda **_: iter(rows))
     monkeypatch.setattr(detail, 'fetch_aws_split_cost_unmatched_resource_rows', lambda **_: iter(rows))
-    monkeypatch.setattr(cli, 'run_sync_aws_parent_residual_allocations',
-        partial(run_sync_aws_parent_residual_allocations, fetch_rows=lambda **_: iter(())))
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
     monkeypatch.setattr(cli, 'get_settings', lambda **_: load_settings({
         'COST_INSIGHT_DB_URL': 'sqlite+pysqlite:///:memory:', 'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'}))
     monkeypatch.setattr(cli, 'build_engine', lambda _: schema)
