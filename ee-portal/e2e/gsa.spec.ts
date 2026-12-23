@@ -144,7 +144,7 @@ test("GSA pilot navigation, logout and deep link boundaries", async ({page,reque
   await page.getByRole("link", {name:"GSA",exact:true}).click();
   await expect(page.getByRole("heading",{name:"GSA advisories"})).toBeVisible();
   await page.getByRole("button", {name:/Account:/}).click();
-  await expect(page.getByRole("menuitem",{name:/Sign out.*GSA/})).toHaveAttribute("href","/web/logout");
+  await expect(page.getByRole("menuitem",{name:"Sign out",exact:true})).toHaveAttribute("href","/web/logout");
   state.denied = true;
   await page.goto("/web/");
   await expect(page.getByRole("heading", {name:"My builds"})).toBeVisible();
