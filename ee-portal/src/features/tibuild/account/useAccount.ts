@@ -40,15 +40,20 @@ export function useAccountDisplayName(profile: Profile | undefined) {
     retry: false,
     queryFn: async ({ signal }): Promise<string | null> => {
       // Keep the bounded display lookup separate from TiBuild's session-expiring client.
-      const response = await fetch("/tibuild/api/v2/me", {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-        cache: "no-store", credentials: "same-origin", mode: "same-origin", redirect: "manual",
-      });
-      if (!response.ok) return null;
-      const candidate = await response.json();
-      return candidate?.email === email && typeof candidate?.name === "string"
-        ? candidate.name.trim() || null : null;
+      try {
+        const response = await fetch("/tibuild/api/v2/me", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+          cache: "no-store", credentials: "same-origin", mode: "same-origin", redirect: "manual",
+        });
+        if (!response.ok) return null;
+        const candidate = await response.json();
+        return candidate?.email === email && typeof candidate?.name === "string"
+          ? candidate.name.trim() || null : null;
+      } catch {
+        // Cache an unavailable name briefly so module switches do not retry a failed read.
+        return null;
+      }
     },
   });
-  return name || lookup.data;
+  return { name: name || lookup.data, loading: lookup.isLoading };
 }

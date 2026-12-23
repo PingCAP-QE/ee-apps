@@ -59,14 +59,16 @@ for (const { description, response } of [
   { description: "a different account", response: {json: {email: "other@example.org", name: "Other Account"}} },
   { description: "an expired session", response: {status: 401} },
   { description: "an account without a name", response: {json: {email: accountEmail}} },
+  { description: "a malformed response", response: {contentType: "text/html", body: "<html></html>"} },
+  { description: "a network error", response: undefined },
 ]) {
-  test(`shared Delivery keeps its verified email when TiBuild returns ${description}`, async ({page}) => {
+  test(`shared Delivery keeps its verified email after ${description} from TiBuild`, async ({page}) => {
     test.skip(!sharedDelivery, "requires shared Delivery");
     await mockDeliveryAccount(page, accountEmail);
-    await page.route("**/tibuild/api/v2/me", r => r.fulfill(response));
+    await page.route("**/tibuild/api/v2/me", r => response ? r.fulfill(response) : r.abort());
 
     await Promise.all([
-      page.waitForResponse("**/tibuild/api/v2/me", {timeout: 5_000}),
+      page.waitForRequest("**/tibuild/api/v2/me", {timeout: 5_000}),
       page.goto("/web/delivery/requests"),
     ]);
     await expect(page.getByText("No requests to show.")).toBeVisible();

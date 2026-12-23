@@ -464,6 +464,7 @@ test.describe("historical delivery links", () => {
     });
     await page.goto("/web/delivery/requests/aa01");
     await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Account: " + email, exact: true })).toBeVisible();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await page.getByRole("button", { name: "Approve", exact: true }).click();
     await page.getByRole("button", { name: "Confirm approval" }).click();

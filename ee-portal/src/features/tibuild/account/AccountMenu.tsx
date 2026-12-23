@@ -14,10 +14,10 @@ const logoutLabel = "Sign out of " + sessionApps.slice(0, -1).join(", ") + " and
 
 export function AccountMenu() {
   const profile = useAccount();
-  const name = useAccountDisplayName(profile.isSuccess ? profile.data : undefined);
+  const { name, loading } = useAccountDisplayName(profile.isSuccess ? profile.data : undefined);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
-  if (profile.isPending) return <Skeleton className="app-account" variant="rounded" width={112} height={30} />;
+  if (profile.isPending || loading) return <Skeleton className="app-account" variant="rounded" width={112} height={30} />;
   if (!profile.isSuccess) {
     return <>
       <Button className="app-account" size="small" onClick={() => void profile.refetch()}>Retry account</Button>
