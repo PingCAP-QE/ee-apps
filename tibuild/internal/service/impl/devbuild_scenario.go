@@ -10,6 +10,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/predicate"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 func normalizeBuildScenario(scenario *string, legacy *bool) (string, error) {
@@ -52,6 +53,9 @@ func requireScenarioRead(ctx context.Context, scenario string) error {
 		user, ok := identity.FromContext(ctx)
 		if !ok || user.Email == "" {
 			return &devbuild.DevBuildUnauthorizedError{Code: http.StatusUnauthorized, Message: "Login required to read GSA builds."}
+		}
+		if user.Browser && !tibuildidentity.FromGatewayBuildListener(ctx) {
+			return &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Use the authorized GSA builds endpoint."}
 		}
 	}
 	return nil

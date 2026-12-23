@@ -37,6 +37,18 @@ type Headers struct {
 
 type assertedKey struct{}
 
+type gatewayBuildListenerKey struct{}
+
+// WithGatewayBuildListener labels requests accepted by the listener reserved
+// for Gateway traffic authorized by authzd. No request header sets this flag.
+func WithGatewayBuildListener(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gatewayBuildListenerKey{}, true)
+}
+
+func FromGatewayBuildListener(ctx context.Context) bool {
+	return ctx.Value(gatewayBuildListenerKey{}) == true
+}
+
 // WithAsserted records the raw identity headers of a request without promoting
 // them to a principal. It exists so that logs and audit trails can show what a
 // caller claimed, even when that claim is not trusted.

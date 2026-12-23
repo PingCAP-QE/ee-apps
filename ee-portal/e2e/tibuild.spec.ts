@@ -41,8 +41,9 @@ async function mockAPI(page: Page, baseURL: string) {
   await page.route(new URL("/tibuild/api/v2/me", baseURL).href, (route) => route.fulfill({
     json: { name: "Alex Lin", email: build.meta.createdBy },
   }));
-  const devbuildURL = new URL("/tibuild/api/v2/devbuilds", baseURL);
-  await page.route(`${devbuildURL.href}**`, async (route) => {
+  const apiURL = new URL("/tibuild/api/v2/", baseURL);
+  await page.route((url) => url.origin === apiURL.origin &&
+    (url.pathname === apiURL.pathname + "devbuilds/capabilities" || url.pathname.startsWith(apiURL.pathname + "builds/")), async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/capabilities")) {
@@ -54,10 +55,11 @@ async function mockAPI(page: Page, baseURL: string) {
         },
       });
     }
-    if (path.endsWith(`/${gsaBuild.id}`)) return route.fulfill({ json: gsaBuild });
+    if (path.endsWith(`/${gsaBuild.id}`)) return path.includes("/gsa/")
+      ? route.fulfill({ json: gsaBuild }) : route.fulfill({ status: 404, json: {} });
     if (path.endsWith("/42")) return route.fulfill({ json: build });
     if (path.endsWith("/404")) return route.fulfill({ status: 404, json: { code: 404, message: "build not found" } });
-    if (url.searchParams.get("scenario") === "gsa") return route.fulfill({ json: [gsaBuild] });
+    if (path.endsWith("/builds/gsa")) return route.fulfill({ json: [gsaBuild] });
     if (url.searchParams.get("q") === "outcomes") {
       if (url.searchParams.get("page") === "2") return route.fulfill({
         json: [{ ...build, status: { status: "PROCESSING" } }],
@@ -86,7 +88,7 @@ test("the read-only rollout can exclude GSA builds independently", async ({ page
   test.skip(!holdBuilds);
   const requests: string[] = [];
   page.on("request", r => {
-    if (/\/gsa\/api\/|scenario=gsa/.test(r.url())) requests.push(r.url());
+    if (/\/gsa\/api\/|\/builds\/gsa/.test(r.url())) requests.push(r.url());
   });
   await page.goto("web/tibuild");
   await expect(page.getByRole("link", { name: "#42", exact: true }).first()).toBeVisible();
@@ -111,8 +113,7 @@ test("keeps ordinary and GSA build lists separate and returns to GSA from a shar
 
   const list = page.waitForRequest((request) => {
     const url = new URL(request.url());
-    return url.pathname === "/tibuild/api/v2/devbuilds" &&
-      url.searchParams.get("scenario") === "gsa" && url.searchParams.get("scope") === "mine";
+    return url.pathname === "/tibuild/api/v2/builds/gsa" && url.searchParams.get("scope") === "mine";
   });
   await scenarios.getByRole("link", { name: "GSA builds" }).click();
   await list;
@@ -126,7 +127,7 @@ test("keeps ordinary and GSA build lists separate and returns to GSA from a shar
   await search.fill("pull/7");
   await search.press("Enter");
   await gsa.click();
-  await expect(page).toHaveURL(/\/web\/tibuild\/2042\?q=pull%2F7$/);
+  await expect(page).toHaveURL(/\/web\/tibuild\/gsa\/2042\?q=pull%2F7$/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Build #2042" })).toBeVisible();
   await expect(page.getByRole("main").getByText("GSA", { exact: true })).toBeVisible();
@@ -238,7 +239,7 @@ test("calculates success rate from the current page of builds", async ({ page, b
   await page.getByRole("button", { name: "Next" }).click();
   await expect(summary.getByText("No completed builds")).toBeVisible();
   await expect(summary.getByText("—", { exact: true })).toBeVisible();
-  expect(Array.from(requested).sort()).toEqual(["devbuilds", "devbuilds/capabilities", "me"].map((path) => new URL(path, apiPrefix).pathname));
+  expect(Array.from(requested).sort()).toEqual(["builds/dev", "devbuilds/capabilities", "me"].map((path) => new URL(path, apiPrefix).pathname));
 });
 
 
@@ -365,7 +366,7 @@ const createCapabilities = {
 
 async function mockCreate(page: Page, respond: (route: Route) => Promise<void>) {
   await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
-  await page.route("**/api/v2/devbuilds", (route) => {
+  await page.route("**/api/v2/builds/dev", (route) => {
     if (route.request().method() === "POST") return respond(route);
     return route.fallback();
   });
@@ -378,6 +379,21 @@ async function chooseTiDB(dialog: Locator) {
   await dialog.getByRole("combobox", { name: /Product/ }).fill("TiDB");
   await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
 }
+
+test("uses the hotfix endpoint and reports a denied write", async ({ page }) => {
+  await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
+  await page.route("**/api/v2/builds/hotfix", (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 403, json: {} })
+    : route.fallback());
+  await page.goto("web/tibuild/hotfix");
+  await expect(page.getByRole("heading", { name: "Hotfix builds" })).toBeVisible();
+  await page.getByRole("button", { name: "New build" }).click();
+  const dialog = page.getByRole("dialog", { name: "New hotfix build" });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", { name: /Git ref/ }).fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect(dialog.getByText("You do not have permission to create a hotfix build.")).toBeVisible();
+});
 
 test("submits a GSA build from an advisory and rechecks that its PR is open", async ({ page }) => {
   test.skip(holdBuilds);
@@ -396,7 +412,7 @@ test("submits a GSA build from an advisory and rechecks that its PR is open", as
       { repository: "pingcap/tidb-ghsa-jjjj-kkkk-llll", advisoryId: "GHSA-jjjj-kkkk-llll", openPullRequestNumbers: [] },
     ] } }));
   await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
-  await page.route("**/api/v2/devbuilds", async (route) => {
+  await page.route("**/api/v2/builds/gsa", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     const body = route.request().postDataJSON();
     submitted.push(body);
@@ -440,11 +456,11 @@ test("submits a GSA build from an advisory and rechecks that its PR is open", as
   pullOpen = true;
   await create.click();
 
-  await expect(page).toHaveURL(/\/web\/tibuild\/2042$/);
+  await expect(page).toHaveURL(/\/web\/tibuild\/gsa\/2042$/);
   await expect(page.getByText("Build request submitted.")).toBeVisible();
   await expect(page.getByRole("link", { name: "GSA builds" })).toHaveAttribute("href", "/web/tibuild/gsa");
   expect(submitted).toEqual([{ request: {
-    scenario: "gsa", product: "tidb", edition: "community", platform: "linux",
+    product: "tidb", edition: "community", platform: "linux",
     githubRepo: gsaBuild.spec.githubRepo, gitRef: "pull/7",
   } }]);
 });
@@ -452,12 +468,12 @@ test("submits a GSA build from an advisory and rechecks that its PR is open", as
 test("validates dependent create inputs before submitting and opens the new build", async ({ page, baseURL }) => {
   const submitted: unknown[] = [];
   const dialog = await mockCreate(page, async (route) => {
-    expect(new URL(route.request().url()).pathname).toBe(new URL("/tibuild/api/v2/devbuilds", baseURL).pathname);
+    expect(new URL(route.request().url()).pathname).toBe(new URL("/tibuild/api/v2/builds/dev", baseURL).pathname);
     expect(route.request().headers()["x-tibuild-client"]).toBeUndefined();
     const body = route.request().postDataJSON();
     submitted.push(body);
     const created = { ...build, id: 1042, spec: { ...build.spec, ...body.request }, status: { status: "PENDING" } };
-    await page.route("**/api/v2/devbuilds/1042", (detail) => detail.fulfill({ json: created }));
+    await page.route("**/api/v2/builds/dev/1042", (detail) => detail.fulfill({ json: created }));
     await route.fulfill({ status: 201, json: created });
   });
   const create = dialog.getByRole("button", { name: "Create build", exact: true });
@@ -692,7 +708,7 @@ test("a denied detail refresh removes previously visible artifacts", async ({ pa
   await page.goto("web/tibuild/42");
   const artifact = page.getByText("ghcr.io/pingcap/tidb:test", { exact: true });
   await expect(artifact).toBeVisible();
-  await page.route("**/tibuild/api/v2/devbuilds/42", route => route.fulfill({ status: 403 }));
+  await page.route("**/tibuild/api/v2/builds/dev/42", route => route.fulfill({ status: 403 }));
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
   await expect(artifact).toHaveCount(0);
@@ -703,7 +719,7 @@ test("a denied list refresh hides cached builds without reporting an empty page"
   const link = page.getByRole("link", { name: "#42" });
   await link.click();
   await expect(page.getByRole("heading", { name: "Build #42" })).toBeVisible();
-  await page.route("**/tibuild/api/v2/devbuilds?*", route => route.fulfill({ status: 403 }));
+  await page.route("**/tibuild/api/v2/builds/dev?*", route => route.fulfill({ status: 403 }));
   await page.getByRole("link", { name: "Development builds" }).click();
   await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
   await expect(link).toHaveCount(0);

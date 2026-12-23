@@ -23,6 +23,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 // devbuild service example implementation.
@@ -251,7 +252,7 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	if authenticated && user.Browser {
 		product := p.Request.Product
 		legacyRepos := products.policy.Products[product].Repositories == nil
-		if err := validateBrowserCreate(p, products.capability(product), legacyRepos); err != nil {
+		if err := validateBrowserCreate(p, products.capability(product), legacyRepos, tibuildidentity.FromGatewayBuildListener(ctx)); err != nil {
 			return nil, err
 		}
 	}

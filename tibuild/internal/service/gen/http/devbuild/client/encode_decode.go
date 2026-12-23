@@ -76,6 +76,7 @@ func EncodeListRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.R
 // restored after having been read.
 // DecodeListResponse may return the following errors:
 //   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
+//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
 //   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
 //   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
 //   - error: internal error
@@ -129,6 +130,20 @@ func DecodeListResponse(decoder func(*http.Response) goahttp.Decoder, restoreBod
 				return nil, goahttp.ErrValidationError("devbuild", "list", err)
 			}
 			return nil, NewListBadRequest(&body)
+		case http.StatusForbidden:
+			var (
+				body ListForbiddenResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "list", err)
+			}
+			err = ValidateListForbiddenResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "list", err)
+			}
+			return nil, NewListForbidden(&body)
 		case http.StatusInternalServerError:
 			var (
 				body ListInternalServerErrorResponseBody
@@ -384,6 +399,7 @@ func (c *Client) BuildGetRequest(ctx context.Context, v any) (*http.Request, err
 // get endpoint. restoreBody controls whether the response body should be
 // restored after having been read.
 // DecodeGetResponse may return the following errors:
+//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
 //   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
 //   - "NotFound" (type *devbuild.DevBuildNotFoundError): http.StatusNotFound
 //   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
@@ -418,6 +434,20 @@ func DecodeGetResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody
 			}
 			res := NewGetDevBuildOK(&body)
 			return res, nil
+		case http.StatusForbidden:
+			var (
+				body GetForbiddenResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "get", err)
+			}
+			err = ValidateGetForbiddenResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "get", err)
+			}
+			return nil, NewGetForbidden(&body)
 		case http.StatusInternalServerError:
 			var (
 				body GetInternalServerErrorResponseBody
@@ -528,6 +558,7 @@ func EncodeListByScenarioRequest(encoder func(*http.Request) goahttp.Encoder) fu
 // body should be restored after having been read.
 // DecodeListByScenarioResponse may return the following errors:
 //   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
+//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
 //   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
 //   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
 //   - error: internal error
@@ -581,6 +612,20 @@ func DecodeListByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, 
 				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
 			}
 			return nil, NewListByScenarioBadRequest(&body)
+		case http.StatusForbidden:
+			var (
+				body ListByScenarioForbiddenResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "listByScenario", err)
+			}
+			err = ValidateListByScenarioForbiddenResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
+			}
+			return nil, NewListByScenarioForbidden(&body)
 		case http.StatusInternalServerError:
 			var (
 				body ListByScenarioInternalServerErrorResponseBody
@@ -793,6 +838,7 @@ func (c *Client) BuildGetByScenarioRequest(ctx context.Context, v any) (*http.Re
 // devbuild getByScenario endpoint. restoreBody controls whether the response
 // body should be restored after having been read.
 // DecodeGetByScenarioResponse may return the following errors:
+//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
 //   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
 //   - "NotFound" (type *devbuild.DevBuildNotFoundError): http.StatusNotFound
 //   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
@@ -827,6 +873,20 @@ func DecodeGetByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, r
 			}
 			res := NewGetByScenarioDevBuildOK(&body)
 			return res, nil
+		case http.StatusForbidden:
+			var (
+				body GetByScenarioForbiddenResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "getByScenario", err)
+			}
+			err = ValidateGetByScenarioForbiddenResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "getByScenario", err)
+			}
+			return nil, NewGetByScenarioForbidden(&body)
 		case http.StatusInternalServerError:
 			var (
 				body GetByScenarioInternalServerErrorResponseBody

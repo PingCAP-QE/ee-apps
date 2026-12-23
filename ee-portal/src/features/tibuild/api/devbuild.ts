@@ -1,22 +1,39 @@
 import { expireSession, isSessionExpired } from "../../../shared/api/session";
 import { APIError, api, read } from "./client";
 import type { components, operations } from "./schema";
+import { gsaBuildsEnabled, type BuildScenario } from "../devbuild/buildScenarios";
 
 export type DevBuild = components["schemas"]["DevBuild"];
 export type BuildStatus = DevBuild["status"]["status"];
 export type PipelineStatus = components["schemas"]["TektonPipeline"]["status"];
 export type BuildCapability = components["schemas"]["DevBuildProductCapability"];
-export type CreateBuildRequest = NonNullable<operations["devbuild/create"]["requestBody"]>["content"]["application/json"]["request"];
-export type BuildQuery = NonNullable<operations["devbuild/list"]["parameters"]["query"]>;
+export type CreateBuildRequest = NonNullable<operations["devbuild/createByScenario"]["requestBody"]>["content"]["application/json"]["request"];
+export type BuildQuery = NonNullable<operations["devbuild/listByScenario"]["parameters"]["query"]>;
 
-export async function listBuilds(query: BuildQuery, signal: AbortSignal): Promise<DevBuild[]> {
-  return read(await api.GET("/api/v2/devbuilds", { params: { query }, signal })) ?? [];
+export async function listBuilds(scenario: BuildScenario, query: BuildQuery, signal: AbortSignal): Promise<DevBuild[]> {
+  return read(await api.GET("/api/v2/builds/{scenario}", { params: { path: { scenario }, query }, signal })) ?? [];
 }
 
-export async function getBuild(id: number, signal: AbortSignal): Promise<DevBuild> {
-  const build = read(await api.GET("/api/v2/devbuilds/{id}", { params: { path: { id } }, signal }));
+async function getScenarioBuild(scenario: BuildScenario, id: number, signal: AbortSignal): Promise<DevBuild> {
+  const build = read(await api.GET("/api/v2/builds/{scenario}/{id}", { params: { path: { scenario, id } }, signal }));
   if (!build) throw new Error("The server returned no build data.");
   return build;
+}
+
+export async function getBuild(id: number, signal: AbortSignal, scenario?: BuildScenario): Promise<DevBuild> {
+  if (scenario) return getScenarioBuild(scenario, id, signal);
+  // Older links carry only the shared build ID. Resolve them through the typed
+  // endpoints without treating a network failure as a missing build.
+  const scenarios: BuildScenario[] = gsaBuildsEnabled ? ["dev", "hotfix", "gsa"] : ["dev", "hotfix"];
+  for (const candidate of scenarios) {
+    try {
+      return await getScenarioBuild(candidate, id, signal);
+    } catch (error) {
+      if (!(error instanceof APIError) ||
+          (error.status !== 404 && !(candidate === "gsa" && error.status === 403))) throw error;
+    }
+  }
+  throw new APIError(404, "The requested build could not be found.");
 }
 
 export async function getBuildCapabilities(signal: AbortSignal) {
@@ -43,18 +60,19 @@ async function verifyAccount(expected: string | undefined) {
   }
 }
 
-export async function createBuild(request: CreateBuildRequest, expectedEmail: string | undefined): Promise<DevBuild> {
+export async function createBuild(scenario: BuildScenario, request: CreateBuildRequest, expectedEmail: string | undefined): Promise<DevBuild> {
   if (!navigator.onLine) throw new APIError(0, "You are offline. No build request was sent.");
   await verifyAccount(expectedEmail);
   if (isSessionExpired()) throw new APIError(401, "Session expired.");
-  const result = await api.POST("/api/v2/devbuilds", {
+  const result = await api.POST("/api/v2/builds/{scenario}", {
     // With no-referrer and same-origin mode, WebKit sends Origin: null.
     // Send only the origin on this write, never the page path or query.
     referrerPolicy: "strict-origin",
+    params: { path: { scenario } },
     body: { request },
   });
   const build = read(result, result.response.status === 403
-    ? "You do not have permission to create a development build."
+    ? `You do not have permission to create a ${scenario === "dev" ? "development" : scenario === "gsa" ? "GSA" : "hotfix"} build.`
     : undefined);
   if (!build || !Number.isSafeInteger(build.id) || build.id <= 0) {
     throw new Error("The server did not return a build ID.");

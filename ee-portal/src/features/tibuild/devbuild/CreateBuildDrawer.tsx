@@ -13,11 +13,12 @@ import {
   type BuildDraft, type BuildFormField, type FormErrors, type RefKind,
 } from "./createBuildForm";
 import { LoadError } from "./BuildUI";
-import { buildScenarios } from "./buildScenarios";
+import { buildScenarios, type BuildScenario } from "./buildScenarios";
 
 const advancedFields: readonly BuildFormField[] = ["githubRepo", "version", "pluginGitRef", "builderImg"];
 
-export function CreateBuildDrawer({ selection, products, optionsError, retryOptions, onClose, onCreated }: {
+export function CreateBuildDrawer({ scenario, selection, products, optionsError, retryOptions, onClose, onCreated }: {
+  scenario: BuildScenario;
   selection?: GSABuildSelection;
   optionsError: Error | null;
   retryOptions: () => void;
@@ -32,13 +33,12 @@ export function CreateBuildDrawer({ selection, products, optionsError, retryOpti
   const [remoteErrors, setRemoteErrors] = useState<FormErrors>({});
   const product = products.find(({ id }) => id === draft.product);
   const account = useAccount();
-  const scenario = selection ? "gsa" : "dev";
   const upstreams = editionRepositories(product, draft.edition);
   const editions = selection ? gsaEditions(product, selection.source.upstream) : product?.editions ?? [];
   const mutation = useMutation({
     mutationFn: async (request: CreateBuildRequest) => {
       if (selection) await verifyGSABuildSelection(selection);
-      return createBuild(request, account.data?.email);
+      return createBuild(scenario, request, account.data?.email);
     },
     retry: false,
     networkMode: "always",
@@ -112,7 +112,7 @@ export function CreateBuildDrawer({ selection, products, optionsError, retryOpti
     }}>
       <Box component="form" className="create-build-form" noValidate onSubmit={submit} aria-busy={mutation.isPending}>
         <header className="create-build-heading">
-          <h2 id="create-build-heading">{selection ? "New GSA build" : "New development build"}</h2>
+          <h2 id="create-build-heading">{scenario === "gsa" ? "New GSA build" : scenario === "hotfix" ? "New hotfix build" : "New development build"}</h2>
           <IconButton aria-label="Close create build" disabled={mutation.isPending} onClick={close}><CloseRounded /></IconButton>
         </header>
         <div className="create-build-fields">

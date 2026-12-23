@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("portal owns /web and the explicit TiBuild prefix survives refresh", async ({page}) => {
   await page.route("**/tibuild/api/v2/me", r => r.fulfill({json:{email:"pilot@example.org"}}));
-  await page.route("**/tibuild/api/v2/devbuilds**", r => r.fulfill(r.request().url().endsWith("/123") ? {status:404, json:{}} : {json:[]}));
+  await page.route("**/tibuild/api/v2/builds/**", r => r.fulfill(r.request().url().endsWith("/123") ? {status:404, json:{}} : {json:[]}));
   for (const url of ["/web", "/web/"]) {
     await page.goto(url);
     await expect(page.getByRole("link", {name:"EE Portal"})).toBeVisible();
@@ -11,7 +11,7 @@ test("portal owns /web and the explicit TiBuild prefix survives refresh", async 
   await page.goto("/web/tibuild/new");
   await expect(page.getByRole("dialog", {name:"New development build"})).toBeVisible();
   await page.goto("/web/tibuild/123");
-  const request = page.waitForRequest("**/tibuild/api/v2/devbuilds/123");
+  const request = page.waitForRequest("**/tibuild/api/v2/builds/dev/123");
   await page.reload();
   expect((await request).method()).toBe("GET");
 });
@@ -19,7 +19,7 @@ test("portal owns /web and the explicit TiBuild prefix survives refresh", async 
 test("static server only falls back for known pages", async ({request}) => {
   test.skip(!process.env.PORTAL_URL, "Nginx container");
   for (const path of [
-    "/web", "/web/", "/web/tibuild", "/web/tibuild/123", "/web/tibuild/new", "/web/tibuild/gsa",
+    "/web", "/web/", "/web/tibuild", "/web/tibuild/123", "/web/tibuild/new", "/web/tibuild/gsa", "/web/tibuild/gsa/123", "/web/tibuild/hotfix", "/web/tibuild/hotfix/new", "/web/tibuild/hotfix/123",
     "/web/delivery/new", "/web/delivery/requests/test-id", "/web/delivery/pending",
     "/web/gsa", "/web/gsa/snapshots", "/web/gsa/policies", "/web/github/policies", "/web/github/permissions",
   ]) {

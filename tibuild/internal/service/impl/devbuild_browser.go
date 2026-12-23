@@ -9,11 +9,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos bool) error {
+func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos, gatewayBuild bool) error {
 	spec := p.Request
-	if spec.Scenario != nil && *spec.Scenario != "dev" {
+	scenario := derefString(spec.Scenario)
+	if spec.Scenario != nil && scenario != config.ScenarioDev && !gatewayBuild {
 		return devbuildFieldError("scenario", "This browser form currently supports development builds only.")
 	}
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
@@ -34,7 +36,7 @@ func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuild
 	if edition == "" {
 		edition = options.DefaultEdition
 	}
-	if legacyRepos && repo != "" && slices.Contains(options.Editions, edition) && !repositoryListed(editionRepositories(options, edition), repo) {
+	if legacyRepos && scenario != config.ScenarioGSA && repo != "" && slices.Contains(options.Editions, edition) && !repositoryListed(editionRepositories(options, edition), repo) {
 		return devbuildFieldError("githubRepo", "Choose a repository supported by this product.")
 	}
 	if !validBrowserGitRef(spec.GitRef) {

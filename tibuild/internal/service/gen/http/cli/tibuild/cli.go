@@ -640,7 +640,7 @@ func devbuildCreateUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create --body '{\n      \"createdBy\": \"barton_aufderhar@schinnerkub.net\",\n      \"request\": {\n         \"buildEnv\": \"Sunt occaecati delectus officia.\",\n         \"builderImg\": \"Rerum molestiae dolore vero optio quam et.\",\n         \"edition\": \"fips\",\n         \"features\": \"Qui libero alias.\",\n         \"gitHash\": \"Numquam dignissimos praesentium ipsum.\",\n         \"gitRef\": \"Corrupti laborum corporis.\",\n         \"githubRepo\": \"Aliquid quas id facere dignissimos unde cupiditate.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"darwin/amd64\",\n         \"pluginGitRef\": \"Labore repellendus quia.\",\n         \"product\": \"drainer\",\n         \"productBaseImg\": \"Soluta debitis.\",\n         \"productDockerfile\": \"Et natus rem.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Velit debitis consequatur eum.\",\n         \"version\": \"Quidem est eos laboriosam facilis.\"\n      }\n   }' --dryrun false")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create --body '{\n      \"createdBy\": \"malachi@littel.name\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }' --dryrun true")
 }
 
 func devbuildGetUsage() {
@@ -694,7 +694,7 @@ func devbuildListByScenarioUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list-by-scenario --scenario \"hotfix\" --page 6632725072223701480 --page-size 3293059352800550959 --sort \"updatedAt\" --direction \"asc\" --created-by \"Eligendi accusamus praesentium numquam repudiandae maxime eum.\" --scope \"all\" --status \"PENDING\" --product \"Et nesciunt asperiores ut fuga sunt.\" --q \"Saepe saepe in.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list-by-scenario --scenario \"dev\" --page 4066817901995278490 --page-size 5579961550688467939 --sort \"updatedAt\" --direction \"desc\" --created-by \"Non sint.\" --scope \"mine\" --status \"FAILURE\" --product \"Totam inventore repellendus qui.\" --q \"Voluptatem ad facere quae neque.\"")
 }
 
 func devbuildCreateByScenarioUsage() {
@@ -716,7 +716,7 @@ func devbuildCreateByScenarioUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create-by-scenario --body '{\n      \"createdBy\": \"diego@whiteortiz.net\",\n      \"request\": {\n         \"buildEnv\": \"Sunt occaecati delectus officia.\",\n         \"builderImg\": \"Rerum molestiae dolore vero optio quam et.\",\n         \"edition\": \"fips\",\n         \"features\": \"Qui libero alias.\",\n         \"gitHash\": \"Numquam dignissimos praesentium ipsum.\",\n         \"gitRef\": \"Corrupti laborum corporis.\",\n         \"githubRepo\": \"Aliquid quas id facere dignissimos unde cupiditate.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"darwin/amd64\",\n         \"pluginGitRef\": \"Labore repellendus quia.\",\n         \"product\": \"drainer\",\n         \"productBaseImg\": \"Soluta debitis.\",\n         \"productDockerfile\": \"Et natus rem.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Velit debitis consequatur eum.\",\n         \"version\": \"Quidem est eos laboriosam facilis.\"\n      }\n   }' --scenario \"dev\" --dryrun false")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create-by-scenario --body '{\n      \"createdBy\": \"lester.glover@botsforddietrich.com\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }' --scenario \"hotfix\" --dryrun false")
 }
 
 func devbuildGetByScenarioUsage() {
@@ -756,7 +756,7 @@ func devbuildRerunUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --id 1 --dryrun false")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --id 1 --dryrun true")
 }
 
 // hotfixUsage displays the usage of the hotfix command and its subcommands.

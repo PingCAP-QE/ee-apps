@@ -20,7 +20,7 @@ const request = {
 const api = "/dl/grants/api/v1";
 async function setup(page: Page, approver = false) {
   await page.route("**/tibuild/api/v2/me", (r) => r.fulfill({ json: { email } }));
-  await page.route("**/tibuild/api/v2/devbuilds**", (r) => r.fulfill({ json: [] }));
+  await page.route("**/tibuild/api/v2/builds/**", (r) => r.fulfill({ json: [] }));
   await page.route("**" + api + "/**", (r) => {
     const path = new URL(r.request().url()).pathname.slice(api.length);
     if (path === "/me")
@@ -38,7 +38,7 @@ test.describe("Delivery", () => {
   test("build artifacts are selected explicitly and only sent once", async ({ page }) => {
     await setup(page);
     const writes: unknown[] = [];
-    await page.route("**/tibuild/api/v2/devbuilds/42", (r) =>
+    await page.route("**/tibuild/api/v2/builds/dev/42", (r) =>
       r.fulfill({
         json: {
           id: 42,

@@ -2,6 +2,43 @@ name: Unified authorization model v1
 model_file: ../models/authorization.fga
 
 tests:
+  - name: scenario browser grants are independent from general build access
+    tuples:
+      - user: user:gsa-builder
+        relation: browser_builder
+        object: tibuild_scenario:gsa
+      - user: user:hotfix-builder
+        relation: browser_builder
+        object: tibuild_scenario:hotfix
+      - user: user:ordinary-builder
+        relation: caller
+        object: capability:tibuild.devbuild.create
+    check:
+      - user: user:gsa-builder
+        object: tibuild_scenario:gsa
+        assertions:
+          access: true
+      - user: user:gsa-builder
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: false
+      - user: user:hotfix-builder
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: true
+      - user: user:hotfix-builder
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false
+      - user: user:ordinary-builder
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false
+      - user: user:ordinary-builder
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: false
+
   - name: project owner is directly authorized to rerun a build
     tuples:
       - user: user:alice

@@ -13,7 +13,7 @@ export function Overview() {
   const account = useAccount();
   const recent = useQuery({
     queryKey: ["devbuilds", "recent", account.data?.email],
-    queryFn: ({ signal }) => listBuilds({ scope: "mine", page: 1, pageSize: 5, sort: "createdAt", direction: "desc" }, signal),
+    queryFn: ({ signal }) => listBuilds("dev", { scope: "mine", page: 1, pageSize: 5, sort: "createdAt", direction: "desc" }, signal),
     enabled: account.isSuccess,
     refetchInterval: ({ state }) => state.data?.some(row => isActiveBuild(row.status.status)) ? 10000 : false,
   });

@@ -107,7 +107,6 @@ export function toCreateBuildRequest(draft: BuildDraft, selection?: GSABuildSele
     product: draft.product as CreateBuildRequest["product"],
     edition: draft.edition as CreateBuildRequest["edition"],
     platform: draft.platform as CreateBuildRequest["platform"],
-    scenario: selection ? "gsa" : undefined,
     gitRef: selection ? `pull/${selection.pullNumber}` : normalizedGitRef(draft.kind, draft.gitRef)!,
     githubRepo: selection?.source.repository ?? (draft.githubRepo || undefined),
     version: draft.version.trim() || undefined,

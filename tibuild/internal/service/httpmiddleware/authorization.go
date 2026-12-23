@@ -2,18 +2,37 @@ package httpmiddleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 var (
 	devbuildCreatePattern = http.MethodPost + " " + devbuildsvr.CreateDevbuildPath()
 	scenarioCreatePattern = http.MethodPost + " " + devbuildsvr.CreateByScenarioDevbuildPath("{scenario}")
 	devScenarioCreatePath = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioDev)
+	gsaScenarioPath       = devbuildsvr.ListByScenarioDevbuildPath(config.ScenarioGSA)
+	hotfixScenarioPath    = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
+	scenarioListPattern   = http.MethodGet + " " + devbuildsvr.ListByScenarioDevbuildPath("{scenario}")
+	scenarioGetPattern    = http.MethodGet + " " + strings.TrimSuffix(devbuildsvr.GetByScenarioDevbuildPath("{scenario}", 0), "/0") + "/{id}"
 )
+
+func restrictedBrowserBuild(r *http.Request) bool {
+	switch {
+	case r.Pattern == scenarioCreatePattern:
+		return r.URL.Path == gsaScenarioPath || r.URL.Path == hotfixScenarioPath
+	case r.Pattern == scenarioListPattern:
+		return r.URL.Path == gsaScenarioPath
+	case r.Pattern == scenarioGetPattern:
+		return strings.HasPrefix(r.URL.Path, gsaScenarioPath+"/")
+	default:
+		return false
+	}
+}
 
 func browserDevbuildCreate(r *http.Request) bool {
 	return r.Pattern == devbuildCreatePattern ||
@@ -27,6 +46,18 @@ func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler
 	return func(next http.Handler) http.Handler {
 		authorize := authz.LiveMiddleware(policy, next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tibuildidentity.FromGatewayBuildListener(r.Context()) {
+				if !restrictedBrowserBuild(r) {
+					http.NotFound(w, r)
+					return
+				}
+				if user, ok := identity.FromContext(r.Context()); !ok || !user.Browser {
+					http.Error(w, "Verified browser identity required.", http.StatusUnauthorized)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			if user, ok := identity.FromContext(r.Context()); ok && user.Browser && browserDevbuildCreate(r) {
 				next.ServeHTTP(w, r)
 				return

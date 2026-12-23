@@ -12,6 +12,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
+	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/require"
 	goahttp "goa.design/goa/v3/http"
@@ -129,6 +130,15 @@ func TestBuildPathsHTTPContract(t *testing.T) {
 			if tc.scenario == "gsa" {
 				call(t, t.Context(), http.MethodGet, path, "", http.StatusUnauthorized)
 				call(t, t.Context(), http.MethodGet, legacyPath+"?scenario=gsa", "", http.StatusUnauthorized)
+				browser := identity.WithUser(t.Context(), identity.User{Email: "reader@pingcap.com", Browser: true})
+				idPath := fmt.Sprintf("/%d", created[0].ID)
+				call(t, browser, http.MethodGet, legacyPath+"?scenario=gsa", "", http.StatusForbidden)
+				call(t, browser, http.MethodGet, legacyPath+idPath, "", http.StatusForbidden)
+				call(t, browser, http.MethodGet, path+idPath, "", http.StatusForbidden)
+				gateway := tibuildidentity.WithGatewayBuildListener(browser)
+				call(t, gateway, http.MethodGet, path, "", http.StatusOK)
+				call(t, gateway, http.MethodGet, path+idPath, "", http.StatusOK)
+				call(t, gateway, http.MethodPost, path, makeBody(""), http.StatusOK)
 			}
 			if tc.oldID != 0 {
 				call(t, ctx, http.MethodGet, fmt.Sprintf("%s/%d", path, tc.oldID), "", http.StatusOK)
