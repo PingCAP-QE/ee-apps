@@ -23,14 +23,19 @@ function Revision({policy:p}: {policy:Policy}) {
   const [revision,setRevision] = useState("");
   const [lease,setLease] = useState(String(p.leaseSeconds));
   const [renew,setRenew] = useState(String(p.renewBefore));
+  const changedLease = lease !== String(p.leaseSeconds);
+  const positiveSeconds = /^[1-9]\d*$/;
   const error = !/^[a-zA-Z0-9][\w.-]{0,99}$/.test(revision) || revision===p.revision ?
     "Enter a different revision using letters, numbers, dots, dashes or underscores." :
-    !/^[1-9]\d{0,4}$/.test(lease) || Number(lease)>86400 ? "Choose a lease of 1 to 86400 seconds." :
-    !/^[1-9]\d{0,4}$/.test(renew) || Number(renew)>=Number(lease) ? "The positive renewal window must be shorter than the lease." : "";
+    !positiveSeconds.test(lease) || (changedLease && Number(lease)>86400) ?
+      "Keep the current lease or choose a new duration of up to 86400 seconds." :
+    !positiveSeconds.test(renew) || Number(renew)>=Number(lease) ? "The positive renewal window must be shorter than the lease." : "";
   return <>
     <TextField label="New revision" autoComplete="off" value={revision} onChange={e=>setRevision(e.target.value)}/>
     <div className="policy-fields">
-      <TextField label="Lease seconds" autoComplete="off" value={lease} onChange={e=>setLease(e.target.value)}/>
+      <TextField label="Lease seconds" autoComplete="off" value={lease}
+        helperText={Number(p.leaseSeconds)>86400 ? "You can keep this lease. New durations are limited to one day." : undefined}
+        onChange={e=>setLease(e.target.value)}/>
       <TextField label="Renewal window seconds" autoComplete="off" value={renew} onChange={e=>setRenew(e.target.value)}/>
     </div>
     <Difference before={<><code>{p.revision}</code>Lease {p.leaseSeconds}s · Renew {p.renewBefore}s early</>}

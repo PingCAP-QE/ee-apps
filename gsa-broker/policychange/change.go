@@ -79,7 +79,9 @@ func Apply(raw []byte, edit Edit, obs Observation, now time.Time) ([]byte, error
 				p.Resume[edit.Advisory] = n + 1
 			}
 		case "revise":
-			if edit.Advisory != "" || edit.Revision == p.Revision || edit.LeaseSeconds > 86400 {
+			// Preserve a longer lease only while it matches the current source.
+			changedLease := edit.LeaseSeconds != p.LeaseSeconds
+			if edit.Advisory != "" || edit.Revision == p.Revision || (changedLease && edit.LeaseSeconds > 86400) {
 				return nil, invalid
 			}
 			if edit.NotAfter != nil {

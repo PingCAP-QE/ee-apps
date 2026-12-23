@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const id = "a".repeat(32);
 const sentinel = "local-preview-only";
-async function fixture(page: Page) {
+async function fixture(page: Page, timing = {leaseSeconds:3600, renewBefore:600}) {
   const leaks: string[] = [];
   const digest = "a".repeat(64);
   const state = { incomplete:false, fixed:false, paused:false, single:false, denied:false };
@@ -23,7 +23,7 @@ async function fixture(page: Page) {
     }
     const meta = {capturedAt:now, incomplete:state.incomplete};
     const upstream = "example/demo";
-    if (path.endsWith("/policies")) return r.fulfill({json:{...meta, policies:[{upstream,revision:"v1",leaseSeconds:3600,renewBefore:600,fixed:0}]}});
+    if (path.endsWith("/policies")) return r.fulfill({json:{...meta, policies:[{upstream,revision:"v1",...timing,fixed:0}]}});
     if (path.endsWith("/"+id)) return r.fulfill({json:{...meta,item:{id,upstream,advisory:"GHSA-aaaa-bbbb-cccc",paused:state.paused,
       source:state.fixed?"fixed":"discovery",status:state.paused?"paused":"active",observedAt:now}}});
     return r.fulfill({status:404});
@@ -124,5 +124,39 @@ test("discard draft on navigation and suppress previews when GitHub read access 
   await page.reload();
   await expect(page.getByText("GitHub policy access denied")).toBeVisible();
   await expect(open).toHaveCount(0);
+  await check();
+});
+
+test("preserve an existing long GSA lease but cap changed durations", async ({page}) => {
+  test.skip(process.env.VITE_GSA !== "true");
+  const {check} = await fixture(page, {leaseSeconds:604800, renewBefore:86400});
+  await page.goto("/web/gsa/policies");
+  const open = page.getByRole("button",{name:"Preview change"});
+  await open.click();
+  const lease = page.getByLabel("Lease seconds");
+  const renew = page.getByLabel("Renewal window seconds");
+  const revision = page.getByLabel("New revision");
+  await revision.fill(sentinel);
+  await expect(page.getByText(sentinel)).toBeVisible();
+  await expect(page.getByText("Lease 604800s · Renew 86400s early", {exact:false})).toHaveCount(2);
+  await renew.fill("172800");
+  await expect(page.getByText(/Lease 604800s · Renew 172800s early/)).toBeVisible();
+  await renew.fill("604800");
+  await expect(page.getByText(/shorter than the lease/)).toBeVisible();
+  await renew.fill("3600");
+  for (const value of ["604801", "86401", "0", "6.048e5", "604800.0"]) {
+    await lease.fill(value);
+    await expect(page.getByText(/86400 seconds/).last()).toBeVisible();
+    await expect(page.getByText(sentinel)).toHaveCount(0);
+  }
+  await lease.fill("86400");
+  await expect(page.getByText(/Lease 86400s · Renew 3600s early/)).toBeVisible();
+  await lease.fill("604800");
+  await expect(page.getByText(sentinel)).toBeVisible();
+  await page.getByRole("button",{name:"Discard preview"}).click();
+  await open.click();
+  await expect(lease).toHaveValue("604800");
+  await expect(renew).toHaveValue("86400");
+  await expect(revision).toHaveValue("");
   await check();
 });

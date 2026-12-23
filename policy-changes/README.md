@@ -39,7 +39,10 @@ Each needs a separate review. Replace uses the same 1-based coordinates
 and a complete new grant. New grants require a trusted positive inventory
 of ordinary repositories. GSA edits use the existing discovery upstream,
 pause or resume plus advisory, or revise plus a new revision, leaseSeconds
-(up to 86400), renewBefore and optional notAfter. Omission retains the cutoff.
+(keep the current duration or choose up to 86400 seconds), renewBefore and
+optional notAfter. The renewal window must be positive and shorter than the
+lease. Once shortened, a previous long duration has no exemption. Omission
+of notAfter retains the cutoff.
 Resume needs fresh durable pause and cleanup evidence and advances generation.
 Fixed registrations, build and delivery actions are out of scope.
 
