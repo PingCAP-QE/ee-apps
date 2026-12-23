@@ -203,6 +203,21 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 	return res, nil
 }
 
+func (s *devbuildsrvc) ListByScenario(ctx context.Context, p *devbuild.ListByScenarioPayload) ([]*devbuild.DevBuild, error) {
+	return s.List(ctx, &devbuild.ListPayload{
+		Scenario:  &p.Scenario,
+		Page:      p.Page,
+		PageSize:  p.PageSize,
+		Sort:      p.Sort,
+		Direction: p.Direction,
+		CreatedBy: p.CreatedBy,
+		Scope:     p.Scope,
+		Status:    p.Status,
+		Product:   p.Product,
+		Q:         p.Q,
+	})
+}
+
 // Capabilities lists the configured products and options for the build form.
 func (s *devbuildsrvc) Capabilities(_ context.Context) (*devbuild.DevBuildCapabilities, error) {
 	cfg := s.currentProducts()
@@ -290,21 +305,47 @@ func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*
 	return transformDevBuild(record), nil
 }
 
+func (s *devbuildsrvc) CreateByScenario(ctx context.Context, p *devbuild.CreateByScenarioPayload) (*devbuild.DevBuild, error) {
+	spec := *p.Request
+	if spec.Scenario != nil && *spec.Scenario != p.Scenario {
+		return nil, devbuildFieldError("scenario", "scenario conflicts with the request path.")
+	}
+	spec.Scenario = &p.Scenario
+	return s.Create(ctx, &devbuild.CreatePayload{CreatedBy: p.CreatedBy, Request: &spec, Dryrun: p.Dryrun})
+}
+
 // Get devbuild
 func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbuild.DevBuild, error) {
+	return s.getBuild(ctx, p.ID, "")
+}
+
+func (s *devbuildsrvc) GetByScenario(ctx context.Context, p *devbuild.GetByScenarioPayload) (*devbuild.DevBuild, error) {
+	if err := requireScenarioRead(ctx, p.Scenario); err != nil {
+		return nil, err
+	}
+	return s.getBuild(ctx, p.ID, p.Scenario)
+}
+
+func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.get")
 
-	build, err := s.dbClient.DevBuild.Get(ctx, p.ID)
+	build, err := s.dbClient.DevBuild.Get(ctx, id)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
 		}
-		s.logger.Err(err).Int("build_id", p.ID).Msg("failed to get build")
+		s.logger.Err(err).Int("build_id", id).Msg("failed to get build")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to get build"}
 	}
 
-	if err := requireScenarioRead(ctx, recordBuildScenario(build)); err != nil {
-		return nil, err
+	actual := recordBuildScenario(build)
+	if scenario != "" && actual != scenario {
+		return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
+	}
+	if scenario == "" {
+		if err := requireScenarioRead(ctx, actual); err != nil {
+			return nil, err
+		}
 	}
 	res := transformDevBuild(build)
 	s.applyPermissions(ctx, res)

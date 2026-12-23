@@ -40,6 +40,9 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 	}
 	createPath := devbuildsvr.CreateDevbuildPath()
 	rerunPath := createPath + "/42/rerun"
+	devPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioDev)
+	gsaPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioGSA)
+	hotfixPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
 	for _, tc := range []struct {
 		name, path, token, bearer, email string
 		status                           int
@@ -56,6 +59,13 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 		{"browser token is not a machine bearer", createPath, "", "browser-id-token", "", http.StatusUnauthorized},
 		{"browser cannot rerun", rerunPath, "browser-id-token", "", "", http.StatusUnauthorized},
 		{"machine can rerun", rerunPath, "", "chatops-token", chatops, http.StatusNoContent},
+		{"browser can create via dev path", devPath, "browser-id-token", "", browser, http.StatusNoContent},
+		{"browser cannot create via GSA path", gsaPath, "browser-id-token", "", "", http.StatusUnauthorized},
+		{"browser cannot create via hotfix path", hotfixPath, "browser-id-token", "", "", http.StatusUnauthorized},
+		{"allowlisted machine can create via GSA path", gsaPath, "", "chatops-token", chatops, http.StatusNoContent},
+		{"allowlisted machine can create via hotfix path", hotfixPath, "", "chatops-token", chatops, http.StatusNoContent},
+		{"unlisted machine cannot create via dev path", devPath, "browser-id-token", "unlisted-token", "", http.StatusForbidden},
+		{"unlisted machine cannot create via GSA path", gsaPath, "", "unlisted-token", "", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
@@ -74,6 +84,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 				return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{chatops, publisher}}
 			}))
 			devbuildsvr.MountCreateHandler(mux, create)
+			devbuildsvr.MountCreateByScenarioHandler(mux, create)
 			mux.Handle(http.MethodPost, createPath+"/{id}/rerun", create.ServeHTTP)
 
 			req := httptest.NewRequest(http.MethodPost, tc.path, nil)

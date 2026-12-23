@@ -22,6 +22,15 @@ type CreateRequestBody struct {
 	Request *DevBuildSpecRequestBody `form:"request,omitempty" json:"request,omitempty" xml:"request,omitempty"`
 }
 
+// CreateByScenarioRequestBody is the type of the "devbuild" service
+// "createByScenario" endpoint HTTP request body.
+type CreateByScenarioRequestBody struct {
+	// Creator of build for legacy machine clients
+	CreatedBy *string `form:"createdBy,omitempty" json:"createdBy,omitempty" xml:"createdBy,omitempty"`
+	// Build to create, only spec field is required, others are ignored
+	Request *DevBuildSpecRequestBody `form:"request,omitempty" json:"request,omitempty" xml:"request,omitempty"`
+}
+
 // ListResponseBody is the type of the "devbuild" service "list" endpoint HTTP
 // response body.
 type ListResponseBody []*DevBuildResponse
@@ -47,6 +56,30 @@ type CreateResponseBody struct {
 // GetResponseBody is the type of the "devbuild" service "get" endpoint HTTP
 // response body.
 type GetResponseBody struct {
+	ID          int                              `form:"id" json:"id" xml:"id"`
+	Meta        *DevBuildMetaResponseBody        `form:"meta" json:"meta" xml:"meta"`
+	Spec        *DevBuildSpecResponseBody        `form:"spec" json:"spec" xml:"spec"`
+	Status      *DevBuildStatusResponseBody      `form:"status" json:"status" xml:"status"`
+	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
+}
+
+// ListByScenarioResponseBody is the type of the "devbuild" service
+// "listByScenario" endpoint HTTP response body.
+type ListByScenarioResponseBody []*DevBuildResponse
+
+// CreateByScenarioResponseBody is the type of the "devbuild" service
+// "createByScenario" endpoint HTTP response body.
+type CreateByScenarioResponseBody struct {
+	ID          int                              `form:"id" json:"id" xml:"id"`
+	Meta        *DevBuildMetaResponseBody        `form:"meta" json:"meta" xml:"meta"`
+	Spec        *DevBuildSpecResponseBody        `form:"spec" json:"spec" xml:"spec"`
+	Status      *DevBuildStatusResponseBody      `form:"status" json:"status" xml:"status"`
+	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
+}
+
+// GetByScenarioResponseBody is the type of the "devbuild" service
+// "getByScenario" endpoint HTTP response body.
+type GetByScenarioResponseBody struct {
 	ID          int                              `form:"id" json:"id" xml:"id"`
 	Meta        *DevBuildMetaResponseBody        `form:"meta" json:"meta" xml:"meta"`
 	Spec        *DevBuildSpecResponseBody        `form:"spec" json:"spec" xml:"spec"`
@@ -134,6 +167,84 @@ type GetNotFoundResponseBody struct {
 // GetUnauthorizedResponseBody is the type of the "devbuild" service "get"
 // endpoint HTTP response body for the "Unauthorized" error.
 type GetUnauthorizedResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// ListByScenarioBadRequestResponseBody is the type of the "devbuild" service
+// "listByScenario" endpoint HTTP response body for the "BadRequest" error.
+type ListByScenarioBadRequestResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
+// ListByScenarioInternalServerErrorResponseBody is the type of the "devbuild"
+// service "listByScenario" endpoint HTTP response body for the
+// "InternalServerError" error.
+type ListByScenarioInternalServerErrorResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// ListByScenarioUnauthorizedResponseBody is the type of the "devbuild" service
+// "listByScenario" endpoint HTTP response body for the "Unauthorized" error.
+type ListByScenarioUnauthorizedResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// CreateByScenarioBadRequestResponseBody is the type of the "devbuild" service
+// "createByScenario" endpoint HTTP response body for the "BadRequest" error.
+type CreateByScenarioBadRequestResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
+// CreateByScenarioForbiddenResponseBody is the type of the "devbuild" service
+// "createByScenario" endpoint HTTP response body for the "Forbidden" error.
+type CreateByScenarioForbiddenResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// CreateByScenarioInternalServerErrorResponseBody is the type of the
+// "devbuild" service "createByScenario" endpoint HTTP response body for the
+// "InternalServerError" error.
+type CreateByScenarioInternalServerErrorResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// CreateByScenarioUnauthorizedResponseBody is the type of the "devbuild"
+// service "createByScenario" endpoint HTTP response body for the
+// "Unauthorized" error.
+type CreateByScenarioUnauthorizedResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// GetByScenarioInternalServerErrorResponseBody is the type of the "devbuild"
+// service "getByScenario" endpoint HTTP response body for the
+// "InternalServerError" error.
+type GetByScenarioInternalServerErrorResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// GetByScenarioNotFoundResponseBody is the type of the "devbuild" service
+// "getByScenario" endpoint HTTP response body for the "NotFound" error.
+type GetByScenarioNotFoundResponseBody struct {
+	Code    int    `form:"code" json:"code" xml:"code"`
+	Message string `form:"message" json:"message" xml:"message"`
+}
+
+// GetByScenarioUnauthorizedResponseBody is the type of the "devbuild" service
+// "getByScenario" endpoint HTTP response body for the "Unauthorized" error.
+type GetByScenarioUnauthorizedResponseBody struct {
 	Code    int    `form:"code" json:"code" xml:"code"`
 	Message string `form:"message" json:"message" xml:"message"`
 }
@@ -551,6 +662,62 @@ func NewGetResponseBody(res *devbuild.DevBuild) *GetResponseBody {
 	return body
 }
 
+// NewListByScenarioResponseBody builds the HTTP response body from the result
+// of the "listByScenario" endpoint of the "devbuild" service.
+func NewListByScenarioResponseBody(res []*devbuild.DevBuild) ListByScenarioResponseBody {
+	body := make([]*DevBuildResponse, len(res))
+	for i, val := range res {
+		if val == nil {
+			body[i] = nil
+			continue
+		}
+		body[i] = marshalDevbuildDevBuildToDevBuildResponse(val)
+	}
+	return body
+}
+
+// NewCreateByScenarioResponseBody builds the HTTP response body from the
+// result of the "createByScenario" endpoint of the "devbuild" service.
+func NewCreateByScenarioResponseBody(res *devbuild.DevBuild) *CreateByScenarioResponseBody {
+	body := &CreateByScenarioResponseBody{
+		ID: res.ID,
+	}
+	if res.Meta != nil {
+		body.Meta = marshalDevbuildDevBuildMetaToDevBuildMetaResponseBody(res.Meta)
+	}
+	if res.Spec != nil {
+		body.Spec = marshalDevbuildDevBuildSpecToDevBuildSpecResponseBody(res.Spec)
+	}
+	if res.Status != nil {
+		body.Status = marshalDevbuildDevBuildStatusToDevBuildStatusResponseBody(res.Status)
+	}
+	if res.Permissions != nil {
+		body.Permissions = marshalDevbuildDevBuildPermissionsToDevBuildPermissionsResponseBody(res.Permissions)
+	}
+	return body
+}
+
+// NewGetByScenarioResponseBody builds the HTTP response body from the result
+// of the "getByScenario" endpoint of the "devbuild" service.
+func NewGetByScenarioResponseBody(res *devbuild.DevBuild) *GetByScenarioResponseBody {
+	body := &GetByScenarioResponseBody{
+		ID: res.ID,
+	}
+	if res.Meta != nil {
+		body.Meta = marshalDevbuildDevBuildMetaToDevBuildMetaResponseBody(res.Meta)
+	}
+	if res.Spec != nil {
+		body.Spec = marshalDevbuildDevBuildSpecToDevBuildSpecResponseBody(res.Spec)
+	}
+	if res.Status != nil {
+		body.Status = marshalDevbuildDevBuildStatusToDevBuildStatusResponseBody(res.Status)
+	}
+	if res.Permissions != nil {
+		body.Permissions = marshalDevbuildDevBuildPermissionsToDevBuildPermissionsResponseBody(res.Permissions)
+	}
+	return body
+}
+
 // NewRerunResponseBody builds the HTTP response body from the result of the
 // "rerun" endpoint of the "devbuild" service.
 func NewRerunResponseBody(res *devbuild.DevBuild) *RerunResponseBody {
@@ -674,6 +841,111 @@ func NewGetUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *Ge
 	return body
 }
 
+// NewListByScenarioBadRequestResponseBody builds the HTTP response body from
+// the result of the "listByScenario" endpoint of the "devbuild" service.
+func NewListByScenarioBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *ListByScenarioBadRequestResponseBody {
+	body := &ListByScenarioBadRequestResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+		Field:   res.Field,
+	}
+	return body
+}
+
+// NewListByScenarioInternalServerErrorResponseBody builds the HTTP response
+// body from the result of the "listByScenario" endpoint of the "devbuild"
+// service.
+func NewListByScenarioInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *ListByScenarioInternalServerErrorResponseBody {
+	body := &ListByScenarioInternalServerErrorResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewListByScenarioUnauthorizedResponseBody builds the HTTP response body from
+// the result of the "listByScenario" endpoint of the "devbuild" service.
+func NewListByScenarioUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *ListByScenarioUnauthorizedResponseBody {
+	body := &ListByScenarioUnauthorizedResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewCreateByScenarioBadRequestResponseBody builds the HTTP response body from
+// the result of the "createByScenario" endpoint of the "devbuild" service.
+func NewCreateByScenarioBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *CreateByScenarioBadRequestResponseBody {
+	body := &CreateByScenarioBadRequestResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+		Field:   res.Field,
+	}
+	return body
+}
+
+// NewCreateByScenarioForbiddenResponseBody builds the HTTP response body from
+// the result of the "createByScenario" endpoint of the "devbuild" service.
+func NewCreateByScenarioForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *CreateByScenarioForbiddenResponseBody {
+	body := &CreateByScenarioForbiddenResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewCreateByScenarioInternalServerErrorResponseBody builds the HTTP response
+// body from the result of the "createByScenario" endpoint of the "devbuild"
+// service.
+func NewCreateByScenarioInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *CreateByScenarioInternalServerErrorResponseBody {
+	body := &CreateByScenarioInternalServerErrorResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewCreateByScenarioUnauthorizedResponseBody builds the HTTP response body
+// from the result of the "createByScenario" endpoint of the "devbuild" service.
+func NewCreateByScenarioUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *CreateByScenarioUnauthorizedResponseBody {
+	body := &CreateByScenarioUnauthorizedResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewGetByScenarioInternalServerErrorResponseBody builds the HTTP response
+// body from the result of the "getByScenario" endpoint of the "devbuild"
+// service.
+func NewGetByScenarioInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *GetByScenarioInternalServerErrorResponseBody {
+	body := &GetByScenarioInternalServerErrorResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewGetByScenarioNotFoundResponseBody builds the HTTP response body from the
+// result of the "getByScenario" endpoint of the "devbuild" service.
+func NewGetByScenarioNotFoundResponseBody(res *devbuild.DevBuildNotFoundError) *GetByScenarioNotFoundResponseBody {
+	body := &GetByScenarioNotFoundResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
+// NewGetByScenarioUnauthorizedResponseBody builds the HTTP response body from
+// the result of the "getByScenario" endpoint of the "devbuild" service.
+func NewGetByScenarioUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *GetByScenarioUnauthorizedResponseBody {
+	body := &GetByScenarioUnauthorizedResponseBody{
+		Code:    res.Code,
+		Message: res.Message,
+	}
+	return body
+}
+
 // NewRerunBadRequestResponseBody builds the HTTP response body from the result
 // of the "rerun" endpoint of the "devbuild" service.
 func NewRerunBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *RerunBadRequestResponseBody {
@@ -765,6 +1037,50 @@ func NewGetPayload(id int) *devbuild.GetPayload {
 	return v
 }
 
+// NewListByScenarioPayload builds a devbuild service listByScenario endpoint
+// payload.
+func NewListByScenarioPayload(scenario string, page int, pageSize int, sort string, direction string, createdBy *string, scope string, status *string, product *string, q *string) *devbuild.ListByScenarioPayload {
+	v := &devbuild.ListByScenarioPayload{}
+	v.Scenario = scenario
+	v.Page = page
+	v.PageSize = pageSize
+	v.Sort = sort
+	v.Direction = direction
+	v.CreatedBy = createdBy
+	v.Scope = scope
+	if status != nil {
+		tmpstatus := devbuild.BuildStatus(*status)
+		v.Status = &tmpstatus
+	}
+	v.Product = product
+	v.Q = q
+
+	return v
+}
+
+// NewCreateByScenarioPayload builds a devbuild service createByScenario
+// endpoint payload.
+func NewCreateByScenarioPayload(body *CreateByScenarioRequestBody, scenario string, dryrun bool) *devbuild.CreateByScenarioPayload {
+	v := &devbuild.CreateByScenarioPayload{
+		CreatedBy: body.CreatedBy,
+	}
+	v.Request = unmarshalDevBuildSpecRequestBodyToDevbuildDevBuildSpec(body.Request)
+	v.Scenario = scenario
+	v.Dryrun = dryrun
+
+	return v
+}
+
+// NewGetByScenarioPayload builds a devbuild service getByScenario endpoint
+// payload.
+func NewGetByScenarioPayload(scenario string, id int) *devbuild.GetByScenarioPayload {
+	v := &devbuild.GetByScenarioPayload{}
+	v.Scenario = scenario
+	v.ID = id
+
+	return v
+}
+
 // NewRerunPayload builds a devbuild service rerun endpoint payload.
 func NewRerunPayload(id int, dryrun bool) *devbuild.RerunPayload {
 	v := &devbuild.RerunPayload{}
@@ -776,6 +1092,23 @@ func NewRerunPayload(id int, dryrun bool) *devbuild.RerunPayload {
 
 // ValidateCreateRequestBody runs the validations defined on CreateRequestBody
 func ValidateCreateRequestBody(body *CreateRequestBody) (err error) {
+	if body.Request == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
+	}
+	if body.CreatedBy != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.createdBy", *body.CreatedBy, goa.FormatEmail))
+	}
+	if body.Request != nil {
+		if err2 := ValidateDevBuildSpecRequestBody(body.Request); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return
+}
+
+// ValidateCreateByScenarioRequestBody runs the validations defined on
+// CreateByScenarioRequestBody
+func ValidateCreateByScenarioRequestBody(body *CreateByScenarioRequestBody) (err error) {
 	if body.Request == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
 	}

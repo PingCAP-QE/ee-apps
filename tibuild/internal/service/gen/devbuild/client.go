@@ -16,21 +16,27 @@ import (
 
 // Client is the "devbuild" service client.
 type Client struct {
-	ListEndpoint         goa.Endpoint
-	CapabilitiesEndpoint goa.Endpoint
-	CreateEndpoint       goa.Endpoint
-	GetEndpoint          goa.Endpoint
-	RerunEndpoint        goa.Endpoint
+	ListEndpoint             goa.Endpoint
+	CapabilitiesEndpoint     goa.Endpoint
+	CreateEndpoint           goa.Endpoint
+	GetEndpoint              goa.Endpoint
+	ListByScenarioEndpoint   goa.Endpoint
+	CreateByScenarioEndpoint goa.Endpoint
+	GetByScenarioEndpoint    goa.Endpoint
+	RerunEndpoint            goa.Endpoint
 }
 
 // NewClient initializes a "devbuild" service client given the endpoints.
-func NewClient(list, capabilities, create, get, rerun goa.Endpoint) *Client {
+func NewClient(list, capabilities, create, get, listByScenario, createByScenario, getByScenario, rerun goa.Endpoint) *Client {
 	return &Client{
-		ListEndpoint:         list,
-		CapabilitiesEndpoint: capabilities,
-		CreateEndpoint:       create,
-		GetEndpoint:          get,
-		RerunEndpoint:        rerun,
+		ListEndpoint:             list,
+		CapabilitiesEndpoint:     capabilities,
+		CreateEndpoint:           create,
+		GetEndpoint:              get,
+		ListByScenarioEndpoint:   listByScenario,
+		CreateByScenarioEndpoint: createByScenario,
+		GetByScenarioEndpoint:    getByScenario,
+		RerunEndpoint:            rerun,
 	}
 }
 
@@ -96,6 +102,58 @@ func (c *Client) Create(ctx context.Context, p *CreatePayload) (res *DevBuild, e
 func (c *Client) Get(ctx context.Context, p *GetPayload) (res *DevBuild, err error) {
 	var ires any
 	ires, err = c.GetEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*DevBuild), nil
+}
+
+// ListByScenario calls the "listByScenario" endpoint of the "devbuild" service.
+// ListByScenario may return the following errors:
+//   - "BadRequest" (type *DevBuildBadRequestError): Bad Request
+//   - "Unauthorized" (type *DevBuildUnauthorizedError): Unauthorized
+//   - "Forbidden" (type *DevBuildForbiddenError): Forbidden
+//   - "NotFound" (type *DevBuildNotFoundError): Not Found
+//   - "InternalServerError" (type *DevBuildInternalServerError): Internal Server Error
+//   - error: internal error
+func (c *Client) ListByScenario(ctx context.Context, p *ListByScenarioPayload) (res []*DevBuild, err error) {
+	var ires any
+	ires, err = c.ListByScenarioEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.([]*DevBuild), nil
+}
+
+// CreateByScenario calls the "createByScenario" endpoint of the "devbuild"
+// service.
+// CreateByScenario may return the following errors:
+//   - "BadRequest" (type *DevBuildBadRequestError): Bad Request
+//   - "Unauthorized" (type *DevBuildUnauthorizedError): Unauthorized
+//   - "Forbidden" (type *DevBuildForbiddenError): Forbidden
+//   - "NotFound" (type *DevBuildNotFoundError): Not Found
+//   - "InternalServerError" (type *DevBuildInternalServerError): Internal Server Error
+//   - error: internal error
+func (c *Client) CreateByScenario(ctx context.Context, p *CreateByScenarioPayload) (res *DevBuild, err error) {
+	var ires any
+	ires, err = c.CreateByScenarioEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*DevBuild), nil
+}
+
+// GetByScenario calls the "getByScenario" endpoint of the "devbuild" service.
+// GetByScenario may return the following errors:
+//   - "BadRequest" (type *DevBuildBadRequestError): Bad Request
+//   - "Unauthorized" (type *DevBuildUnauthorizedError): Unauthorized
+//   - "Forbidden" (type *DevBuildForbiddenError): Forbidden
+//   - "NotFound" (type *DevBuildNotFoundError): Not Found
+//   - "InternalServerError" (type *DevBuildInternalServerError): Internal Server Error
+//   - error: internal error
+func (c *Client) GetByScenario(ctx context.Context, p *GetByScenarioPayload) (res *DevBuild, err error) {
+	var ires any
+	ires, err = c.GetByScenarioEndpoint(ctx, p)
 	if err != nil {
 		return
 	}
