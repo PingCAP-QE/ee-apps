@@ -22,6 +22,7 @@ export function useAccount() {
       return profile;
     },
     staleTime: delivery ? 0 : profileStaleTime,
+    // Recheck the Delivery identity on entry and discard it when leaving Delivery.
     ...(delivery && { gcTime: 0, retry: false }),
   });
 }
@@ -29,6 +30,7 @@ export function useAccount() {
 export function useAccountDisplayName(profile: Profile | undefined) {
   const email = profile?.email;
   const tibuild = useQueryClient().getQueryData<Profile>(tibuildAccountKey);
+  // The active module verifies the email before an optional name can be shown.
   const cached = tibuild?.email === email ? tibuild : undefined;
   const name = cached?.name?.trim() || profile?.name?.trim();
   const lookup = useQuery({
@@ -37,7 +39,7 @@ export function useAccountDisplayName(profile: Profile | undefined) {
     staleTime: profileStaleTime,
     retry: false,
     queryFn: async ({ signal }): Promise<string | null> => {
-      // A display-name lookup must not expire another module's verified session.
+      // Keep the bounded display lookup separate from TiBuild's session-expiring client.
       const response = await fetch("/tibuild/api/v2/me", {
         signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
         cache: "no-store", credentials: "same-origin", mode: "same-origin", redirect: "manual",

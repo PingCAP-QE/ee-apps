@@ -54,21 +54,23 @@ test("the verified account keeps its display name across modules and a reload", 
   await expect(page.getByRole("menu").getByText(email, {exact: true})).toBeVisible();
 });
 
-for (const failure of ["a different account", "an expired session"] as const) {
-  test(`shared Delivery keeps its verified email when TiBuild returns ${failure}`, async ({page}) => {
+const accountEmail = "pilot@example.org";
+for (const { description, response } of [
+  { description: "a different account", response: {json: {email: "other@example.org", name: "Other Account"}} },
+  { description: "an expired session", response: {status: 401} },
+  { description: "an account without a name", response: {json: {email: accountEmail}} },
+]) {
+  test(`shared Delivery keeps its verified email when TiBuild returns ${description}`, async ({page}) => {
     test.skip(!sharedDelivery, "requires shared Delivery");
-    const email = "pilot@example.org";
-    await mockDeliveryAccount(page, email);
-    await page.route("**/tibuild/api/v2/me", r => r.fulfill(failure === "a different account"
-      ? {json: {email: "other@example.org", name: "Other Account"}}
-      : {status: 401}));
+    await mockDeliveryAccount(page, accountEmail);
+    await page.route("**/tibuild/api/v2/me", r => r.fulfill(response));
 
     await Promise.all([
       page.waitForResponse("**/tibuild/api/v2/me", {timeout: 5_000}),
       page.goto("/web/delivery/requests"),
     ]);
     await expect(page.getByText("No requests to show.")).toBeVisible();
-    await expect(page.getByRole("button", {name: "Account: " + email, exact: true})).toBeVisible();
+    await expect(page.getByRole("button", {name: "Account: " + accountEmail, exact: true})).toBeVisible();
     await expect(page.getByText("Other Account", {exact: true})).toHaveCount(0);
     await expect(page.getByRole("button", {name: "Sign in again"})).toHaveCount(0);
   });
