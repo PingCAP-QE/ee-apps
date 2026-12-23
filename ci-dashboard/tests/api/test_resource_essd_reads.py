@@ -49,7 +49,9 @@ def comparison(tmp_path, monkeypatch, contract):
                 amount = -amount
             if disk == 2:
                 amount = Decimal(0)
-            row.update(list_cost=amount, detail_list_cost=amount, net_cost=amount)
+            row.update(list_cost=amount, detail_list_cost=amount, effective_cost=amount, net_cost=amount)
+            if disk == 2:
+                row['credit_amount'] = Decimal(0)  # whole-group ordinary amount exception
             row['representative_labels_json'] = json.dumps({'__tencent_product_code':'sp_cbs_essd', 'day':day})
             if day.endswith('19'):
                 row['metadata_variant_count'] = 2  # mixed expanded + compact dates
@@ -82,6 +84,29 @@ def comparison(tmp_path, monkeypatch, contract):
     yield expanded, compact, filters
     expanded.dispose()
     compact.dispose()
+
+
+@pytest.mark.parametrize('compact_schema', [False, True])
+def test_legacy_034_certificate_unchanged_with_absent_or_empty_compact_tables(contract, compact_schema):
+    from test_resource_essd import publish, ready
+    current, essd, create_tables, frozen_rows, w = contract
+    db = create_engine('sqlite://')
+    try:
+        with db.begin() as c:
+            create_tables(c)
+            if not compact_schema:
+                for table in (essd.DISKS, essd.MEMBERS):
+                    c.exec_driver_sql(f'DROP TABLE {table}')
+        rows = frozen_rows(1)
+        rows[0]['credit_amount'] = Decimal(0)  # valid ordinary row, not narrow-eligible
+        cert = publish(db, rows, ready(db))
+        assert cert['output_digest'] == current.digest(current.business_rows([essd.project(row) for row in rows]))
+        with db.connect() as c:
+            assert current.load(c, w)['writer'].get('output_format') is None
+            assert current.verify_certificate(c, w)['output_digest'] == cert['output_digest']
+            assert verify_completion(c, w['vendor'], w['account_id'], w['usage_date'])['output_digest'] == cert['output_digest']
+    finally:
+        db.dispose()
 
 
 @pytest.mark.parametrize('scope', [
@@ -135,6 +160,7 @@ def test_labels_rank_by_maximum_original_row_not_disk_sum(comparison):
     assert after['items']
     # 11/19 has larger scope sum, but equal largest row. Earlier 11/18 wins.
     assert all('2026-11-18' in item['labels'] for item in after['items'])
+    assert all(item['resource_name'] != item['resource_id'] for item in after['items'])
 
 
 def test_partial_rows_remain_visible_without_completion_and_sql_aggregates_before_disk_join(comparison):
@@ -170,20 +196,22 @@ def test_dashboard_verifier_rejects_tampered_compact_certificate(comparison, mut
         verify_completion(c,'tencent',filters.cost_account_id,'2026-11-18')
 
 
-@pytest.mark.parametrize('mutation',['schema','format'])
+@pytest.mark.parametrize('mutation',['schema','format','essd_v1','wide_schema'])
 def test_incomplete_schema_or_unknown_representation_is_rejected(comparison, contract, mutation):
     _, compact, filters = comparison
     current, essd, _, _, w = contract
     with compact.begin() as c:
         if mutation == 'schema':
             c.exec_driver_sql(f'DROP TABLE {essd.MEMBERS}')
+        elif mutation == 'wide_schema':
+            c.exec_driver_sql(f'ALTER TABLE {essd.MEMBERS} ADD COLUMN effective_cost NUMERIC')
         else:
             state = current.lock(c,w)
-            state['writer']['output_format']='unknown'
+            state['writer']['output_format'] = 'essd_v1' if mutation == 'essd_v1' else 'unknown'
             current.save(c,state)
     with compact.connect() as c, pytest.raises(ValueError):
         verify_completion(c,'tencent',filters.cost_account_id,'2026-11-18')
-    if mutation == 'schema':
+    if mutation in ('schema', 'wide_schema'):
         with pytest.raises(ValueError,match='schema'):
             get_unmatched_resources(compact,filters)
 

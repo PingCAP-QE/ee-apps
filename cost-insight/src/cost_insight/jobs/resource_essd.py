@@ -17,10 +17,10 @@ from cost_insight.jobs import resource_current as current
 
 DISKS = 'cost_resource_serving_current_essd_disk'
 MEMBERS = 'cost_resource_serving_current_essd_member'
-FORMAT = 'essd_v1'
+FORMAT = 'essd_v2'
 AMOUNTS = ('detail_list_cost', 'fallback_list_cost', 'list_cost', 'effective_cost', 'credit_amount', 'net_cost')
 SCOPE = ('owner_key', 'owner', 'group_id', 'manager_id', 'project')
-VALUE_FIELDS = (*SCOPE, *AMOUNTS, 'currency')
+VALUE_FIELDS = (*SCOPE, 'list_cost', 'net_cost', 'currency')
 META = ('resource_group_key', 'resource_id', 'resource_name', 'service_name', 'currency', 'representative_labels_json')
 WINDOW = ('vendor', 'account_id', 'usage_date')
 
@@ -42,6 +42,10 @@ def tables_available(connection, w):
     found = [_table_exists(connection, table) for table in (DISKS, MEMBERS)]
     if any(found) and not all(found):
         raise current.CurrentConflict('Incomplete ESSD current schema')
+    if all(found):
+        columns = set(connection.execute(text(f'SELECT * FROM {MEMBERS} LIMIT 0')).keys())
+        if columns != {'id', *WINDOW, 'allocation_fingerprint', 'member_index', *VALUE_FIELDS}:
+            raise current.CurrentConflict('Incompatible ESSD member schema; expected narrow 035')
     return all(found)
 
 
@@ -96,8 +100,10 @@ def restore_disk(disk, members):
     from cost_insight.jobs.materialize_resource_serving import _hash_identity
     for member in members:
         row = {k: disk[k] for k in (*WINDOW, *META)}
-        row.update({k: member[k] for k in (*SCOPE, *AMOUNTS)})
-        row.update(target_branch=None, usage_seconds=None)
+        row.update({k: member[k] for k in (*SCOPE, 'list_cost', 'net_cost')})
+        row.update(effective_cost=row['net_cost'], credit_amount=None,
+            detail_list_cost=row['list_cost'], fallback_list_cost=Decimal(0),
+            target_branch=None, usage_seconds=None)
         row['resource_key'] = _hash_identity((row['vendor'], row['account_id'], row['resource_id'],
             row['currency'], row['service_name'], row['group_id'], row['project']))
         row['row_identity'] = current.identity(row)
@@ -163,6 +169,12 @@ def compact_rows(rows, w):
         if not eligible:
             bundle.ordinary.extend(projected)
             continue
+        normalized = current.business_rows(projected)
+        if any(row['effective_cost'] != row['net_cost'] or row['credit_amount'] is not None
+               or row['list_cost'] is None or row['detail_list_cost'] != row['list_cost']
+               or row['fallback_list_cost'] != Decimal(0) for row in normalized):
+            bundle.ordinary.extend(projected)
+            continue
         first = projected[0]
         if any(current.canonical({k: row[k] for k in META}) != current.canonical({k: first[k] for k in META})
                for row in projected):
@@ -171,7 +183,7 @@ def compact_rows(rows, w):
         if (group_key != _hash_identity((w['vendor'], w['account_id'], first['resource_id'], first['currency']))
                 or any(row['owner_key'] != _sha256(row['owner']) for row in projected)):
             raise current.CurrentConflict('ESSD original group/owner identity differs')
-        vector = sorted(({k: row[k] for k in VALUE_FIELDS} for row in current.business_rows(projected)),
+        vector = sorted(({k: row[k] for k in VALUE_FIELDS} for row in normalized),
                         key=current.canonical)
         fingerprint = current.digest(vector)
         if fingerprint in vectors:

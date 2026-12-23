@@ -19,12 +19,23 @@ accounts keep their existing representation.
 
 A whole resource group is eligible only with the frozen provider tag
 `__tencent_product_code=sp_cbs_essd`, `resource_detail`, one metadata variant,
-identical resource metadata/labels, and no branch or duration. Ineligible or
-mixed groups remain ordinary current rows. The disk table holds the resource
-metadata and vector reference; the member table holds original owner/group/
-manager/project, currency and all six amounts, including NULL. Fingerprint
-matches are checked against the complete vector, and restoring each disk must
-reproduce both identity keys and every current business field. The builder is
+identical resource metadata/labels, and no branch or duration. Every row must
+also satisfy, at the existing nine-decimal business precision:
+`effective_cost = net_cost` (including matching NULL states),
+`credit_amount IS NULL`, `detail_list_cost = list_cost` (non-NULL), and
+`fallback_list_cost = 0` (not NULL). Any exception keeps the **whole group** as
+ordinary current rows, including the original amounts and NULLs.
+
+The disk table holds resource metadata and the vector reference; the member
+table holds original owner/group/manager/project, currency, list and net cost.
+Restore derives effective from net, credit as NULL, detail from list and fallback
+as zero, only after the gate above. The retained vector determines all six
+amounts; fingerprint matches are checked against that complete value vector,
+and restoring each disk must reproduce both identity keys and every current
+business field. `service_name` remains available for display and filtering.
+`resource_name` is display metadata only; it may differ from the original
+`resource_id`, which continues to define resource identity and association.
+Upstream collection and historical identities are unchanged. The builder is
 consumed one resource at a time; the expanded day is not collected.
 
 The existing current window/epoch protocol owns all three tables. Cleanup uses
@@ -35,7 +46,7 @@ is inserted. Thus partial current reads still work without a completion gate,
 but never join a disk to a partially inserted vector. Fenced recovery cleans all
 three sets before replacement; protected historical controls remain protected.
 
-For compressed output only, `writer.output_format=essd_v1` selects a canonical
+For compressed output only, `writer.output_format=essd_v2` selects a canonical
 certificate digest over ordinary rows, disks and members. The completion
 `output_row_count` remains the **logical** expanded row count. Both verifiers
 check references/counts and the complete physical digest without expanding the
@@ -47,10 +58,17 @@ are identical within an eligible group, so the original resource-key tie is
 unobservable. Existing cross-date ranking, services, cursors and coverage remain.
 
 Deploy compatible readers/verifiers before enabling the new writer, and apply
-both table migrations before a compact write. One missing compact table fails
-closed; absence of both keeps old uncompressed readers/certificates compatible.
-Do not roll a reader back while compressed windows remain. This description is
-not permission to migrate, deploy, rewrite history or change production state.
+both table migrations before a compact write. The unmerged 035 declaration is
+narrowed directly; no migration is run by this change. An already-created wide
+035 is **not** upgraded by `CREATE TABLE IF NOT EXISTS`: writer, resource reader
+and both verifiers reject incompatible member columns, even when the table is
+empty. Old compact `essd_v1` certificates are not accepted as `essd_v2`; any
+existing compact installation needs a separately authorized schema/data plan.
+One missing compact table fails closed; absence of both (or both empty with the
+narrow schema) keeps old uncompressed 034 certificates compatible. Existing
+indexes are unchanged. Do not roll a reader back while compressed windows
+remain. This description is not permission to migrate, deploy, rewrite history
+or change production state.
 
 Offline equivalence entry points (no database access):
 `cost_insight.jobs.resource_essd.compact_rows(rows, w)` returns

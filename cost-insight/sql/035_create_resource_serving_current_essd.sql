@@ -1,5 +1,7 @@
 -- Reader/verifier support must be deployed before compact current writers.
 -- No historical tables, pointers or existing completion certificates are changed.
+-- Unreleased narrow schema (essd_v2); IF NOT EXISTS does not upgrade a wide 035.
+-- Readers/writers reject a pre-existing incompatible member table.
 CREATE TABLE IF NOT EXISTS cost_resource_serving_current_essd_disk (
   id BIGINT NOT NULL AUTO_INCREMENT,
   vendor VARCHAR(32) COLLATE utf8mb4_bin NOT NULL,
@@ -30,11 +32,7 @@ CREATE TABLE IF NOT EXISTS cost_resource_serving_current_essd_member (
   group_id BIGINT NULL,
   manager_id BIGINT NULL,
   project VARCHAR(255) NULL,
-  detail_list_cost DECIMAL(16,9) NOT NULL,
-  fallback_list_cost DECIMAL(16,9) NOT NULL,
   list_cost DECIMAL(16,9) NOT NULL,
-  effective_cost DECIMAL(16,9) NULL,
-  credit_amount DECIMAL(16,9) NULL,
   net_cost DECIMAL(16,9) NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_current_essd_member (vendor,account_id,usage_date,allocation_fingerprint,member_index),

@@ -20,8 +20,7 @@ ESSD_SCHEMA = (
         id INTEGER PRIMARY KEY, vendor TEXT NOT NULL, account_id TEXT NOT NULL, usage_date TEXT NOT NULL,
         allocation_fingerprint TEXT NOT NULL, member_index INTEGER NOT NULL, currency TEXT NOT NULL,
         owner_key TEXT NOT NULL, owner TEXT NOT NULL, group_id INTEGER, manager_id INTEGER, project TEXT,
-        detail_list_cost NUMERIC NOT NULL, fallback_list_cost NUMERIC NOT NULL, list_cost NUMERIC NOT NULL,
-        effective_cost NUMERIC, credit_amount NUMERIC, net_cost NUMERIC,
+        list_cost NUMERIC NOT NULL, net_cost NUMERIC,
         UNIQUE(vendor,account_id,usage_date,allocation_fingerprint,member_index))''',
 )
 W = current.window('tencent', '100050658403', '2026-11-18')
@@ -34,12 +33,12 @@ def frozen_rows(n=3, *, day=W['usage_date'], currency='CNY'):
             source = {**W, 'usage_date': day, 'currency': currency, 'owner': owner,
                 'group_id': group_id, 'manager_id': None, 'project': 'ci', 'target_branch': None}
             row = _base_serving_row(source, detail={
-                'resource_id': f'disk-{disk}', 'resource_name': f'disk-{disk}', 'service_name': 'CBS',
+                'resource_id': f'disk-{disk}', 'resource_name': f'友好盘名 {disk}', 'service_name': 'CBS',
                 'vendor_tags_json': '{"__tencent_product_code":"sp_cbs_essd","note":"合成"}'},
                 identity_kind='resource_detail', basis_key='native', materialization_version='old-frozen',
                 calculated_at=datetime(2026, 11, 19, tzinfo=UTC))
             row.update(list_cost=Decimal(amount), detail_list_cost=Decimal(amount),
-                fallback_list_cost=Decimal(0), effective_cost=None if index == 0 else Decimal('-0.000000002'),
+                fallback_list_cost=Decimal(0), effective_cost=Decimal(amount),
                 credit_amount=None, net_cost=Decimal(amount))
             rows.append(row)
     return rows
@@ -89,10 +88,63 @@ def test_roundtrip_exact_vector_reuse_and_literal_q9_nulls():
     assert (len(bundle.ordinary), len(bundle.disks), len(bundle.members), bundle.logical_count) == (0, 3, 3, 9)
     current.verify_rows(list(essd.iter_restored_rows(bundle)), [essd.project(row) for row in rows])
     assert bundle.totals['list_cost'] == 3
-    assert bundle.members[0]['credit_amount'] is None
+    assert all(not (set(essd.AMOUNTS) - {'list_cost', 'net_cost'}) & member.keys() for member in bundle.members)
     assert any(row['list_cost'] == Decimal('-0.000000001') for row in bundle.members)
+    assert all(disk['resource_name'] != disk['resource_id'] for disk in bundle.disks)
     # Streaming JSON is byte-identical to the established canonical encoding.
     assert essd.payload_digest({'x': Decimal('0.000000001')}) == current.digest({'x': Decimal('0.000000001')})
+
+
+@pytest.mark.parametrize('field,value', [
+    ('effective_cost', None), ('effective_cost', Decimal('1.000000002')),
+    ('net_cost', None), ('credit_amount', Decimal(0)), ('credit_amount', Decimal('-0.000000001')),
+    ('detail_list_cost', None), ('detail_list_cost', Decimal('1.000000002')),
+    ('fallback_list_cost', None), ('fallback_list_cost', Decimal('0.000000001')),
+])
+def test_one_amount_exception_keeps_whole_group_and_all_values(field, value):
+    rows = frozen_rows(2)
+    rows[0][field] = value
+    bundle = essd.compact_rows(rows, W)
+    assert (len(bundle.ordinary), len(bundle.disks), len(bundle.members)) == (3, 1, 3)
+    current.verify_rows(list(essd.iter_restored_rows(bundle)), [essd.project(row) for row in rows])
+    assert bundle.ordinary[0][field] == value
+
+
+def test_q9_equality_and_both_null_net_are_losslessly_compressed():
+    rows = frozen_rows(1)
+    rows[0].update(effective_cost=None, net_cost=None)
+    rows[1]['effective_cost'] = Decimal('-0.0000000011')
+    bundle = essd.compact_rows(rows, W)
+    assert len(bundle.disks) == 1 and len(bundle.members) == 3 and not bundle.ordinary
+    restored = list(essd.iter_restored_rows(bundle))
+    current.verify_rows(restored, [essd.project(row) for row in rows])
+    assert any(row['effective_cost'] is None and row['net_cost'] is None for row in restored)
+
+
+def test_discounted_net_is_not_replaced_by_list_cost():
+    rows = frozen_rows(1)
+    rows[0].update(effective_cost=Decimal('0.800000001'), net_cost=Decimal('0.800000001'))
+    bundle = essd.compact_rows(rows, W)
+    assert len(bundle.disks) == 1 and not bundle.ordinary
+    assert any(row['net_cost'] == Decimal('0.800000001') and row['net_cost'] != row['list_cost']
+               for row in bundle.members)
+    current.verify_rows(list(essd.iter_restored_rows(bundle)), [essd.project(row) for row in rows])
+
+
+def test_display_name_does_not_change_original_resource_identity():
+    rows = frozen_rows(2)
+    renamed = [{**row, 'resource_name': '另一个名称'} for row in rows]
+    original = essd.compact_rows(rows, W)
+    bundle = essd.compact_rows(renamed, W)
+    assert len(bundle.disks) == 2 and len(bundle.members) == 3
+    for before, after in zip(original.disks, bundle.disks, strict=True):
+        assert after['resource_id'] == before['resource_id']
+        assert after['resource_group_key'] == before['resource_group_key']
+        assert after['allocation_fingerprint'] == before['allocation_fingerprint']
+    restored = list(essd.iter_restored_rows(bundle))
+    current.verify_rows(restored, [essd.project(row) for row in renamed])
+    assert {row['resource_key'] for row in restored} == {row['resource_key'] for row in rows}
+    assert {row['row_identity'] for row in restored} == {current.identity(row) for row in rows}
 
 
 @pytest.mark.parametrize('change', ['branch', 'duration', 'mixed_labels', 'mixed_service', 'variant', 'no_product', 'other_vendor', 'other_account'])
@@ -132,6 +184,7 @@ def test_duplicate_noncontiguous_and_collision_are_refused(monkeypatch):
     original = current.digest
     monkeypatch.setattr(current, 'digest', lambda value: 'f' * 64 if isinstance(value, list) and value and isinstance(value[0], dict) and 'owner_key' in value[0] else original(value))
     rows[3]['net_cost'] += 1
+    rows[3]['effective_cost'] += 1
     with pytest.raises(current.CurrentConflict, match='Conflicting'):
         essd.compact_rows(rows, W)
 
@@ -198,6 +251,20 @@ def test_materialize_certificate_refresh_and_legacy_digest(engine):
         assert current.verify_certificate(c, W)['output_row_count'] == 0
 
 
+def test_writer_preserves_null_net_and_zero_credit_ordinary_exception(engine):
+    rows = frozen_rows(2)
+    rows[0].update(effective_cost=None, net_cost=None)
+    rows[3]['credit_amount'] = Decimal(0)
+    cert = publish(engine, rows, ready(engine))
+    with engine.connect() as c:
+        bundle = essd.read_bundle(c, W)
+        assert (len(bundle.ordinary), len(bundle.disks), len(bundle.members)) == (3, 1, 3)
+        assert any(member['net_cost'] is None for member in bundle.members)
+        assert any(row['credit_amount'] == 0 for row in bundle.ordinary)
+        assert current.verify_certificate(c, W)['output_digest'] == cert['output_digest']
+        current.verify_rows(list(essd.iter_restored_rows(bundle)), [essd.project(row) for row in rows])
+
+
 @pytest.mark.parametrize('mutation', [
     "UPDATE cost_resource_serving_current_essd_disk SET resource_name='changed' WHERE id=1",
     "UPDATE cost_resource_serving_current_essd_disk SET allocation_fingerprint='missing' WHERE id=1",
@@ -208,7 +275,7 @@ def test_materialize_certificate_refresh_and_legacy_digest(engine):
     "DELETE FROM cost_resource_serving_current_essd_member WHERE id=1",
     "DELETE FROM cost_resource_serving_current_essd_member",
     "DELETE FROM cost_resource_serving_current_essd_disk",
-    "INSERT INTO cost_resource_serving_current_essd_member SELECT 99,vendor,account_id,usage_date,allocation_fingerprint,99,currency,owner_key,owner,group_id,manager_id,project,detail_list_cost,fallback_list_cost,list_cost,effective_cost,credit_amount,net_cost FROM cost_resource_serving_current_essd_member WHERE id=1",
+    "INSERT INTO cost_resource_serving_current_essd_member SELECT 99,vendor,account_id,usage_date,allocation_fingerprint,99,currency,owner_key,owner,group_id,manager_id,project,list_cost,net_cost FROM cost_resource_serving_current_essd_member WHERE id=1",
 ])
 def test_certificate_covers_both_physical_sets_and_references(engine, mutation):
     publish(engine, frozen_rows(), ready(engine))
@@ -216,6 +283,50 @@ def test_certificate_covers_both_physical_sets_and_references(engine, mutation):
         c.exec_driver_sql(mutation)
     with engine.connect() as c, pytest.raises(current.CurrentConflict):
         current.verify_certificate(c, W)
+
+
+@pytest.mark.parametrize('field', ['effective_cost', 'credit_amount', 'detail_list_cost', 'fallback_list_cost'])
+@pytest.mark.parametrize('compact_output', [False, True])
+def test_wide_member_schema_is_rejected_before_replacement(engine, field, compact_output):
+    revision = ready(engine)
+    rows = frozen_rows(1)
+    if not compact_output:
+        rows = [{**row, 'metadata_variant_count': 2} for row in rows]
+    cert = publish(engine, rows, revision)
+    with engine.begin() as c:
+        c.exec_driver_sql(f'ALTER TABLE {essd.MEMBERS} ADD COLUMN {field} NUMERIC')
+    statements = []
+    event.listen(engine, 'before_cursor_execute',
+        lambda _c, _cur, sql, _p, _ctx, _many: statements.append(sql))
+    with engine.connect() as c, pytest.raises(current.CurrentConflict, match='schema'):
+        current.verify_certificate(c, W)
+    with pytest.raises(current.CurrentConflict, match='schema'):
+        publish(engine, rows, revision)
+    # SQLite's existing W lock is a transactional no-op UPDATE; no replacement
+    # or control checkpoint may execute before rejecting the schema.
+    writes = [sql for sql in statements if sql.lstrip().upper().startswith(('INSERT ', 'UPDATE ', 'DELETE '))]
+    assert all(sql.startswith('UPDATE cost_job_state SET job_name=job_name WHERE ') for sql in writes)
+    with engine.connect() as c:
+        assert c.execute(text(f'SELECT COUNT(*) FROM {essd.DISKS}')).scalar_one() == int(compact_output)
+        assert c.execute(text(f'SELECT COUNT(*) FROM {essd.MEMBERS}')).scalar_one() == (3 if compact_output else 0)
+        assert c.execute(text(f'SELECT output_digest FROM {current.PUBLICATION}')).scalar_one() == cert['output_digest']
+        assert current.load(c, W)['writer']['phase'] == 'succeeded'
+
+
+@pytest.mark.parametrize('kind', ['S', 'D', 'A'])
+def test_real_source_connection_wrapper_supports_narrow_035(engine, kind):
+    from cost_insight.jobs.resource_current_sources import SourceConnection, SourceEngine
+    rows = frozen_rows(2)
+    revision = ready(engine)
+    wrapped = SourceEngine(engine, kind)
+    cert = publish(wrapped, rows, revision)
+    with engine.connect() as raw:
+        connection = SourceConnection(raw, wrapped)
+        assert essd.tables_available(connection, W)
+        assert current.verify_certificate(connection, W)['output_digest'] == cert['output_digest']
+        bundle = essd.read_bundle(connection, W)
+        assert (len(bundle.disks), len(bundle.members)) == (2, 3)
+        current.verify_rows(list(essd.iter_restored_rows(bundle)), [essd.project(row) for row in rows])
 
 
 def test_failed_vector_insertion_is_not_visible_and_fenced_recovery_cleans_it(engine, monkeypatch):
@@ -301,7 +412,7 @@ def test_non_tencent_never_reads_essd_tables_or_parses_labels_and_keeps_cleanup_
     assert any('ORDER BY row_identity LIMIT' in sql for sql in statements)
 
 
-@pytest.mark.parametrize('mutation', ['identity','labels','foreign','schema','format'])
+@pytest.mark.parametrize('mutation', ['identity','labels','foreign','schema','format','essd_v1'])
 def test_bad_input_schema_and_unknown_format_fail_closed(engine, mutation):
     rows = frozen_rows(1)
     if mutation == 'identity':
@@ -324,7 +435,7 @@ def test_bad_input_schema_and_unknown_format_fail_closed(engine, mutation):
         publish(engine,rows,ready(engine))
         with engine.begin() as c:
             state=current.lock(c,W)
-            state['writer']['output_format']='unknown'
+            state['writer']['output_format']='essd_v1' if mutation == 'essd_v1' else 'unknown'
             current.save(c,state)
         with engine.connect() as c,pytest.raises(current.CurrentConflict):
             current.verify_certificate(c,W)
