@@ -62,7 +62,7 @@ func TestRunCommandDevbuildTriggerUsesV2RequestAndIgnoresPushGCR(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("expected POST request, got %s", r.Method)
 		}
-		if r.URL.Path != "/api/v2/devbuilds" {
+		if r.URL.Path != "/api/v2/builds/dev" {
 			t.Errorf("expected v2 devbuild path, got %s", r.URL.Path)
 		}
 		if r.URL.Query().Get("dryrun") != "false" {
@@ -112,6 +112,26 @@ func TestRunCommandDevbuildTriggerUsesV2RequestAndIgnoresPushGCR(t *testing.T) {
 	}
 	if message != "build id is 123" {
 		t.Errorf("runCommandDevbuildTrigger() = %q, want %q", message, "build id is 123")
+	}
+}
+
+func TestRunCommandDevbuildTriggerRoutesHotfix(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tibuild/api/v2/builds/hotfix" || r.URL.Query().Get("dryrun") != "true" {
+			t.Errorf("unexpected TiBuild URL %s", r.URL)
+		}
+		var body devbuildCreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.Request.IsHotfix {
+			t.Errorf("missing hotfix request semantics: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":123}`))
+	}))
+	defer server.Close()
+	ctx := context.WithValue(context.Background(), cfgKeyDevBuildURL, server.URL+"/tibuild/api/v2/builds/")
+	ctx = context.WithValue(ctx, ctxKeyLarkSenderEmail, "user@example.com")
+	if _, err := runCommandDevbuildTrigger(ctx, []string{"--product", "tidb", "--gitRef", "branch/master", "--hotfix", "--dryrun"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
