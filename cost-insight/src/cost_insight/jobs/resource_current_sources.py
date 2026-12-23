@@ -8,20 +8,24 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import pickle
 import sys
 import tempfile
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from functools import wraps
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import column, text
 
 from cost_insight.jobs import resource_current as protocol
 from cost_insight.jobs import state_store
 
 TABLES = {'S':'cost_bq_export_summary_daily','A':'cost_attribution_daily','D':'cost_unmatched_resource_daily'}
+LOG = logging.getLogger(__name__)
 
 
 def dates(start,end):
@@ -39,6 +43,13 @@ class SourceEngine:
         self.attempt = None
         self.name = None
         self.eof = False
+        self.selected = None
+        self.manifest = None
+        self.replay = None
+        self.followup = None
+        self.transaction_guard = None
+        self.on_complete = None
+        self.rows_written = 0
 
     def __getattr__(self,name):
         return getattr(self.engine,name)
@@ -66,15 +77,113 @@ class SourceEngine:
         return self.engine.connect()
 
     def require_windows(self,windows):
-        registered=set(self.attempt['tokens']) if self.attempt else set()
+        registered = ({protocol.canonical(w) for w in self.manifest} if self.manifest is not None
+                      else set(self.attempt['tokens']) if self.attempt else set())
         if not {protocol.canonical(w) for w in windows}.issubset(registered):
             raise protocol.CurrentConflict('Source DELETE exceeds its fixed input manifest')
 
-    def register(self, windows, scope, *, detail_profile=None, transaction_guard=None):
+    def register(self, windows, scope, *, detail_profile=None, transaction_guard=None, connection=None):
         if self.attempt is not None:
             raise protocol.CurrentConflict('A source invocation may register only one immutable input scope')
         self.attempt = protocol.begin_input(self.engine,windows,self.kind,scope=scope,
-            owner=self.owner,recover=True,detail_profile=detail_profile,transaction_guard=transaction_guard)
+            owner=self.owner,recover=True,detail_profile=detail_profile,transaction_guard=transaction_guard,
+            connection=connection)
+
+    def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None):
+        """Freeze the effective source change under the same W locks as admission.
+
+        Upserts compare returned keys only: absence is never deletion evidence.
+        Replacement callers supply their actual authoritative deletion scope.
+        """
+        from sqlalchemy import inspect as inspect_db
+
+        from cost_insight.jobs.billing_cutover import assert_legacy_scope
+        columns = {col['name'] for col in inspect_db(self.engine).get_columns(TABLES[self.kind])}
+        ignored = {'id', 'created_at', 'updated_at', 'source_export_time'}
+        def fingerprint(row, keys):
+            value = {k: row.get(k) for k in keys}
+            for k, v in value.items():
+                if v is None:
+                    continue
+                if k in ('list_cost', 'effective_cost', 'credit_amount', 'net_cost', 'usage_seconds'):
+                    scale = Decimal('0.01' if k == 'usage_seconds' else '0.000000001')
+                    value[k] = format(Decimal(str(v)).quantize(scale, rounding=ROUND_HALF_UP), 'f')
+                elif k.endswith('_json') and isinstance(v, str):
+                    value[k] = json.loads(v)
+                elif isinstance(v, date):
+                    value[k] = str(v)
+            return protocol.digest(value)
+        # Retain row identity + full business fingerprint, not a second complete
+        # billing payload in memory alongside the already frozen source spool.
+        grouped = {protocol.canonical(w): {} for w in windows}
+        keys = None
+        for row in rows:
+            key = protocol.canonical(protocol.window(row['vendor'], row['account_id'], row['usage_date']))
+            if key not in grouped:
+                raise protocol.CurrentConflict('Normalized source exceeds its frozen manifest')
+            fields = row.keys() & (columns - ignored)
+            if keys is None:
+                keys = fields
+            elif keys != fields:
+                raise protocol.CurrentConflict('Normalized source business fields changed within one fetch')
+            identity = (str(row['export_partition_date']), row['source_row_hash'])
+            if identity in grouped[key]:
+                raise protocol.CurrentConflict('Frozen source has duplicate persisted row identities')
+            grouped[key][identity] = fingerprint(row, keys)
+        keys = keys or columns - ignored
+        self.manifest = windows
+        selected = []
+        with self.engine.begin() as c:
+            for w in sorted(windows, key=protocol.canonical):
+                state = protocol.lock(c, w, create_mode='live')
+                if self.transaction_guard:
+                    self.transaction_guard(c)
+                assert_legacy_scope(c, w['vendor'], w['account_id'], date.fromisoformat(w['usage_date']), date.fromisoformat(w['usage_date']))
+                candidate = grouped[protocol.canonical(w)]
+                previous = []
+                stored = c.execute(text('SELECT * FROM '+TABLES[self.kind]+' WHERE '+protocol.where()), w).mappings()
+                for row in stored:
+                    if partitions is not None and not str(partitions[0]) <= str(row['export_partition_date']) <= str(partitions[1]):
+                        continue
+                    identity = (str(row['export_partition_date']), row['source_row_hash'])
+                    if replacement or identity in candidate:
+                        previous.append(fingerprint(row, keys))
+                slot = state['inputs'].get(self.kind, {})
+                same = sorted(candidate.values()) == sorted(previous)
+                if same and (slot.get('status') == 'complete' or (state['mode'] == 'snapshot_only'
+                        and state['writer']['phase'] == 'protected' and protocol.queue(c, w) is None)):
+                    if state['mode'] != 'live':
+                        LOG.info('Unchanged input preserves protected baseline without takeover: %s', protocol.job_name(w))
+                    continue
+                if state['mode'] != 'live':
+                    try:
+                        if self.kind != 'S' or not replacement or partitions is not None:
+                            raise protocol.CurrentConflict('Historical takeover requires a complete authoritative summary')
+                        from cost_insight.jobs.current_baseline import admit
+                        admit(c, state)
+                    except protocol.CurrentConflict as exc:
+                        exc.current_window = protocol.job_name(w)
+                        raise
+                selected.append(w)
+            self.selected = {w['usage_date'] for w in selected}
+            if selected:
+                self.register(selected, scope, detail_profile=detail_profile, connection=c,
+                              transaction_guard=self.transaction_guard)
+                for w in selected:
+                    state = protocol.lock(c, w)
+                    slot = state['inputs'][self.kind]
+                    if self.replay is not None:
+                        slot['replay'] = self.replay
+                    if self.kind == 'D' and self.transaction_guard:
+                        slot['summary_generation'] = state['inputs']['S']['generation']
+                    if self.followup is not None:
+                        slot['followup'] = self.followup
+                    protocol.save(c, state)
+            else:
+                self.attempt = {'windows': [], 'tokens': {}, 'kind': self.kind, 'scope': scope, 'owner': self.owner}
+
+    def selected_days(self, days):
+        return [day for day in days if self.selected is None or str(day) in self.selected]
 
 
 class SourceConnection:
@@ -98,9 +207,32 @@ class SourceConnection:
         if changes:
             if self.source.attempt is None:
                 raise protocol.CurrentConflict('Source write before fixed manifest/full fetch')
+            if self.source.selected is not None:
+                if isinstance(parameters, (list, tuple)):
+                    parameters = [row for row in parameters if str(row['usage_date']) in self.source.selected]
+                    if not parameters:
+                        return self.connection.execute(text('SELECT 1 WHERE 0'))
+                elif isinstance(parameters, dict) and 'usage_date' in parameters:
+                    if str(parameters['usage_date']) not in self.source.selected:
+                        return self.connection.execute(text('SELECT 1 WHERE 0'))
+                if not self.source.selected:
+                    return self.connection.execute(text('SELECT 1 WHERE 0'))
+                if sql.startswith(('DELETE ', 'UPDATE ')):
+                    # Only canonical ISO dates enter these literals. Clone the
+                    # TextClause to retain existing expanding bind parameters.
+                    days = ','.join("'"+date.fromisoformat(d).isoformat()+"'" for d in sorted(self.source.selected))
+                    if hasattr(statement, 'text'):
+                        statement = statement.bindparams()
+                        statement.text += ' AND usage_date IN ('+days+')'
+                    else:
+                        statement = statement.where(column('usage_date').in_(sorted(self.source.selected)))
+            if self.source.transaction_guard:
+                self.source.transaction_guard(self.connection)
             owned = [protocol.input_guard(self.connection,self.source.attempt,w)
                      for w in self.source.attempt['windows']]
         result = self.connection.execute(statement,parameters,*args,**kwargs)
+        if changes and self.source.selected is not None and sql.startswith('INSERT '):
+            self.source.rows_written += len(parameters) if isinstance(parameters, (list, tuple)) else 1
         if changes:
             lease_expires = protocol.database_now(self.connection)+protocol.LEASE_SECONDS
             for state,slot in owned:
@@ -154,6 +286,8 @@ class SourceConnection:
                     'owner':source.attempt['owner'],'EOF':True,'currency':getattr(source,'currency',None)})
                 protocol.revoke(self.connection,state)
                 protocol.save(self.connection,state)
+            if source.on_complete:
+                source.on_complete(self.connection)
         return True
 
 
@@ -177,15 +311,19 @@ def fetched(kind):
                 schema = configured.schema_version if configured else module.AWS_CUR_LEGACY_SCHEMA_VERSION
                 original = module._default_fetch_rows(schema)
             source = SourceEngine(engine,kind)
+            source.transaction_guard = values.get('transaction_guard')
+            source.on_complete = values.get('on_complete')
+            detail_scope = None
             if kind=='D':
                 vendor='gcp' if 'gcp' in function.__name__ else 'aws'
                 account=values.get('account_id') or values['settings'].account_id
                 start,end=values['usage_start_date'],values['usage_end_date']
                 export_start=values.get('export_partition_start') or (start if vendor=='gcp' else start.replace(day=1))
                 export_end=values.get('export_partition_end') or (end+timedelta(days=values['settings'].unmatched_resource_lag_days) if vendor=='gcp' else end.replace(day=1))
-                source.register([protocol.window(vendor,account,d) for d in dates(start,end)],scope={
-                    'job':function.__name__,'usage_start':str(start),'usage_end':str(end),
-                    'export_start':str(export_start),'export_end':str(export_end)})
+                detail_scope = {'job':function.__name__,'usage_start':str(start),'usage_end':str(end),
+                    'export_start':str(export_start),'export_end':str(export_end)}
+                if vendor != 'aws':
+                    source.register([protocol.window(vendor,account,d) for d in dates(start,end)], scope=detail_scope)
             with tempfile.TemporaryFile('w+b') as spool:
                 def fetch(**fetch_kwargs):
                     windows = set()
@@ -198,6 +336,16 @@ def fetched(kind):
                         if row['vendor']!=expected_vendor or row['account_id']!=expected_account:
                             raise ValueError('Source row belongs to another vendor/account')
                         w = protocol.window(row['vendor'],row['account_id'],row['usage_date'])
+                        if expected_vendor == 'aws':
+                            lower = fetch_kwargs.get('usage_start_date') or fetch_kwargs.get('earliest_usage_date')
+                            upper = fetch_kwargs.get('usage_end_date')
+                            partition = date.fromisoformat(str(row.get('export_partition_date')))
+                            if ((lower and w['usage_date'] < str(lower)) or (upper and w['usage_date'] > str(upper))
+                                    or not fetch_kwargs['export_partition_start'] <= partition <= fetch_kwargs['export_partition_end']):
+                                raise protocol.CurrentConflict('AWS source returned a row outside its frozen request')
+                            configured = values.get('source')
+                            if configured and configured.schema_version == 'aws_split_cost_v1' and row.get('currency', 'USD') != 'USD':
+                                raise protocol.CurrentConflict('AWS split source requires its USD currency profile')
                         lower,upper=values.get('replacement_usage_start_date'),values.get('replacement_usage_end_date')
                         if lower is None or str(lower)<=w['usage_date']<=str(upper):
                             windows.add(protocol.canonical(w))
@@ -228,7 +376,7 @@ def fetched(kind):
                     end = fetch_kwargs.get('usage_end_date') or values.get('usage_end_date') or values.get('replacement_usage_end_date')
                     if start and end and vendor and account:
                         windows.update(protocol.canonical(protocol.window(vendor,account,d)) for d in dates(start,end))
-                    if kind == 'S' and vendor and account:
+                    if kind == 'S' and vendor and account and (vendor != 'aws' or values.get('replace_existing_partitions')):
                         with source.engine.connect() as c:
                             previous = c.execute(text('''SELECT DISTINCT usage_date FROM cost_bq_export_summary_daily
                                 WHERE vendor=:vendor AND account_id=:account
@@ -247,8 +395,43 @@ def fetched(kind):
                               'evidence':{'entrypoint':function.__module__+'.'+function.__name__}}
                              if kind=='S' and profile_id else None)
                     if source.attempt is None:
-                        source.register(manifest,scope={'job':function.__name__,'request':{
-                            k:str(v) for k,v in fetch_kwargs.items() if k not in ('client','bigquery_client','page_size','limit')}},detail_profile=profile)
+                        scope = detail_scope or {'job':function.__name__,'request':{
+                            k:str(v) for k,v in fetch_kwargs.items() if k not in ('client','bigquery_client','page_size','limit')}}
+                        if vendor == 'aws':
+                            configured = values.get('source')
+                            source.replay = {'job': function.__name__,
+                                'profile': configured.schema_version if configured else 'aws_cur_legacy_v1',
+                                'available_from': str(configured.available_from) if configured and configured.available_from else None,
+                                'arguments': {
+                                k: str(values[k]) if isinstance(values[k], date) else values[k]
+                                for k in ('export_partition_start', 'export_partition_end', 'earliest_usage_date',
+                                          'usage_start_date', 'usage_end_date', 'replace_existing_partitions',
+                                          'replace_existing_usage_dates', 'split_replacement_by_day', 'allow_empty_replacement', 'queue_attribution', 'daily_followup', 'validate_guardrail')
+                                if k in values}, 'request': {
+                                    k: str(v) if isinstance(v, date) else v for k, v in fetch_kwargs.items()
+                                    if k not in ('client', 'bigquery_client', 'page_size', 'limit')}}
+                            if kind == 'S' and values.get('daily_followup'):
+                                source.followup = {'parent': 'pending', 'kubernetes': 'pending', 'detail': 'pending',
+                                    'export_start': str(fetch_kwargs['export_partition_start']),
+                                    'export_end': str(fetch_kwargs['export_partition_end'])}
+                            module = sys.modules[function.__module__]
+                            configured = values.get('source')
+                            replacing = (values.get('replace_existing_usage_dates') or values.get('replace_existing_partitions')
+                                or (kind == 'S' and configured and configured.schema_version == 'aws_split_cost_v1'))
+                            def normalized_rows():
+                                spool.seek(0)
+                                while True:
+                                    try:
+                                        raw = pickle.load(spool)
+                                    except EOFError:
+                                        return
+                                    yield (module._normalize_aws_summary_row(raw, source=configured or module.AwsBillingSource(account, values['settings'].billing_table))
+                                           if kind == 'S' else module._normalize_resource_row(raw))
+                            source.register_changed(manifest, scope, normalized_rows(), replacement=bool(replacing),
+                                partitions=((fetch_kwargs['export_partition_start'], fetch_kwargs['export_partition_end'])
+                                            if values.get('replace_existing_partitions') else None), detail_profile=profile)
+                        else:
+                            source.register(manifest, scope=scope, detail_profile=profile)
                     elif not set(windows).issubset(source.attempt['tokens']):
                         raise protocol.CurrentConflict('Detail source returned a W outside its fixed request manifest')
                     source.currency = next(iter(currencies)) if len(currencies)==1 else ('USD' if not currencies and vendor=='gcp' else None)
@@ -263,7 +446,12 @@ def fetched(kind):
                 bound.arguments['engine'] = source
                 bound.arguments['fetch_rows'] = fetch
                 try:
-                    return function(*bound.args,**bound.kwargs)
+                    result = function(*bound.args,**bound.kwargs)
+                    if source.selected is not None:
+                        result = replace(result, rows_written=source.rows_written)
+                        if hasattr(result, 'touched_usage_dates'):
+                            result = replace(result, touched_usage_dates=tuple(source.selected_days(result.touched_usage_dates)))
+                    return result
                 except Exception:
                     if source.attempt:
                         protocol.fail_input(source.engine,source.attempt,unknown=True)

@@ -74,11 +74,14 @@ def run_sync_aws_billing_summary(
     source: AwsBillingSource | None = None,
     fetch_rows: RowFetcher | None = None,
     queue_attribution: bool = False,
+    daily_followup: bool = False,
 ) -> SyncAwsBillingSummaryResult:
     resolved_source = source or AwsBillingSource(
         account_id=account_id,
         billing_table=settings.billing_table,
     )
+    if daily_followup and not queue_attribution:
+        raise ValueError('Daily follow-up requires durable attribution scheduling')
     if queue_attribution and (resolved_source.schema_version != AWS_SPLIT_COST_SCHEMA_VERSION
                               or limit is not None or replace_existing_partitions):
         raise ValueError("Attribution scheduling requires a complete AWS split usage-date replacement")
@@ -267,7 +270,7 @@ def run_sync_aws_billing_summary(
         if not dry_run:
             with engine.begin() as connection:
                 source_billing_account_id = _select_billing_account_id(source_billing_account_ids)
-                if source_billing_account_id:
+                if source_billing_account_id and getattr(engine, 'selected', None) != set():
                     upsert_cost_source(
                         connection,
                         vendor="aws",

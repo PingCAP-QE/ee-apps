@@ -133,6 +133,11 @@ def build_parser() -> argparse.ArgumentParser:
     alibaba_daily.add_argument('--account-id', required=True)
     alibaba_daily.add_argument('--enable-pub-billing', action='store_true', default=False)
 
+    recovery = subparsers.add_parser('recover-current-costs', help='Resume durable ordinary cost obligations, not a rolling date rebuild')
+    recovery.add_argument('--vendor', choices=('aws', 'tencent'))
+    recovery.add_argument('--account-id')
+    recovery.add_argument('--limit', type=_parse_positive_int, default=100)
+
     current = subparsers.add_parser('resource-current',help='Explicit-scope fenced recovery of current refresh jobs')
     current.add_argument('--action',required=True,choices=('recover-writer','recover-input'))
     current.add_argument('--windows',type=Path,required=True,help='Fixed JSON list of canonical W; no implicit all-history scope')
@@ -391,6 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
     materialize_resources.add_argument("--vendor")
     materialize_resources.add_argument("--account-id")
     materialize_resources.add_argument("--dry-run", action="store_true")
+    materialize_resources.add_argument('--force', action='store_true', help='Explicit serving-only repair even when metadata certificate matches; requires exact vendor/account')
 
     sync_gcs_cache = subparsers.add_parser(
         "sync-gcs-cache-last-seen",
@@ -992,6 +998,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("--dry-run requires --bill-day-start and --bill-day-end")
         engine = build_engine(settings)
         try:
+            from cost_insight.jobs import resource_current
+            if args.daily_attribution and resource_current.enabled():
+                return _run_current_daily(engine, settings=settings, vendor='tencent', account=settings.tencent_billing.account_id)
             try:
                 summary = run_sync_tencent_billing_summary(
                     engine,
@@ -1070,6 +1079,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.daily_attribution and (len(sources) != 1 or sources[0].schema_version != AWS_SPLIT_COST_SCHEMA_VERSION):
                 raise ValueError("--daily-attribution requires an active AWS split-cost account")
+            from cost_insight.jobs import resource_current
+            if args.daily_attribution and resource_current.enabled():
+                return _run_current_daily(engine, settings=settings, vendor='aws', account=sources[0].account_id, source=sources[0])
             daily_failed = False
             if args.replace_existing_dates and any(
                 source.schema_version != AWS_SPLIT_COST_SCHEMA_VERSION for source in sources
@@ -1453,6 +1465,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         finally:
             engine.dispose()
 
+    if args.command == 'recover-current-costs':
+        from cost_insight.jobs.current_refresh import recover
+        engine = build_engine(settings)
+        try:
+            result = recover(engine, vendor=args.vendor, account_id=args.account_id, limit=args.limit, settings=settings)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return int(bool(result['failed']))
+        finally:
+            engine.dispose()
+
     if args.command == 'resource-current':
         from cost_insight.jobs import resource_current as protocol
         raw=json.loads(args.windows.read_text())
@@ -1478,6 +1500,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("processing start and end dates must be provided together")
         if (args.vendor is None) != (args.account_id is None):
             raise ValueError("--vendor and --account-id must be provided together")
+        if args.force and (args.vendor is None or args.account_id is None):
+            raise ValueError('--force requires explicit --vendor and --account-id')
         engine = build_engine(settings)
         try:
             summary = run_materialize_resource_serving(
@@ -1492,6 +1516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 account_id=args.account_id,
                 dry_run=args.dry_run,
                 batch_size=settings.gcp_billing.page_size,
+                **({'force': True} if args.force else {}),
             )
             print(json.dumps(_summary_to_json(summary), indent=2, sort_keys=True))
             return 0
@@ -1557,6 +1582,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     raise AssertionError(f"Unhandled command: {args.command}")  # pragma: no cover
+
+
+def _run_current_daily(engine, *, settings, vendor, account, source=None):
+    from cost_insight.jobs.current_refresh import recover
+    summary, error = None, None
+    try:
+        if vendor == 'aws':
+            summary = run_sync_aws_billing_summary(engine, settings=settings.aws_billing, account_id=account,
+                source=source, queue_attribution=True, daily_followup=True)
+        else:
+            summary = run_sync_tencent_billing_summary(engine, settings=settings.tencent_billing, queue_attribution=True)
+    except Exception as exc:  # noqa: BLE001 - recover independent obligations after any import failure
+        # Today's source outage must not gate already durable independent work.
+        error = {'type': type(exc).__name__, 'window': getattr(exc, 'current_window', None)}
+    result = recover(engine, vendor=vendor, account_id=account, settings=settings)
+    print(json.dumps({'summary': _summary_to_json(summary) if summary is not None else None,
+                      'import_error': error, 'recovery': result}, indent=2, sort_keys=True))
+    return int(error is not None or bool(result['failed']))
 
 
 def _drain_tencent_attribution(engine, account: str) -> list[date]:

@@ -1,0 +1,503 @@
+"""Change-driven refresh through real source/SQL/publication entry points."""
+from copy import deepcopy
+from datetime import date
+
+import pytest
+from sqlalchemy import event, text
+
+from cost_insight.common.config import AwsBillingSettings
+from cost_insight.jobs import resource_current as p
+from cost_insight.jobs.daily_attribution import drain_days
+from cost_insight.jobs.refresh_attribution_daily import (
+    CostAttributionSource,
+    run_refresh_cost_attribution_from_summary,
+)
+from cost_insight.jobs.sync_aws_billing_summary import (
+    AWS_SPLIT_COST_SCHEMA_VERSION,
+    AwsBillingSource,
+    run_sync_aws_billing_summary,
+)
+from cost_insight.jobs.sync_aws_unmatched_resources import run_sync_aws_unmatched_resources
+from test_resource_current_review_regressions import ACCOUNT, full_attribution_schema
+from test_resource_current_review_regressions import schema as schema  # noqa: PLC0414
+from test_resource_current_source_variants import payload
+
+DAY = date(2026, 10, 1)
+SOURCE = AwsBillingSource(ACCOUNT, 'synthetic.aws.split', AWS_SPLIT_COST_SCHEMA_VERSION)
+SETTINGS = AwsBillingSettings(account_id=ACCOUNT)
+
+
+def rows(day=DAY):
+    return [{**r, 'usage_date': str(day), 'export_partition_date': str(day.replace(day=1)),
+             'source_schema_version': AWS_SPLIT_COST_SCHEMA_VERSION} for r in payload('aws')]
+
+
+def summary(engine, items, **kwargs):
+    return run_sync_aws_billing_summary(engine, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+        export_partition_start=DAY, export_partition_end=DAY, fetch_rows=lambda **_: iter(deepcopy(items)),
+        queue_attribution=True, **kwargs)
+
+
+def detail(engine, items, start=DAY, end=DAY, replace=False):
+    return run_sync_aws_unmatched_resources(engine, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+        usage_start_date=start, usage_end_date=end, fetch_rows=lambda **_: iter(deepcopy(items)),
+        replace_existing_usage_dates=replace)
+
+
+def attribute(engine, day):
+    return run_refresh_cost_attribution_from_summary(engine, source=CostAttributionSource('aws', ACCOUNT),
+        start_date=day, end_date=day, tcms_allocation_table='resource_allocation')
+
+
+def snapshot(engine, day=DAY):
+    w = p.window('aws', ACCOUNT, day)
+    with engine.begin() as c:
+        state = p.lock(c, w)
+        cert = dict(p.verify_certificate(c, w))
+        result = [dict(r) for r in c.execute(text('SELECT * FROM '+p.DAILY+' WHERE '+p.where()), w).mappings()]
+        return state, cert, p.business_rows(result), p.queue(c, w)
+
+
+def publish(engine, items):
+    summary(engine, items)
+    detail(engine, items)
+    assert drain_days(engine, 'aws', ACCOUNT, lambda day: attribute(engine, day)) == []
+
+
+def test_identical_aws_overlap_retains_authority_and_serving(schema, monkeypatch):
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    publish(schema, items)
+    before = snapshot(schema)
+    writes = []
+    def observe(c, cursor, statement, *args):
+        clean = ' '.join(statement.upper().split())
+        if clean.startswith(('DELETE FROM COST_ATTRIBUTION_DAILY', 'INSERT INTO COST_ATTRIBUTION_DAILY',
+                             'DELETE FROM COST_RESOURCE_SERVING_CURRENT', 'INSERT INTO COST_RESOURCE_SERVING_CURRENT')):
+            writes.append(clean)
+    event.listen(schema, 'before_cursor_execute', observe)
+    try:
+        noisy = [{**r, 'source_export_time': '2026-12-23T01:00:00'} for r in items]
+        result = summary(schema, noisy)
+        detail(schema, noisy)
+        assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == []
+    finally:
+        event.remove(schema, 'before_cursor_execute', observe)
+    assert result.touched_usage_dates == ()
+    assert snapshot(schema) == before
+    assert writes == []
+
+
+def test_d_only_failure_is_recovered_without_attribution_queue_or_ack(schema, monkeypatch):
+    from cost_insight.jobs import current_refresh
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    publish(schema, items)
+    before = snapshot(schema)
+    fired = []
+    def fail(c, cursor, statement, *args):
+        if not fired and statement.startswith('INSERT INTO '+p.DAILY):
+            fired.append(True)
+            raise RuntimeError('real serving INSERT failed')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        with pytest.raises(p.CurrentConflict):
+            detail(schema, [{**r, 'vendor_tags_json': '{"display":"changed"}'} for r in items])
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    assert fired
+    schema.dispose()
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, limit=10)
+    assert result['failed'] == []
+    assert result['completed'] == 1
+    after = snapshot(schema)
+    assert after[0]['inputs']['A'] == before[0]['inputs']['A']
+    assert after[0]['ack_receipt'] == before[0]['ack_receipt']
+    assert after[3] is None
+    assert current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, limit=10)['completed'] == 0
+
+
+@pytest.mark.parametrize('phase', ['serving', 'ack'])
+def test_queue_retry_does_not_repeat_completed_attribution(schema, monkeypatch, phase):
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    summary(schema, items)
+    detail(schema, items)
+    fired = []
+    def fail(c, cursor, statement, *args):
+        target = 'INSERT INTO '+p.DAILY if phase == 'serving' else 'DELETE FROM cost_job_state'
+        if not fired and statement.startswith(target):
+            fired.append(True)
+            raise RuntimeError('real SQL failure after A')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == [DAY]
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    assert fired
+    w = p.window('aws', ACCOUNT, DAY)
+    with schema.connect() as c:
+        before = p.load(c, w)
+        assert before['inputs']['A']['status'] == 'complete'
+    assert drain_days(schema, 'aws', ACCOUNT, lambda _: pytest.fail('completed A repeated')) == []
+    after = snapshot(schema)
+    assert after[0]['inputs']['A'] == before['inputs']['A']
+    if phase == 'ack':
+        assert after[0]['writer'] == before['writer']
+
+
+def daily_schema(schema):
+    from test_sync_aws_kubernetes_workload_allocations import _sqlite_engine
+    full_attribution_schema(schema)
+    donor = _sqlite_engine()
+    with donor.connect() as c:
+        ddl = c.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name IN "
+            "('cost_aws_parent_residual_allocation_daily','cost_kubernetes_workload_allocation_daily')")).scalars().all()
+    donor.dispose()
+    with schema.begin() as c:
+        for statement in ddl:
+            c.exec_driver_sql(statement)
+        c.execute(text("INSERT INTO cost_sources(vendor,account_id,display_name,source_table,source_schema_version) "
+            "VALUES('aws',:account,'synthetic',:table,:profile)"),
+            {'account': ACCOUNT, 'table': SOURCE.billing_table, 'profile': SOURCE.schema_version})
+
+
+def test_parent_empty_contradiction_remains_at_parent_stage(schema, monkeypatch):
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    summary(schema, [{**r, 'source_allocation_scope': 'eks_parent_residual'} for r in rows()], daily_followup=True)
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
+    with pytest.raises(RuntimeError, match='Empty parent source contradicts'):
+        current_refresh.prepare_aws(schema, p.window('aws', ACCOUNT, DAY), settings=SETTINGS, source=SOURCE)
+    with schema.connect() as c:
+        followup = p.load(c, p.window('aws', ACCOUNT, DAY))['inputs']['S']['followup']
+        assert followup['parent'] == 'pending' and followup['kubernetes'] == 'pending'
+
+
+def test_null_money_and_zero_are_distinct_source_changes(schema, monkeypatch):
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    publish(schema, rows())
+    nullable = [{**r, 'net_cost': None} for r in rows()]
+    assert summary(schema, nullable).touched_usage_dates == (DAY,)
+    with schema.connect() as c:
+        pending = p.load(c, p.window('aws', ACCOUNT, DAY))
+        assert c.execute(text('SELECT COUNT(*) FROM cost_bq_export_summary_daily WHERE net_cost IS NULL')).scalar_one() == 2
+    assert summary(schema, nullable).touched_usage_dates == ()
+    with schema.connect() as c:
+        assert p.load(c, p.window('aws', ACCOUNT, DAY)) == pending
+    assert summary(schema, [{**r, 'net_cost': '0'} for r in rows()]).touched_usage_dates == (DAY,)
+
+
+def test_queue_without_control_is_reported_without_inventing_input(schema, monkeypatch):
+    from cost_insight.jobs import current_refresh, state_store
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    w = p.window('aws', ACCOUNT, DAY)
+    with schema.begin() as c:
+        state_store.mark_job_started(c, p.queue_name(w), {'generation': 'legacy-pending'})
+        c.execute(text("UPDATE cost_job_state SET last_status='pending' WHERE job_name=:name"), {'name': p.queue_name(w)})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT)
+    assert result['failed'] == [{'window': p.job_name(w), 'error': 'MissingCurrentControl'}]
+    with schema.connect() as c:
+        assert state_store.get_job_state(c, p.job_name(w)) is None
+        assert p.queue(c, w) == 'legacy-pending'
+
+
+def test_recovery_resumes_aws_after_parent_without_reimporting_summary(schema, monkeypatch):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    summary(schema, items, daily_followup=True)
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
+    monkeypatch.setattr(resources, 'fetch_aws_split_cost_unmatched_resource_rows', lambda **_: iter(items))
+    fired = []
+    # No EKS rows => the real K stage is an evidence-backed no-op. Inject D SQL
+    # instead, after both prerequisites have durably completed.
+    def fail_detail(c, cursor, statement, *args):
+        if not fired and statement.lstrip().startswith('DELETE FROM `cost_unmatched_resource_daily`'):
+            fired.append(True)
+            raise RuntimeError('D failure')
+    event.listen(schema, 'before_cursor_execute', fail_detail)
+    try:
+        with pytest.raises(p.CurrentConflict):
+            current_refresh.prepare_aws(schema, p.window('aws', ACCOUNT, DAY), settings=SETTINGS, source=SOURCE)
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail_detail)
+    assert fired
+    with schema.connect() as c:
+        before = p.load(c, p.window('aws', ACCOUNT, DAY))
+    assert before['inputs']['S']['followup']['parent'] == 'complete'
+    assert before['inputs']['S']['followup']['kubernetes'] == 'complete'
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows',
+                        lambda **_: pytest.fail('completed parent repeated'))
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://', 'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    recovered = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert recovered['failed'] == []
+    assert recovered['completed'] == 1
+    after = snapshot(schema)
+    assert after[0]['inputs']['S']['generation'] == before['inputs']['S']['generation']
+    assert all(after[0]['inputs']['S']['followup'][k] == 'complete' for k in ('parent', 'kubernetes', 'detail'))
+
+
+@pytest.mark.parametrize('width', [1, 3])
+def test_failed_summary_replays_its_original_wide_scope_once(schema, monkeypatch, width):
+    from datetime import timedelta
+
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_billing_summary as source_summary
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    days = [DAY + timedelta(days=i) for i in range(width)]
+    items = [r for day in days for r in rows(day)]
+    fired = []
+    def fail(c, cursor, statement, *args):
+        if not fired and statement.lstrip().startswith('INSERT INTO `cost_bq_export_summary_daily`'):
+            fired.append(True)
+            raise RuntimeError('source SQL failure')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        with pytest.raises(p.CurrentConflict):
+            summary(schema, items, daily_followup=True)
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    assert fired
+    fetches = []
+    def fetch_summary(**request):
+        fetches.append(request)
+        return iter(items)
+    monkeypatch.setattr(source_summary, 'fetch_aws_split_cost_summary_rows', fetch_summary)
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
+    monkeypatch.setattr(resources, 'fetch_aws_split_cost_unmatched_resource_rows',
+        lambda **kw: iter([r for r in items if str(kw['usage_start_date']) <= r['usage_date'] <= str(kw['usage_end_date'])]))
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://', 'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    schema.dispose()
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['failed'] == [] and result['completed'] == width
+    assert len(fetches) == 1
+    assert fetches[0]['export_partition_start'] == DAY
+    for day in days:
+        assert snapshot(schema, day)[1]['total_list_cost'] == 30
+
+
+def test_authoritative_aws_interior_empty_day_can_finish_real_s_d_a_zero(schema, monkeypatch):
+    from datetime import timedelta
+
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    middle = DAY + timedelta(days=1)
+    end = DAY + timedelta(days=2)
+    summary(schema, rows(middle))
+    detail(schema, rows(middle), start=middle, end=middle)
+    assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == []
+    incoming = rows(DAY) + rows(end)
+    summary(schema, incoming, daily_followup=True)
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
+    monkeypatch.setattr(resources, 'fetch_aws_split_cost_unmatched_resource_rows',
+        lambda **kw: iter([r for r in incoming if str(kw['usage_start_date']) <= r['usage_date'] <= str(kw['usage_end_date'])]))
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://', 'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['failed'] == [] and result['completed'] == 3
+    state, cert, output, queue = snapshot(schema, middle)
+    assert cert['total_list_cost'] == 0 and cert['output_row_count'] == 0 and output == [] and queue is None
+    assert state['inputs']['D']['status'] == 'complete'
+    assert state['ack_receipt'] == p.ack_request(state, cert)
+
+
+def test_today_source_failure_does_not_gate_old_d_only_cli_recovery(schema, monkeypatch):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import cli
+    from cost_insight.jobs import sync_aws_billing_summary as source_summary
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    publish(schema, rows())
+    fired = []
+    def fail(c, cursor, statement, *args):
+        if not fired and statement.startswith('INSERT INTO '+p.DAILY):
+            fired.append(True)
+            raise RuntimeError('writer interrupted')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        with pytest.raises(p.CurrentConflict):
+            detail(schema, [{**r, 'vendor_tags_json': '{"display":"updated"}'} for r in rows()])
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    def unavailable(**_):
+        raise RuntimeError('provider unavailable today')
+    monkeypatch.setattr(source_summary, 'fetch_aws_split_cost_summary_rows', unavailable)
+    monkeypatch.setattr(cli, 'get_settings', lambda **_: load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'}))
+    monkeypatch.setattr(cli, 'build_engine', lambda _: schema)
+    assert cli.main(['sync-aws-billing-summary', '--account-id', ACCOUNT, '--daily-attribution']) == 1
+    assert snapshot(schema)[1]['total_list_cost'] == 30
+
+
+def baseline(engine, *, kind='history_snapshot_v1', phase='protected'):
+    from sqlalchemy import inspect
+
+    from cost_insight.jobs import resource_essd as e
+    from test_resource_current_review_regressions import _SCHEMA_BY_TABLE
+    if not inspect(engine).has_table('cost_resource_serving_publication'):
+        with engine.begin() as c:
+            c.execute(text(_SCHEMA_BY_TABLE['cost_resource_serving_publication']))
+    w = p.window('aws', ACCOUNT, DAY)
+    with engine.begin() as c:
+        state = p.lock(c, w)
+        cert = p.verify_certificate(c, w)
+        pointer = {**w, 'active_materialization_version': 'historical-native', 'currency': 'USD',
+            'source_row_count': cert['source_row_count'], 'total_list_cost': cert['total_list_cost'],
+            'detail_list_cost': 30}
+        columns = tuple(pointer)
+        c.execute(text('INSERT INTO cost_resource_serving_publication ('+','.join(columns)+') VALUES ('+
+            ','.join(':'+k for k in columns)+')'), pointer)
+        pointer = dict(c.execute(text('SELECT * FROM cost_resource_serving_publication WHERE '+p.where()), w).mappings().one())
+        registry = dict(c.execute(text('SELECT * FROM cost_sources WHERE vendor=:vendor AND account_id=:account_id'), w).mappings().one())
+        frozen = {'rows': 2, 'last_id': 2, 'source_digest': 'a'*64,
+            'totals': {key: '0' if key in ('fallback_list_cost', 'credit_amount') else '30' for key in e.AMOUNTS},
+            'nulls': {key: 0 for key in e.AMOUNTS}}
+        if kind == 'history_snapshot_essd_v2':
+            counts = {p.DAILY: 2, e.DISKS: 0, e.MEMBERS: 0}
+            frozen = {'source': frozen, 'output': {'format': e.FORMAT, 'logical_rows': 2,
+                'output_digest': cert['output_digest'], 'physical_batches': 1, 'physical_counts': counts},
+                'active_version': 'historical-native', 'runtime': {'source_commit': 'd9af1f21918486df1753ae49dab104d02a7c4d10'}}
+            progress = {'counts': counts}
+        else:
+            progress = frozen
+        state.update(mode='snapshot_only', source_revision=0, inputs={}, queue_gen=None,
+                     queue_fulfilled=None, ack_receipt=None, writer={'epoch': 1, 'phase': phase, 'last_seq': 1})
+        state['baseline_provenance'] = {'kind': kind, 'owner': {'run_id': 'history-fixture',
+            'manifest_sha256': 'b'*64, 'window_id': 'w1', 'batch_size': 400}, 'frozen': frozen,
+            'registry_digest': p.digest(registry), 'progress': progress, 'active_version': 'historical-native',
+            'pointer_digest': p.digest(pointer), 'public_watermark_digest': None, 'output_digest': cert['output_digest']}
+        if kind == 'history_snapshot_v1':
+            state['baseline_provenance']['last_chunk_digest'] = 'c'*64
+        p.save(c, state)
+        c.execute(text('UPDATE '+p.PUBLICATION+' SET source_revision=0, refresh_epoch=0 WHERE '+p.where()), w)
+    return state
+
+
+def test_real_summary_can_take_over_only_completed_ordinary_baseline(schema, monkeypatch):
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    publish(schema, items)
+    original = baseline(schema)
+    # A matching source overlap does not need to acquire baseline ownership.
+    assert summary(schema, items).touched_usage_dates == ()
+    with schema.connect() as c:
+        assert p.load(c, p.window('aws', ACCOUNT, DAY)) == original
+    changed = [{**r, 'resource_name': r['resource_name']+'-revised'} for r in items]
+    summary(schema, changed)
+    with schema.connect() as c:
+        state = p.load(c, p.window('aws', ACCOUNT, DAY))
+        assert state['mode'] == 'live'
+        assert state['baseline_provenance'] == original['baseline_provenance']
+        assert 'A' not in state['inputs'] and state['ack_receipt'] is None
+        assert c.execute(text('SELECT COUNT(*) FROM '+p.PUBLICATION)).scalar_one() == 0
+    detail(schema, changed)
+    assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == []
+    assert sorted(r['resource_name'] for r in snapshot(schema)[2]) == ['B-revised', 'C-revised']
+
+
+def test_sparse_equal_total_changes_do_not_touch_middle_day(schema, monkeypatch):
+    from datetime import timedelta
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    days = [DAY + timedelta(days=i) for i in range(3)]
+    for day in days:
+        items = rows(day)
+        summary(schema, items)
+        detail(schema, items, start=day, end=day)
+        assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == []
+    middle = snapshot(schema, days[1])
+    incoming = [r for day in days for r in rows(day)]
+    for r in incoming:
+        if r['usage_date'] != str(days[1]):
+            r['resource_name'] += '-same-total-change'
+    result = summary(schema, incoming)
+    assert result.touched_usage_dates == (days[0], days[2])
+    assert snapshot(schema, days[1]) == middle
+    for day in (days[0], days[2]):
+        detail(schema, [r for r in incoming if r['usage_date'] == str(day)], start=day, end=day)
+    assert drain_days(schema, 'aws', ACCOUNT, lambda day: attribute(schema, day)) == []
+    assert snapshot(schema, days[1]) == middle
+    for day in (days[0], days[2]):
+        assert sorted(r['resource_name'] for r in snapshot(schema, day)[2]) == ['B-same-total-change', 'C-same-total-change']
+        assert snapshot(schema, day)[1]['total_list_cost'] == 30
+
+
+def test_explicit_force_can_repair_serving_without_recalculating_attribution(schema, monkeypatch):
+    from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    publish(schema, rows())
+    with schema.begin() as c:
+        c.execute(text('UPDATE '+p.DAILY+' SET list_cost=99'))
+        before = p.load(c, p.window('aws', ACCOUNT, DAY))
+    run_materialize_resource_serving(schema, start_date=DAY, end_date=DAY, vendor='aws', account_id=ACCOUNT, force=True)
+    after = snapshot(schema)
+    assert after[0]['inputs']['A'] == before['inputs']['A']
+    assert after[1]['total_list_cost'] == 30
+    assert sorted(r['list_cost'] for r in after[2]) == [5, 25]
+
+
+def test_incremental_detail_absence_is_not_deletion(schema, monkeypatch):
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    publish(schema, rows())
+    before = snapshot(schema)
+    detail(schema, [])
+    assert snapshot(schema) == before
+    detail(schema, [rows()[0]])
+    assert snapshot(schema) == before
+
+
+@pytest.mark.parametrize('damage', ['copying', 'frozen', 'pointer', 'public', 'actual', 'wrong-v2-identity', 'source-currency', 'source-partition'])
+def test_unreleased_or_damaged_baseline_is_never_revoked(schema, monkeypatch, damage):
+    from cost_insight.jobs import state_store
+    full_attribution_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    items = rows()
+    publish(schema, items)
+    baseline(schema, kind='history_snapshot_essd_v2' if damage == 'wrong-v2-identity' else 'history_snapshot_v1')
+    w = p.window('aws', ACCOUNT, DAY)
+    with schema.begin() as c:
+        state = p.lock(c, w)
+        if damage == 'copying':
+            state['writer']['phase'] = 'copying'
+        elif damage == 'frozen':
+            state['baseline_provenance']['progress']['rows'] = 1
+        elif damage == 'pointer':
+            c.execute(text('UPDATE cost_resource_serving_publication SET total_list_cost=99'))
+        elif damage == 'public':
+            state_store.mark_job_succeeded(c, f'pub_billing:aws:{ACCOUNT}:{DAY}', {'stage': 'complete'})
+        elif damage == 'actual':
+            c.execute(text('UPDATE '+p.DAILY+' SET list_cost=99'))
+        p.save(c, state)
+        before = p.canonical(state)
+        cert = dict(c.execute(text('SELECT * FROM '+p.PUBLICATION)).mappings().one())
+    changed = [{**r, 'net_cost': '9'} for r in items]
+    if damage == 'source-currency':
+        changed = [{**r, 'currency': 'CNY'} for r in changed]
+    elif damage == 'source-partition':
+        changed = [{**r, 'export_partition_date': '2026-11-01'} for r in changed]
+    with pytest.raises(p.CurrentConflict):
+        summary(schema, changed)
+    with schema.connect() as c:
+        assert p.canonical(p.load(c, w)) == before
+        assert dict(c.execute(text('SELECT * FROM '+p.PUBLICATION)).mappings().one()) == cert

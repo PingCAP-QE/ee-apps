@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 import logging
 import pickle
 import tempfile
@@ -51,7 +52,9 @@ def run_sync_aws_parent_residual_allocations(
     page_size: int,
     dry_run: bool = False,
     validate_guardrail: bool = True,
-    fetch_rows: RowFetcher = fetch_aws_split_cost_parent_residual_allocation_rows,
+    fetch_rows: RowFetcher | None = None,
+    transaction_guard=None,
+    on_complete=None,
 ) -> SyncAwsParentResidualAllocationsResult:
     if usage_start_date > usage_end_date:
         raise ValueError("usage_start_date must be before or equal to usage_end_date")
@@ -60,6 +63,7 @@ def run_sync_aws_parent_residual_allocations(
 
     with engine.begin() as connection:
         assert_legacy_scope(connection, 'aws', source.account_id, usage_start_date, usage_end_date)
+    fetch_rows = fetch_rows or fetch_aws_split_cost_parent_residual_allocation_rows
     rows_seen = 0
     parent_days = 0
     with tempfile.TemporaryFile("w+b") as allocation_spool:
@@ -96,6 +100,8 @@ def run_sync_aws_parent_residual_allocations(
             usage_end_date=usage_end_date,
             dry_run=dry_run,
             batch_size=page_size,
+            transaction_guard=transaction_guard,
+            on_complete=on_complete,
         )
     return SyncAwsParentResidualAllocationsResult(
         account_id=source.account_id,
@@ -192,6 +198,8 @@ def replace_parent_residual_allocations(
     usage_end_date: date,
     dry_run: bool,
     batch_size: int,
+    transaction_guard=None,
+    on_complete=None,
 ) -> int:
     if source_row_count <= 0:
         LOG.warning(
@@ -203,6 +211,17 @@ def replace_parent_residual_allocations(
                 "usage_end_date": usage_end_date,
             },
         )
+        if on_complete and not dry_run:
+            with engine.begin() as connection:
+                if transaction_guard:
+                    transaction_guard(connection)
+                required = connection.execute(text('SELECT COALESCE(SUM(list_cost),0) '
+                    'FROM cost_bq_export_summary_daily WHERE vendor=:vendor AND account_id=:account_id '
+                    "AND usage_date BETWEEN :first AND :last AND source_allocation_scope='eks_parent_residual'"),
+                    {'vendor': vendor, 'account_id': account_id, 'first': usage_start_date, 'last': usage_end_date}).scalar_one()
+                if abs(required) > Decimal('0.01'):
+                    raise RuntimeError('Empty parent source contradicts completed summary residual costs')
+                on_complete(connection)
         return 0
     if dry_run:
         LOG.info(
@@ -219,6 +238,8 @@ def replace_parent_residual_allocations(
     rows_written = 0
     batch: list[dict[str, Any]] = []
     with engine.begin() as connection:
+        if transaction_guard:
+            transaction_guard(connection)
         assert_legacy_scope(connection, vendor, account_id, usage_start_date, usage_end_date)
         connection.execute(
             _DELETE_ALLOCATIONS_FOR_USAGE_DATES,
@@ -238,6 +259,8 @@ def replace_parent_residual_allocations(
         if batch:
             connection.execute(_build_upsert_statement(connection), _bind_rows(connection, batch))
             rows_written += len(batch)
+        if on_complete:
+            on_complete(connection)
     return rows_written
 
 

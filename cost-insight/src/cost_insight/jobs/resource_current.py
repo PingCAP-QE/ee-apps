@@ -214,6 +214,9 @@ def begin_input(engine, windows, kind, *, scope, owner, recover=False, detail_pr
                     raise CurrentConflict('Unresolved input scope; explicit same-scope recovery required')
             if kind == 'A' and state['inputs'].get('S', {}).get('status') != 'complete':
                 raise CurrentConflict('Attribution requires completed summary')
+            followup = state['inputs'].get('S', {}).get('followup')
+            if kind == 'A' and followup and any(followup.get(k) != 'complete' for k in ('parent', 'kubernetes', 'detail')):
+                raise CurrentConflict('AWS attribution requires its durable source follow-up')
             token = uuid4().hex
             generation = token if kind == 'S' else previous.get('generation', token)
             slot = {'token': token, 'generation': generation, 'owner': owner, 'scope': scope,
@@ -459,6 +462,16 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
                 state['writer']['phase'] = 'unknown'
                 save(c,state)
         raise
+
+
+def current_certificate(connection, state):
+    """Cheap scheduling proof; payload verification remains mandatory for ACK."""
+    certificate = connection.execute(text(f'SELECT * FROM {PUBLICATION} WHERE '+where()), state['W']).mappings().one_or_none()
+    if (certificate and state['mode'] == 'live' and state['writer']['phase'] == 'succeeded'
+            and complete(connection, state) and certificate['source_revision'] == state['source_revision']
+            and certificate['refresh_epoch'] == state['writer']['epoch']):
+        return certificate
+    return None
 
 
 def verify_certificate(connection, w):

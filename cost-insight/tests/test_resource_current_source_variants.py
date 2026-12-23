@@ -90,6 +90,8 @@ def test_actual_source_a_native_repeat_and_profile_obligations(schema,monkeypatc
         elif failure=='publication':
             detail()
             attribute()
+        if failure == 'publication' and vendor == 'aws':
+            rows = [{**row, 'resource_name': row['resource_name']+'-changed'} for row in rows]
         if failure in ('source','publication'):
             table='cost_unmatched_resource_daily' if failure=='source' else p.DAILY
             with schema.begin() as c:
@@ -120,7 +122,8 @@ def test_actual_source_a_native_repeat_and_profile_obligations(schema,monkeypatc
         detail()
         with schema.connect() as c:
             refreshed=p.verify_certificate(c,w)
-            assert refreshed['refresh_epoch']>certificate['refresh_epoch']
+            assert (refreshed['refresh_epoch'] == certificate['refresh_epoch'] if vendor == 'aws'
+                    else refreshed['refresh_epoch'] > certificate['refresh_epoch'])
             assert refreshed['output_row_count']==2 and refreshed['total_list_cost']==30
 
 
