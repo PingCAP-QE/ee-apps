@@ -171,6 +171,15 @@ test("opens the list and detail, preserving search", async ({ page, baseURL }, t
   await expect(page.getByRole("button", { name: "New build" })).toBeVisible();
 });
 
+test("clearing build filters also clears an unsubmitted search", async ({ page, baseURL }) => {
+  await page.goto("web/tibuild?product=tidb");
+  const search = page.getByRole("searchbox", { name: "Search builds" });
+  await search.fill("not submitted");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(`${baseURL}web/tibuild`);
+  await expect(search).toHaveValue("");
+});
+
 test("opens a shared detail URL and handles a missing build", async ({ page }) => {
   await page.goto("web/tibuild/42");
   await expect(page.getByText("ghcr.io/pingcap/tidb:test")).toBeVisible();

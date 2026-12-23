@@ -27,10 +27,11 @@ function FileRequest({ me, params }: { me: Account; params: URLSearchParams }) {
   const ref = params.get("buildId");
   const id = Number(ref);
   const draft = legacyDraft(params);
-  const invalidLink = !draft || params.getAll("buildId").length > 1;
+  const validBuild = ref !== null && /^\d+$/.test(ref) && Number.isSafeInteger(id) && id > 0;
+  const invalidLink = !draft || params.getAll("buildId").length > 1 || (ref !== null && !validBuild);
   const source = useQuery({
     queryKey: ["delivery", me.email, "artifacts", id],
-    enabled: !invalidLink && !!ref && /^\d+$/.test(ref) && Number.isSafeInteger(id) && id > 0,
+    enabled: !invalidLink && validBuild,
     queryFn: ({ signal }) => loadTargets(id, signal),
     retry: false,
     gcTime: 0,
@@ -43,13 +44,25 @@ function FileRequest({ me, params }: { me: Account; params: URLSearchParams }) {
       </Alert>
     );
   if (ref === null) return <Form key={params.toString()} me={me} draft={draft} />;
-  if (!source.isEnabled || source.isError || source.data?.length === 0)
+  if (source.isError) {
+    if (source.error instanceof APIError && [403, 404].includes(source.error.status)) {
+      return <Alert severity="warning">
+        This build is unavailable. <Link to="/tibuild">Choose an accessible build</Link>
+      </Alert>;
+    }
+    return <Alert severity="error" action={
+      <Button disabled={source.isFetching} onClick={() => void source.refetch()}>Retry</Button>
+    }>
+      Could not load files from this build.
+    </Alert>;
+  }
+  if (source.isPending) return <LinearProgress aria-label="Loading build files" />;
+  if (!source.data.length)
     return (
       <Alert severity="warning">
         No eligible files are available. <Link to="/tibuild">Choose a completed build</Link>
       </Alert>
     );
-  if (source.isPending) return <LinearProgress />;
   return <Form key={ref} me={me} buildId={id} options={source.data} />;
 }
 
