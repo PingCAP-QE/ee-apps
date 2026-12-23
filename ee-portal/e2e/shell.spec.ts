@@ -63,12 +63,12 @@ test("the shell returns a fresh document when old validators match", async ({req
   const initial = await request.get("/web");
   expect(initial.status()).toBe(200);
   const html = await initial.text();
-  const validators = {
+  const conditionalHeaders = {
     "If-None-Match": initial.headers().etag ?? '"previous-portal-shell"',
     "If-Modified-Since": initial.headers()["last-modified"] ?? "Tue, 01 Jan 2030 00:00:00 GMT",
   };
   for (const path of ["/web", "/web/", "/web/tibuild/123"]) {
-    for (const [name, value] of Object.entries(validators)) {
+    for (const [name, value] of Object.entries(conditionalHeaders)) {
       const result = await request.get(path, {headers: {[name]: value}});
       expect(result.status(), `${path} ${name}`).toBe(200);
       expect(await result.text()).toBe(html);
@@ -83,5 +83,11 @@ test("the shell returns a fresh document when old validators match", async ({req
   const etag = asset.headers().etag;
   expect(etag).toBeTruthy();
   expect(asset.headers()["cache-control"]).toContain("immutable");
-  expect((await request.get(entry![1], {headers:{"If-None-Match":etag}})).status()).toBe(304);
+  const unchangedAsset = await request.get(entry![1], {headers:{"If-None-Match":etag}});
+  expect(unchangedAsset.status()).toBe(304);
+  expect(unchangedAsset.headers()["cache-control"]).toContain("immutable");
+
+  const missingAsset = await request.get("/web/assets/missing.js");
+  expect(missingAsset.status()).toBe(404);
+  expect(missingAsset.headers()["cache-control"]).toBe("no-store");
 });
