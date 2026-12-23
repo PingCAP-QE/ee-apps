@@ -5,7 +5,9 @@ import os
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
+
+ESSD_SOURCE = ('tencent', '100050658403')
 
 
 def current_enabled():
@@ -63,8 +65,47 @@ def verify_completion(connection, vendor, account, day, *, public_watermark=None
         if isinstance(row.get('representative_labels_json'),str):
             row['representative_labels_json']=json.loads(row['representative_labels_json'])
         payload.append(row)
-    actual=hashlib.sha256(encode(sorted(payload,key=lambda row:row['row_identity'])).encode()).hexdigest()
-    if len(rows)!=cert['output_row_count'] or actual!=cert['output_digest']:
+    payload.sort(key=lambda row: row['row_identity'])
+    actual=hashlib.sha256(encode(payload).encode()).hexdigest()
+    count=len(rows)
+    tables=('cost_resource_serving_current_essd_disk','cost_resource_serving_current_essd_member')
+    present=[(vendor,account)==ESSD_SOURCE and inspect(connection).has_table(table) for table in tables]
+    if any(present) and not all(present):
+        raise ValueError('Incomplete ESSD current schema')
+    disks, members = [], []
+    if all(present):
+        for table, destination in zip(tables, (disks, members), strict=True):
+            for raw_row in connection.execute(text(f'SELECT * FROM {table} WHERE '+clause),w).mappings():
+                row={key:value for key,value in raw_row.items() if key!='id'}
+                for key in ('detail_list_cost','fallback_list_cost','list_cost','effective_cost','credit_amount','net_cost'):
+                    if row.get(key) is not None:
+                        row[key]=Decimal(str(row[key])).quantize(Decimal('0.000000001'))
+                row['usage_date']=str(row['usage_date'])
+                if isinstance(row.get('representative_labels_json'),str):
+                    row['representative_labels_json']=json.loads(row['representative_labels_json'])
+                destination.append(row)
+        counts={}
+        for member in members:
+            fingerprint=member['allocation_fingerprint']
+            counts[fingerprint]=counts.get(fingerprint,0)+1
+        if {disk['allocation_fingerprint'] for disk in disks} != set(counts):
+            raise ValueError('Missing or orphaned ESSD allocation vector')
+        count+=sum(counts[disk['allocation_fingerprint']] for disk in disks)
+    if (state['writer'].get('output_format') not in (None,'essd_v1')
+            or bool(disks)!=(state['writer'].get('output_format')=='essd_v1')):
+        raise ValueError('Current completion representation differs')
+    if disks:
+        # Canonical contract shared with the independent cost-insight writer;
+        # stream encoding so a certificate never creates a day-sized JSON string.
+        content={'format':'essd_v1','ordinary':payload,
+            'disks':sorted(disks,key=lambda row:row['resource_group_key']),
+            'members':sorted(members,key=lambda row:(row['allocation_fingerprint'],row['member_index']))}
+        hasher=hashlib.sha256()
+        encoder=json.JSONEncoder(default=scalar,sort_keys=True,ensure_ascii=False,separators=(',',':'))
+        for part in encoder.iterencode(content):
+            hasher.update(part.encode())
+        actual=hasher.hexdigest()
+    if count!=cert['output_row_count'] or actual!=cert['output_digest']:
         raise ValueError('Current completion differs from actual business set')
     if public_watermark is not None:
         wm = public_watermark

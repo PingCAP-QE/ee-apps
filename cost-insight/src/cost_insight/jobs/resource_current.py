@@ -352,23 +352,16 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
     if batch_size < 1:
         raise ValueError('batch_size must be positive')
     source_rows = tuple(source_rows)
-    # Shared legacy builders retain their old shape; project only current-table fields.
-    expected = []
-    for row in serving_rows:
-        if window(row['vendor'],row['account_id'],row['usage_date'],row.get('basis_key','native'))!=w or row['currency']!=currency:
-            raise CurrentConflict('Frozen output has a foreign W or currency')
-        resource_id = row.get('resource_id')
-        if resource_id is not None and len(resource_id) > 1024:
-            raise ValueError('resource_id must be at most 1024 characters')
-        expected.append({**{key: value for key, value in row.items()
-            if key not in ('basis_key', 'materialization_version', 'resource_identity_kind',
-                           'metadata_variant_count', 'source_row_count', 'calculated_at')},
-                         'row_identity': identity(row)})
+    from cost_insight.jobs import resource_essd
     from cost_insight.jobs.materialize_resource_serving import _assert_conserved
-    _assert_conserved(source_rows,expected)
-    keys = [row['row_identity'] for row in expected]
-    if len(keys) != len(set(keys)):
-        raise CurrentConflict('Duplicate or colliding current row identity')
+    def checked():
+        for row in serving_rows:
+            if row['currency'] != currency:
+                raise CurrentConflict('Frozen output has a foreign currency')
+            yield row
+    bundle = resource_essd.compact_rows(checked(), w)
+    expected = bundle.ordinary
+    _assert_conserved(source_rows, [{'currency': currency, **bundle.totals}])
     run_id = uuid4().hex if run_id is None else run_id
     if not isinstance(run_id,str) or not run_id or len(run_id)>64:
         raise ValueError('Current run identifier must be 1..64 characters')
@@ -387,34 +380,46 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
         state['writer'] = {'epoch': request['epoch'], 'run': request['run'], 'phase': 'deleting',
                                'last_seq': 0, 'last_digest': None,
                                'lease_expires': database_now(c)+LEASE_SECONDS}
+        compact_schema = resource_essd.tables_available(c, w)
+        if bundle.disks and not compact_schema:
+            raise CurrentConflict('ESSD current tables are required before compact writes')
+        if bundle.disks:
+            state['writer']['output_format'] = resource_essd.FORMAT
         c.execute(text(f'DELETE FROM {PUBLICATION} WHERE '+where()), w)
         save(c, state)
+    # Disks disappear before their vectors; all vectors are inserted before any
+    # disk references them. Partial current reads never see a truncated vector.
+    tables = [(DAILY, 'row_identity')] + ([(resource_essd.DISKS, 'resource_group_key'),
+        (resource_essd.MEMBERS, 'allocation_fingerprint,member_index')] if compact_schema else [])
     seq = 0
     try:
-        while True:
-            with engine.connect() as c:
-                ids = list(c.execute(text(f'SELECT id FROM {DAILY} WHERE '+where()+
-                                         ' ORDER BY row_identity LIMIT :limit'), {**w,'limit':min(batch_size,400)}).scalars())
-            if not ids:
-                break
-            seq += 1
-            statement = text(f'DELETE FROM {DAILY} WHERE '+where()+' AND id IN :ids').bindparams(bindparam('ids', expanding=True))
-            writer_batch(engine, w, request, 'deleting', seq, ['delete',ids],
-                         lambda c, stmt=statement, ids=ids: c.execute(stmt, {**w,'ids':ids}), transaction_guard=transaction_guard)
+        for table, ordering in tables:
+            while True:
+                with engine.connect() as c:
+                    ids = list(c.execute(text(f'SELECT id FROM {table} WHERE '+where()+
+                                             f' ORDER BY {ordering} LIMIT :limit'), {**w,'limit':min(batch_size,400)}).scalars())
+                if not ids:
+                    break
+                seq += 1
+                statement = text(f'DELETE FROM {table} WHERE '+where()+' AND id IN :ids').bindparams(bindparam('ids', expanding=True))
+                writer_batch(engine, w, request, 'deleting', seq, ['delete',table,ids],
+                             lambda c, stmt=statement, ids=ids: c.execute(stmt, {**w,'ids':ids}), transaction_guard=transaction_guard)
         with engine.begin() as c:
             state = writer_guard(c, w, request, 'deleting')
             if transaction_guard:
                 transaction_guard(c)
             state['writer']['phase'] = 'inserting'
             save(c, state)
-        for offset in range(0,len(expected),min(batch_size,1000)):
-            chunk = expected[offset:offset+min(batch_size,1000)]
-            seq += 1
-            columns = tuple(chunk[0])
-            statement = text(f'INSERT INTO {DAILY} ('+','.join(columns)+') VALUES ('+','.join(':'+key for key in columns)+')')
-            writer_batch(engine,w,request,'inserting',seq,['insert',chunk],
-                         lambda c, stmt=statement, chunk=chunk: c.execute(stmt, bind_decimal_rows(chunk) if c.dialect.name=='sqlite' else chunk),
-                         transaction_guard=transaction_guard)
+        for table, values in ((resource_essd.MEMBERS, bundle.members), (DAILY, expected),
+                              (resource_essd.DISKS, bundle.disks)):
+            for offset in range(0,len(values),min(batch_size,1000)):
+                chunk = values[offset:offset+min(batch_size,1000)]
+                seq += 1
+                columns = tuple(chunk[0])
+                statement = text(f'INSERT INTO {table} ('+','.join(columns)+') VALUES ('+','.join(':'+key for key in columns)+')')
+                writer_batch(engine,w,request,'inserting',seq,['insert',table,chunk],
+                             lambda c, stmt=statement, chunk=chunk: c.execute(stmt, bind_decimal_rows(chunk) if c.dialect.name=='sqlite' else chunk),
+                             transaction_guard=transaction_guard)
         with engine.begin() as c:
             state = writer_guard(c,w,request,'inserting')
             if transaction_guard:
@@ -425,14 +430,18 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
             state = writer_guard(c,w,request,'validating')
             if transaction_guard:
                 transaction_guard(c)
-            actual = list(c.execute(text(f'SELECT * FROM {DAILY} WHERE '+where()),w).mappings())
-            verify_rows(actual,expected)
+            actual = resource_essd.read_bundle(c, w)
+            verify_rows(actual.ordinary, expected)
+            if (resource_essd.normalize(actual.disks, ('resource_group_key',)) != resource_essd.normalize(bundle.disks, ('resource_group_key',))
+                    or resource_essd.normalize(actual.members, ('allocation_fingerprint','member_index')) != resource_essd.normalize(bundle.members, ('allocation_fingerprint','member_index'))
+                    or actual.logical_count != bundle.logical_count):
+                raise CurrentConflict('Actual ESSD business set differs from frozen expected output')
             proof = {**{key: w[key] for key in ('vendor','account_id','usage_date')},
                      'refresh_epoch':request['epoch'],
-                     'source_revision':captured_revision,'output_row_count':len(actual),
-                     'output_digest':digest(business_rows(actual)), 'currency':currency,
+                     'source_revision':captured_revision,'output_row_count':actual.logical_count,
+                     'output_digest':actual.output_digest(), 'currency':currency,
                      'source_row_count':sum(int(row.get('source_rows') or 1) for row in source_rows),
-                     'total_list_cost':sum((row['list_cost'] for row in expected),Decimal())}
+                     'total_list_cost':bundle.totals['list_cost']}
             columns = tuple(proof)
             c.execute(text(f'INSERT INTO {PUBLICATION} ('+','.join(columns)+') VALUES ('+','.join(':'+key for key in columns)+')'),
                       bind_decimal_rows([proof])[0] if c.dialect.name=='sqlite' else proof)
@@ -459,8 +468,12 @@ def verify_certificate(connection, w):
             or not complete(connection,state) or certificate['source_revision'] != state['source_revision']
             or certificate['refresh_epoch'] != state['writer']['epoch']):
         raise CurrentConflict('No valid live current completion certificate')
-    rows = list(connection.execute(text(f'SELECT * FROM {DAILY} WHERE '+where()),w).mappings())
-    if len(rows) != certificate['output_row_count'] or digest(business_rows(rows)) != certificate['output_digest']:
+    from cost_insight.jobs import resource_essd
+    bundle = resource_essd.read_bundle(connection, w)
+    if (state['writer'].get('output_format') not in (None, resource_essd.FORMAT)
+            or bool(bundle.disks) != (state['writer'].get('output_format') == resource_essd.FORMAT)
+            or bundle.logical_count != certificate['output_row_count']
+            or bundle.output_digest() != certificate['output_digest']):
         raise CurrentConflict('Current completion certificate differs from actual output')
     return certificate
 

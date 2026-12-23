@@ -9,6 +9,59 @@ derived serving bases were retired by the native-attribution cutover. Current
 resource serving reads `cost_attribution_daily` and publishes only `basis_key =
 'native'`.
 
+## Tencent native current ESSD deduplication
+
+In explicit `COST_RESOURCE_SERVING_MODE=new`, the Tencent CI account can store
+identical **actual builder results** once per account/day, using migration `035`
+(together with unchanged `034`). No weights are reconstructed and no money is
+reallocated. Old mode, historical workers, attribution summaries and other
+accounts keep their existing representation.
+
+A whole resource group is eligible only with the frozen provider tag
+`__tencent_product_code=sp_cbs_essd`, `resource_detail`, one metadata variant,
+identical resource metadata/labels, and no branch or duration. Ineligible or
+mixed groups remain ordinary current rows. The disk table holds the resource
+metadata and vector reference; the member table holds original owner/group/
+manager/project, currency and all six amounts, including NULL. Fingerprint
+matches are checked against the complete vector, and restoring each disk must
+reproduce both identity keys and every current business field. The builder is
+consumed one resource at a time; the expanded day is not collected.
+
+The existing current window/epoch protocol owns all three tables. Cleanup uses
+each window's unique-key order: ordinary `row_identity`, disk
+`resource_group_key`, then member `allocation_fingerprint,member_index`.
+Disks are deleted before vectors; all vectors are committed before any new disk
+is inserted. Thus partial current reads still work without a completion gate,
+but never join a disk to a partially inserted vector. Fenced recovery cleans all
+three sets before replacement; protected historical controls remain protected.
+
+For compressed output only, `writer.output_format=essd_v1` selects a canonical
+certificate digest over ordinary rows, disks and members. The completion
+`output_row_count` remains the **logical** expanded row count. Both verifiers
+check references/counts and the complete physical digest without expanding the
+day. Uncompressed output retains the original digest and has no format flag.
+Dashboard filters the vector by the original scope intersection, converts each
+original row to USD before aggregation, and only then joins disks. Label ranking
+uses the maximum original absolute row cost, not the disk sum; same-day labels
+are identical within an eligible group, so the original resource-key tie is
+unobservable. Existing cross-date ranking, services, cursors and coverage remain.
+
+Deploy compatible readers/verifiers before enabling the new writer, and apply
+both table migrations before a compact write. One missing compact table fails
+closed; absence of both keeps old uncompressed readers/certificates compatible.
+Do not roll a reader back while compressed windows remain. This description is
+not permission to migrate, deploy, rewrite history or change production state.
+
+Offline equivalence entry points (no database access):
+`cost_insight.jobs.resource_essd.compact_rows(rows, w)` returns
+`CompactRows(ordinary, disks, members, logical_count, totals)`;
+`iter_restored_rows(bundle)` restores one disk at a time. Input must be contiguous
+by `resource_group_key` and include the original current business fields plus
+`resource_identity_kind` and `metadata_variant_count`. Legacy `id`, version,
+source-count and calculation diagnostics are not required. SQLite table fixtures
+are `tests/test_resource_essd.py::ESSD_SCHEMA`; actual DDL is `sql/035_*`.
+Offline equality/row reduction is not a TiDB plan or production latency result.
+
 ## Current native staging recovery
 
 Generated-private serving candidates commit at most 1,000 rows per job-owned transaction;

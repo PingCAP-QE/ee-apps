@@ -105,6 +105,7 @@ def test_public_resource_route_reads_current_without_a_completion_certificate(re
     assert "FROM cost_resource_serving_daily " not in executed
     assert "cost_unmatched_resource_daily" not in executed
     assert "cost_attribution_daily" not in executed
+    assert "cost_resource_serving_current_essd" not in executed
     assert not any(sql.lstrip().upper().startswith(("INSERT ", "DELETE ", "UPDATE ")) for sql in statements)
     with read_fixture.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM cost_resource_serving_current_publication")).scalar_one() == 0
