@@ -19,12 +19,15 @@ import (
 
 // Server lists the devbuild service endpoint HTTP handlers.
 type Server struct {
-	Mounts       []*MountPoint
-	List         http.Handler
-	Capabilities http.Handler
-	Create       http.Handler
-	Get          http.Handler
-	Rerun        http.Handler
+	Mounts           []*MountPoint
+	List             http.Handler
+	Capabilities     http.Handler
+	Create           http.Handler
+	Get              http.Handler
+	ListByScenario   http.Handler
+	CreateByScenario http.Handler
+	GetByScenario    http.Handler
+	Rerun            http.Handler
 }
 
 // MountPoint holds information about the mounted endpoints.
@@ -58,13 +61,19 @@ func New(
 			{"Capabilities", "GET", "/api/v2/devbuilds/capabilities"},
 			{"Create", "POST", "/api/v2/devbuilds"},
 			{"Get", "GET", "/api/v2/devbuilds/{id}"},
+			{"ListByScenario", "GET", "/api/v2/builds/{scenario}"},
+			{"CreateByScenario", "POST", "/api/v2/builds/{scenario}"},
+			{"GetByScenario", "GET", "/api/v2/builds/{scenario}/{id}"},
 			{"Rerun", "POST", "/api/v2/devbuilds/{id}/rerun"},
 		},
-		List:         NewListHandler(e.List, mux, decoder, encoder, errhandler, formatter),
-		Capabilities: NewCapabilitiesHandler(e.Capabilities, mux, decoder, encoder, errhandler, formatter),
-		Create:       NewCreateHandler(e.Create, mux, decoder, encoder, errhandler, formatter),
-		Get:          NewGetHandler(e.Get, mux, decoder, encoder, errhandler, formatter),
-		Rerun:        NewRerunHandler(e.Rerun, mux, decoder, encoder, errhandler, formatter),
+		List:             NewListHandler(e.List, mux, decoder, encoder, errhandler, formatter),
+		Capabilities:     NewCapabilitiesHandler(e.Capabilities, mux, decoder, encoder, errhandler, formatter),
+		Create:           NewCreateHandler(e.Create, mux, decoder, encoder, errhandler, formatter),
+		Get:              NewGetHandler(e.Get, mux, decoder, encoder, errhandler, formatter),
+		ListByScenario:   NewListByScenarioHandler(e.ListByScenario, mux, decoder, encoder, errhandler, formatter),
+		CreateByScenario: NewCreateByScenarioHandler(e.CreateByScenario, mux, decoder, encoder, errhandler, formatter),
+		GetByScenario:    NewGetByScenarioHandler(e.GetByScenario, mux, decoder, encoder, errhandler, formatter),
+		Rerun:            NewRerunHandler(e.Rerun, mux, decoder, encoder, errhandler, formatter),
 	}
 }
 
@@ -77,6 +86,9 @@ func (s *Server) Use(m func(http.Handler) http.Handler) {
 	s.Capabilities = m(s.Capabilities)
 	s.Create = m(s.Create)
 	s.Get = m(s.Get)
+	s.ListByScenario = m(s.ListByScenario)
+	s.CreateByScenario = m(s.CreateByScenario)
+	s.GetByScenario = m(s.GetByScenario)
 	s.Rerun = m(s.Rerun)
 }
 
@@ -89,6 +101,9 @@ func Mount(mux goahttp.Muxer, h *Server) {
 	MountCapabilitiesHandler(mux, h.Capabilities)
 	MountCreateHandler(mux, h.Create)
 	MountGetHandler(mux, h.Get)
+	MountListByScenarioHandler(mux, h.ListByScenario)
+	MountCreateByScenarioHandler(mux, h.CreateByScenario)
+	MountGetByScenarioHandler(mux, h.GetByScenario)
 	MountRerunHandler(mux, h.Rerun)
 }
 
@@ -279,6 +294,165 @@ func NewGetHandler(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
 		ctx = context.WithValue(ctx, goa.MethodKey, "get")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountListByScenarioHandler configures the mux to serve the "devbuild"
+// service "listByScenario" endpoint.
+func MountListByScenarioHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("GET", "/api/v2/builds/{scenario}", f)
+}
+
+// NewListByScenarioHandler creates a HTTP handler which loads the HTTP request
+// and calls the "devbuild" service "listByScenario" endpoint.
+func NewListByScenarioHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeListByScenarioRequest(mux, decoder)
+		encodeResponse = EncodeListByScenarioResponse(encoder)
+		encodeError    = EncodeListByScenarioError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "listByScenario")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountCreateByScenarioHandler configures the mux to serve the "devbuild"
+// service "createByScenario" endpoint.
+func MountCreateByScenarioHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("POST", "/api/v2/builds/{scenario}", f)
+}
+
+// NewCreateByScenarioHandler creates a HTTP handler which loads the HTTP
+// request and calls the "devbuild" service "createByScenario" endpoint.
+func NewCreateByScenarioHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeCreateByScenarioRequest(mux, decoder)
+		encodeResponse = EncodeCreateByScenarioResponse(encoder)
+		encodeError    = EncodeCreateByScenarioError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "createByScenario")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountGetByScenarioHandler configures the mux to serve the "devbuild" service
+// "getByScenario" endpoint.
+func MountGetByScenarioHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("GET", "/api/v2/builds/{scenario}/{id}", f)
+}
+
+// NewGetByScenarioHandler creates a HTTP handler which loads the HTTP request
+// and calls the "devbuild" service "getByScenario" endpoint.
+func NewGetByScenarioHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeGetByScenarioRequest(mux, decoder)
+		encodeResponse = EncodeGetByScenarioResponse(encoder)
+		encodeError    = EncodeGetByScenarioError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "getByScenario")
 		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
 		payload, err := decodeRequest(r)
 		if err != nil {

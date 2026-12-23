@@ -104,6 +104,11 @@ var _ = Service("artifact", func() {
 	})
 })
 
+const (
+	devbuildPath      = "/devbuilds"
+	scenarioBuildPath = "/builds/{scenario}"
+)
+
 var _ = Service("devbuild", func() {
 	Description("The devbuild service provides operations to manage dev builds.")
 	Error("BadRequest", DevBuildBadRequestError, "Bad Request")
@@ -111,44 +116,12 @@ var _ = Service("devbuild", func() {
 	Error("Forbidden", DevBuildForbiddenError, "Forbidden")
 	Error("NotFound", DevBuildNotFoundError, "Not Found")
 	Error("InternalServerError", DevBuildInternalServerError, "Internal Server Error")
-	HTTP(func() {
-		Path("/devbuilds")
-	})
 	Method("list", func() {
 		Description("List devbuild with pagination support")
-		Payload(func() {
-			Attribute("page", Int, "The page number of items", func() {
-				Default(1)
-			})
-			Attribute("pageSize", Int, "Page size", func() {
-				Default(30)
-			})
-			Attribute("hotfix", Boolean, "Filter hotfix", func() {
-				Default(false)
-			})
-			Attribute("scenario", String, "Build scenario; replaces the legacy hotfix filter", func() {
-				Enum("dev", "hotfix", "gsa")
-			})
-			Attribute("sort", String, "What to sort results by", func() {
-				Enum("createdAt", "updatedAt")
-				Default("createdAt")
-			})
-			Attribute("direction", String, "The direction of the sort", func() {
-				Enum("asc", "desc")
-				Default("desc")
-			})
-			Attribute("createdBy", String, "Filter created by")
-			Attribute("scope", String, "Filter builds by the authenticated owner", func() {
-				Enum("all", "mine")
-				Default("all")
-			})
-			Attribute("status", BuildStatus, "Filter by build status")
-			Attribute("product", String, "Filter by product")
-			Attribute("q", String, "Search by build ID, Git ref, or creator")
-		})
+		Payload(func() { devbuildListPayload(false) })
 		Result(ArrayOf(DevBuild), "List of dev builds")
 		HTTP(func() {
-			GET("/")
+			GET(devbuildPath)
 			Param("page")
 			Param("pageSize")
 			Param("hotfix")
@@ -171,28 +144,17 @@ var _ = Service("devbuild", func() {
 		Description("List the configured DevBuild products, supported editions, and their constraints")
 		Result(DevBuildCapabilities)
 		HTTP(func() {
-			GET("/capabilities")
+			GET(devbuildPath + "/capabilities")
 			Response(StatusOK)
 		})
 	})
 
 	Method("create", func() {
 		Description("Create and trigger devbuild")
-		Payload(func() {
-			Attribute("createdBy", String, "Creator of build for legacy machine clients", func() {
-				Format(FormatEmail)
-			})
-			Attribute("request", DevBuildSpec, "Build to create, only spec field is required, others are ignored", func() {
-				Required("product", "edition", "gitRef")
-			})
-			Attribute("dryrun", Boolean, "Dry run", func() {
-				Default(false)
-			})
-			Required("request")
-		})
+		Payload(devbuildCreatePayload)
 		Result(DevBuild)
 		HTTP(func() {
-			POST("/")
+			POST(devbuildPath)
 			Param("dryrun")
 			Response(StatusOK)
 			Response("BadRequest", StatusBadRequest)
@@ -212,7 +174,66 @@ var _ = Service("devbuild", func() {
 		})
 		Result(DevBuild)
 		HTTP(func() {
-			GET("/{id}")
+			GET(devbuildPath + "/{id}")
+			Response(StatusOK)
+			Response("Unauthorized", StatusUnauthorized)
+			Response("NotFound", StatusNotFound)
+			Response("InternalServerError", StatusInternalServerError)
+		})
+	})
+
+	Method("listByScenario", func() {
+		Description("List builds in the scenario selected by the path.")
+		Payload(func() { devbuildListPayload(true) })
+		Result(ArrayOf(DevBuild))
+		HTTP(func() {
+			GET(scenarioBuildPath)
+			Param("page")
+			Param("pageSize")
+			Param("sort")
+			Param("direction")
+			Param("createdBy")
+			Param("scope")
+			Param("status")
+			Param("product")
+			Param("q")
+			Response(StatusOK)
+			Response("BadRequest", StatusBadRequest)
+			Response("Unauthorized", StatusUnauthorized)
+			Response("InternalServerError", StatusInternalServerError)
+		})
+	})
+
+	Method("createByScenario", func() {
+		Description("Create and trigger a build in the scenario selected by the path.")
+		Payload(func() {
+			devbuildCreatePayload()
+			buildScenarioAttribute()
+		})
+		Result(DevBuild)
+		HTTP(func() {
+			POST(scenarioBuildPath)
+			Param("dryrun")
+			Response(StatusOK)
+			Response("BadRequest", StatusBadRequest)
+			Response("Unauthorized", StatusUnauthorized)
+			Response("Forbidden", StatusForbidden)
+			Response("InternalServerError", StatusInternalServerError)
+		})
+	})
+
+	Method("getByScenario", func() {
+		Description("Get a build by ID within the scenario selected by the path.")
+		Payload(func() {
+			buildScenarioAttribute()
+			Attribute("id", Int, "ID of build", func() {
+				Example(1)
+			})
+			Required("id")
+		})
+		Result(DevBuild)
+		HTTP(func() {
+			GET(scenarioBuildPath + "/{id}")
 			Response(StatusOK)
 			Response("Unauthorized", StatusUnauthorized)
 			Response("NotFound", StatusNotFound)
@@ -233,7 +254,7 @@ var _ = Service("devbuild", func() {
 		})
 		Result(DevBuild)
 		HTTP(func() {
-			POST("/{id}/rerun")
+			POST(devbuildPath + "/{id}/rerun")
 			Param("dryrun")
 			Response(StatusOK)
 			Response("BadRequest", StatusBadRequest)
@@ -244,6 +265,61 @@ var _ = Service("devbuild", func() {
 		})
 	})
 })
+
+func buildScenarioAttribute() {
+	Attribute("scenario", String, "Build scenario selected by the path", func() {
+		Enum(config.ScenarioDev, config.ScenarioGSA, config.ScenarioHotfix)
+	})
+	Required("scenario")
+}
+
+func devbuildListPayload(byScenario bool) {
+	Attribute("page", Int, "The page number of items", func() {
+		Default(1)
+	})
+	Attribute("pageSize", Int, "Page size", func() {
+		Default(30)
+	})
+	if byScenario {
+		buildScenarioAttribute()
+	} else {
+		Attribute("hotfix", Boolean, "Filter hotfix", func() {
+			Default(false)
+		})
+		Attribute("scenario", String, "Build scenario; replaces the legacy hotfix filter", func() {
+			Enum("dev", "hotfix", "gsa")
+		})
+	}
+	Attribute("sort", String, "What to sort results by", func() {
+		Enum("createdAt", "updatedAt")
+		Default("createdAt")
+	})
+	Attribute("direction", String, "The direction of the sort", func() {
+		Enum("asc", "desc")
+		Default("desc")
+	})
+	Attribute("createdBy", String, "Filter created by")
+	Attribute("scope", String, "Filter builds by the authenticated owner", func() {
+		Enum("all", "mine")
+		Default("all")
+	})
+	Attribute("status", BuildStatus, "Filter by build status")
+	Attribute("product", String, "Filter by product")
+	Attribute("q", String, "Search by build ID, Git ref, or creator")
+}
+
+func devbuildCreatePayload() {
+	Attribute("createdBy", String, "Creator of build for legacy machine clients", func() {
+		Format(FormatEmail)
+	})
+	Attribute("request", DevBuildSpec, "Build to create, only spec field is required, others are ignored", func() {
+		Required("product", "edition", "gitRef")
+	})
+	Attribute("dryrun", Boolean, "Dry run", func() {
+		Default(false)
+	})
+	Required("request")
+}
 
 var _ = Service("hotfix", func() {
 	Description("The hotfix service provides operations to manage hotfix git tags.")

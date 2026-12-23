@@ -157,7 +157,7 @@ func BuildCreatePayload(devbuildCreateBody string, devbuildCreateDryrun string) 
 	{
 		err = json.Unmarshal([]byte(devbuildCreateBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"keara@kertzmann.name\",\n      \"request\": {\n         \"buildEnv\": \"Qui rem atque autem ipsa voluptas.\",\n         \"builderImg\": \"Ducimus et dolorem.\",\n         \"edition\": \"failpoint\",\n         \"features\": \"Quas voluptas itaque veniam.\",\n         \"gitHash\": \"Voluptatibus consequatur eius quo.\",\n         \"gitRef\": \"Quis eligendi fuga quod voluptas.\",\n         \"githubRepo\": \"Excepturi non minima rem sint.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": false,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Fugit non ut impedit veniam qui.\",\n         \"product\": \"enterprise-plugin\",\n         \"productBaseImg\": \"Tempora aut delectus adipisci quos.\",\n         \"productDockerfile\": \"Id laudantium ut qui est nobis aliquid.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Itaque repellendus veniam error qui repudiandae earum.\",\n         \"version\": \"Aperiam vel est.\"\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"barton_aufderhar@schinnerkub.net\",\n      \"request\": {\n         \"buildEnv\": \"Sunt occaecati delectus officia.\",\n         \"builderImg\": \"Rerum molestiae dolore vero optio quam et.\",\n         \"edition\": \"fips\",\n         \"features\": \"Qui libero alias.\",\n         \"gitHash\": \"Numquam dignissimos praesentium ipsum.\",\n         \"gitRef\": \"Corrupti laborum corporis.\",\n         \"githubRepo\": \"Aliquid quas id facere dignissimos unde cupiditate.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"darwin/amd64\",\n         \"pluginGitRef\": \"Labore repellendus quia.\",\n         \"product\": \"drainer\",\n         \"productBaseImg\": \"Soluta debitis.\",\n         \"productDockerfile\": \"Et natus rem.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Velit debitis consequatur eum.\",\n         \"version\": \"Quidem est eos laboriosam facilis.\"\n      }\n   }'")
 		}
 		if body.Request == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
@@ -208,6 +208,212 @@ func BuildGetPayload(devbuildGetID string) (*devbuild.GetPayload, error) {
 		}
 	}
 	v := &devbuild.GetPayload{}
+	v.ID = id
+
+	return v, nil
+}
+
+// BuildListByScenarioPayload builds the payload for the devbuild
+// listByScenario endpoint from CLI flags.
+func BuildListByScenarioPayload(devbuildListByScenarioScenario string, devbuildListByScenarioPage string, devbuildListByScenarioPageSize string, devbuildListByScenarioSort string, devbuildListByScenarioDirection string, devbuildListByScenarioCreatedBy string, devbuildListByScenarioScope string, devbuildListByScenarioStatus string, devbuildListByScenarioProduct string, devbuildListByScenarioQ string) (*devbuild.ListByScenarioPayload, error) {
+	var err error
+	var scenario string
+	{
+		scenario = devbuildListByScenarioScenario
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var page int
+	{
+		if devbuildListByScenarioPage != "" {
+			var v int64
+			v, err = strconv.ParseInt(devbuildListByScenarioPage, 10, strconv.IntSize)
+			page = int(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for page, must be INT")
+			}
+		}
+	}
+	var pageSize int
+	{
+		if devbuildListByScenarioPageSize != "" {
+			var v int64
+			v, err = strconv.ParseInt(devbuildListByScenarioPageSize, 10, strconv.IntSize)
+			pageSize = int(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for pageSize, must be INT")
+			}
+		}
+	}
+	var sort string
+	{
+		if devbuildListByScenarioSort != "" {
+			sort = devbuildListByScenarioSort
+			if !(sort == "createdAt" || sort == "updatedAt") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("sort", sort, []any{"createdAt", "updatedAt"}))
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var direction string
+	{
+		if devbuildListByScenarioDirection != "" {
+			direction = devbuildListByScenarioDirection
+			if !(direction == "asc" || direction == "desc") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("direction", direction, []any{"asc", "desc"}))
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var createdBy *string
+	{
+		if devbuildListByScenarioCreatedBy != "" {
+			createdBy = &devbuildListByScenarioCreatedBy
+		}
+	}
+	var scope string
+	{
+		if devbuildListByScenarioScope != "" {
+			scope = devbuildListByScenarioScope
+			if !(scope == "all" || scope == "mine") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scope", scope, []any{"all", "mine"}))
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var status *string
+	{
+		if devbuildListByScenarioStatus != "" {
+			status = &devbuildListByScenarioStatus
+			if !(*status == "PENDING" || *status == "PROCESSING" || *status == "ABORTED" || *status == "SUCCESS" || *status == "FAILURE" || *status == "ERROR") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("status", *status, []any{"PENDING", "PROCESSING", "ABORTED", "SUCCESS", "FAILURE", "ERROR"}))
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var product *string
+	{
+		if devbuildListByScenarioProduct != "" {
+			product = &devbuildListByScenarioProduct
+		}
+	}
+	var q *string
+	{
+		if devbuildListByScenarioQ != "" {
+			q = &devbuildListByScenarioQ
+		}
+	}
+	v := &devbuild.ListByScenarioPayload{}
+	v.Scenario = scenario
+	v.Page = page
+	v.PageSize = pageSize
+	v.Sort = sort
+	v.Direction = direction
+	v.CreatedBy = createdBy
+	v.Scope = scope
+	if status != nil {
+		tmpstatus := devbuild.BuildStatus(*status)
+		v.Status = &tmpstatus
+	}
+	v.Product = product
+	v.Q = q
+
+	return v, nil
+}
+
+// BuildCreateByScenarioPayload builds the payload for the devbuild
+// createByScenario endpoint from CLI flags.
+func BuildCreateByScenarioPayload(devbuildCreateByScenarioBody string, devbuildCreateByScenarioScenario string, devbuildCreateByScenarioDryrun string) (*devbuild.CreateByScenarioPayload, error) {
+	var err error
+	var body CreateByScenarioRequestBody
+	{
+		err = json.Unmarshal([]byte(devbuildCreateByScenarioBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"diego@whiteortiz.net\",\n      \"request\": {\n         \"buildEnv\": \"Sunt occaecati delectus officia.\",\n         \"builderImg\": \"Rerum molestiae dolore vero optio quam et.\",\n         \"edition\": \"fips\",\n         \"features\": \"Qui libero alias.\",\n         \"gitHash\": \"Numquam dignissimos praesentium ipsum.\",\n         \"gitRef\": \"Corrupti laborum corporis.\",\n         \"githubRepo\": \"Aliquid quas id facere dignissimos unde cupiditate.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"darwin/amd64\",\n         \"pluginGitRef\": \"Labore repellendus quia.\",\n         \"product\": \"drainer\",\n         \"productBaseImg\": \"Soluta debitis.\",\n         \"productDockerfile\": \"Et natus rem.\",\n         \"scenario\": \"hotfix\",\n         \"targetImg\": \"Velit debitis consequatur eum.\",\n         \"version\": \"Quidem est eos laboriosam facilis.\"\n      }\n   }'")
+		}
+		if body.Request == nil {
+			err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
+		}
+		if body.CreatedBy != nil {
+			err = goa.MergeErrors(err, goa.ValidateFormat("body.createdBy", *body.CreatedBy, goa.FormatEmail))
+		}
+		if body.Request != nil {
+			if err2 := ValidateDevBuildSpecRequestBody(body.Request); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var scenario string
+	{
+		scenario = devbuildCreateByScenarioScenario
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var dryrun bool
+	{
+		if devbuildCreateByScenarioDryrun != "" {
+			dryrun, err = strconv.ParseBool(devbuildCreateByScenarioDryrun)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for dryrun, must be BOOL")
+			}
+		}
+	}
+	v := &devbuild.CreateByScenarioPayload{
+		CreatedBy: body.CreatedBy,
+	}
+	if body.Request != nil {
+		v.Request = marshalDevBuildSpecRequestBodyToDevbuildDevBuildSpec(body.Request)
+	}
+	v.Scenario = scenario
+	v.Dryrun = dryrun
+
+	return v, nil
+}
+
+// BuildGetByScenarioPayload builds the payload for the devbuild getByScenario
+// endpoint from CLI flags.
+func BuildGetByScenarioPayload(devbuildGetByScenarioScenario string, devbuildGetByScenarioID string) (*devbuild.GetByScenarioPayload, error) {
+	var err error
+	var scenario string
+	{
+		scenario = devbuildGetByScenarioScenario
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var id int
+	{
+		var v int64
+		v, err = strconv.ParseInt(devbuildGetByScenarioID, 10, strconv.IntSize)
+		id = int(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid value for id, must be INT")
+		}
+	}
+	v := &devbuild.GetByScenarioPayload{}
+	v.Scenario = scenario
 	v.ID = id
 
 	return v, nil

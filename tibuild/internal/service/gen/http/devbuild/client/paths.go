@@ -32,6 +32,21 @@ func GetDevbuildPath(id int) string {
 	return fmt.Sprintf("/api/v2/devbuilds/%v", id)
 }
 
+// ListByScenarioDevbuildPath returns the URL path to the devbuild service listByScenario HTTP endpoint.
+func ListByScenarioDevbuildPath(scenario string) string {
+	return fmt.Sprintf("/api/v2/builds/%v", scenario)
+}
+
+// CreateByScenarioDevbuildPath returns the URL path to the devbuild service createByScenario HTTP endpoint.
+func CreateByScenarioDevbuildPath(scenario string) string {
+	return fmt.Sprintf("/api/v2/builds/%v", scenario)
+}
+
+// GetByScenarioDevbuildPath returns the URL path to the devbuild service getByScenario HTTP endpoint.
+func GetByScenarioDevbuildPath(scenario string, id int) string {
+	return fmt.Sprintf("/api/v2/builds/%v/%v", scenario, id)
+}
+
 // RerunDevbuildPath returns the URL path to the devbuild service rerun HTTP endpoint.
 func RerunDevbuildPath(id int) string {
 	return fmt.Sprintf("/api/v2/devbuilds/%v/rerun", id)

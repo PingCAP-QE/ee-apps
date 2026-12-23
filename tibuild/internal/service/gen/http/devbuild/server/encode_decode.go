@@ -441,6 +441,413 @@ func EncodeGetError(encoder func(context.Context, http.ResponseWriter) goahttp.E
 	}
 }
 
+// EncodeListByScenarioResponse returns an encoder for responses returned by
+// the devbuild listByScenario endpoint.
+func EncodeListByScenarioResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		res, _ := v.([]*devbuild.DevBuild)
+		enc := encoder(ctx, w)
+		body := NewListByScenarioResponseBody(res)
+		w.WriteHeader(http.StatusOK)
+		return enc.Encode(body)
+	}
+}
+
+// DecodeListByScenarioRequest returns a decoder for requests sent to the
+// devbuild listByScenario endpoint.
+func DecodeListByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*devbuild.ListByScenarioPayload, error) {
+	return func(r *http.Request) (*devbuild.ListByScenarioPayload, error) {
+		var payload *devbuild.ListByScenarioPayload
+		var (
+			scenario  string
+			page      int
+			pageSize  int
+			sort      string
+			direction string
+			createdBy *string
+			scope     string
+			status    *string
+			product   *string
+			q         *string
+			err       error
+
+			params = mux.Vars(r)
+		)
+		scenario = params["scenario"]
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		qp := r.URL.Query()
+		{
+			pageRaw := qp.Get("page")
+			if pageRaw == "" {
+				page = 1
+			} else {
+				v, err2 := strconv.ParseInt(pageRaw, 10, strconv.IntSize)
+				if err2 != nil {
+					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("page", pageRaw, "integer"))
+				}
+				page = int(v)
+			}
+		}
+		{
+			pageSizeRaw := qp.Get("pageSize")
+			if pageSizeRaw == "" {
+				pageSize = 30
+			} else {
+				v, err2 := strconv.ParseInt(pageSizeRaw, 10, strconv.IntSize)
+				if err2 != nil {
+					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("pageSize", pageSizeRaw, "integer"))
+				}
+				pageSize = int(v)
+			}
+		}
+		sortRaw := qp.Get("sort")
+		if sortRaw != "" {
+			sort = sortRaw
+		} else {
+			sort = "createdAt"
+		}
+		if !(sort == "createdAt" || sort == "updatedAt") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("sort", sort, []any{"createdAt", "updatedAt"}))
+		}
+		directionRaw := qp.Get("direction")
+		if directionRaw != "" {
+			direction = directionRaw
+		} else {
+			direction = "desc"
+		}
+		if !(direction == "asc" || direction == "desc") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("direction", direction, []any{"asc", "desc"}))
+		}
+		createdByRaw := qp.Get("createdBy")
+		if createdByRaw != "" {
+			createdBy = &createdByRaw
+		}
+		scopeRaw := qp.Get("scope")
+		if scopeRaw != "" {
+			scope = scopeRaw
+		} else {
+			scope = "all"
+		}
+		if !(scope == "all" || scope == "mine") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scope", scope, []any{"all", "mine"}))
+		}
+		statusRaw := qp.Get("status")
+		if statusRaw != "" {
+			status = &statusRaw
+		}
+		if status != nil {
+			if !(*status == "PENDING" || *status == "PROCESSING" || *status == "ABORTED" || *status == "SUCCESS" || *status == "FAILURE" || *status == "ERROR") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("status", *status, []any{"PENDING", "PROCESSING", "ABORTED", "SUCCESS", "FAILURE", "ERROR"}))
+			}
+		}
+		productRaw := qp.Get("product")
+		if productRaw != "" {
+			product = &productRaw
+		}
+		qRaw := qp.Get("q")
+		if qRaw != "" {
+			q = &qRaw
+		}
+		if err != nil {
+			return payload, err
+		}
+		payload = NewListByScenarioPayload(scenario, page, pageSize, sort, direction, createdBy, scope, status, product, q)
+
+		return payload, nil
+	}
+}
+
+// EncodeListByScenarioError returns an encoder for errors returned by the
+// listByScenario devbuild endpoint.
+func EncodeListByScenarioError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "BadRequest":
+			var res *devbuild.DevBuildBadRequestError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewListByScenarioBadRequestResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusBadRequest)
+			return enc.Encode(body)
+		case "InternalServerError":
+			var res *devbuild.DevBuildInternalServerError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewListByScenarioInternalServerErrorResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusInternalServerError)
+			return enc.Encode(body)
+		case "Unauthorized":
+			var res *devbuild.DevBuildUnauthorizedError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewListByScenarioUnauthorizedResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusUnauthorized)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
+// EncodeCreateByScenarioResponse returns an encoder for responses returned by
+// the devbuild createByScenario endpoint.
+func EncodeCreateByScenarioResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		res, _ := v.(*devbuild.DevBuild)
+		enc := encoder(ctx, w)
+		body := NewCreateByScenarioResponseBody(res)
+		w.WriteHeader(http.StatusOK)
+		return enc.Encode(body)
+	}
+}
+
+// DecodeCreateByScenarioRequest returns a decoder for requests sent to the
+// devbuild createByScenario endpoint.
+func DecodeCreateByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*devbuild.CreateByScenarioPayload, error) {
+	return func(r *http.Request) (*devbuild.CreateByScenarioPayload, error) {
+		var payload *devbuild.CreateByScenarioPayload
+		var (
+			body CreateByScenarioRequestBody
+			err  error
+		)
+		err = decoder(r).Decode(&body)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return payload, goa.MissingPayloadError()
+			}
+			var gerr *goa.ServiceError
+			if errors.As(err, &gerr) {
+				return payload, gerr
+			}
+			return payload, goa.DecodePayloadError(err.Error())
+		}
+		err = ValidateCreateByScenarioRequestBody(&body)
+		if err != nil {
+			return payload, err
+		}
+
+		var (
+			scenario string
+			dryrun   bool
+
+			params = mux.Vars(r)
+		)
+		scenario = params["scenario"]
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		{
+			dryrunRaw := r.URL.Query().Get("dryrun")
+			if dryrunRaw != "" {
+				v, err2 := strconv.ParseBool(dryrunRaw)
+				if err2 != nil {
+					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("dryrun", dryrunRaw, "boolean"))
+				}
+				dryrun = v
+			}
+		}
+		if err != nil {
+			return payload, err
+		}
+		payload = NewCreateByScenarioPayload(&body, scenario, dryrun)
+
+		return payload, nil
+	}
+}
+
+// EncodeCreateByScenarioError returns an encoder for errors returned by the
+// createByScenario devbuild endpoint.
+func EncodeCreateByScenarioError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "BadRequest":
+			var res *devbuild.DevBuildBadRequestError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewCreateByScenarioBadRequestResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusBadRequest)
+			return enc.Encode(body)
+		case "Forbidden":
+			var res *devbuild.DevBuildForbiddenError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewCreateByScenarioForbiddenResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusForbidden)
+			return enc.Encode(body)
+		case "InternalServerError":
+			var res *devbuild.DevBuildInternalServerError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewCreateByScenarioInternalServerErrorResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusInternalServerError)
+			return enc.Encode(body)
+		case "Unauthorized":
+			var res *devbuild.DevBuildUnauthorizedError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewCreateByScenarioUnauthorizedResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusUnauthorized)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
+// EncodeGetByScenarioResponse returns an encoder for responses returned by the
+// devbuild getByScenario endpoint.
+func EncodeGetByScenarioResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		res, _ := v.(*devbuild.DevBuild)
+		enc := encoder(ctx, w)
+		body := NewGetByScenarioResponseBody(res)
+		w.WriteHeader(http.StatusOK)
+		return enc.Encode(body)
+	}
+}
+
+// DecodeGetByScenarioRequest returns a decoder for requests sent to the
+// devbuild getByScenario endpoint.
+func DecodeGetByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*devbuild.GetByScenarioPayload, error) {
+	return func(r *http.Request) (*devbuild.GetByScenarioPayload, error) {
+		var payload *devbuild.GetByScenarioPayload
+		var (
+			scenario string
+			id       int
+			err      error
+
+			params = mux.Vars(r)
+		)
+		scenario = params["scenario"]
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		}
+		{
+			idRaw := params["id"]
+			v, err2 := strconv.ParseInt(idRaw, 10, strconv.IntSize)
+			if err2 != nil {
+				err = goa.MergeErrors(err, goa.InvalidFieldTypeError("id", idRaw, "integer"))
+			}
+			id = int(v)
+		}
+		if err != nil {
+			return payload, err
+		}
+		payload = NewGetByScenarioPayload(scenario, id)
+
+		return payload, nil
+	}
+}
+
+// EncodeGetByScenarioError returns an encoder for errors returned by the
+// getByScenario devbuild endpoint.
+func EncodeGetByScenarioError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "InternalServerError":
+			var res *devbuild.DevBuildInternalServerError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewGetByScenarioInternalServerErrorResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusInternalServerError)
+			return enc.Encode(body)
+		case "NotFound":
+			var res *devbuild.DevBuildNotFoundError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewGetByScenarioNotFoundResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusNotFound)
+			return enc.Encode(body)
+		case "Unauthorized":
+			var res *devbuild.DevBuildUnauthorizedError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewGetByScenarioUnauthorizedResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusUnauthorized)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
 // EncodeRerunResponse returns an encoder for responses returned by the
 // devbuild rerun endpoint.
 func EncodeRerunResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {

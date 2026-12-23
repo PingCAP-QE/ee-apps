@@ -31,6 +31,18 @@ type Client struct {
 	// Get Doer is the HTTP client used to make requests to the get endpoint.
 	GetDoer goahttp.Doer
 
+	// ListByScenario Doer is the HTTP client used to make requests to the
+	// listByScenario endpoint.
+	ListByScenarioDoer goahttp.Doer
+
+	// CreateByScenario Doer is the HTTP client used to make requests to the
+	// createByScenario endpoint.
+	CreateByScenarioDoer goahttp.Doer
+
+	// GetByScenario Doer is the HTTP client used to make requests to the
+	// getByScenario endpoint.
+	GetByScenarioDoer goahttp.Doer
+
 	// Rerun Doer is the HTTP client used to make requests to the rerun endpoint.
 	RerunDoer goahttp.Doer
 
@@ -54,16 +66,19 @@ func NewClient(
 	restoreBody bool,
 ) *Client {
 	return &Client{
-		ListDoer:            doer,
-		CapabilitiesDoer:    doer,
-		CreateDoer:          doer,
-		GetDoer:             doer,
-		RerunDoer:           doer,
-		RestoreResponseBody: restoreBody,
-		scheme:              scheme,
-		host:                host,
-		decoder:             dec,
-		encoder:             enc,
+		ListDoer:             doer,
+		CapabilitiesDoer:     doer,
+		CreateDoer:           doer,
+		GetDoer:              doer,
+		ListByScenarioDoer:   doer,
+		CreateByScenarioDoer: doer,
+		GetByScenarioDoer:    doer,
+		RerunDoer:            doer,
+		RestoreResponseBody:  restoreBody,
+		scheme:               scheme,
+		host:                 host,
+		decoder:              dec,
+		encoder:              enc,
 	}
 }
 
@@ -148,6 +163,73 @@ func (c *Client) Get() goa.Endpoint {
 		resp, err := c.GetDoer.Do(req)
 		if err != nil {
 			return nil, goahttp.ErrRequestError("devbuild", "get", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// ListByScenario returns an endpoint that makes HTTP requests to the devbuild
+// service listByScenario server.
+func (c *Client) ListByScenario() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeListByScenarioRequest(c.encoder)
+		decodeResponse = DecodeListByScenarioResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildListByScenarioRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.ListByScenarioDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("devbuild", "listByScenario", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// CreateByScenario returns an endpoint that makes HTTP requests to the
+// devbuild service createByScenario server.
+func (c *Client) CreateByScenario() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeCreateByScenarioRequest(c.encoder)
+		decodeResponse = DecodeCreateByScenarioResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildCreateByScenarioRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.CreateByScenarioDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("devbuild", "createByScenario", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// GetByScenario returns an endpoint that makes HTTP requests to the devbuild
+// service getByScenario server.
+func (c *Client) GetByScenario() goa.Endpoint {
+	var (
+		decodeResponse = DecodeGetByScenarioResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildGetByScenarioRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.GetByScenarioDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("devbuild", "getByScenario", err)
 		}
 		return decodeResponse(resp)
 	}

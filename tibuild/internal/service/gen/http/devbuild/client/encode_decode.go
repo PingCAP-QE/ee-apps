@@ -467,6 +467,415 @@ func DecodeGetResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody
 	}
 }
 
+// BuildListByScenarioRequest instantiates a HTTP request object with method
+// and path set to call the "devbuild" service "listByScenario" endpoint
+func (c *Client) BuildListByScenarioRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		scenario string
+	)
+	{
+		p, ok := v.(*devbuild.ListByScenarioPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("devbuild", "listByScenario", "*devbuild.ListByScenarioPayload", v)
+		}
+		scenario = p.Scenario
+	}
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: ListByScenarioDevbuildPath(scenario)}
+	req, err := http.NewRequest("GET", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("devbuild", "listByScenario", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeListByScenarioRequest returns an encoder for requests sent to the
+// devbuild listByScenario server.
+func EncodeListByScenarioRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*devbuild.ListByScenarioPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("devbuild", "listByScenario", "*devbuild.ListByScenarioPayload", v)
+		}
+		values := req.URL.Query()
+		values.Add("page", fmt.Sprintf("%v", p.Page))
+		values.Add("pageSize", fmt.Sprintf("%v", p.PageSize))
+		values.Add("sort", p.Sort)
+		values.Add("direction", p.Direction)
+		if p.CreatedBy != nil {
+			values.Add("createdBy", *p.CreatedBy)
+		}
+		values.Add("scope", p.Scope)
+		if p.Status != nil {
+			values.Add("status", string(*p.Status))
+		}
+		if p.Product != nil {
+			values.Add("product", *p.Product)
+		}
+		if p.Q != nil {
+			values.Add("q", *p.Q)
+		}
+		req.URL.RawQuery = values.Encode()
+		return nil
+	}
+}
+
+// DecodeListByScenarioResponse returns a decoder for responses returned by the
+// devbuild listByScenario endpoint. restoreBody controls whether the response
+// body should be restored after having been read.
+// DecodeListByScenarioResponse may return the following errors:
+//   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
+//   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
+//   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
+//   - error: internal error
+func DecodeListByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (any, error) {
+		if restoreBody {
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer resp.Body.Close()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body []*DevBuildResponse
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "listByScenario", err)
+			}
+			for _, e := range body {
+				if e != nil {
+					if err2 := ValidateDevBuildResponse(e); err2 != nil {
+						err = goa.MergeErrors(err, err2)
+					}
+				}
+			}
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
+			}
+			res := NewListByScenarioDevBuildOK(body)
+			return res, nil
+		case http.StatusBadRequest:
+			var (
+				body ListByScenarioBadRequestResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "listByScenario", err)
+			}
+			err = ValidateListByScenarioBadRequestResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
+			}
+			return nil, NewListByScenarioBadRequest(&body)
+		case http.StatusInternalServerError:
+			var (
+				body ListByScenarioInternalServerErrorResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "listByScenario", err)
+			}
+			err = ValidateListByScenarioInternalServerErrorResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
+			}
+			return nil, NewListByScenarioInternalServerError(&body)
+		case http.StatusUnauthorized:
+			var (
+				body ListByScenarioUnauthorizedResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "listByScenario", err)
+			}
+			err = ValidateListByScenarioUnauthorizedResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "listByScenario", err)
+			}
+			return nil, NewListByScenarioUnauthorized(&body)
+		default:
+			body, _ := io.ReadAll(resp.Body)
+			return nil, goahttp.ErrInvalidResponse("devbuild", "listByScenario", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildCreateByScenarioRequest instantiates a HTTP request object with method
+// and path set to call the "devbuild" service "createByScenario" endpoint
+func (c *Client) BuildCreateByScenarioRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		scenario string
+	)
+	{
+		p, ok := v.(*devbuild.CreateByScenarioPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("devbuild", "createByScenario", "*devbuild.CreateByScenarioPayload", v)
+		}
+		scenario = p.Scenario
+	}
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: CreateByScenarioDevbuildPath(scenario)}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("devbuild", "createByScenario", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeCreateByScenarioRequest returns an encoder for requests sent to the
+// devbuild createByScenario server.
+func EncodeCreateByScenarioRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*devbuild.CreateByScenarioPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("devbuild", "createByScenario", "*devbuild.CreateByScenarioPayload", v)
+		}
+		values := req.URL.Query()
+		values.Add("dryrun", fmt.Sprintf("%v", p.Dryrun))
+		req.URL.RawQuery = values.Encode()
+		body := NewCreateByScenarioRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("devbuild", "createByScenario", err)
+		}
+		return nil
+	}
+}
+
+// DecodeCreateByScenarioResponse returns a decoder for responses returned by
+// the devbuild createByScenario endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeCreateByScenarioResponse may return the following errors:
+//   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
+//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
+//   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
+//   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
+//   - error: internal error
+func DecodeCreateByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (any, error) {
+		if restoreBody {
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer resp.Body.Close()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body CreateByScenarioResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "createByScenario", err)
+			}
+			err = ValidateCreateByScenarioResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "createByScenario", err)
+			}
+			res := NewCreateByScenarioDevBuildOK(&body)
+			return res, nil
+		case http.StatusBadRequest:
+			var (
+				body CreateByScenarioBadRequestResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "createByScenario", err)
+			}
+			err = ValidateCreateByScenarioBadRequestResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "createByScenario", err)
+			}
+			return nil, NewCreateByScenarioBadRequest(&body)
+		case http.StatusForbidden:
+			var (
+				body CreateByScenarioForbiddenResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "createByScenario", err)
+			}
+			err = ValidateCreateByScenarioForbiddenResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "createByScenario", err)
+			}
+			return nil, NewCreateByScenarioForbidden(&body)
+		case http.StatusInternalServerError:
+			var (
+				body CreateByScenarioInternalServerErrorResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "createByScenario", err)
+			}
+			err = ValidateCreateByScenarioInternalServerErrorResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "createByScenario", err)
+			}
+			return nil, NewCreateByScenarioInternalServerError(&body)
+		case http.StatusUnauthorized:
+			var (
+				body CreateByScenarioUnauthorizedResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "createByScenario", err)
+			}
+			err = ValidateCreateByScenarioUnauthorizedResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "createByScenario", err)
+			}
+			return nil, NewCreateByScenarioUnauthorized(&body)
+		default:
+			body, _ := io.ReadAll(resp.Body)
+			return nil, goahttp.ErrInvalidResponse("devbuild", "createByScenario", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildGetByScenarioRequest instantiates a HTTP request object with method and
+// path set to call the "devbuild" service "getByScenario" endpoint
+func (c *Client) BuildGetByScenarioRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		scenario string
+		id       int
+	)
+	{
+		p, ok := v.(*devbuild.GetByScenarioPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("devbuild", "getByScenario", "*devbuild.GetByScenarioPayload", v)
+		}
+		scenario = p.Scenario
+		id = p.ID
+	}
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: GetByScenarioDevbuildPath(scenario, id)}
+	req, err := http.NewRequest("GET", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("devbuild", "getByScenario", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// DecodeGetByScenarioResponse returns a decoder for responses returned by the
+// devbuild getByScenario endpoint. restoreBody controls whether the response
+// body should be restored after having been read.
+// DecodeGetByScenarioResponse may return the following errors:
+//   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
+//   - "NotFound" (type *devbuild.DevBuildNotFoundError): http.StatusNotFound
+//   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
+//   - error: internal error
+func DecodeGetByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (any, error) {
+		if restoreBody {
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, err
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer resp.Body.Close()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body GetByScenarioResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "getByScenario", err)
+			}
+			err = ValidateGetByScenarioResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "getByScenario", err)
+			}
+			res := NewGetByScenarioDevBuildOK(&body)
+			return res, nil
+		case http.StatusInternalServerError:
+			var (
+				body GetByScenarioInternalServerErrorResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "getByScenario", err)
+			}
+			err = ValidateGetByScenarioInternalServerErrorResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "getByScenario", err)
+			}
+			return nil, NewGetByScenarioInternalServerError(&body)
+		case http.StatusNotFound:
+			var (
+				body GetByScenarioNotFoundResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "getByScenario", err)
+			}
+			err = ValidateGetByScenarioNotFoundResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "getByScenario", err)
+			}
+			return nil, NewGetByScenarioNotFound(&body)
+		case http.StatusUnauthorized:
+			var (
+				body GetByScenarioUnauthorizedResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("devbuild", "getByScenario", err)
+			}
+			err = ValidateGetByScenarioUnauthorizedResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("devbuild", "getByScenario", err)
+			}
+			return nil, NewGetByScenarioUnauthorized(&body)
+		default:
+			body, _ := io.ReadAll(resp.Body)
+			return nil, goahttp.ErrInvalidResponse("devbuild", "getByScenario", resp.StatusCode, string(body))
+		}
+	}
+}
+
 // BuildRerunRequest instantiates a HTTP request object with method and path
 // set to call the "devbuild" service "rerun" endpoint
 func (c *Client) BuildRerunRequest(ctx context.Context, v any) (*http.Request, error) {

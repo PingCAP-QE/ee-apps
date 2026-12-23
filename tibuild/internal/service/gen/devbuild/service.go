@@ -23,6 +23,12 @@ type Service interface {
 	Create(context.Context, *CreatePayload) (res *DevBuild, err error)
 	// Get devbuild
 	Get(context.Context, *GetPayload) (res *DevBuild, err error)
+	// List builds in the scenario selected by the path.
+	ListByScenario(context.Context, *ListByScenarioPayload) (res []*DevBuild, err error)
+	// Create and trigger a build in the scenario selected by the path.
+	CreateByScenario(context.Context, *CreateByScenarioPayload) (res *DevBuild, err error)
+	// Get a build by ID within the scenario selected by the path.
+	GetByScenario(context.Context, *GetByScenarioPayload) (res *DevBuild, err error)
 	// Rerun devbuild
 	Rerun(context.Context, *RerunPayload) (res *DevBuild, err error)
 }
@@ -41,7 +47,7 @@ const ServiceName = "devbuild"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [5]string{"list", "capabilities", "create", "get", "rerun"}
+var MethodNames = [8]string{"list", "capabilities", "create", "get", "listByScenario", "createByScenario", "getByScenario", "rerun"}
 
 type BinArtifact struct {
 	// Prefilled request form for this binary
@@ -63,6 +69,19 @@ type BuildReport struct {
 }
 
 type BuildStatus string
+
+// CreateByScenarioPayload is the payload type of the devbuild service
+// createByScenario method.
+type CreateByScenarioPayload struct {
+	// Creator of build for legacy machine clients
+	CreatedBy *string
+	// Build to create, only spec field is required, others are ignored
+	Request *DevBuildSpec
+	// Dry run
+	Dryrun bool
+	// Build scenario selected by the path
+	Scenario string
+}
 
 // CreatePayload is the payload type of the devbuild service create method.
 type CreatePayload struct {
@@ -190,6 +209,15 @@ type DevBuildUnauthorizedError struct {
 	Message string
 }
 
+// GetByScenarioPayload is the payload type of the devbuild service
+// getByScenario method.
+type GetByScenarioPayload struct {
+	// Build scenario selected by the path
+	Scenario string
+	// ID of build
+	ID int
+}
+
 // GetPayload is the payload type of the devbuild service get method.
 type GetPayload struct {
 	// ID of build
@@ -202,6 +230,31 @@ type ImageArtifact struct {
 	Platform    string
 	URL         string
 	InternalURL *string
+}
+
+// ListByScenarioPayload is the payload type of the devbuild service
+// listByScenario method.
+type ListByScenarioPayload struct {
+	// The page number of items
+	Page int
+	// Page size
+	PageSize int
+	// Build scenario selected by the path
+	Scenario string
+	// What to sort results by
+	Sort string
+	// The direction of the sort
+	Direction string
+	// Filter created by
+	CreatedBy *string
+	// Filter builds by the authenticated owner
+	Scope string
+	// Filter by build status
+	Status *BuildStatus
+	// Filter by product
+	Product *string
+	// Search by build ID, Git ref, or creator
+	Q *string
 }
 
 // ListPayload is the payload type of the devbuild service list method.

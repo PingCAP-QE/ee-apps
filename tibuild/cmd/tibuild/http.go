@@ -95,13 +95,8 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 
 	// Configure the mux.
 	accountsvr.Mount(mux, accountsvr.New(account.NewEndpoints(impl.Account{}), mux, dec, enc, errorHandler(ctx), nil))
-	listBuilds := devbuildServer.List
-	devbuildServer.List = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("scope") == "mine" {
-			w.Header().Set("Cache-Control", "private, no-store")
-		}
-		listBuilds.ServeHTTP(w, r)
-	})
+	devbuildServer.List = noStorePersonalBuildList(devbuildServer.List)
+	devbuildServer.ListByScenario = noStorePersonalBuildList(devbuildServer.ListByScenario)
 	artifactsvr.Mount(mux, artifactServer)
 	devbuildsvr.Mount(mux, devbuildServer)
 	hotfixsvr.Mount(mux, hotfixServer)
@@ -153,6 +148,15 @@ func handleHTTPServer(ctx context.Context, u *url.URL, artifactEndpoints *artifa
 		if err != nil {
 			log.Printf(ctx, "failed to shutdown: %v", err)
 		}
+	})
+}
+
+func noStorePersonalBuildList(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("scope") == "mine" {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

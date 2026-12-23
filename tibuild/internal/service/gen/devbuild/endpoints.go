@@ -16,21 +16,27 @@ import (
 
 // Endpoints wraps the "devbuild" service endpoints.
 type Endpoints struct {
-	List         goa.Endpoint
-	Capabilities goa.Endpoint
-	Create       goa.Endpoint
-	Get          goa.Endpoint
-	Rerun        goa.Endpoint
+	List             goa.Endpoint
+	Capabilities     goa.Endpoint
+	Create           goa.Endpoint
+	Get              goa.Endpoint
+	ListByScenario   goa.Endpoint
+	CreateByScenario goa.Endpoint
+	GetByScenario    goa.Endpoint
+	Rerun            goa.Endpoint
 }
 
 // NewEndpoints wraps the methods of the "devbuild" service with endpoints.
 func NewEndpoints(s Service) *Endpoints {
 	return &Endpoints{
-		List:         NewListEndpoint(s),
-		Capabilities: NewCapabilitiesEndpoint(s),
-		Create:       NewCreateEndpoint(s),
-		Get:          NewGetEndpoint(s),
-		Rerun:        NewRerunEndpoint(s),
+		List:             NewListEndpoint(s),
+		Capabilities:     NewCapabilitiesEndpoint(s),
+		Create:           NewCreateEndpoint(s),
+		Get:              NewGetEndpoint(s),
+		ListByScenario:   NewListByScenarioEndpoint(s),
+		CreateByScenario: NewCreateByScenarioEndpoint(s),
+		GetByScenario:    NewGetByScenarioEndpoint(s),
+		Rerun:            NewRerunEndpoint(s),
 	}
 }
 
@@ -40,6 +46,9 @@ func (e *Endpoints) Use(m func(goa.Endpoint) goa.Endpoint) {
 	e.Capabilities = m(e.Capabilities)
 	e.Create = m(e.Create)
 	e.Get = m(e.Get)
+	e.ListByScenario = m(e.ListByScenario)
+	e.CreateByScenario = m(e.CreateByScenario)
+	e.GetByScenario = m(e.GetByScenario)
 	e.Rerun = m(e.Rerun)
 }
 
@@ -75,6 +84,33 @@ func NewGetEndpoint(s Service) goa.Endpoint {
 	return func(ctx context.Context, req any) (any, error) {
 		p := req.(*GetPayload)
 		return s.Get(ctx, p)
+	}
+}
+
+// NewListByScenarioEndpoint returns an endpoint function that calls the method
+// "listByScenario" of service "devbuild".
+func NewListByScenarioEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*ListByScenarioPayload)
+		return s.ListByScenario(ctx, p)
+	}
+}
+
+// NewCreateByScenarioEndpoint returns an endpoint function that calls the
+// method "createByScenario" of service "devbuild".
+func NewCreateByScenarioEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*CreateByScenarioPayload)
+		return s.CreateByScenario(ctx, p)
+	}
+}
+
+// NewGetByScenarioEndpoint returns an endpoint function that calls the method
+// "getByScenario" of service "devbuild".
+func NewGetByScenarioEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*GetByScenarioPayload)
+		return s.GetByScenario(ctx, p)
 	}
 }
 
