@@ -223,7 +223,9 @@ test("shows the current account and filters by creator on the server", async ({ 
   const account = page.getByRole("menu");
   await expect(account.getByRole("menuitem")).toHaveCount(1);
   await expect(account.getByText(build.meta.createdBy)).toBeVisible();
-  await expect(account.getByRole("menuitem", { name: "Sign out", exact: true })).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
+  const signOut = account.getByRole("menuitem", { name: "Sign out", exact: true });
+  await expect(signOut).toBeVisible();
+  await expect(signOut).toHaveAttribute("href", new URL("/web/logout", baseURL).pathname);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "All builds" }).click();
