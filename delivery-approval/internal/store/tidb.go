@@ -160,13 +160,26 @@ func (s *TiDB) GetRequest(ctx context.Context, id string) (*Request, error) {
 	return req, nil
 }
 
-func (s *TiDB) ListByRequester(ctx context.Context, email string, limit int) ([]*Request, error) {
-	rows, err := s.client.Request.Query().
-		Where(request.RequesterEmailEQ(email)).
-		WithFiles(withOrderedFiles()).
-		Order(dbent.Desc(request.FieldCreatedAt)).
-		Limit(clampLimit(limit)).
-		All(ctx)
+func (s *TiDB) ListRequests(ctx context.Context, list RequestList) ([]*Request, error) {
+	query := s.client.Request.Query().WithFiles(withOrderedFiles()).Limit(clampLimit(list.Limit))
+	if list.PendingAt.IsZero() {
+		query.Where(request.RequesterEmailEQ(list.Email)).Order(dbent.Desc(request.FieldCreatedAt, request.FieldID))
+		if after := list.After; after != nil {
+			query.Where(request.Or(request.CreatedAtLT(after.CreatedAt),
+				request.And(request.CreatedAtEQ(after.CreatedAt), request.IDLT(after.ID))))
+		}
+	} else {
+		query.Where(request.StatusEQ(request.StatusPending), request.ExpiresAtGT(list.PendingAt),
+			request.RequesterEmailNEQ(list.Email)).Order(dbent.Asc(request.FieldCreatedAt, request.FieldID))
+		if list.Subject != "" {
+			query.Where(request.RequesterSubNEQ(list.Subject))
+		}
+		if after := list.After; after != nil {
+			query.Where(request.Or(request.CreatedAtGT(after.CreatedAt),
+				request.And(request.CreatedAtEQ(after.CreatedAt), request.IDGT(after.ID))))
+		}
+	}
+	rows, err := query.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -200,19 +213,6 @@ func (s *TiDB) ListExpired(ctx context.Context, before time.Time, limit int) ([]
 		).
 		WithFiles(withOrderedFiles()).
 		Order(dbent.Asc(request.FieldExpiresAt)).
-		Limit(clampLimit(limit)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return requestsFromEnt(rows), nil
-}
-
-func (s *TiDB) ListPending(ctx context.Context, limit int) ([]*Request, error) {
-	rows, err := s.client.Request.Query().
-		Where(request.StatusEQ(request.StatusPending)).
-		WithFiles(withOrderedFiles()).
-		Order(dbent.Asc(request.FieldCreatedAt)).
 		Limit(clampLimit(limit)).
 		All(ctx)
 	if err != nil {

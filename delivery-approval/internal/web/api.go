@@ -127,32 +127,7 @@ func (h *handler) readAPI(w http.ResponseWriter, r *http.Request, actor *auth.Id
 		}
 		sendJSON(w, 200, map[string]string{"token": token})
 	case "requests", "pending":
-		var rows []*store.Request
-		var err error
-		if path == "pending" {
-			if !approver {
-				h.apiError(w, 403)
-				return
-			}
-			rows, err = h.store.ListPending(r.Context(), 100)
-		} else {
-			rows, err = h.store.ListByRequester(r.Context(), actor.Email, 100)
-		}
-		if err != nil {
-			h.apiError(w, 503)
-			return
-		}
-		data := make([]map[string]any, 0, len(rows))
-		for _, req := range rows {
-			if path == "requests" && req.RequesterEmail != actor.Email {
-				continue
-			}
-			if path == "pending" && (!req.IsPending() || expired(req) || owns(req, actor)) {
-				continue
-			}
-			data = append(data, view(req, actor, approver))
-		}
-		sendJSON(w, 200, data)
+		h.readRequestList(w, r, actor, approver, path == "pending")
 	default:
 		id, ok := strings.CutPrefix(path, "requests/")
 		if !ok || id == "" || strings.Contains(id, "/") {

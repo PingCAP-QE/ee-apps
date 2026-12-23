@@ -214,9 +214,21 @@ export interface components {
         };
     };
     responses: never;
-    parameters: never;
+    parameters: {
+        /**
+         * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+         * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+         */
+        RequestCursor: string;
+    };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /**
+         * @description Opaque continuation for the next page. Omitted on the last page.
+         * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+         */
+        NextRequestCursor: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -283,7 +295,13 @@ export interface operations {
     };
     mine: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+                 * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+                 */
+                cursor?: components["parameters"]["RequestCursor"];
+            };
             header: {
                 "X-Approval-Account": string;
             };
@@ -295,6 +313,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["NextRequestCursor"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -361,7 +380,13 @@ export interface operations {
     };
     pending: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+                 * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+                 */
+                cursor?: components["parameters"]["RequestCursor"];
+            };
             header: {
                 "X-Approval-Account": string;
             };
@@ -373,6 +398,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "X-Next-Cursor": components["headers"]["NextRequestCursor"];
                     [name: string]: unknown;
                 };
                 content: {

@@ -54,9 +54,13 @@ paths:
           required: true
           schema:
             type: string
+        - $ref: '#/components/parameters/RequestCursor'
       responses:
         "200":
           description: OK
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/NextRequestCursor'
           content:
             application/json:
               schema:
@@ -125,9 +129,13 @@ paths:
           required: true
           schema:
             type: string
+        - $ref: '#/components/parameters/RequestCursor'
       responses:
         "200":
           description: OK
+          headers:
+            X-Next-Cursor:
+              $ref: '#/components/headers/NextRequestCursor'
           content:
             application/json:
               schema:
@@ -295,6 +303,22 @@ paths:
             schema:
               $ref: '#/components/schemas/Revocation'
 components:
+  parameters:
+    RequestCursor:
+      name: cursor
+      in: query
+      description: Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+      example: MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+  headers:
+    NextRequestCursor:
+      description: Opaque continuation for the next page. Omitted on the last page.
+      schema:
+        type: string
+      example: MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
   schemas:
     Account:
       type: object

@@ -28,7 +28,7 @@ type fakeStore struct {
 	mu            sync.Mutex
 	cards         map[string][]store.ApprovalCard
 	requests      map[string]*store.Request
-	pending       []*store.Request
+	list          func(store.RequestList) ([]*store.Request, error)
 	pendingCount  int
 	recentCount   int
 	created       *store.Request
@@ -60,7 +60,10 @@ func (f *fakeStore) GetRequest(_ context.Context, id string) (*store.Request, er
 	}
 	return req, nil
 }
-func (f *fakeStore) ListByRequester(context.Context, string, int) ([]*store.Request, error) {
+func (f *fakeStore) ListRequests(_ context.Context, list store.RequestList) ([]*store.Request, error) {
+	if f.list != nil {
+		return f.list(list)
+	}
 	out := make([]*store.Request, 0, len(f.requests))
 	for _, req := range f.requests {
 		out = append(out, req)
@@ -75,9 +78,6 @@ func (f *fakeStore) CountRequestsSince(context.Context, string, time.Time) (int,
 }
 func (f *fakeStore) ListExpired(context.Context, time.Time, int) ([]*store.Request, error) {
 	return nil, nil
-}
-func (f *fakeStore) ListPending(context.Context, int) ([]*store.Request, error) {
-	return f.pending, nil
 }
 func (f *fakeStore) Transition(_ context.Context, id string, from, to store.Status, actor, note string, _ time.Time) (bool, error) {
 	req, ok := f.requests[id]

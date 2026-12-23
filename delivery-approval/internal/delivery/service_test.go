@@ -34,7 +34,7 @@ func (f *fakeStore) GetRequest(context.Context, string) (*store.Request, error) 
 	req.Files = append([]store.File(nil), f.req.Files...)
 	return &req, nil
 }
-func (f *fakeStore) ListByRequester(context.Context, string, int) ([]*store.Request, error) {
+func (f *fakeStore) ListRequests(context.Context, store.RequestList) ([]*store.Request, error) {
 	return nil, nil
 }
 func (f *fakeStore) CountPendingByRequester(context.Context, string) (int, error) { return 0, nil }
@@ -44,7 +44,6 @@ func (f *fakeStore) CountRequestsSince(context.Context, string, time.Time) (int,
 func (f *fakeStore) ListExpired(context.Context, time.Time, int) ([]*store.Request, error) {
 	return nil, nil
 }
-func (f *fakeStore) ListPending(context.Context, int) ([]*store.Request, error) { return nil, nil }
 func (f *fakeStore) Transition(context.Context, string, store.Status, store.Status, string, string, time.Time) (bool, error) {
 	return false, nil
 }
