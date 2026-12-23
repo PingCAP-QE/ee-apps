@@ -307,16 +307,18 @@ components:
     RequestCursor:
       name: cursor
       in: query
-      description: Continue from the X-Next-Cursor response header of this list.
+      description: Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
       schema:
         type: string
         minLength: 1
         maxLength: 100
+      example: MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
   headers:
     NextRequestCursor:
-      description: Continuation for the next page. Omitted on the last page.
+      description: Opaque continuation for the next page. Omitted on the last page.
       schema:
         type: string
+      example: MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
   schemas:
     Account:
       type: object

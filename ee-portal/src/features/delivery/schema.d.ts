@@ -215,12 +215,18 @@ export interface components {
     };
     responses: never;
     parameters: {
-        /** @description Continue from the X-Next-Cursor response header of this list. */
+        /**
+         * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+         * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+         */
         RequestCursor: string;
     };
     requestBodies: never;
     headers: {
-        /** @description Continuation for the next page. Omitted on the last page. */
+        /**
+         * @description Opaque continuation for the next page. Omitted on the last page.
+         * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+         */
         NextRequestCursor: string;
     };
     pathItems: never;
@@ -290,7 +296,10 @@ export interface operations {
     mine: {
         parameters: {
             query?: {
-                /** @description Continue from the X-Next-Cursor response header of this list. */
+                /**
+                 * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+                 * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+                 */
                 cursor?: components["parameters"]["RequestCursor"];
             };
             header: {
@@ -372,7 +381,10 @@ export interface operations {
     pending: {
         parameters: {
             query?: {
-                /** @description Continue from the X-Next-Cursor response header of this list. */
+                /**
+                 * @description Opaque continuation from the X-Next-Cursor response header of this list. Omit on the first request.
+                 * @example MjAyNi0xMi0yM1QwNzowMDowMFovcmVxdWVzdC1leGFtcGxl
+                 */
                 cursor?: components["parameters"]["RequestCursor"];
             };
             header: {

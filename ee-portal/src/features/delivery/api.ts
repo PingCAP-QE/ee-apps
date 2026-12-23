@@ -92,7 +92,7 @@ export async function account(signal: AbortSignal) {
   if (!profile?.email) throw new Error("No approval profile returned.");
   return { ...profile, name: undefined };
 }
-export async function list(email: string, pending: boolean, signal: AbortSignal, cursor: string) {
+export async function fetchRequestPage(email: string, pending: boolean, signal: AbortSignal, cursor: string) {
   const path = pending ? "/pending" : "/requests";
   const search = cursor ? `?${new URLSearchParams({ cursor })}` : "";
   const response = await request(path + search, signal, email);

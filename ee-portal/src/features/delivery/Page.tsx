@@ -5,7 +5,7 @@ import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { APIError } from "../../shared/api/createClient";
 import { formatTimestamp } from "../tibuild/devbuild/display";
 import { Access } from "./access";
-import { detail, list, write, type Account, type Delivery } from "./api";
+import { detail, fetchRequestPage, write, type Account, type Delivery } from "./api";
 import { formatLifetime } from "./lifetime";
 import { NewRequest } from "./NewRequest";
 import "./delivery.css";
@@ -69,7 +69,7 @@ function Status({ value }: { value: string }) {
 function Queue({ me, pending = false }: { me: Account; pending?: boolean }) {
   const query = useInfiniteQuery({
     queryKey: ["delivery", me.email, "list", pending],
-    queryFn: ({ signal, pageParam }) => list(me.email, pending, signal, pageParam),
+    queryFn: ({ signal, pageParam }) => fetchRequestPage(me.email, pending, signal, pageParam),
     initialPageParam: "",
     getNextPageParam: (page) => page.nextCursor,
     gcTime: 0,
