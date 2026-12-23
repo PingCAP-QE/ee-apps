@@ -26,7 +26,7 @@ test("static server only falls back for known pages", async ({request}) => {
     const result = await request.get(path, {maxRedirects:0});
     expect(result.status(),path).toBe(200);
     expect(result.headers()["content-security-policy"]).toContain("script-src 'self'");
-    expect(result.headers()["cache-control"]).toContain("no-cache");
+    expect(result.headers()["cache-control"]).toBe("no-store");
     expect((await request.head(path)).status()).toBe(200);
   }
   const html = await (await request.get("/web")).text();
@@ -56,4 +56,38 @@ test("a missing entry script offers a manual recovery without reload loops", asy
   await page.goto("/web/tibuild/123");
   await expect(page.getByRole("link", {name:"Reload EE Portal"})).toBeVisible();
   await expect(page).toHaveURL(/\/web\/tibuild\/123$/);
+});
+
+test("the shell returns a fresh document when old validators match", async ({request}) => {
+  test.skip(!process.env.PORTAL_URL, "Nginx container");
+  const initial = await request.get("/web");
+  expect(initial.status()).toBe(200);
+  const html = await initial.text();
+  const conditionalHeaders = {
+    "If-None-Match": initial.headers().etag ?? '"previous-portal-shell"',
+    "If-Modified-Since": initial.headers()["last-modified"] ?? "Tue, 01 Jan 2030 00:00:00 GMT",
+  };
+  for (const path of ["/web", "/web/", "/web/tibuild/123"]) {
+    for (const [name, value] of Object.entries(conditionalHeaders)) {
+      const result = await request.get(path, {headers: {[name]: value}});
+      expect(result.status(), `${path} ${name}`).toBe(200);
+      expect(await result.text()).toBe(html);
+      expect(result.headers()["cache-control"]).toBe("no-store");
+      expect(result.headers().etag).toBeUndefined();
+    }
+  }
+
+  const entry = html.match(/<script[^>]+src="(\/web\/assets\/[\w.-]+)"/);
+  expect(entry).not.toBeNull();
+  const asset = await request.get(entry![1]);
+  const etag = asset.headers().etag;
+  expect(etag).toBeTruthy();
+  expect(asset.headers()["cache-control"]).toContain("immutable");
+  const unchangedAsset = await request.get(entry![1], {headers:{"If-None-Match":etag}});
+  expect(unchangedAsset.status()).toBe(304);
+  expect(unchangedAsset.headers()["cache-control"]).toContain("immutable");
+
+  const missingAsset = await request.get("/web/assets/missing.js");
+  expect(missingAsset.status()).toBe(404);
+  expect(missingAsset.headers()["cache-control"]).toBe("no-store");
 });
