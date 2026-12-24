@@ -4333,7 +4333,7 @@ def _cost_stack_dimension(connection: Connection, group_by: str) -> dict[str, An
         }
     if group_by == "region":
         return {
-            "expr": "COALESCE(NULLIF(c.region, ''), '(no region)')",
+            "expr": _cost_region_expr("c"),
             "from_clause": "cost_attribution_daily c",
             "params": {},
             "empty_label": "(no region)",
@@ -4408,7 +4408,7 @@ def _cost_share_dimension(connection: Connection, dimension: str) -> dict[str, A
         }
     if dimension == "region":
         return {
-            "expr": "COALESCE(NULLIF(c.region, ''), '(no region)')",
+            "expr": _cost_region_expr("c"),
             "from_clause": "cost_attribution_daily c",
             "params": {},
             "empty_label": "(no region)",
@@ -4419,6 +4419,21 @@ def _cost_share_dimension(connection: Connection, dimension: str) -> dict[str, A
         "params": {},
         "empty_label": "(no service exec id)",
     }
+
+
+def _cost_region_expr(table_alias: str) -> str:
+    prefix = f"{table_alias}." if table_alias else ""
+    # HEX keeps alias matching exact even under TiDB's case/accent-insensitive collation.
+    return (
+        "COALESCE(NULLIF(CASE "
+        f"WHEN HEX({prefix}vendor) = HEX('azure') THEN CASE HEX({prefix}region) "
+        "WHEN HEX('US West 3') THEN 'westus3' "
+        "WHEN HEX('US East 2') THEN 'eastus2' "
+        "WHEN HEX('JA East') THEN 'japaneast' "
+        "WHEN HEX('US West 2') THEN 'westus2' "
+        f"ELSE {prefix}region END "
+        f"ELSE {prefix}region END, ''), '(no region)')"
+    )
 
 
 def _cost_account_expr(connection: Connection, table_alias: str) -> str:
