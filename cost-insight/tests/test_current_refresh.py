@@ -165,6 +165,223 @@ def daily_schema(schema):
             {'account': ACCOUNT, 'table': SOURCE.billing_table, 'profile': SOURCE.schema_version})
 
 
+@pytest.fixture
+def month_boundary_daily(schema, monkeypatch, capsys):
+    import json
+    from datetime import datetime
+
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import cli
+    from cost_insight.jobs import sync_aws_billing_summary as aws
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+
+    daily_schema(schema)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'new')
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation',
+        'COST_INSIGHT_AWS_SYNC_INITIAL_LOOKBACK_MONTHS': '2'})
+    monkeypatch.setattr(cli, 'get_settings', lambda **_: settings)
+    monkeypatch.setattr(cli, 'build_engine', lambda _: schema)
+    feed, requests = [], []
+    def fetch(**request):
+        requests.append(request)
+        return iter(deepcopy([r for r in feed
+            if str(request['export_partition_start']) <= r['export_partition_date'] <= str(request['export_partition_end'])
+            and r['usage_date'] >= str(request['earliest_usage_date'])]))
+    monkeypatch.setattr(aws, 'fetch_aws_split_cost_summary_rows', fetch)
+    monkeypatch.setattr(parent, 'fetch_aws_split_cost_parent_residual_allocation_rows', lambda **_: iter(()))
+    monkeypatch.setattr(resources, 'fetch_aws_split_cost_unmatched_resource_rows',
+        lambda **kw: iter(deepcopy([r for r in feed
+            if str(kw['usage_start_date']) <= r['usage_date'] <= str(kw['usage_end_date'])])))
+    def run(today):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return cls(today.year, today.month, today.day, tzinfo=tz)
+        monkeypatch.setattr(aws, 'datetime', Clock)
+        status = cli.main(['sync-aws-billing-summary', '--account-id', ACCOUNT, '--daily-attribution'])
+        result = json.loads(capsys.readouterr().out)
+        return status, result
+    return run, feed, requests
+
+
+def test_automatic_month_boundary_fills_partial_and_missing_days_idempotently(schema, month_boundary_daily):
+    run, feed, requests = month_boundary_daily
+    a, b, c = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1)
+    def sample(day, amount):
+        return [{**rows(day)[0], 'list_cost': amount, 'effective_cost': amount, 'net_cost': amount}]
+    feed[:] = sample(a, '66.323239263')
+    assert run(c)[0] == 0
+    feed[:] = sample(a, '191.654179303') + sample(b, '755.342565402') + sample(c, '10')
+    status, result = run(date(2026, 12, 2))
+    assert status == 0
+    with schema.connect() as connection:
+        amounts = dict(connection.execute(text('SELECT usage_date,round(sum(list_cost),9) '
+            'FROM cost_bq_export_summary_daily GROUP BY usage_date')).all())
+    assert amounts == {str(a): 191.654179303, str(b): 755.342565402, str(c): 10}
+    assert result['summary']['touched_usage_dates'] == [str(a), str(b), str(c)]
+    assert requests[-1]['export_partition_start'] == date(2026, 11, 1)
+    assert requests[-1]['earliest_usage_date'] == a
+    before = [snapshot(schema, day) for day in (a, b, c)]
+    assert [round(item[1]['total_list_cost'], 9) for item in before] == [191.654179303, 755.342565402, 10]
+    status, result = run(date(2026, 12, 3))
+    assert status == 0 and result['summary']['rows_written'] == 0 and result['recovery']['completed'] == 0
+    assert before == [snapshot(schema, day) for day in (a, b, c)]
+
+
+@pytest.mark.parametrize('last_end', ['2026-11-01', '2026-12-01'])
+@pytest.mark.parametrize('protection', ['protected', 'copying'])
+def test_automatic_month_boundary_preserves_protected_and_missing_month_end(schema, month_boundary_daily, last_end, protection):
+    from cost_insight.jobs import state_store
+    from cost_insight.jobs.job_keys import source_job_name
+
+    run, feed, _ = month_boundary_daily
+    a, b, c = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1)
+    feed[:] = rows(a) + rows(b) + rows(c)
+    assert run(c)[0] == 0
+    baseline(schema, day=a, phase=protection)
+    def retained():
+        with schema.connect() as connection:
+            return ([p.load(connection, p.window('aws', ACCOUNT, day)) for day in (a, b)],
+                [[dict(row) for row in connection.execute(text('SELECT * FROM '+table+
+                    " WHERE usage_date IN ('2026-11-29','2026-11-30') ORDER BY usage_date")).mappings()]
+                 for table in ('cost_bq_export_summary_daily', 'cost_unmatched_resource_daily',
+                    'cost_attribution_daily', p.DAILY, p.PUBLICATION)])
+    before = retained()
+    with schema.begin() as connection:
+        state_store.mark_job_succeeded(connection, source_job_name('sync_aws_billing_summary', vendor='aws', account_id=ACCOUNT),
+            {'vendor': 'aws', 'account_id': ACCOUNT, 'export_partition_start': last_end, 'export_partition_end': last_end})
+    feed[:] = [{**r, 'net_cost': '9'} for r in rows(a) + rows(c)]
+    status, result = run(date(2026, 12, 1 if last_end == '2026-11-01' else 2))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(c)]
+    assert retained() == before
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_automatic_month_boundary_preserves_new_frontier_hole_but_not_ordinary_interior_hole(schema, month_boundary_daily, existing):
+    from cost_insight.jobs import state_store
+
+    run, feed, _ = month_boundary_daily
+    a, b, c, d, e, f = [date.fromisoformat(day) for day in
+        ('2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04')]
+    feed[:] = [r for day in ((a, b, c, d, e, f) if existing else (d, e, f)) for r in rows(day)]
+    assert run(c)[0] == 0
+    before = [snapshot(schema, day) for day in (b, c)] if existing else None
+    feed[:] = [{**r, 'net_cost': '9'} for day in (a, d, f) for r in rows(day)]
+    status, result = run(date(2026, 12, 2))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(day) for day in (a, d, e, f)]
+    if existing:
+        assert [snapshot(schema, day) for day in (b, c)] == before
+    else:
+        with schema.connect() as connection:
+            for day in (b, c):
+                w = p.window('aws', ACCOUNT, day)
+                assert state_store.get_job_state(connection, p.job_name(w)) is None
+                assert p.queue(connection, w) is None
+    assert snapshot(schema, e)[1]['total_list_cost'] == 0
+    assert snapshot(schema, e)[2] == []
+
+
+def test_manual_failure_does_not_widen_automatic_month_boundary_scope(schema, month_boundary_daily):
+    run, feed, requests = month_boundary_daily
+    def unavailable(**request):
+        raise RuntimeError('manual provider failure before admission')
+    with pytest.raises(RuntimeError, match='manual provider failure before admission'):
+        run_sync_aws_billing_summary(schema, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+            export_partition_start=date(2026, 9, 1), export_partition_end=date(2026, 12, 1),
+            usage_start_date=date(2026, 11, 30), usage_end_date=date(2026, 11, 30), fetch_rows=unavailable)
+    feed[:] = rows(date(2026, 12, 1))
+    assert run(date(2026, 12, 2))[0] == 0
+    assert requests[-1]['export_partition_start'] == date(2026, 12, 1)
+    assert 'usage_end_date' not in requests[-1]
+
+
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_automatic_month_boundary_failed_fetch_retries_same_guarded_window(schema, month_boundary_daily, monkeypatch, interrupted):
+    from cost_insight.jobs import state_store
+    from cost_insight.jobs import sync_aws_billing_summary as aws
+    from cost_insight.jobs.job_keys import source_job_name
+
+    run, feed, requests = month_boundary_daily
+    a, b, c = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1)
+    feed[:] = rows(a) + rows(c)
+    assert run(c)[0] == 0
+    baseline(schema, day=a)
+    with schema.connect() as connection:
+        protected = p.load(connection, p.window('aws', ACCOUNT, a))
+    feed[:] = [{**r, 'net_cost': '9'} for day in (a, b, c) for r in rows(day)]
+    original = aws.fetch_aws_split_cost_summary_rows
+    def unavailable(**request):
+        requests.append(request)
+        raise RuntimeError('provider unavailable before admission')
+    monkeypatch.setattr(aws, 'fetch_aws_split_cost_summary_rows', unavailable)
+    assert run(date(2026, 12, 3))[0] == 1
+    if interrupted:
+        with schema.begin() as connection:
+            job = source_job_name(aws.JOB_NAME, vendor='aws', account_id=ACCOUNT)
+            state = state_store.get_job_state(connection, job)
+            state_store.mark_job_started(connection, job, state.watermark)
+    schema.dispose()
+    monkeypatch.setattr(aws, 'fetch_aws_split_cost_summary_rows', original)
+    status, result = run(date(2026, 12, 4))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(b), str(c)]
+    assert requests[-1]['export_partition_start'] == date(2026, 11, 1)
+    assert requests[-1]['earliest_usage_date'] == a
+    with schema.connect() as connection:
+        assert p.load(connection, p.window('aws', ACCOUNT, a)) == protected
+    status, result = run(date(2026, 12, 5))
+    assert status == 0 and result['summary']['rows_written'] == 0
+    assert requests[-1]['export_partition_start'] == c
+    assert requests[-1]['earliest_usage_date'] == SETTINGS.earliest_usage_date
+    with schema.connect() as connection:
+        job = source_job_name(aws.JOB_NAME, vendor='aws', account_id=ACCOUNT)
+        assert 'month_boundary_export_start' not in state_store.get_job_state(connection, job).watermark
+
+
+def test_automatic_month_boundary_sql_failure_replays_guard_outside_month_start(schema, month_boundary_daily, monkeypatch):
+    from datetime import datetime
+
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_billing_summary as aws
+
+    run, feed, requests = month_boundary_daily
+    a, b, c, d = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)
+    feed[:] = [r for day in (a, b, c, d) for r in rows(day)]
+    assert run(c)[0] == 0
+    baseline(schema, day=a)
+    before_c = snapshot(schema, c)
+    with schema.connect() as connection:
+        protected = p.load(connection, p.window('aws', ACCOUNT, a))
+    feed[:] = [{**r, 'net_cost': '9'} for day in (a, b, d) for r in rows(day)]
+    def fail(c, cursor, statement, *args):
+        if statement.lstrip().startswith('INSERT INTO `cost_bq_export_summary_daily`'):
+            raise RuntimeError('source write unavailable throughout this invocation')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        assert run(d)[0] == 1
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    schema.dispose()
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2027, 1, 10, tzinfo=tz)
+    monkeypatch.setattr(aws, 'datetime', Clock)
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['failed'] == [] and result['completed'] == 2
+    assert requests[-1]['export_partition_start'] == date(2026, 11, 1)
+    assert requests[-1]['export_partition_end'] == c
+    assert requests[-1]['earliest_usage_date'] == a
+    assert snapshot(schema, c) == before_c
+    assert snapshot(schema, b)[1]['total_list_cost'] == 30
+    with schema.connect() as connection:
+        assert p.load(connection, p.window('aws', ACCOUNT, a)) == protected
+
+
 def test_parent_empty_contradiction_remains_at_parent_stage(schema, monkeypatch):
     from cost_insight.jobs import current_refresh
     from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
@@ -347,7 +564,7 @@ def test_today_source_failure_does_not_gate_old_d_only_cli_recovery(schema, monk
     assert snapshot(schema)[1]['total_list_cost'] == 30
 
 
-def baseline(engine, *, kind='history_snapshot_v1', phase='protected'):
+def baseline(engine, *, day=DAY, kind='history_snapshot_v1', phase='protected'):
     from sqlalchemy import inspect
 
     from cost_insight.jobs import resource_essd as e
@@ -355,7 +572,7 @@ def baseline(engine, *, kind='history_snapshot_v1', phase='protected'):
     if not inspect(engine).has_table('cost_resource_serving_publication'):
         with engine.begin() as c:
             c.execute(text(_SCHEMA_BY_TABLE['cost_resource_serving_publication']))
-    w = p.window('aws', ACCOUNT, DAY)
+    w = p.window('aws', ACCOUNT, day)
     with engine.begin() as c:
         state = p.lock(c, w)
         cert = p.verify_certificate(c, w)

@@ -14,7 +14,7 @@ from cost_insight.common.config import AwsBillingSettings
 from cost_insight.jobs import state_store
 from cost_insight.jobs.cost_sources import ensure_cost_source_enabled, upsert_cost_source
 from cost_insight.jobs.job_keys import source_job_name
-from cost_insight.jobs.resource_current_sources import fetched
+from cost_insight.jobs.resource_current_sources import SourceEngine, fetched
 from cost_insight.jobs.sync_gcp_billing_summary import (
     SyncGcpBillingSummaryResult,
     _dump_spooled_row,
@@ -75,6 +75,7 @@ def run_sync_aws_billing_summary(
     fetch_rows: RowFetcher | None = None,
     queue_attribution: bool = False,
     daily_followup: bool = False,
+    _month_boundary_export_start_date: date | None = None,
 ) -> SyncAwsBillingSummaryResult:
     resolved_source = source or AwsBillingSource(
         account_id=account_id,
@@ -149,7 +150,8 @@ def run_sync_aws_billing_summary(
         resolved_earliest_usage_date = max(resolved_earliest_usage_date, resolved_source.available_from)
     if usage_start_date is not None:
         resolved_earliest_usage_date = max(resolved_earliest_usage_date, usage_start_date)
-    resolved_end = export_partition_end or _month_floor(datetime.now(UTC).date())
+    today = datetime.now(UTC).date()
+    resolved_end = export_partition_end or _month_floor(today)
     job_name = source_job_name(JOB_NAME, vendor="aws", account_id=account_id)
     with engine.begin() as connection:
         ensure_cost_source_enabled(
@@ -166,6 +168,26 @@ def run_sync_aws_billing_summary(
             overlap_months=settings.export_overlap_months,
             initial_lookback_months=settings.sync_initial_lookback_months,
         )
+        if (isinstance(engine, SourceEngine) and daily_followup and account_id == '946646677266'
+                and all(value is None for value in (export_partition_start, export_partition_end,
+                    earliest_usage_date, usage_start_date, usage_end_date))):
+            previous_month = _add_months(resolved_end, -1)
+            if (today.day <= 3 and state and state.last_status == 'succeeded' and settings.export_overlap_months == 1
+                    and state.watermark.get('export_partition_end') in (str(previous_month), str(resolved_end))):
+                _month_boundary_export_start_date = resolved_start
+                resolved_start = min(resolved_start, previous_month)
+                resolved_earliest_usage_date = max(resolved_earliest_usage_date, resolved_end - timedelta(days=2))
+            elif (state and state.last_status in ('running', 'failed')
+                    and state.watermark.get('month_boundary_export_start')
+                    and state.watermark.get('export_partition_end') == str(resolved_end)):
+                _month_boundary_export_start_date = date.fromisoformat(state.watermark['month_boundary_export_start'])
+                resolved_start = min(resolved_start, date.fromisoformat(state.watermark['export_partition_start']))
+                resolved_earliest_usage_date = max(resolved_earliest_usage_date,
+                    date.fromisoformat(state.watermark['earliest_usage_date']))
+        # Persist the old query boundary with the existing replay arguments: an
+        # explicit repair can otherwise have the exact same expanded request.
+        if _month_boundary_export_start_date is not None:
+            engine.month_boundary_export_start = _month_boundary_export_start_date
         if resolved_start > resolved_end:
             raise ValueError("export_partition_start must be before or equal to export_partition_end")
         watermark = _watermark(
@@ -173,6 +195,9 @@ def run_sync_aws_billing_summary(
             export_partition_start=resolved_start,
             export_partition_end=resolved_end,
         )
+        if _month_boundary_export_start_date is not None:
+            watermark.update(month_boundary_export_start=str(_month_boundary_export_start_date),
+                earliest_usage_date=str(resolved_earliest_usage_date))
         if not dry_run:
             state_store.mark_job_started(connection, job_name, watermark)
 

@@ -89,7 +89,8 @@ class SourceEngine:
             owner=self.owner,recover=True,detail_profile=detail_profile,transaction_guard=transaction_guard,
             connection=connection)
 
-    def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None):
+    def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None,
+                         month_boundary=None, ordinary_first=None):
         """Freeze the effective source change under the same W locks as admission.
 
         Upserts compare returned keys only: absence is never deletion evidence.
@@ -135,11 +136,20 @@ class SourceEngine:
         selected = []
         with self.engine.begin() as c:
             for w in sorted(windows, key=protocol.canonical):
+                candidate = grouped[protocol.canonical(w)]
+                # Extra old rows must not make missing month-end or ordinary
+                # leading dates authoritative, nor create controls for them.
+                if (month_boundary is not None and not candidate
+                        and (w['usage_date'] < str(month_boundary) or ordinary_first is None
+                             or w['usage_date'] < ordinary_first)):
+                    continue
                 state = protocol.lock(c, w, create_mode='live')
+                if (month_boundary is not None and w['usage_date'] < str(month_boundary)
+                        and (state['mode'] != 'live' or state['writer']['phase'] == 'protected')):
+                    continue
                 if self.transaction_guard:
                     self.transaction_guard(c)
                 assert_legacy_scope(c, w['vendor'], w['account_id'], date.fromisoformat(w['usage_date']), date.fromisoformat(w['usage_date']))
-                candidate = grouped[protocol.canonical(w)]
                 previous = []
                 stored = c.execute(text('SELECT * FROM '+TABLES[self.kind]+' WHERE '+protocol.where()), w).mappings()
                 for row in stored:
@@ -328,6 +338,8 @@ def fetched(kind):
                 def fetch(**fetch_kwargs):
                     windows = set()
                     currencies = set()
+                    ordinary_first = None
+                    month_boundary_start = getattr(source, 'month_boundary_export_start', None)
                     expected_vendor = values.get('vendor') or ('gcp' if 'gcp' in function.__name__ else 'aws' if 'aws' in function.__name__ else 'azure')
                     expected_account = fetch_kwargs.get('account_id') or values.get('account_id') or getattr(values.get('settings'),'account_id',None)
                     for row in original(**fetch_kwargs):
@@ -343,6 +355,8 @@ def fetched(kind):
                             if ((lower and w['usage_date'] < str(lower)) or (upper and w['usage_date'] > str(upper))
                                     or not fetch_kwargs['export_partition_start'] <= partition <= fetch_kwargs['export_partition_end']):
                                 raise protocol.CurrentConflict('AWS source returned a row outside its frozen request')
+                            if month_boundary_start is not None and partition >= month_boundary_start:
+                                ordinary_first = min(ordinary_first, w['usage_date']) if ordinary_first else w['usage_date']
                             configured = values.get('source')
                             if configured and configured.schema_version == 'aws_split_cost_v1' and row.get('currency', 'USD') != 'USD':
                                 raise protocol.CurrentConflict('AWS split source requires its USD currency profile')
@@ -410,6 +424,8 @@ def fetched(kind):
                                 if k in values}, 'request': {
                                     k: str(v) if isinstance(v, date) else v for k, v in fetch_kwargs.items()
                                     if k not in ('client', 'bigquery_client', 'page_size', 'limit')}}
+                            if month_boundary_start is not None:
+                                source.replay['arguments']['_month_boundary_export_start_date'] = str(month_boundary_start)
                             if kind == 'S' and values.get('daily_followup'):
                                 source.followup = {'parent': 'pending', 'kubernetes': 'pending', 'detail': 'pending',
                                     'export_start': str(fetch_kwargs['export_partition_start']),
@@ -429,7 +445,9 @@ def fetched(kind):
                                            if kind == 'S' else module._normalize_resource_row(raw))
                             source.register_changed(manifest, scope, normalized_rows(), replacement=bool(replacing),
                                 partitions=((fetch_kwargs['export_partition_start'], fetch_kwargs['export_partition_end'])
-                                            if values.get('replace_existing_partitions') else None), detail_profile=profile)
+                                            if values.get('replace_existing_partitions') else None), detail_profile=profile,
+                                month_boundary=fetch_kwargs['export_partition_end'] if month_boundary_start is not None else None,
+                                ordinary_first=ordinary_first)
                         else:
                             source.register(manifest, scope=scope, detail_profile=profile)
                     elif not set(windows).issubset(source.attempt['tokens']):
