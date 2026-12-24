@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -114,19 +116,28 @@ func TestRunReportsServerErrors(t *testing.T) {
 }
 
 func TestRunPrintsProxyHintOnForbidden(t *testing.T) {
-	t.Parallel()
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer server.Close()
 
+	config := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(config, []byte(`apiVersion: v1
+kind: Config
+clusters: [{name: test, cluster: {server: "`+server.URL+`"}}]
+contexts: [{name: test, context: {cluster: test}}]
+current-context: test
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", config)
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "--server", server.URL, "--log-service", "logs"}
+	args := []string{"logs", "build", "--log-service", "logs", "--log-port", "9000", "--log-namespace", "operator"}
 	if code := run(args, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected exit 1, got %d", code)
 	}
-	if !strings.Contains(stderr.String(), "port-forward") {
-		t.Fatalf("expected the port-forward hint: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "get on services/proxy for http:logs:9000 in namespace operator") ||
+		strings.Contains(stderr.String(), "port-forward") {
+		t.Fatalf("unexpected proxy hint: %s", stderr.String())
 	}
 }

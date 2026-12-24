@@ -108,10 +108,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_, _ = fmt.Fprintf(stderr, "error: log server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
-		if resp.StatusCode == http.StatusForbidden {
-			_, _ = fmt.Fprintln(stderr, "hint: you need get on services/proxy; alternatively run: "+
-				"kubectl port-forward svc/"+opts.logService+" 8080:8080 -n "+opts.logNamespace+
-				" and use --server http://127.0.0.1:8080")
+		if resp.StatusCode == http.StatusForbidden && opts.server == "" {
+			_, _ = fmt.Fprintf(stderr, "hint: request get on services/proxy for http:%s:%d in namespace %s\n",
+				opts.logService, opts.logPort, opts.logNamespace)
 		}
 		return 1
 	}
