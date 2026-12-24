@@ -70,25 +70,31 @@ the log local-only.
 
 ### Build logs
 
-The worker keeps a local log and uploads signed chunks when it has a signing
-key. Before enabling the server or upgrading existing installations, follow
-the [log access rollout](docs/macagent-runbook.md#build-logs). The worker,
-server, chart and kubectl plugin must agree on the new authentication protocol.
-
-Readers need their own authorized key and permission to use the Kubernetes
-Service proxy. Set `MACBUILD_LOG_KEY_FILE` to the reader's private key path
-or pass `--log-key-file`. The server checks the current MacBuild UID even
-when the caller uses a port-forward.
+The worker writes a per-build log with phase markers and uploads it in chunks to
+the operator log service. Enable the service with `logServer.enabled=true`; the
+chart creates a ClusterIP Service and a PVC (7-day retention by default). The
+agent's `--log-upload` flag defaults to true.
 
 ```bash
-make build-cli
+# Build the kubectl plugin (installs as `kubectl-macbuild`).
+cd mac-builder-operator && make build-cli
 kubectl macbuild logs <build-name> -n ee-cd
 kubectl macbuild logs <build-name> -n ee-cd -f --tail 200
 ```
 
 If the log Service runs outside the MacBuild namespace, add
 `--log-namespace <release-namespace>`. The worker installer needs the matching
-`--log-service-namespace <release-namespace>` flag.
+`--log-service-namespace <release-namespace>` flag; `status.logs.command`
+includes it when needed.
+
+The plugin needs `get` on `services/proxy` for the log Service. Bind the
+[log-reader Role](docs/macagent-runbook.md#build-logs) only to users who
+may read **all** builds served there. External workers get only the proxy
+verbs for appending and finalizing logs.
+
+The backend serves plain HTTP and relies on the API server for authentication.
+Restrict direct access with a NetworkPolicy and limit port-forward permissions.
+Keep credentials out of logs. Token redaction is best-effort.
 
 ### MacBuild API Notes
 

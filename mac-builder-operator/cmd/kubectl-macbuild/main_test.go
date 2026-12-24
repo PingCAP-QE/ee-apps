@@ -2,10 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -75,31 +71,10 @@ func TestRunRejectsBadUsage(t *testing.T) {
 	}
 }
 
-func readerKey(t *testing.T) string {
-	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "key.pem")
-	data := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestRunFetchesLog(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-MacBuild-Log-Proof") == "" {
-			t.Error("missing log proof")
-		}
 		if r.URL.Path != "/v1/logs/ee-cd/build" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
@@ -114,8 +89,7 @@ func TestRunFetchesLog(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "-n", "ee-cd", "--tail", "5", "--follow",
-		"--log-key-file", readerKey(t), "--server", server.URL}
+	args := []string{"logs", "build", "-n", "ee-cd", "--tail", "5", "--follow", "--server", server.URL}
 	if code := run(args, &stdout, &stderr); code != 0 {
 		t.Fatalf("expected exit 0, got %d: %s", code, stderr.String())
 	}
@@ -133,8 +107,7 @@ func TestRunReportsServerErrors(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "--log-key-file", readerKey(t), "--server", server.URL}
-	if code := run(args, &stdout, &stderr); code != 1 {
+	if code := run([]string{"logs", "build", "--server", server.URL}, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected exit 1, got %d", code)
 	}
 	if !strings.Contains(stderr.String(), "404") {
@@ -143,19 +116,28 @@ func TestRunReportsServerErrors(t *testing.T) {
 }
 
 func TestRunPrintsProxyHintOnForbidden(t *testing.T) {
-	t.Parallel()
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	}))
 	defer server.Close()
 
+	config := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(config, []byte(`apiVersion: v1
+kind: Config
+clusters: [{name: test, cluster: {server: "`+server.URL+`"}}]
+contexts: [{name: test, context: {cluster: test}}]
+current-context: test
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", config)
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "--log-key-file", readerKey(t), "--server", server.URL, "--log-service", "logs"}
+	args := []string{"logs", "build", "--log-service", "logs", "--log-port", "9000", "--log-namespace", "operator"}
 	if code := run(args, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected exit 1, got %d", code)
 	}
-	if !strings.Contains(stderr.String(), "grant") {
-		t.Fatalf("expected an authorization hint: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "get on services/proxy for http:logs:9000 in namespace operator") ||
+		strings.Contains(stderr.String(), "port-forward") {
+		t.Fatalf("unexpected proxy hint: %s", stderr.String())
 	}
 }

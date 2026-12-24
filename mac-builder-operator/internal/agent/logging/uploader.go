@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/rest"
-
-	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logauth"
 )
 
 const (
@@ -50,11 +48,7 @@ func NewUploader(
 	servicePort int,
 	buildNamespace, buildName string,
 	log *Log,
-	signer logauth.Signer,
 ) (*Uploader, error) {
-	if signer.UID == "" || signer.Attempt <= 0 {
-		return nil, fmt.Errorf("missing log assignment")
-	}
 	if config == nil {
 		return nil, fmt.Errorf("rest config is nil")
 	}
@@ -72,24 +66,11 @@ func NewUploader(
 	)
 	return &Uploader{
 		Log:       log,
-		Client:    &http.Client{Transport: signedTransport{transport, signer}, Timeout: 30 * time.Second, CheckRedirect: logauth.NoRedirect},
+		Client:    &http.Client{Transport: transport, Timeout: 30 * time.Second},
 		URL:       url,
 		ChunkSize: defaultChunkSize,
 		Interval:  defaultInterval,
 	}, nil
-}
-
-type signedTransport struct {
-	base   http.RoundTripper
-	signer logauth.Signer
-}
-
-func (t signedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	signed := req.Clone(req.Context())
-	if err := t.signer.Sign(signed, time.Now()); err != nil {
-		return nil, err
-	}
-	return t.base.RoundTrip(signed)
 }
 
 // Run uploads new bytes until the context is cancelled.

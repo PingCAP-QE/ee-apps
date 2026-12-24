@@ -15,4 +15,21 @@ spec:
       port: {{ .Values.logServer.port }}
       targetPort: logs
       protocol: TCP
+{{- if .Values.rbac.create }}
+---
+# Bind separately to trusted readers. Proxy RBAC covers all builds on this Service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mac-builder-operator.fullname" . }}-log-reader
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mac-builder-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames:
+      - {{ printf "http:%s-logs:%v" (include "mac-builder-operator.fullname" .) .Values.logServer.port | quote }}
+    verbs: ["get"]
+{{- end }}
 {{- end }}

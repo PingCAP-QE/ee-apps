@@ -34,7 +34,6 @@ import (
 	buildv1alpha1 "github.com/PingCAP-QE/ee-apps/mac-builder-operator/api/v1alpha1"
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/agent/logging"
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/agent/state"
-	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logauth"
 	"k8s.io/client-go/rest"
 )
 
@@ -95,7 +94,6 @@ type buildLogInfo struct {
 
 // LogUploadConfig points the agent at the operator log service.
 type LogUploadConfig struct {
-	Signer           logauth.Signer
 	Enabled          bool
 	RESTConfig       *rest.Config
 	ServiceNamespace string
@@ -424,11 +422,6 @@ func (r *MacBuildReconciler) runNativeBuild(
 	var uploader *logging.Uploader
 	var cancelUpload context.CancelFunc
 	if logSink != nil && r.LogUpload != nil && r.LogUpload.Enabled {
-		signer := r.LogUpload.Signer
-		signer.UID = string(macBuild.UID)
-		if assignment := macBuild.Status.Assignment; assignment != nil {
-			signer.Attempt = assignment.Attempt
-		}
 		created, err := logging.NewUploader(
 			r.LogUpload.RESTConfig,
 			r.LogUpload.ServiceNamespace,
@@ -436,7 +429,7 @@ func (r *MacBuildReconciler) runNativeBuild(
 			r.LogUpload.ServicePort,
 			macBuild.Namespace,
 			macBuild.Name,
-			logSink, signer,
+			logSink,
 		)
 		if err != nil {
 			logger.Error(err, "Failed to create log uploader; keeping local log only")

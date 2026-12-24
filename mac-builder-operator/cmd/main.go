@@ -52,7 +52,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/agent/state"
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/agent/workspace"
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/controller"
-	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logauth"
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logserver"
 	tektonv1beta1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1beta1"
 	// +kubebuilder:scaffold:imports
@@ -111,7 +110,6 @@ func main() {
 	var logDir, logService, logServiceNamespace, logStoreDir string
 	var logServicePort, logServerPort int
 	var logUpload bool
-	var logKeyFile, logTrustFile string
 	var artifactsRepoURL, artifactsRepoRevision, artifactsRepoCommit string
 	var macBuildNamespace, customRunNamespacesFlag string
 	var workerName, legacyWorkerName, workerArch, labelsFlag, agentVersion, stateFile string
@@ -185,9 +183,6 @@ func main() {
 		"Maximum bytes captured per build log.")
 	flag.DurationVar(&logFinalizeTimeout, "log-finalize-timeout", 10*time.Second,
 		"Timeout for each build log finalize attempt (retried three times).")
-	flag.StringVar(&logKeyFile, "log-key-file", os.Getenv("MACBUILD_LOG_KEY_FILE"),
-		"Agent Ed25519 private key (PKCS#8 PEM).")
-	flag.StringVar(&logTrustFile, "log-trust-file", "", "Operator log access policy (JSON).")
 	flag.BoolVar(&logUpload, "log-upload", true,
 		"Upload build logs to the operator log service.")
 	flag.StringVar(&logService, "log-service", "mac-builder-operator-logs",
@@ -482,15 +477,6 @@ func main() {
 			}
 		}
 
-		var signer logauth.Signer
-		if logUpload {
-			signer, err = logauth.LoadSigner(logKeyFile)
-			if err != nil {
-				setupLog.Error(err, "Log signing key unavailable, retaining only local logs")
-				logUpload = false
-			}
-		}
-
 		if err := (&controller.MacBuildReconciler{
 			Client:                 mgr.GetClient(),
 			APIReader:              mgr.GetAPIReader(),
@@ -508,7 +494,6 @@ func main() {
 			LogDir:                 logDir,
 			LogMaxBytes:            logMaxBuildBytes,
 			LogUpload: &controller.LogUploadConfig{
-				Signer:           signer,
 				Enabled:          logUpload,
 				RESTConfig:       mgr.GetConfig(),
 				ServiceNamespace: logServiceNamespace,
@@ -614,13 +599,7 @@ func main() {
 	}
 
 	if enableLogServer {
-		// An older chart can roll out a new image before mounting a policy.
-		// Keep the other controllers running and deny every log request.
-		if _, err := logauth.LoadKeys(logTrustFile); err != nil {
-			setupLog.Error(err, "Log requests will be denied until a valid trust policy is mounted")
-		}
 		server := logserver.New(logserver.Config{
-			Authorize:     logserver.Authorize(logTrustFile, mgr.GetAPIReader()),
 			Addr:          fmt.Sprintf(":%d", logServerPort),
 			Store:         logserver.NewStore(logStoreDir),
 			MaxBuildBytes: logMaxBuildBytes,
