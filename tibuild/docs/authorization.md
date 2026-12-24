@@ -1,13 +1,12 @@
 # Authorization
 
-Authentication is the Gateway's job. This service never validates an OIDC
-session or an ID token; it only decides what an already-authenticated request
-may do **here**. Two pieces implement that, both configurable at runtime:
+TiBuild verifies forwarded ID tokens and Kubernetes service account tokens.
+The Gateway handles browser sessions and Workspace policy.
 
 | Block | Question it answers |
 | --- | --- |
 | `identity` | May this process believe the `X-User-*` headers, and who is the principal when it may not? |
-| `authorization` | May that principal perform a mutation? |
+| `authorization` | When are checks enforced, and who may perform a mutation? |
 
 ## Identity
 
@@ -29,7 +28,7 @@ convenience, not a substitute for the normalizer.
 
 ## Authorization
 
-`authorization.mode` has three values:
+`authorization.mode` applies to both reads and mutations:
 
 - `off` — pre-existing behaviour. Every request is allowed and nothing is
   recorded. It has to be written explicitly.
@@ -47,12 +46,14 @@ that used to fail open are now load errors:
 - any **other value** (`enforcing`, `on`, …) is refused, so a typo cannot
   silently degrade enforcement.
 
-Reads (`GET`/`HEAD`/`OPTIONS`) are always allowed; they are the UI's data path
-and the Gateway already authenticated the caller. Mutations need a principal
-listed in `authorization.allow_principals`, as an exact address or a `*@domain`
-pattern. An empty list allows nobody, so a missing configuration denies rather
-than opens; a blank entry or a pattern that is only wildcards (`*`, `**`) is a
-load error, because either one would admit every principal.
+In `enforce` mode, API reads (`GET`, `HEAD`, `OPTIONS`) require a verified
+credential. Identity headers and the default service identity cannot authorize
+a read. The main listener's `GET /healthz` and `GET /livez` probes are exempt.
+Anonymous reads pass through in `observe` and `off` modes.
+
+Only mutations checked by this policy use `authorization.allow_principals`.
+Entries are exact addresses or `*@domain` patterns. An empty list allows nobody.
+Blank entries and wildcard-only patterns (`*`, `**`) fail validation.
 
 Rollout: `observe` is still available as a deliberate shadow step — deploy it,
 check the `authorization would deny` log lines for a full publish/rerun cycle,

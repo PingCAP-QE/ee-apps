@@ -58,6 +58,10 @@ func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
+			if r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/livez") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if user, ok := identity.FromContext(r.Context()); ok && user.Browser && browserDevbuildCreate(r) {
 				next.ServeHTTP(w, r)
 				return

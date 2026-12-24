@@ -11,11 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestDecideReadIsAlwaysAllowed(t *testing.T) {
-	for _, mode := range []Mode{ModeOff, ModeObserve, ModeEnforce} {
-		p := Policy{Mode: mode, AllowPrincipals: nil}
+func TestDecideReadUsesConfiguredMode(t *testing.T) {
+	for _, mode := range []Mode{ModeOff, ModeObserve, ModeEnforce, "", "invalid"} {
+		p := Policy{Mode: mode}
+		enforced := mode != ModeOff && mode != ModeObserve
 		d := p.Decide(identity.User{}, false, ActionRead)
-		assert.True(t, d.Allowed, "mode %s must not block reads", mode)
+		assert.Equal(t, mode == ModeOff, d.Allowed, "mode %q", mode)
+		assert.Equal(t, enforced, d.Enforced, "mode %q", mode)
+		assert.Equal(t, enforced, p.Decide(identity.User{}, true, ActionRead).Denied(), "mode %q", mode)
+		reader := identity.User{Email: "reader@example.com"}
+		assert.True(t, p.Decide(reader, true, ActionRead).Allowed, "mode %q", mode)
+		assert.Equal(t, enforced, p.Decide(reader, true, ActionMutate).Denied(), "mode %q", mode)
 	}
 }
 

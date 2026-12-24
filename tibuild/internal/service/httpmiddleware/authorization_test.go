@@ -146,3 +146,47 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestReadAuthentication(t *testing.T) {
+	verify := callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+		if token != "valid" {
+			return identity.User{}, identity.ErrNotAuthenticated
+		}
+		return identity.User{Email: "reader@example.com"}, nil
+	})
+	mux := goahttp.NewMuxer()
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
+		TrustedHeaders: true, ServiceIdentity: "fallback@example.com",
+	}, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
+	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	const path = "/api/v2/devbuilds"
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
+		mux.Handle(method, path, ok)
+	}
+	mux.Handle("GET", "/healthz", ok)
+	mux.Handle("GET", "/livez", ok)
+	for _, tc := range []struct {
+		method, path, bearer, browser, asserted string
+		want                                    int
+	}{
+		{"GET", path, "", "", "", 401},
+		{"GET", path, "", "", "reader@example.com", 401},
+		{"GET", path, "Bearer invalid", "valid", "", 401},
+		{"GET", path, "Bearer valid", "", "", 204},
+		{"GET", path, "", "valid", "", 204},
+		{"HEAD", path, "", "", "", 401},
+		{"HEAD", path, "Bearer valid", "", "", 204},
+		{"OPTIONS", path, "", "", "", 401},
+		{"GET", "/healthz", "", "", "", 204},
+		{"GET", "/livez", "", "", "", 204},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", tc.bearer)
+		req.Header.Set(browserIDTokenHeader, tc.browser)
+		req.Header.Set("X-User-Email", tc.asserted)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		require.Equal(t, tc.want, rec.Code, "%+v", tc)
+	}
+}

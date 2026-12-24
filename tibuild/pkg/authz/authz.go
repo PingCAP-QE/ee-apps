@@ -101,9 +101,7 @@ func (d Decision) Denied() bool {
 
 // Decide answers whether principal may perform action.
 //
-// Reads are always allowed: they are the UI's data path and the Gateway already
-// authenticated the caller. Mutations need a principal that the operator
-// listed.
+// Reads and mutations share the configured mode. Only mutations use the allowlist.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
 	// Unset and unrecognised modes resolve to enforce. Configuration
 	// validation refuses such a revision before it is served; this is the
@@ -115,13 +113,10 @@ func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action
 		// Explicit legacy behaviour: nothing is enforced and nothing is recorded.
 		return Decision{Allowed: true}
 	}
-	if action == ActionRead {
-		return Decision{Allowed: true, Enforced: enforced}
-	}
 	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
 		return Decision{Allowed: false, Reason: "no authenticated principal", Enforced: enforced}
 	}
-	if !p.principalAllowed(principal) {
+	if action != ActionRead && !p.principalAllowed(principal) {
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
@@ -209,6 +204,10 @@ func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 		}
 		principal, has := identity.FromContext(r.Context())
 		action := ActionForMethod(r.Method)
+		if action == ActionRead && !identity.CredentialPresented(r.Context()) {
+			// Legacy header and service fallbacks cannot authenticate a read.
+			principal, has = identity.User{}, false
+		}
 		decision := p.Decide(principal, has, action)
 		if !decision.Allowed {
 			logger := p.logger().With().
