@@ -6,7 +6,7 @@ The Gateway handles browser sessions and Workspace policy.
 | Block | Question it answers |
 | --- | --- |
 | `identity` | May this process believe the `X-User-*` headers, and who is the principal when it may not? |
-| `authorization` | May that principal perform a mutation? |
+| `authorization` | When are checks enforced, and who may perform a mutation? |
 
 ## Identity
 
@@ -28,11 +28,7 @@ convenience, not a substitute for the normalizer.
 
 ## Authorization
 
-API reads (`GET`, `HEAD`, `OPTIONS`) require a verified credential in every
-mode. Identity headers and the default service identity cannot authorize a
-read. Only the main listener's `GET /healthz` and `GET /livez` probes are exempt.
-
-For mutations, `authorization.mode` has three values:
+`authorization.mode` applies to both reads and mutations:
 
 - `off` — pre-existing behaviour. Every request is allowed and nothing is
   recorded. It has to be written explicitly.
@@ -50,11 +46,14 @@ that used to fail open are now load errors:
 - any **other value** (`enforcing`, `on`, …) is refused, so a typo cannot
   silently degrade enforcement.
 
-In enforce mode, mutations need a principal
-listed in `authorization.allow_principals`, as an exact address or a `*@domain`
-pattern. An empty list allows nobody, so a missing configuration denies rather
-than opens; a blank entry or a pattern that is only wildcards (`*`, `**`) is a
-load error, because either one would admit every principal.
+In `enforce` mode, API reads (`GET`, `HEAD`, `OPTIONS`) require a verified
+credential. Identity headers and the default service identity cannot authorize
+a read. The main listener's `GET /healthz` and `GET /livez` probes are exempt.
+Anonymous reads pass through in `observe` and `off` modes.
+
+Only mutations checked by this policy use `authorization.allow_principals`.
+Entries are exact addresses or `*@domain` patterns. An empty list allows nobody.
+Blank entries and wildcard-only patterns (`*`, `**`) fail validation.
 
 Rollout: `observe` is still available as a deliberate shadow step — deploy it,
 check the `authorization would deny` log lines for a full publish/rerun cycle,

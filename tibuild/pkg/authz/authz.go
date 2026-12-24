@@ -18,11 +18,11 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Mode controls whether a mutation decision is enforced or only recorded.
+// Mode controls whether a decision is enforced or only recorded.
 type Mode string
 
 const (
-	// ModeOff keeps the pre-existing behaviour: every mutation is allowed and
+	// ModeOff keeps the pre-existing behaviour: every request is allowed and
 	// the decision is recorded for visibility only. It has to be written
 	// explicitly; an unset mode is not "off".
 	ModeOff Mode = "off"
@@ -89,7 +89,8 @@ type Decision struct {
 	Allowed bool
 	// Reason explains a denial in one short phrase, safe to put in a log.
 	Reason string
-	// Enforced is false for mutations in off or observe mode.
+	// Enforced is false when Mode is off or observe: the caller is allowed
+	// through even though the policy would deny.
 	Enforced bool
 }
 
@@ -100,8 +101,7 @@ func (d Decision) Denied() bool {
 
 // Decide answers whether principal may perform action.
 //
-// Reads require an authenticated principal in every mode. Only mutations
-// use the allowlist and its rollout mode.
+// Reads and mutations share the configured mode. Only mutations use the allowlist.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
 	// Unset and unrecognised modes resolve to enforce. Configuration
 	// validation refuses such a revision before it is served; this is the
@@ -109,9 +109,7 @@ func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action
 	// watcher reports the problem.
 	mode, _ := ParseMode(string(p.Mode))
 	enforced := mode == ModeEnforce
-	if action == ActionRead {
-		enforced = true
-	} else if mode == ModeOff {
+	if mode == ModeOff {
 		// Explicit legacy behaviour: nothing is enforced and nothing is recorded.
 		return Decision{Allowed: true}
 	}

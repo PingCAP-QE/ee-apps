@@ -158,7 +158,7 @@ func TestReadAuthentication(t *testing.T) {
 	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 		TrustedHeaders: true, ServiceIdentity: "fallback@example.com",
 	}, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeOff} }))
+	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	const path = "/api/v2/devbuilds"
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
