@@ -3882,6 +3882,108 @@ def test_cost_owner_dimensions_do_not_fallback_to_author(
     assert body["series"][0]["label"] == "(no owner)"
 
 
+@pytest.mark.parametrize("granularity", ["day", "month"])
+@pytest.mark.parametrize("second_date", ["2026-11-30", "2026-12-01"])
+def test_cost_region_routes_merge_azure_aliases_before_aggregation(
+    sqlite_engine, api_client: TestClient, granularity: str, second_date: str,
+) -> None:
+    for index, (usage_date, region, amount) in enumerate([
+        ("2026-11-30", "US West 3", 100), (second_date, "westus3", 200),
+        ("2026-11-30", "US East 2", 50), (second_date, "eastus2", 80),
+    ]):
+        _insert_cost_attribution(
+            sqlite_engine, usage_date=usage_date, vendor="azure",
+            account_id=f"subscription-{index % 2}", repo="tidb", group_id=110,
+            region=region, list_cost=amount, net_cost=1, dimension_hash=f"azure-region-{index}",
+        )
+    params = {
+        "start_date": "2026-11-30", "end_date": second_date, "granularity": granularity,
+    }
+    stack = api_client.get("/api/v1/pages/cost-repo-group-stack", params={
+        **params, "group_by": "region",
+    })
+    assert stack.status_code == 200
+    assert stack.json()["items"] == [
+        {"name": "westus3", "value": 300.0}, {"name": "eastus2", "value": 130.0},
+    ]
+    first_bucket = "2026-11-30" if granularity == "day" else "2026-11-01"
+    points = (
+        [[[first_bucket, 300.0]], [[first_bucket, 130.0]]]
+        if second_date == "2026-11-30" else
+        [[[first_bucket, 100.0], ["2026-12-01", 200.0]],
+         [[first_bucket, 50.0], ["2026-12-01", 80.0]]]
+    )
+    assert stack.json()["series"] == [
+        {"key": "region__0", "label": "westus3", "type": "bar", "points": points[0]},
+        {"key": "region__1", "label": "eastus2", "type": "bar", "points": points[1]},
+    ]
+    share = api_client.get("/api/v1/pages/cost-share", params={**params, "dimension": "region"})
+    assert share.status_code == 200
+    assert share.json()["items"] == [
+        {"name": "westus3", "value": 300.0, "share_pct": 69.77, "interactive": False},
+        {"name": "eastus2", "value": 130.0, "share_pct": 30.23, "interactive": False},
+    ]
+    assert share.json()["meta"]["total_list_cost"] == 430.0
+
+
+@pytest.mark.parametrize("vendor,region,expected", [
+    ("azure", "JA East", "japaneast"), ("azure", "US West 2", "westus2"),
+    ("aws", "US West 3", "US West 3"), ("gcp", "US East 2", "US East 2"),
+    ("tencent", "JA East", "JA East"), ("aws", "US West 2", "US West 2"),
+] + [("azure", region, region or "(no region)") for region in (
+    "westus3", "eastus2", "japaneast", "westus2", "global", "unknown", "US West 4",
+    "us west 3", "ÚS West 3", "US West 3 ", " US West 3", None, "",
+)] + [(vendor, "US West 3", "US West 3") for vendor in ("AZURE", "ázure", "azure ")])
+def test_cost_region_routes_only_map_known_azure_aliases(
+    sqlite_engine, api_client: TestClient, vendor: str, region: str | None, expected: str,
+) -> None:
+    _insert_cost_attribution(
+        sqlite_engine, usage_date="2026-11-30", vendor=vendor,
+        account_id="arbitrary-subscription", repo="tidb", group_id=110,
+        region=region, list_cost=10, net_cost=1,
+    )
+    for endpoint, dimension_param in (
+        ("cost-share", "dimension"), ("cost-repo-group-stack", "group_by"),
+    ):
+        response = api_client.get(f"/api/v1/pages/{endpoint}", params={
+            "start_date": "2026-11-30", "end_date": "2026-11-30",
+            "granularity": "day", dimension_param: "region",
+        })
+        assert response.status_code == 200
+        assert [(item["name"], item["value"]) for item in response.json()["items"]] == [
+            (expected, 10.0)
+        ]
+
+
+def test_cost_region_routes_merge_before_rounding_and_keep_negative_costs(
+    sqlite_engine, api_client: TestClient,
+) -> None:
+    for index, (region, amount) in enumerate([
+        ("US West 3", 0.004), ("westus3", 0.004),
+        ("JA East", 10.004), ("japaneast", -2), ("refund-only", -3),
+    ]):
+        _insert_cost_attribution(
+            sqlite_engine, usage_date="2026-11-30", vendor="azure", repo="tidb", group_id=110,
+            region=region, list_cost=amount, net_cost=1, dimension_hash=f"precision-region-{index}",
+        )
+    params = {"start_date": "2026-11-30", "end_date": "2026-11-30", "granularity": "day"}
+    stack = api_client.get("/api/v1/pages/cost-repo-group-stack", params={
+        **params, "group_by": "region",
+    })
+    assert stack.status_code == 200
+    assert stack.json()["items"] == [
+        {"name": "japaneast", "value": 8.0}, {"name": "westus3", "value": 0.01},
+        {"name": "refund-only", "value": -3.0},
+    ]
+    share = api_client.get("/api/v1/pages/cost-share", params={**params, "dimension": "region"})
+    assert share.status_code == 200
+    assert share.json()["items"] == [
+        {"name": "japaneast", "value": 8.0, "share_pct": 99.88, "interactive": False},
+        {"name": "westus3", "value": 0.01, "share_pct": 0.12, "interactive": False},
+    ]
+    assert share.json()["meta"]["total_list_cost"] == 8.01
+
+
 def test_cost_share_route_keeps_nonzero_low_share_regions_unhighlighted(
     sqlite_engine,
     api_client: TestClient,
