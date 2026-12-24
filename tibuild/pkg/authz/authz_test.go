@@ -19,13 +19,10 @@ func TestDecideReadRequiresIdentityEvenDuringMutationRollout(t *testing.T) {
 		assert.True(t, p.Decide(identity.User{}, false, ActionMutate).Denied())
 		assert.True(t, p.Decide(identity.User{}, true, ActionRead).Denied())
 		machine := identity.User{Email: "serviceaccount:ee-cd:publisher", Service: true}
-		assert.True(t, p.Decide(machine, true, ActionRead).Denied())
-		p.ReadPrincipals = []string{machine.Email}
-		assert.True(t, p.Decide(machine, true, ActionRead).Allowed)
-		assert.False(t, Policy{Mode: ModeEnforce, ReadPrincipals: p.ReadPrincipals}.Decide(machine, true, ActionMutate).Allowed)
-		p.ReadPrincipals = nil
-		p.AllowPrincipals = []string{machine.Email}
-		assert.True(t, p.Decide(machine, true, ActionRead).Allowed)
+		assert.True(t, p.Decide(machine, true, ActionRead).Allowed, "reads do not use the mutation allowlist")
+		if mode == ModeEnforce {
+			assert.True(t, p.Decide(machine, true, ActionMutate).Denied())
+		}
 	}
 }
 

@@ -78,8 +78,6 @@ type Policy struct {
 	// allows nobody: the check is fail-closed, so a missing configuration
 	// denies rather than opens.
 	AllowPrincipals []string
-	// ReadPrincipals grants additional workloads read access only.
-	ReadPrincipals []string
 	// Logger records denied and would-be-denied decisions. Nil disables
 	// logging.
 	Logger *zerolog.Logger
@@ -106,17 +104,13 @@ func WorkspaceBrowser(u identity.User) bool {
 
 // Decide answers whether principal may perform action.
 //
-// Mutation rollout modes never relax read access. HTTP callers must already
-// have passed credential verification before invoking this policy.
+// All callers need a verified identity. Only mutations use the allowlist.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
 	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
 		return Decision{Reason: "no authenticated principal", Enforced: true}
 	}
 	if action == ActionRead {
-		if WorkspaceBrowser(principal) || p.workloadCanRead(principal) {
-			return Decision{Allowed: true, Enforced: true}
-		}
-		return Decision{Reason: "principal is not allowed to read", Enforced: true}
+		return Decision{Allowed: true, Enforced: true}
 	}
 	mode, _ := ParseMode(string(p.Mode))
 	enforced := mode == ModeEnforce
@@ -128,21 +122,6 @@ func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
-}
-
-func (p Policy) workloadCanRead(u identity.User) bool {
-	if !u.Service || u.Email == "" {
-		return false
-	}
-	if p.principalAllowed(u) {
-		return true
-	}
-	for _, reader := range p.ReadPrincipals {
-		if strings.EqualFold(strings.TrimSpace(reader), u.Email) {
-			return true
-		}
-	}
-	return false
 }
 
 // principalAllowed matches the principal against AllowPrincipals.

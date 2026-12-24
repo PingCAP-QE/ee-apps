@@ -197,7 +197,8 @@ func TestBusinessRoutesRequireVerifiedCaller(t *testing.T) {
 			{"GET", "/api/v2/devbuilds", "", "valid", 204},
 			{"HEAD", "/api/v2/devbuilds", "", "valid", 204},
 			{"GET", "/api/v2/devbuilds", "Bearer publisher", "", 204},
-			{"GET", "/api/v2/devbuilds", "Bearer other", "", 403},
+			{"GET", "/api/v2/devbuilds", "Bearer other", "", 204},
+			{"HEAD", "/api/v2/devbuilds", "Bearer other", "", 204},
 			{"POST", "/api/v2/devbuilds", "", "", 401},
 		} {
 			t.Run(string(mode)+"/"+tc.method+tc.path, func(t *testing.T) {

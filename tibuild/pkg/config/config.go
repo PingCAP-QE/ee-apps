@@ -34,7 +34,7 @@ type Service struct {
 	Hotfix Hotfix `yaml:"hotfix,omitempty" json:"hotfix,omitempty"`
 	// Identity configures how a request gets a principal.
 	Identity Identity `yaml:"identity,omitempty" json:"identity,omitempty"`
-	// Authorization configures read access and mutation policy.
+	// Authorization configures whether mutations are authorized.
 	Authorization Authorization `yaml:"authorization,omitempty" json:"authorization,omitempty"`
 }
 
@@ -91,7 +91,7 @@ type ServiceAccountCredential struct {
 	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
 }
 
-// Authorization configures read access and mutation policy.
+// Authorization configures whether mutations are authorized.
 type Authorization struct {
 	// Mode is "off", "observe" or "enforce". Observe records what would be
 	// denied and lets the request through; enforce denies it. The rollout is
@@ -103,9 +103,9 @@ type Authorization struct {
 	// "enforcing" refuses the configuration revision instead of silently
 	// degrading to a weaker mode.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
-	// ReadPrincipals grants read-only access to additional workload identities.
-	ReadPrincipals []string `yaml:"read_principals,omitempty" json:"read_principals,omitempty"`
-	// AllowPrincipals lists writers by exact address or *@domain. Listed services can also read.
+	// AllowPrincipals lists who may mutate: exact email addresses or
+	// "*@domain" patterns. An empty list allows nobody, so the check is
+	// fail-closed.
 	AllowPrincipals []string `yaml:"allow_principals,omitempty" json:"allow_principals,omitempty"`
 }
 
@@ -119,11 +119,6 @@ type Authorization struct {
 func (a Authorization) Validate() error {
 	if _, err := authz.ParseMode(a.Mode); err != nil && !errors.Is(err, authz.ErrModeUnset) {
 		return fmt.Errorf("authorization.mode: %w", err)
-	}
-	for i, name := range a.ReadPrincipals {
-		if strings.TrimSpace(name) == "" || strings.Contains(name, "*") {
-			return fmt.Errorf("authorization.read_principals[%d] must be an exact workload identity", i)
-		}
 	}
 	for i, pattern := range a.AllowPrincipals {
 		trimmed := strings.TrimSpace(pattern)

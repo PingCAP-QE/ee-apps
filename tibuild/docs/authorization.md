@@ -14,16 +14,19 @@ traffic. X-User-* assertions are retained only for auditing.
   credentials are accepted for GET and HEAD and designated build operations.
 - Workloads use Authorization Bearer credentials with Google ID token
   verification or Kubernetes TokenReview. A rejected bearer never falls back
-  to browser credentials. Service accounts must match authorization.allow_principals
-  or an exact entry in authorization.read_principals. The latter grants no
-  write permission. Unauthorized readers receive 403 even in observe or off.
+  to browser credentials.
+  The mutation allowlist does not restrict authenticated reads.
 - GSA listener restrictions, personal scope and account checks still apply.
 
-Before rollout, configure verifier audiences and the browser client ID, confirm
-the gateway forwards ID tokens and inventory read-only clients. For example,
-add serviceaccount:ee-cd:reader to read_principals only if that workload needs
-access. Prefer projected tokens with audience tibuild and retire the API server
-audience after migrating the existing clients.
+Restrict direct access to reviewed workloads in the deployment. NetworkPolicy
+controls which pods can connect. TokenReview authenticates the service account
+and checks the audience. Neither grants method-specific permissions. The main
+listener accepts both Google and Kubernetes credentials, including on direct
+connections.
+
+Before rollout, confirm the gateway forwards ID tokens and all direct clients
+send credentials on reads, including polling requests. Prefer projected tokens
+with audience `tibuild` and retire the API server audience after migration.
 
 ## Mutations
 

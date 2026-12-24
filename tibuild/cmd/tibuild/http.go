@@ -65,7 +65,6 @@ func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, 
 		return authz.Policy{
 			Mode:            authz.Mode(current.Mode),
 			AllowPrincipals: current.AllowPrincipals,
-			ReadPrincipals:  current.ReadPrincipals,
 			Logger:          &authzLogger,
 		}
 	}))

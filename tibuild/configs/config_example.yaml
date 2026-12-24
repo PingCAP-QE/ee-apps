@@ -46,18 +46,17 @@ identity:
   #     issuer: https://accounts.google.com
   #     audiences: [prow.tidb.net, prow.pingcap.net]
   #     browser_client_id: "" # Optional OAuth client ID for Gateway browser sign-in.
+  #   service_account:
+  #     enabled: true
+  #     audiences: [tibuild]
 
 authorization:
-  # For authenticated callers only. off skips the mutation allowlist.
-  # observe logs what would be
-  # denied and let it through; enforce: deny it. Roll out as observe, watch the
-  # logs, then enforce.
+  # All callers must authenticate. Only mutations use this allowlist.
+  # off skips the check, observe logs denials, and enforce blocks them.
   #
   # There is no default that allows mutations: an unset mode is enforce, and a
   # value that is not one of the three above fails configuration validation.
   mode: "enforce"
-  # Optional exact read-only service identities. Listed writers can also read.
-  read_principals: []
   # Who may mutate: exact addresses or "*@domain" patterns. Empty allows nobody,
   # and a pattern that is only wildcards ("*", "**") is rejected.
   allow_principals:
