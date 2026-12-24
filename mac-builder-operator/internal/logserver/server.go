@@ -27,6 +27,7 @@ const (
 
 // Config configures the log server.
 type Config struct {
+	Authorize     Authorizer
 	Addr          string
 	Store         *Store
 	MaxBuildBytes int64
@@ -144,6 +145,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.config.Authorize == nil {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	key, status := s.config.Authorize(r, namespace, name)
+	if status != http.StatusOK || key == "" {
+		if status != http.StatusUnauthorized {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, http.StatusText(status))
+		return
+	}
+	name = key
 	switch {
 	case len(parts) == 3 && parts[2] == "meta":
 		if r.Method != http.MethodGet {
@@ -164,12 +178,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			s.handleGet(w, r, namespace, name)
 		default:
-			// There is deliberately no DELETE here. Removing a log is a
-			// destructive operation, and this endpoint is reachable by any peer
-			// that can reach the service proxy, without authentication or an
-			// audit record. Retention already removes old logs (gcLoop), and an
-			// interrupted attempt's log is simply continued by the retry, so no
-			// caller needs it.
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	default:

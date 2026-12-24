@@ -11,6 +11,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logauth"
 
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -26,6 +29,7 @@ Flags:
       --log-service string      Log server Service (default "mac-builder-operator-logs")
       --log-namespace string    Namespace of the log server Service (default "ee-cd")
       --log-port int            Log server Service port (default 8080)
+      --log-key-file string     Reader key file (defaults to MACBUILD_LOG_KEY_FILE)
       --server string           Use a direct server URL (e.g. http://127.0.0.1:8080)
 `
 
@@ -52,6 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	opts := options{}
+	keyFile := fs.String("log-key-file", os.Getenv("MACBUILD_LOG_KEY_FILE"), "Reader Ed25519 private key")
 	fs.StringVar(&opts.namespace, "namespace", "ee-cd", "MacBuild namespace")
 	fs.StringVar(&opts.namespace, "n", "ee-cd", "MacBuild namespace")
 	fs.BoolVar(&opts.follow, "follow", false, "Follow the log")
@@ -77,6 +82,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	signer, err := logauth.LoadSigner(*keyFile)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: provide a valid --log-key-file or MACBUILD_LOG_KEY_FILE: %v\n", err)
+		return 1
+	}
 	client, endpoint, err := buildRequest(opts, name)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -99,6 +109,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	if err := signer.Sign(req, time.Now()); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: sign log request: %v\n", err)
+		return 1
+	}
+	client.CheckRedirect = logauth.NoRedirect
 	resp, err := client.Do(req)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -109,9 +124,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_, _ = fmt.Fprintf(stderr, "error: log server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
 		if resp.StatusCode == http.StatusForbidden {
-			_, _ = fmt.Fprintln(stderr, "hint: you need get on services/proxy; alternatively run: "+
-				"kubectl port-forward svc/"+opts.logService+" 8080:8080 -n "+opts.logNamespace+
-				" and use --server http://127.0.0.1:8080")
+			_, _ = fmt.Fprintln(stderr, "hint: check the reader grant for this build UID and services/proxy permission")
 		}
 		return 1
 	}
@@ -129,7 +142,7 @@ func splitArgs(args []string) (string, []string, error) {
 		"-n": {}, "--namespace": {},
 		"--tail":        {},
 		"--log-service": {}, "--log-namespace": {}, "--log-port": {},
-		"--server": {},
+		"--server": {}, "--log-key-file": {},
 	}
 
 	var name string

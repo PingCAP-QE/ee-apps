@@ -2,9 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -69,10 +75,31 @@ func TestRunRejectsBadUsage(t *testing.T) {
 	}
 }
 
+func readerKey(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestRunFetchesLog(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-MacBuild-Log-Proof") == "" {
+			t.Error("missing log proof")
+		}
 		if r.URL.Path != "/v1/logs/ee-cd/build" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
@@ -87,7 +114,8 @@ func TestRunFetchesLog(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "-n", "ee-cd", "--tail", "5", "--follow", "--server", server.URL}
+	args := []string{"logs", "build", "-n", "ee-cd", "--tail", "5", "--follow",
+		"--log-key-file", readerKey(t), "--server", server.URL}
 	if code := run(args, &stdout, &stderr); code != 0 {
 		t.Fatalf("expected exit 0, got %d: %s", code, stderr.String())
 	}
@@ -105,7 +133,8 @@ func TestRunReportsServerErrors(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"logs", "build", "--server", server.URL}, &stdout, &stderr); code != 1 {
+	args := []string{"logs", "build", "--log-key-file", readerKey(t), "--server", server.URL}
+	if code := run(args, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected exit 1, got %d", code)
 	}
 	if !strings.Contains(stderr.String(), "404") {
@@ -122,11 +151,11 @@ func TestRunPrintsProxyHintOnForbidden(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"logs", "build", "--server", server.URL, "--log-service", "logs"}
+	args := []string{"logs", "build", "--log-key-file", readerKey(t), "--server", server.URL, "--log-service", "logs"}
 	if code := run(args, &stdout, &stderr); code != 1 {
 		t.Fatalf("expected exit 1, got %d", code)
 	}
-	if !strings.Contains(stderr.String(), "port-forward") {
-		t.Fatalf("expected the port-forward hint: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "grant") {
+		t.Fatalf("expected an authorization hint: %s", stderr.String())
 	}
 }

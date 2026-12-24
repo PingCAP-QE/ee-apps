@@ -31,6 +31,11 @@ Run `install.sh --help`. Common ones: `--kubeconfig`, `--worker-arch`,
 `--capacity`, `--heartbeat-interval`, `--namespace`, `--service`
 (LaunchAgent), `--run` (foreground).
 
+For remote logs, supply `--log-key-file` with the absolute path to this
+worker's Ed25519 PKCS#8 PEM file. Register its public key with the operator
+as described in the [log access runbook](../../docs/macagent-runbook.md#build-logs).
+A missing or unreadable key leaves the worker in local-only logging mode.
+
 ## Registration and scheduling
 
 The agent's `MacAgent` name is derived from `IOPlatformUUID` (serial number and

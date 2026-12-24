@@ -107,17 +107,6 @@ rules:
       - secrets
     verbs:
       - get
-  # Upload build logs through the API server service proxy. PUT maps to
-  # `update` (create alone is not enough); the worker Role keeps it
-  # namespace-scoped.
-  - apiGroups:
-      - ""
-    resources:
-      - services/proxy
-    verbs:
-      - get
-      - create
-      - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -134,10 +123,10 @@ subjects:
   - kind: ServiceAccount
     name: {{ $workerSA }}
     namespace: {{ $workerNS }}
-{{- if and .Values.logServer.enabled (ne .Release.Namespace $workerNS) }}
+{{- if .Values.logServer.enabled }}
 ---
-# The log Service lives in the release namespace, so the worker needs
-# services/proxy access there as well as in the MacBuild namespace.
+# Limit writes to the named log Service in the release namespace.
+# The uploader uses PUT (update) and POST (create).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -150,8 +139,9 @@ rules:
       - ""
     resources:
       - services/proxy
+    resourceNames:
+      - {{ printf "http:%s-logs:%v" $fullname .Values.logServer.port | quote }}
     verbs:
-      - get
       - create
       - update
 ---

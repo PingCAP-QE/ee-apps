@@ -37,6 +37,7 @@ SHUTDOWN_GRACE="${SHUTDOWN_GRACE:-10m}"
 WORKSPACE_MAX_AGE="${WORKSPACE_MAX_AGE:-168h}"
 AGENT_VERSION="${AGENT_VERSION:-$EEAPPS_REF}"
 STATE_FILE="${STATE_FILE:-}"
+LOG_KEY_FILE="${MACBUILD_LOG_KEY_FILE:-}"
 LOG_UPLOAD="${LOG_UPLOAD:-true}"
 LOG_SERVICE="${LOG_SERVICE:-mac-builder-operator-logs}"
 LOG_SERVICE_NAMESPACE="${LOG_SERVICE_NAMESPACE:-ee-cd}"
@@ -72,6 +73,7 @@ Usage: install.sh [OPTIONS]
   --disk-check-retry-interval D delay between disk measurements (default: 100ms)
   --shutdown-grace D      wait for active builds after SIGTERM (default: 10m)
   --workspace-max-age D   remove build workspaces older than this (default: 168h)
+  --log-key-file PATH     worker log signing key (PKCS#8 PEM)
   --log-upload BOOL       upload build logs (default: true)
   --log-service NAME      log server Service (default: mac-builder-operator-logs)
   --log-service-namespace NS log server namespace (default: ee-cd)
@@ -105,6 +107,7 @@ while [[ $# -gt 0 ]]; do
     --disk-check-retry-interval) DISK_CHECK_RETRY_INTERVAL="$2"; shift 2 ;;
     --shutdown-grace) SHUTDOWN_GRACE="$2"; shift 2 ;;
     --workspace-max-age) WORKSPACE_MAX_AGE="$2"; shift 2 ;;
+    --log-key-file) LOG_KEY_FILE="$2"; shift 2 ;;
     --log-upload) LOG_UPLOAD="$2"; shift 2 ;;
     --log-service) LOG_SERVICE="$2"; shift 2 ;;
     --log-service-namespace) LOG_SERVICE_NAMESPACE="$2"; shift 2 ;;
@@ -181,6 +184,9 @@ agent_args=(--enable-agent --enable-gc=false --enable-customrun=false \
   --log-service="$LOG_SERVICE" --log-service-namespace="$LOG_SERVICE_NAMESPACE" \
   --log-service-port="$LOG_SERVICE_PORT" --log-max-build-bytes="$LOG_MAX_BUILD_BYTES" \
   --log-finalize-timeout="$LOG_FINALIZE_TIMEOUT")
+if [[ -n "$LOG_KEY_FILE" ]]; then
+  agent_args+=(--log-key-file="$LOG_KEY_FILE")
+fi
 if [[ -n "$AGENT_NAME" ]]; then
   agent_args+=(--agent-name="$AGENT_NAME")
 fi

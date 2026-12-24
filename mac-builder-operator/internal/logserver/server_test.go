@@ -15,9 +15,13 @@ import (
 	"time"
 )
 
+// Existing storage and streaming tests isolate HTTP behavior after authorization.
+func authorizedTestLog(_ *http.Request, _, name string) (string, int) { return name, http.StatusOK }
+
 func newTestServer(t *testing.T, maxBuildBytes int64) *httptest.Server {
 	t.Helper()
 	server := New(Config{
+		Authorize:     authorizedTestLog,
 		Store:         NewStore(t.TempDir()),
 		MaxBuildBytes: maxBuildBytes,
 	})
@@ -261,6 +265,7 @@ func TestServerLimitsConcurrentFollowers(t *testing.T) {
 	t.Parallel()
 
 	server := New(Config{
+		Authorize:            authorizedTestLog,
 		Store:                NewStore(t.TempDir()),
 		MaxConcurrentFollows: 1,
 		FollowPollInterval:   10 * time.Millisecond,
@@ -299,6 +304,7 @@ func TestServerFollowClosesWhenIdle(t *testing.T) {
 	t.Parallel()
 
 	server := New(Config{
+		Authorize:          authorizedTestLog,
 		Store:              NewStore(t.TempDir()),
 		FollowPollInterval: 10 * time.Millisecond,
 		FollowIdleTimeout:  80 * time.Millisecond,
@@ -326,5 +332,30 @@ func TestServerFollowClosesWhenIdle(t *testing.T) {
 	}
 	if string(body) != "hello" {
 		t.Fatalf("unexpected log body: %q", body)
+	}
+}
+
+func TestAnonymousRequestsCannotTouchLogs(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, err := store.Append("ee-cd", "build", 0, []byte("safe")); err != nil {
+		t.Fatal(err)
+	}
+	handler := New(Config{Store: store}).Handler()
+	for _, tc := range []struct{ method, suffix string }{
+		{"GET", ""}, {"GET", "?follow=true"}, {"GET", "/meta"}, {"PUT", "?offset=4"}, {"POST", "/finalize"},
+	} {
+		req := httptest.NewRequest(tc.method, "/v1/logs/ee-cd/build"+tc.suffix, strings.NewReader("bad"))
+		req.Header.Set("X-Remote-User", "worker")
+		rec := httptest.NewRecorder()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		handler.ServeHTTP(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: got %d, want 401", tc.method, tc.suffix, rec.Code)
+		}
+	}
+	meta, err := store.Meta("ee-cd", "build")
+	if err != nil || meta.Size != 4 || meta.Complete {
+		t.Fatalf("changed log: %+v %v", meta, err)
 	}
 }

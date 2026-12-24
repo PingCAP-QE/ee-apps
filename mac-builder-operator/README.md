@@ -70,35 +70,25 @@ the log local-only.
 
 ### Build logs
 
-The worker writes a per-build log with phase markers and uploads it in chunks to
-the operator log service. Enable the service with `logServer.enabled=true`; the
-chart creates a ClusterIP Service and a PVC (7-day retention by default). The
-agent's `--log-upload` flag defaults to true.
+The worker keeps a local log and uploads signed chunks when it has a signing
+key. Before enabling the server or upgrading existing installations, follow
+the [log access rollout](docs/macagent-runbook.md#build-logs). The worker,
+server, chart and kubectl plugin must agree on the new authentication protocol.
+
+Readers need their own authorized key and permission to use the Kubernetes
+Service proxy. Set `MACBUILD_LOG_KEY_FILE` to the reader's private key path
+or pass `--log-key-file`. The server checks the current MacBuild UID even
+when the caller uses a port-forward.
 
 ```bash
-# Build the kubectl plugin (installs as `kubectl-macbuild`).
-cd mac-builder-operator && make build-cli
+make build-cli
 kubectl macbuild logs <build-name> -n ee-cd
 kubectl macbuild logs <build-name> -n ee-cd -f --tail 200
 ```
 
 If the log Service runs outside the MacBuild namespace, add
 `--log-namespace <release-namespace>`. The worker installer needs the matching
-`--log-service-namespace <release-namespace>` flag; `status.logs.command`
-includes it when needed.
-
-The plugin reaches the Service through the Kubernetes API service proxy and
-needs `get` on `services/proxy`. If your account cannot use the proxy, run
-`kubectl port-forward svc/mac-builder-operator-logs 8080:8080 -n ee-cd` and pass
-`--server http://127.0.0.1:8080`. `kubectl describe macbuild` shows the
-`Status.Logs.Command` hint.
-
-The log Service is plain HTTP inside the cluster. Access through the API server
-proxy is authenticated and TLS-protected by the API server, but any workload
-that can reach the ClusterIP directly can read logs. Keep the namespace
-restricted (for example with a NetworkPolicy) and treat build logs as
-non-secret data: common token shapes are redacted, but logs must not contain
-credentials.
+`--log-service-namespace <release-namespace>` flag.
 
 ### MacBuild API Notes
 

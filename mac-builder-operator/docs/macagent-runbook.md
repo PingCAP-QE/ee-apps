@@ -30,26 +30,73 @@ example:
 
 ## Build logs
 
+### Rollout
+
+1. Provision a separate Ed25519 key pair for each worker and reader. Protect
+   the PKCS#8 PEM private key outside the build workspace, isolated from build
+   subprocesses. Never put private keys in the log policy or in Git. Use distinct
+   keys in different clusters. Keep clocks synchronized.
+2. Create an operator-owned ConfigMap in the release namespace. Its
+   `grants.json` entry contains a JSON array as shown below. Use standard
+   base64 of each raw 32-byte Ed25519 public key. Grant a key one role in
+   one namespace. Use the exact MacAgent name for a writer or a list of
+   MacBuild metadata UIDs for a reader. Obtain the latter with
+   `kubectl get macbuild <name> -n ee-cd -o jsonpath='{.metadata.uid}'`.
+   Restrict ConfigMap writes to policy administrators.
+3. Drain active builds. Install the updated clients. Pass the worker installer
+   `--log-key-file /absolute/path/to/key.pem` and configure readers with
+   `MACBUILD_LOG_KEY_FILE`. An in-cluster agent uses `agent.logKeySecret`
+   with a `key.pem` entry. Keep worker keys outside namespaces where other
+   workers can read Secrets.
+4. Deploy the matching image and chart together with `logServer.enabled=true`
+   and `logServer.trustConfigMap` set to the ConfigMap name. Use one replica.
+   The worker needs create/update on the named Service proxy. Readers need
+   get on that proxy. Confirm the proxy preserves `X-MacBuild-Log-Proof`
+   and `X-Chunk-SHA256`. Exclude these headers from access logs.
+5. Verify a test build can upload and finalize. Verify an authorized reader
+   can tail and follow it. Confirm unsigned calls, other readers and stale
+   assignments are denied. If verification fails, retain local logs and
+   disable remote logging until the policy and clients are corrected.
+
+```json
+[
+  {"publicKey":"<worker public key>","namespace":"ee-cd","agent":"<MacAgent name>"},
+  {"publicKey":"<reader public key>","namespace":"ee-cd","readUIDs":["<MacBuild UID>"]}
+]
+```
+
+### Permissions and troubleshooting
+
+The API proxy handles Kubernetes authentication. Each log request also carries
+a signed proof valid for at most one minute, bound to its method, log path,
+query and chunk digest. The operator verifies the worker key against the active
+assignment, build UID and attempt using an uncached API read. Protect scheduler
+assignment fields from unauthorized changes. A principal able to rewrite
+MacBuild status can affect the assignment check. The per-process replay cache
+resets on restart. Keep network isolation and protect the in-cluster HTTP hop.
+Request signing does not encrypt log content.
+
+The server re-reads the policy on each request. To rotate keys, add the new
+grant, switch the client and remove the old grant. Allow time for ConfigMap
+projection. Existing follow streams last until closed or timed out. A missing
+or invalid policy denies access. A missing worker key leaves logs local.
+UID-scoped storage prevents a recreated build from inheriting old logs.
+Pre-upgrade name-based logs remain on the PVC subject to retention and are
+unavailable through the new endpoint. A deleted MacBuild cannot authorize reads.
+
 ```bash
 kubectl macbuild logs <build> -n ee-cd
 kubectl macbuild logs <build> -n ee-cd -f --tail 200
 ```
 
-- `404` means the build has no uploaded log (an old build, the log server is
-  disabled, or the agent has not uploaded its first chunk).
-- `403` means the account lacks `get` on `services/proxy`. Use
-  `kubectl port-forward svc/mac-builder-operator-logs 8080:8080 -n ee-cd` and
-  pass `--server http://127.0.0.1:8080`.
-- The agent keeps a local copy under its `--log-dir`; set `--log-upload=false`
-  on clusters without the log server.
-- `kubectl describe macbuild` shows `Status.Logs.Command`, `SizeBytes` and
-  `Complete`.
+- A 401 indicates a missing, invalid, expired or replayed proof. Verify the
+  mounted policy, key, clock and proxy header handling.
+- A 403 calls for checking Service proxy RBAC, the grant, current MacBuild and
+  assignment. Port forwarding still requires a valid proof.
+- A 404 can indicate that no log chunk has arrived for this UID.
+- Size the PVC for `logServer.maxStoreBytes` and keep credentials out of logs.
+  Redaction is best effort.
 
-The log Service is plain HTTP inside the cluster. API server proxy requests are
-authenticated and TLS-protected by the API server, but any pod that can reach
-the ClusterIP can read logs. Restrict the namespace with a NetworkPolicy, size
-the PVC for `logServer.maxStoreBytes`, and avoid writing credentials to build
-output; common GitHub token shapes are redacted, but redaction is best-effort.
 The agent retries finalization three times (`--log-finalize-timeout`, default
 10s per attempt) and keeps the local copy if the service stays unavailable.
 

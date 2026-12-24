@@ -2,13 +2,19 @@ package logging
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logauth"
 	"k8s.io/client-go/rest"
 
 	"github.com/PingCAP-QE/ee-apps/mac-builder-operator/internal/logserver"
@@ -29,7 +35,10 @@ func TestUploaderUploadsAndFinalizes(t *testing.T) {
 	}
 
 	store := logserver.NewStore(t.TempDir())
-	server := logserver.New(logserver.Config{Store: store, MaxBuildBytes: 1024 * 1024})
+	server := logserver.New(logserver.Config{
+		Authorize: func(_ *http.Request, _, name string) (string, int) { return name, 200 },
+		Store:     store, MaxBuildBytes: 1024 * 1024,
+	})
 	ts := httptest.NewServer(server.Handler())
 	defer ts.Close()
 
@@ -64,7 +73,7 @@ func TestNewUploaderBuildsServiceProxyURL(t *testing.T) {
 		&rest.Config{Host: "https://api.example.com/"},
 		"ee-cd", "mac-builder-operator-logs", 8080,
 		"ee-cd", "macbuild-abc",
-		&Log{path: "/tmp/does-not-matter.log"},
+		&Log{path: "/tmp/does-not-matter.log"}, logauth.Signer{UID: "uid", Attempt: 1},
 	)
 	if err != nil {
 		t.Fatalf("new uploader: %v", err)
@@ -90,7 +99,10 @@ func TestUploaderRunUploads(t *testing.T) {
 	}
 
 	store := logserver.NewStore(t.TempDir())
-	ts := httptest.NewServer(logserver.New(logserver.Config{Store: store, MaxBuildBytes: 1024 * 1024}).Handler())
+	ts := httptest.NewServer(logserver.New(logserver.Config{
+		Authorize: func(_ *http.Request, _, name string) (string, int) { return name, 200 },
+		Store:     store, MaxBuildBytes: 1024 * 1024,
+	}).Handler())
 	defer ts.Close()
 
 	uploader := &Uploader{
@@ -162,5 +174,56 @@ func TestUploaderReportsServerErrors(t *testing.T) {
 	uploader := &Uploader{Log: log, Client: ts.Client(), URL: ts.URL + "/v1/logs/ee-cd/macbuild-abc"}
 	if _, err := uploader.Finalize(context.Background()); err == nil {
 		t.Fatal("expected finalize to fail when the server returns 500")
+	}
+}
+
+func TestServiceProxySignsBothUploadOperations(t *testing.T) {
+	public, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(t.TempDir(), "policy.json")
+	data, err := json.Marshal([]logauth.Grant{{Key: public, Agent: "worker", Namespace: "ee-cd"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policy, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := logauth.LoadKeys(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := logserver.New(logserver.Config{
+		Store: logserver.NewStore(t.TempDir()),
+		Authorize: func(r *http.Request, _, name string) (string, int) {
+			_, uid, attempt, verifyErr := keys.Verify(r, time.Now())
+			if verifyErr != nil || uid != "uid" || attempt != 2 {
+				return "", 401
+			}
+			return name, 200
+		},
+	})
+	ts := httptest.NewServer(http.StripPrefix("/api/v1/namespaces/infra/services/http:logs:8080/proxy", server.Handler()))
+	defer ts.Close()
+	log, err := NewBuildLog(t.TempDir(), "ee-cd", "build", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.CommandWriter().Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	uploader, err := NewUploader(&rest.Config{Host: ts.URL}, "infra", "logs", 8080, "ee-cd", "build", log, logauth.Signer{Key: key, UID: "uid", Attempt: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	meta, err := uploader.Finalize(ctx)
+	if err != nil || !meta.Complete {
+		t.Fatalf("signed upload failed: %+v %v", meta, err)
 	}
 }
