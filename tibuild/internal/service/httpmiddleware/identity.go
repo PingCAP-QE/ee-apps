@@ -14,7 +14,7 @@ import (
 
 const browserIDTokenHeader = "X-Authzd-Id-Token"
 
-// NewCallerIdentity configures credential verification for the TiBuild API.
+// NewCallerIdentity configures the shared verifiers and the TiBuild fallback.
 func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
 	var credentials identity.Credentials
 	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
@@ -35,14 +35,15 @@ func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg 
 		}
 		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client.AuthenticationV1().TokenReviews(), cfg.Credentials.ServiceAccount.Audiences)
 	}
-	return newCallerIdentity(headers, credentials), nil
+	return newCallerIdentity(headers, cfg, credentials), nil
 }
 
-func newCallerIdentity(headers config.IdentityHeaders, credentials identity.Credentials) func(http.Handler) http.Handler {
-	// Keep untrusted assertions for audit only, even with legacy config keys.
-	audit := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{
+func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, credentials identity.Credentials) func(http.Handler) http.Handler {
+	fallback := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{
 		UserID: headers.UserID, UserEmail: headers.UserEmail, UserName: headers.UserName,
-	}, tibuildidentity.Policy{})
+	}, tibuildidentity.Policy{
+		TrustHeaders: cfg.TrustedHeaders, ServiceIdentity: cfg.ServiceIdentity, ServiceName: cfg.ServiceName,
+	})
 	authenticate := identity.Middleware(credentials, identity.HTTPOptions{
 		BrowserTokenHeader: browserIDTokenHeader,
 		BrowserMode: func(r *http.Request) identity.BrowserMode {
@@ -54,6 +55,6 @@ func newCallerIdentity(headers config.IdentityHeaders, credentials identity.Cred
 		},
 	})
 	return func(next http.Handler) http.Handler {
-		return authenticate(audit(next))
+		return authenticate(fallback(next))
 	}
 }

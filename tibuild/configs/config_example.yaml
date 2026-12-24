@@ -39,20 +39,28 @@ identity_headers:
 # The Gateway authenticates its routes. TiBuild can also verify ID tokens and
 # use the resolved identity for authorization.
 identity:
-  # Configure credentials before serving business routes. Legacy fallback
-  # settings cannot authenticate requests. Only GET /healthz and /livez are public.
+  # Only enable after the Gateway strips client-supplied X-User-* headers and
+  # injects verified claims. While false a header value is recorded for audit
+  # and never becomes a principal, so nobody can pick which colleague to be.
+  trusted_headers: false
+  # Principal assumed for a request that carries no trusted user. Leave it empty
+  # unless you accept that every anonymous request acts as this identity: with a
+  # value here, authorization can no longer tell automation from an untrusted
+  # caller, because both look the same. It is a transitional convenience for a
+  # cluster whose callers are all automation, not a substitute for the Gateway
+  # identity normalizer.
+  service_identity: ""
+  service_name: ""
   # credentials:
   #   oidc:
   #     issuer: https://accounts.google.com
   #     audiences: [prow.tidb.net, prow.pingcap.net]
   #     browser_client_id: "" # Optional OAuth client ID for Gateway browser sign-in.
-  #   service_account:
-  #     enabled: true
-  #     audiences: [tibuild]
 
 authorization:
-  # All callers must authenticate. Only mutations use this allowlist.
-  # off skips the check, observe logs denials, and enforce blocks them.
+  # off: legacy behaviour (every mutation allowed); observe: log what would be
+  # denied and let it through; enforce: deny it. Roll out as observe, watch the
+  # logs, then enforce.
   #
   # There is no default that allows mutations: an unset mode is enforce, and a
   # value that is not one of the three above fails configuration validation.

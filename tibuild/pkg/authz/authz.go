@@ -1,6 +1,6 @@
 // Package authz decides whether a request may perform an action.
 //
-// Authentication also happens at the Gateway (OIDC sessions for browsers, ID tokens
+// Authentication belongs to the Gateway (OIDC sessions for browsers, ID tokens
 // for machines). What the Gateway cannot see is who is asking inside this
 // process: a request that reaches the service directly, from another pod, is
 // indistinguishable from one that came through the Gateway unless the Gateway
@@ -22,7 +22,8 @@ import (
 type Mode string
 
 const (
-	// ModeOff skips the mutation allowlist for verified callers. It must be written
+	// ModeOff keeps the pre-existing behaviour: every mutation is allowed and
+	// the decision is recorded for visibility only. It has to be written
 	// explicitly; an unset mode is not "off".
 	ModeOff Mode = "off"
 	// ModeObserve allows the request and logs what would have been denied. It
@@ -88,7 +89,7 @@ type Decision struct {
 	Allowed bool
 	// Reason explains a denial in one short phrase, safe to put in a log.
 	Reason string
-	// Enforced is false for mutation allowlist decisions in off or observe mode.
+	// Enforced is false for mutations in off or observe mode.
 	Enforced bool
 }
 
@@ -97,28 +98,27 @@ func (d Decision) Denied() bool {
 	return !d.Allowed && d.Enforced
 }
 
-// WorkspaceBrowser applies the same verified Workspace boundary as the gateway.
-func WorkspaceBrowser(u identity.User) bool {
-	return u.Browser && !u.Service && u.Email != "" && strings.EqualFold(u.HostedDomain, "pingcap.com")
-}
-
 // Decide answers whether principal may perform action.
 //
-// All callers need a verified identity. Only mutations use the allowlist.
+// Reads require an authenticated principal in every mode. Only mutations
+// use the allowlist and its rollout mode.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
-	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
-		return Decision{Reason: "no authenticated principal", Enforced: true}
-	}
-	if action == ActionRead {
-		return Decision{Allowed: true, Enforced: true}
-	}
+	// Unset and unrecognised modes resolve to enforce. Configuration
+	// validation refuses such a revision before it is served; this is the
+	// second line, for a policy built in code and for the window before the
+	// watcher reports the problem.
 	mode, _ := ParseMode(string(p.Mode))
 	enforced := mode == ModeEnforce
-	if mode == ModeOff {
+	if action == ActionRead {
+		enforced = true
+	} else if mode == ModeOff {
 		// Explicit legacy behaviour: nothing is enforced and nothing is recorded.
 		return Decision{Allowed: true}
 	}
-	if !p.principalAllowed(principal) {
+	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
+		return Decision{Allowed: false, Reason: "no authenticated principal", Enforced: enforced}
+	}
+	if action != ActionRead && !p.principalAllowed(principal) {
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
@@ -179,7 +179,8 @@ func ActionForMethod(method string) Action {
 // Middleware applies a fixed policy to every request.
 //
 // It reads the principal set by the service identity middleware. A denied
-// request answers 401 for missing identity or 403 for insufficient rights.
+// mutation answers 401 when no principal was established and 403 when one was
+// but may not mutate.
 func (p Policy) Middleware(next http.Handler) http.Handler {
 	return LiveMiddleware(func() Policy { return p }, next)
 }
@@ -205,6 +206,10 @@ func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 		}
 		principal, has := identity.FromContext(r.Context())
 		action := ActionForMethod(r.Method)
+		if action == ActionRead && !identity.CredentialPresented(r.Context()) {
+			// Legacy header and service fallbacks cannot authenticate a read.
+			principal, has = identity.User{}, false
+		}
 		decision := p.Decide(principal, has, action)
 		if !decision.Allowed {
 			logger := p.logger().With().

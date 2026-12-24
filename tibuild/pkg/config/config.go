@@ -51,12 +51,28 @@ type Hotfix struct {
 }
 
 // Identity configures how the service derives a principal from a request.
+//
+// Authentication is the Gateway's job. What the service has to decide is
+// whether it may believe the X-User-* headers. It may not until the Gateway
+// strips client values and injects verified claims, so TrustedHeaders stays
+// false by default and the service uses ServiceIdentity for requests that carry
+// no trusted user.
 type Identity struct {
-	// Deprecated: retained for config compatibility. No fallback can authenticate an HTTP caller.
-	TrustedHeaders  bool   `yaml:"trusted_headers,omitempty" json:"trusted_headers,omitempty"`
+	// TrustedHeaders accepts the identity headers as a principal. Turn this on
+	// only once nothing but the Gateway can reach the service and it writes
+	// those headers from claims it verified; otherwise any pod can choose which
+	// colleague it claims to be.
+	TrustedHeaders bool `yaml:"trusted_headers,omitempty" json:"trusted_headers,omitempty"`
+	// ServiceIdentity is the principal used when no trusted user is present.
+	// It keeps automation working without letting a caller impersonate a
+	// person, and it is what a build's createdBy becomes until trusted headers
+	// are available.
 	ServiceIdentity string `yaml:"service_identity,omitempty" json:"service_identity,omitempty"`
-	ServiceName     string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
+	// ServiceName is the display name recorded alongside ServiceIdentity.
+	ServiceName string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
 	// Credentials authenticates signed tokens without trusting identity headers.
+	// When configured, a request that carries neither a valid token nor
+	// (optionally) trusted headers has no principal, and mutations are denied.
 	Credentials Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 }
 

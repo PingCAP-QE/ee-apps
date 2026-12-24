@@ -11,18 +11,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestDecideReadRequiresIdentityEvenDuringMutationRollout(t *testing.T) {
+func TestDecideReadRequiresIdentity(t *testing.T) {
 	for _, mode := range []Mode{ModeOff, ModeObserve, ModeEnforce} {
 		p := Policy{Mode: mode, AllowPrincipals: nil}
-		d := p.Decide(identity.User{}, false, ActionRead)
-		assert.True(t, d.Denied(), "mode %s must block anonymous reads", mode)
-		assert.True(t, p.Decide(identity.User{}, false, ActionMutate).Denied())
-		assert.True(t, p.Decide(identity.User{}, true, ActionRead).Denied())
-		machine := identity.User{Email: "serviceaccount:ee-cd:publisher", Service: true}
-		assert.True(t, p.Decide(machine, true, ActionRead).Allowed, "reads do not use the mutation allowlist")
-		if mode == ModeEnforce {
-			assert.True(t, p.Decide(machine, true, ActionMutate).Denied())
-		}
+		assert.True(t, p.Decide(identity.User{}, false, ActionRead).Denied(), "mode %s", mode)
+		assert.True(t, p.Decide(identity.User{}, true, ActionRead).Denied(), "mode %s", mode)
+		reader := identity.User{Email: "reader@example.com"}
+		assert.True(t, p.Decide(reader, true, ActionRead).Allowed, "mode %s", mode)
 	}
 }
 
@@ -36,7 +31,7 @@ func TestDecideMutationNeedsPrincipal(t *testing.T) {
 
 func TestDecideObserveDoesNotEnforce(t *testing.T) {
 	p := Policy{Mode: ModeObserve, AllowPrincipals: []string{"*@pingcap.com"}}
-	d := p.Decide(identity.User{Email: "unlisted@example.com"}, true, ActionMutate)
+	d := p.Decide(identity.User{}, false, ActionMutate)
 	assert.False(t, d.Allowed)
 	assert.False(t, d.Enforced, "observe mode records the decision without blocking")
 	assert.False(t, d.Denied())
@@ -44,7 +39,7 @@ func TestDecideObserveDoesNotEnforce(t *testing.T) {
 
 func TestDecideOffAllowsLegacyTraffic(t *testing.T) {
 	p := Policy{Mode: ModeOff}
-	d := p.Decide(identity.User{Email: "unlisted@example.com"}, true, ActionMutate)
+	d := p.Decide(identity.User{}, false, ActionMutate)
 	assert.True(t, d.Allowed)
 }
 
@@ -172,7 +167,7 @@ func TestMiddlewareObservePassesThrough(t *testing.T) {
 	handler := p.Middleware(next)
 
 	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, httptest.NewRequestWithContext(identity.WithUser(t.Context(), identity.User{Email: "unlisted@example.com"}), http.MethodPost, "/api/v2/devbuilds", nil))
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v2/devbuilds", nil))
 	assert.Equal(t, http.StatusNoContent, res.Code)
 }
 

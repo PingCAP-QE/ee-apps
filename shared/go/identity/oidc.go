@@ -96,7 +96,6 @@ func (v *OIDCVerifier) Verify(ctx context.Context, rawToken string) (User, error
 		var claims struct {
 			Email         string          `json:"email"`
 			Name          string          `json:"name"`
-			HostedDomain  string          `json:"hd"`
 			EmailVerified json.RawMessage `json:"email_verified"`
 		}
 		if err := token.Claims(&claims); err != nil {
@@ -108,10 +107,9 @@ func (v *OIDCVerifier) Verify(ctx context.Context, rawToken string) (User, error
 			return User{}, fmt.Errorf("%w: browser identity requires a verified user email", ErrNotAuthenticated)
 		}
 		return User{
-			ID:           token.Subject,
-			HostedDomain: claims.HostedDomain,
-			Email:        email,
-			Name:         strings.TrimSpace(claims.Name),
+			ID:    token.Subject,
+			Email: email,
+			Name:  strings.TrimSpace(claims.Name),
 			// A Google service account's ID token carries its own address. The
 			// distinction matters downstream: ownership rules that exist to stop
 			// one colleague acting as another must not be applied to automation,
