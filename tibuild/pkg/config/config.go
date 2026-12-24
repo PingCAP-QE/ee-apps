@@ -34,7 +34,7 @@ type Service struct {
 	Hotfix Hotfix `yaml:"hotfix,omitempty" json:"hotfix,omitempty"`
 	// Identity configures how a request gets a principal.
 	Identity Identity `yaml:"identity,omitempty" json:"identity,omitempty"`
-	// Authorization configures whether mutations are authorized.
+	// Authorization configures read access and mutation policy.
 	Authorization Authorization `yaml:"authorization,omitempty" json:"authorization,omitempty"`
 }
 
@@ -51,28 +51,12 @@ type Hotfix struct {
 }
 
 // Identity configures how the service derives a principal from a request.
-//
-// Authentication is the Gateway's job. What the service has to decide is
-// whether it may believe the X-User-* headers. It may not until the Gateway
-// strips client values and injects verified claims, so TrustedHeaders stays
-// false by default and the service uses ServiceIdentity for requests that carry
-// no trusted user.
 type Identity struct {
-	// TrustedHeaders accepts the identity headers as a principal. Turn this on
-	// only once nothing but the Gateway can reach the service and it writes
-	// those headers from claims it verified; otherwise any pod can choose which
-	// colleague it claims to be.
-	TrustedHeaders bool `yaml:"trusted_headers,omitempty" json:"trusted_headers,omitempty"`
-	// ServiceIdentity is the principal used when no trusted user is present.
-	// It keeps automation working without letting a caller impersonate a
-	// person, and it is what a build's createdBy becomes until trusted headers
-	// are available.
+	// Deprecated: retained for config compatibility. No fallback can authenticate an HTTP caller.
+	TrustedHeaders  bool   `yaml:"trusted_headers,omitempty" json:"trusted_headers,omitempty"`
 	ServiceIdentity string `yaml:"service_identity,omitempty" json:"service_identity,omitempty"`
-	// ServiceName is the display name recorded alongside ServiceIdentity.
-	ServiceName string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
+	ServiceName     string `yaml:"service_name,omitempty" json:"service_name,omitempty"`
 	// Credentials authenticates signed tokens without trusting identity headers.
-	// When configured, a request that carries neither a valid token nor
-	// (optionally) trusted headers has no principal, and mutations are denied.
 	Credentials Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 }
 
@@ -107,7 +91,7 @@ type ServiceAccountCredential struct {
 	Audiences []string `yaml:"audiences,omitempty" json:"audiences,omitempty"`
 }
 
-// Authorization configures whether mutations are authorized.
+// Authorization configures read access and mutation policy.
 type Authorization struct {
 	// Mode is "off", "observe" or "enforce". Observe records what would be
 	// denied and lets the request through; enforce denies it. The rollout is
@@ -119,9 +103,9 @@ type Authorization struct {
 	// "enforcing" refuses the configuration revision instead of silently
 	// degrading to a weaker mode.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
-	// AllowPrincipals lists who may mutate: exact email addresses or
-	// "*@domain" patterns. An empty list allows nobody, so the check is
-	// fail-closed.
+	// ReadPrincipals grants read-only access to additional workload identities.
+	ReadPrincipals []string `yaml:"read_principals,omitempty" json:"read_principals,omitempty"`
+	// AllowPrincipals lists writers by exact address or *@domain. Listed services can also read.
 	AllowPrincipals []string `yaml:"allow_principals,omitempty" json:"allow_principals,omitempty"`
 }
 
@@ -135,6 +119,11 @@ type Authorization struct {
 func (a Authorization) Validate() error {
 	if _, err := authz.ParseMode(a.Mode); err != nil && !errors.Is(err, authz.ErrModeUnset) {
 		return fmt.Errorf("authorization.mode: %w", err)
+	}
+	for i, name := range a.ReadPrincipals {
+		if strings.TrimSpace(name) == "" || strings.Contains(name, "*") {
+			return fmt.Errorf("authorization.read_principals[%d] must be an exact workload identity", i)
+		}
 	}
 	for i, pattern := range a.AllowPrincipals {
 		trimmed := strings.TrimSpace(pattern)

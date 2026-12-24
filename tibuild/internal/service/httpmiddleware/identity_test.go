@@ -18,7 +18,7 @@ func (f callerCredentialFunc) Verify(ctx context.Context, token string) (identit
 	return f(ctx, token)
 }
 
-func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
+func TestAPICallerIdentityRejectsFallbackAndVerifiesBrowserReads(t *testing.T) {
 	dev := identity.User{Email: "dev@example.com"}
 	credentials := identity.Credentials{
 		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
@@ -37,11 +37,11 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, path, bearer, browser, email string
 	}{
-		{"local fallback", http.MethodGet, "/web", "", "", "local@example.com"},
+		{"no fallback on read", http.MethodGet, "/web", "", "", ""},
 		{"direct service", http.MethodPost, "/api/v2/devbuilds", "Bearer good-workload-token", "", "serviceaccount:chatops-lark:chatops-lark"},
 		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "Bearer invalid", "", ""},
 		{"browser read", http.MethodGet, "/api/v2/me", "", "good-browser-token", dev.Email},
-		{"credential-free local create", http.MethodPost, "/api/v2/devbuilds", "", "", "local@example.com"},
+		{"credential-free local create", http.MethodPost, "/api/v2/devbuilds", "", "", ""},
 		{"browser create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", dev.Email},
 		{"invalid browser token cannot fall back to local create", http.MethodPost, "/api/v2/devbuilds", "", "invalid", ""},
 		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "", "good-browser-token", ""},
@@ -49,9 +49,7 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			mux := goahttp.NewMuxer()
-			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
-				ServiceIdentity: "local@example.com",
-			}, credentials))
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, credentials))
 			mux.Handle(tc.method, tc.path, func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				actor, ok := identity.FromContext(r.Context())
@@ -69,4 +67,16 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 			require.True(t, called)
 		})
 	}
+}
+
+func TestLegacyConfigCannotAuthenticateRequests(t *testing.T) {
+	mw, err := NewCallerIdentity(t.Context(), config.IdentityHeaders{}, config.Identity{TrustedHeaders: true, ServiceIdentity: "default@example.com"})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/devbuilds", nil)
+	req.Header.Set("X-User-Email", "reader@pingcap.com")
+	mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, ok := identity.FromContext(r.Context())
+		require.False(t, ok)
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(httptest.NewRecorder(), req)
 }

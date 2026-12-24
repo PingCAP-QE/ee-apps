@@ -6,11 +6,12 @@ import "context"
 
 // User is the person or workload associated with a request.
 type User struct {
-	ID      string
-	Email   string
-	Name    string
-	Service bool
-	Browser bool
+	ID           string
+	Email        string
+	Name         string
+	Service      bool
+	Browser      bool
+	HostedDomain string // Google Workspace hd claim from a verified ID token.
 }
 
 type principalKey struct{}

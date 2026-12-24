@@ -24,7 +24,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 			if token != "browser-id-token" {
 				return identity.User{}, identity.ErrNotAuthenticated
 			}
-			return identity.User{Email: browser}, nil
+			return identity.User{Email: browser, HostedDomain: "pingcap.com"}, nil
 		}),
 		ServiceAccount: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
 			switch token {
@@ -80,7 +80,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			mux := goahttp.NewMuxer()
-			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, credentials))
 			mux.Use(AuthorizeCaller(func() authz.Policy {
 				return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{chatops, publisher}}
 			}))
@@ -111,10 +111,10 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 		if token != browserToken {
 			return identity.User{}, identity.ErrNotAuthenticated
 		}
-		return identity.User{Email: "reader@example.com"}, nil
+		return identity.User{Email: "reader@example.com", HostedDomain: "pingcap.com"}, nil
 	})}
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, credentials))
 	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -144,5 +144,72 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 			mux.ServeHTTP(rec, req)
 			require.Equal(t, tc.status, rec.Code, rec.Body.String())
 		})
+	}
+}
+
+func TestBusinessRoutesRequireVerifiedCaller(t *testing.T) {
+	const sa = "serviceaccount:ee-cd:tibuild-publisher"
+	credentials := identity.Credentials{
+		BrowserOIDC: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+			if token == "external" {
+				return identity.User{Email: "reader@pingcap.com", HostedDomain: "example.com"}, nil
+			}
+			if token == "valid" {
+				return identity.User{Email: "reader@pingcap.com", HostedDomain: "pingcap.com"}, nil
+			}
+			return identity.User{}, identity.ErrNotAuthenticated
+		}),
+		ServiceAccount: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+			switch token {
+			case "publisher":
+				return identity.User{Service: true, Email: sa}, nil
+			case "other":
+				return identity.User{Service: true, Email: "serviceaccount:ee-cd:other"}, nil
+			}
+			return identity.User{}, identity.ErrNotAuthenticated
+		}),
+	}
+	for _, mode := range []authz.Mode{authz.ModeEnforce, authz.ModeObserve, authz.ModeOff} {
+		mux := goahttp.NewMuxer()
+		mux.Use(newCallerIdentity(config.IdentityHeaders{}, credentials))
+		mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: mode, AllowPrincipals: []string{sa}} }))
+		for _, route := range []string{"/healthz", "/livez", "/api/v2/devbuilds", "/api/v2/devbuilds/42", "/api/v2/publish/units", "/api/v2/hotfix/tidbx/tag"} {
+			for _, method := range []string{"GET", "HEAD", "POST", "OPTIONS"} {
+				mux.Handle(method, route, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Handled", "yes")
+					w.WriteHeader(http.StatusNoContent)
+				})
+			}
+		}
+		for _, tc := range []struct {
+			method, path, bearer, browser string
+			status                        int
+		}{
+			{"GET", "/healthz", "", "", 204},
+			{"GET", "/livez", "", "", 204},
+			{"GET", "/api/v2/devbuilds", "", "", 401},
+			{"GET", "/api/v2/devbuilds/42", "", "invalid", 401},
+			{"GET", "/api/v2/publish/units", "Bearer bad", "valid", 401},
+			{"GET", "/api/v2/hotfix/tidbx/tag", "", "", 401},
+			{"HEAD", "/api/v2/devbuilds", "", "", 401},
+			{"OPTIONS", "/api/v2/devbuilds", "", "", 401},
+			{"GET", "/api/v2/devbuilds", "", "external", 403},
+			{"GET", "/api/v2/devbuilds", "", "valid", 204},
+			{"HEAD", "/api/v2/devbuilds", "", "valid", 204},
+			{"GET", "/api/v2/devbuilds", "Bearer publisher", "", 204},
+			{"GET", "/api/v2/devbuilds", "Bearer other", "", 403},
+			{"POST", "/api/v2/devbuilds", "", "", 401},
+		} {
+			t.Run(string(mode)+"/"+tc.method+tc.path, func(t *testing.T) {
+				req := httptest.NewRequest(tc.method, tc.path, nil)
+				req.Header.Set("Authorization", tc.bearer)
+				req.Header.Set(browserIDTokenHeader, tc.browser)
+				req.Header.Set("X-User-Email", sa)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				require.Equal(t, tc.status, rec.Code)
+				require.Equal(t, tc.status == 204, rec.Header().Get("Handled") == "yes")
+			})
+		}
 	}
 }

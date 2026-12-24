@@ -46,19 +46,33 @@ func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler
 	return func(next http.Handler) http.Handler {
 		authorize := authz.LiveMiddleware(policy, next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if tibuildidentity.FromGatewayBuildListener(r.Context()) {
-				if !restrictedBrowserBuild(r) {
-					http.NotFound(w, r)
-					return
-				}
-				if user, ok := identity.FromContext(r.Context()); !ok || !user.Browser {
+			gateway := tibuildidentity.FromGatewayBuildListener(r.Context())
+			if !gateway && r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/livez") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if gateway && !restrictedBrowserBuild(r) {
+				http.NotFound(w, r)
+				return
+			}
+			user, ok := identity.FromContext(r.Context())
+			if !ok || (user.Email == "" && user.ID == "") {
+				http.Error(w, "Verified identity required.", http.StatusUnauthorized)
+				return
+			}
+			if user.Browser && !authz.WorkspaceBrowser(user) {
+				http.Error(w, "Workspace membership required.", http.StatusForbidden)
+				return
+			}
+			if gateway {
+				if !user.Browser {
 					http.Error(w, "Verified browser identity required.", http.StatusUnauthorized)
 					return
 				}
 				next.ServeHTTP(w, r)
 				return
 			}
-			if user, ok := identity.FromContext(r.Context()); ok && user.Browser && browserDevbuildCreate(r) {
+			if user.Browser && browserDevbuildCreate(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

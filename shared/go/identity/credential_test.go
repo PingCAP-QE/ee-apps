@@ -249,6 +249,7 @@ func TestOIDCCredentialsShareIssuerKeysAndSeparatePolicies(t *testing.T) {
 	}
 	claims["aud"] = "browser-client"
 	claims["name"] = "Alice"
+	claims["hd"] = "pingcap.com"
 	for _, verified := range []bool{false, true} {
 		claims["email_verified"] = verified
 		browserToken, err := token.SignedString(key)
@@ -262,7 +263,7 @@ func TestOIDCCredentialsShareIssuerKeysAndSeparatePolicies(t *testing.T) {
 		if !verified && err == nil {
 			t.Fatal("an unverified email authenticated")
 		}
-		if verified && (err != nil || user.Name != "Alice" || user.Email != "alice@pingcap.com") {
+		if verified && (err != nil || user.HostedDomain != "pingcap.com" || user.Name != "Alice" || user.Email != "alice@pingcap.com") {
 			t.Fatalf("browser profile = %+v, err = %v", user, err)
 		}
 	}

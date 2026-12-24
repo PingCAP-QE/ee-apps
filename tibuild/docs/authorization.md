@@ -1,63 +1,37 @@
 # Authorization
 
-Authentication is the Gateway's job. This service never validates an OIDC
-session or an ID token; it only decides what an already-authenticated request
-may do **here**. Two pieces implement that, both configurable at runtime:
+The TiBuild API verifies credentials locally, including for direct Service
+traffic. Only the main listener's GET /healthz and GET /livez probes bypass
+authentication. Missing or invalid credentials return 401 in every mode.
+Legacy trusted_headers and service_identity settings cannot authenticate API
+traffic. X-User-* assertions are retained only for auditing.
 
-| Block | Question it answers |
-| --- | --- |
-| `identity` | May this process believe the `X-User-*` headers, and who is the principal when it may not? |
-| `authorization` | May that principal perform a mutation? |
+## Reads
 
-## Identity
+- Browsers use the gateway's X-Authzd-Id-Token. The browser verifier checks
+  the issuer, signature, expiry, browser audience and verified email. TiBuild
+  also requires the signed Workspace hd claim to equal pingcap.com. Browser
+  credentials are accepted for GET and HEAD and designated build operations.
+- Workloads use Authorization Bearer credentials with Google ID token
+  verification or Kubernetes TokenReview. A rejected bearer never falls back
+  to browser credentials. Service accounts must match authorization.allow_principals
+  or an exact entry in authorization.read_principals. The latter grants no
+  write permission. Unauthorized readers receive 403 even in observe or off.
+- GSA listener restrictions, personal scope and account checks still apply.
 
-`identity.trusted_headers` is `false` by default. While it is false a header
-value is recorded (`identity.AssertedFromContext`) for audit and **never**
-becomes a principal, so a caller cannot choose which colleague it claims to be.
-Requests then fall back to `identity.service_identity`, marked
-`User.Service`.
+Before rollout, configure verifier audiences and the browser client ID, confirm
+the gateway forwards ID tokens and inventory read-only clients. For example,
+add serviceaccount:ee-cd:reader to read_principals only if that workload needs
+access. Prefer projected tokens with audience tibuild and retire the API server
+audience after migrating the existing clients.
 
-Turn `trusted_headers` on only after the Gateway strips client-supplied
-`X-User-*` headers and injects verified claims. That normalizer is a Gateway
-change, not a service change.
+## Mutations
 
-`identity.service_identity` is the escape hatch for a cluster whose callers are
-all automation, and it is empty by default. Setting it makes **every** request
-that carries no trusted user act as that identity, so authorization can no
-longer tell automation from an untrusted caller. It is a transitional
-convenience, not a substitute for the normalizer.
-
-## Authorization
-
-`authorization.mode` has three values:
-
-- `off` — pre-existing behaviour. Every request is allowed and nothing is
-  recorded. It has to be written explicitly.
-- `observe` — every request is allowed, and a decision that *would* deny is
-  logged with `mode=observe`. This is the rollout step.
-- `enforce` — the request is denied: `401` when no principal was established,
-  `403` when the principal is not allowed to mutate.
-
-The block is validated when the configuration is loaded, and a rejected revision
-keeps the previous one serving (`pkg/config`, `Service.Validate`). Two mistakes
-that used to fail open are now load errors:
-
-- an **unset** mode is not `off`. It is read as `enforce`, so a deployment that
-  forgets the block denies mutations instead of allowing them;
-- any **other value** (`enforcing`, `on`, …) is refused, so a typo cannot
-  silently degrade enforcement.
-
-Reads (`GET`/`HEAD`/`OPTIONS`) are always allowed; they are the UI's data path
-and the Gateway already authenticated the caller. Mutations need a principal
-listed in `authorization.allow_principals`, as an exact address or a `*@domain`
-pattern. An empty list allows nobody, so a missing configuration denies rather
-than opens; a blank entry or a pattern that is only wildcards (`*`, `**`) is a
-load error, because either one would admit every principal.
-
-Rollout: `observe` is still available as a deliberate shadow step — deploy it,
-check the `authorization would deny` log lines for a full publish/rerun cycle,
-then set `enforce`. The shipped `configs/config_example.yaml` uses `enforce`, so
-a deployment that copies the example does not start in the shadow state.
+The allowlist mode applies to authenticated callers on the machine path.
+Off skips the allowlist. Observe records would-be denials. Enforce rejects
+unlisted writers with 403. An unset mode means enforce and unknown values
+fail validation. The dedicated browser create and gateway-authorized build
+routes still require verified Workspace credentials.
 
 ## Build ownership
 
@@ -66,10 +40,7 @@ itself, after the principal is established:
 
 - automation (a service-account principal) may act on any build, because that is
   how CI reruns one;
-- a person may act only on a build recorded under their own address;
-- without a principal the answer follows `authorization.mode`: `enforce` — and
-  an unset or unreadable mode, which is the same thing — refuses with `401`;
-  only an explicit `observe` or `off` records the decision and allows it.
+- a person may act only on a build recorded under their own address.
 
 The rule reads the authenticated principal only, never a payload `createdBy`.
 That is deliberate: the value stored on the build used to be caller-supplied, so

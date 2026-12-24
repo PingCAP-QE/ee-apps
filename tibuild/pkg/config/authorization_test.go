@@ -30,6 +30,7 @@ func TestAuthorizationValidate(t *testing.T) {
 			name: "enforce",
 			auth: Authorization{Mode: "enforce", AllowPrincipals: []string{"dev@pingcap.com"}},
 		},
+		{name: "wildcard reader", auth: Authorization{ReadPrincipals: []string{"*"}}, wantErr: "exact"},
 		{
 			name:    "typo",
 			auth:    Authorization{Mode: "enforcing"},

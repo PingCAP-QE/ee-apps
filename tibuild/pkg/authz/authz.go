@@ -1,6 +1,6 @@
 // Package authz decides whether a request may perform an action.
 //
-// Authentication belongs to the Gateway (OIDC sessions for browsers, ID tokens
+// Authentication also happens at the Gateway (OIDC sessions for browsers, ID tokens
 // for machines). What the Gateway cannot see is who is asking inside this
 // process: a request that reaches the service directly, from another pod, is
 // indistinguishable from one that came through the Gateway unless the Gateway
@@ -18,12 +18,11 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Mode controls whether a decision is enforced or only recorded.
+// Mode controls whether a mutation decision is enforced or only recorded.
 type Mode string
 
 const (
-	// ModeOff keeps the pre-existing behaviour: every request is allowed and
-	// the decision is recorded for visibility only. It has to be written
+	// ModeOff skips the mutation allowlist for verified callers. It must be written
 	// explicitly; an unset mode is not "off".
 	ModeOff Mode = "off"
 	// ModeObserve allows the request and logs what would have been denied. It
@@ -79,6 +78,8 @@ type Policy struct {
 	// allows nobody: the check is fail-closed, so a missing configuration
 	// denies rather than opens.
 	AllowPrincipals []string
+	// ReadPrincipals grants additional workloads read access only.
+	ReadPrincipals []string
 	// Logger records denied and would-be-denied decisions. Nil disables
 	// logging.
 	Logger *zerolog.Logger
@@ -89,8 +90,7 @@ type Decision struct {
 	Allowed bool
 	// Reason explains a denial in one short phrase, safe to put in a log.
 	Reason string
-	// Enforced is false when Mode is off or observe: the caller is allowed
-	// through even though the policy would deny.
+	// Enforced is false for mutation allowlist decisions in off or observe mode.
 	Enforced bool
 }
 
@@ -99,32 +99,50 @@ func (d Decision) Denied() bool {
 	return !d.Allowed && d.Enforced
 }
 
+// WorkspaceBrowser applies the same verified Workspace boundary as the gateway.
+func WorkspaceBrowser(u identity.User) bool {
+	return u.Browser && !u.Service && u.Email != "" && strings.EqualFold(u.HostedDomain, "pingcap.com")
+}
+
 // Decide answers whether principal may perform action.
 //
-// Reads are always allowed: they are the UI's data path and the Gateway already
-// authenticated the caller. Mutations need a principal that the operator
-// listed.
+// Mutation rollout modes never relax read access. HTTP callers must already
+// have passed credential verification before invoking this policy.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
-	// Unset and unrecognised modes resolve to enforce. Configuration
-	// validation refuses such a revision before it is served; this is the
-	// second line, for a policy built in code and for the window before the
-	// watcher reports the problem.
+	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
+		return Decision{Reason: "no authenticated principal", Enforced: true}
+	}
+	if action == ActionRead {
+		if WorkspaceBrowser(principal) || p.workloadCanRead(principal) {
+			return Decision{Allowed: true, Enforced: true}
+		}
+		return Decision{Reason: "principal is not allowed to read", Enforced: true}
+	}
 	mode, _ := ParseMode(string(p.Mode))
 	enforced := mode == ModeEnforce
 	if mode == ModeOff {
 		// Explicit legacy behaviour: nothing is enforced and nothing is recorded.
 		return Decision{Allowed: true}
 	}
-	if action == ActionRead {
-		return Decision{Allowed: true, Enforced: enforced}
-	}
-	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
-		return Decision{Allowed: false, Reason: "no authenticated principal", Enforced: enforced}
-	}
 	if !p.principalAllowed(principal) {
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
+}
+
+func (p Policy) workloadCanRead(u identity.User) bool {
+	if !u.Service || u.Email == "" {
+		return false
+	}
+	if p.principalAllowed(u) {
+		return true
+	}
+	for _, reader := range p.ReadPrincipals {
+		if strings.EqualFold(strings.TrimSpace(reader), u.Email) {
+			return true
+		}
+	}
+	return false
 }
 
 // principalAllowed matches the principal against AllowPrincipals.
@@ -182,8 +200,7 @@ func ActionForMethod(method string) Action {
 // Middleware applies a fixed policy to every request.
 //
 // It reads the principal set by the service identity middleware. A denied
-// mutation answers 401 when no principal was established and 403 when one was
-// but may not mutate.
+// request answers 401 for missing identity or 403 for insufficient rights.
 func (p Policy) Middleware(next http.Handler) http.Handler {
 	return LiveMiddleware(func() Policy { return p }, next)
 }

@@ -14,7 +14,7 @@ import (
 
 const browserIDTokenHeader = "X-Authzd-Id-Token"
 
-// NewCallerIdentity configures the shared verifiers and the TiBuild fallback.
+// NewCallerIdentity configures credential verification for the TiBuild API.
 func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity) (func(http.Handler) http.Handler, error) {
 	var credentials identity.Credentials
 	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
@@ -35,19 +35,18 @@ func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg 
 		}
 		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client.AuthenticationV1().TokenReviews(), cfg.Credentials.ServiceAccount.Audiences)
 	}
-	return newCallerIdentity(headers, cfg, credentials), nil
+	return newCallerIdentity(headers, credentials), nil
 }
 
-func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, credentials identity.Credentials) func(http.Handler) http.Handler {
-	fallback := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{
+func newCallerIdentity(headers config.IdentityHeaders, credentials identity.Credentials) func(http.Handler) http.Handler {
+	// Keep untrusted assertions for audit only, even with legacy config keys.
+	audit := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{
 		UserID: headers.UserID, UserEmail: headers.UserEmail, UserName: headers.UserName,
-	}, tibuildidentity.Policy{
-		TrustHeaders: cfg.TrustedHeaders, ServiceIdentity: cfg.ServiceIdentity, ServiceName: cfg.ServiceName,
-	})
+	}, tibuildidentity.Policy{})
 	authenticate := identity.Middleware(credentials, identity.HTTPOptions{
 		BrowserTokenHeader: browserIDTokenHeader,
 		BrowserMode: func(r *http.Request) identity.BrowserMode {
-			if r.Method == http.MethodGet || browserDevbuildCreate(r) ||
+			if r.Method == http.MethodGet || r.Method == http.MethodHead || browserDevbuildCreate(r) ||
 				(tibuildidentity.FromGatewayBuildListener(r.Context()) && restrictedBrowserBuild(r)) {
 				return identity.BrowserAllowed
 			}
@@ -55,6 +54,6 @@ func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, cred
 		},
 	})
 	return func(next http.Handler) http.Handler {
-		return authenticate(fallback(next))
+		return authenticate(audit(next))
 	}
 }
