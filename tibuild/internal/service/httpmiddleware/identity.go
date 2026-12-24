@@ -47,7 +47,7 @@ func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, cred
 	authenticate := identity.Middleware(credentials, identity.HTTPOptions{
 		BrowserTokenHeader: browserIDTokenHeader,
 		BrowserMode: func(r *http.Request) identity.BrowserMode {
-			if r.Method == http.MethodGet || r.Method == http.MethodHead || browserDevbuildCreate(r) ||
+			if r.Method == http.MethodGet || browserDevbuildCreate(r) ||
 				(tibuildidentity.FromGatewayBuildListener(r.Context()) && restrictedBrowserBuild(r)) {
 				return identity.BrowserAllowed
 			}

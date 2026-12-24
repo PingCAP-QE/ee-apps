@@ -176,7 +176,7 @@ func TestReadAuthentication(t *testing.T) {
 		{"GET", path, "Bearer valid", "", "", 204},
 		{"GET", path, "", "valid", "", 204},
 		{"HEAD", path, "", "", "", 401},
-		{"HEAD", path, "", "valid", "", 204},
+		{"HEAD", path, "Bearer valid", "", "", 204},
 		{"OPTIONS", path, "", "", "", 401},
 		{"GET", "/healthz", "", "", "", 204},
 		{"GET", "/livez", "", "", "", 204},
