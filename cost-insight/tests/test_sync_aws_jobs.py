@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -179,6 +179,79 @@ def _summary_row(day: str = "2026-05-01") -> dict[str, object]:
         "net_cost": "7.00",
         "source_export_time": "2026-05-02T01:02:03Z",
     }
+
+
+@pytest.mark.parametrize(('today', 'last_end', 'status', 'lookback', 'overlap', 'mode', 'options', 'expected_start', 'expected_lower'), [
+    ('2026-12-01', '2026-11-01', 'succeeded', 2, 1, 'new', {}, '2026-11-01', '2026-11-29'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {}, '2026-11-01', '2026-11-29'),
+    ('2026-12-03', '2026-12-01', 'succeeded', 2, 1, 'new', {}, '2026-11-01', '2026-11-29'),
+    ('2026-12-03T23:59:59', '2026-12-01', 'succeeded', 2, 1, 'new', {}, '2026-11-01', '2026-11-29'),
+    ('2026-12-04T00:00:00', '2026-12-01', 'succeeded', 2, 1, 'new', {}, '2026-12-01', '2026-07-01'),
+    ('2026-11-30', '2026-11-01', 'succeeded', 2, 1, 'new', {}, '2026-11-01', '2026-07-01'),
+    ('2027-01-02', '2027-01-01', 'succeeded', 2, 1, 'new', {}, '2026-12-01', '2026-12-30'),
+    ('2028-03-02', '2028-03-01', 'succeeded', 2, 1, 'new', {}, '2028-02-01', '2028-02-28'),
+    ('2027-03-02', '2027-03-01', 'succeeded', 2, 1, 'new', {}, '2027-02-01', '2027-02-27'),
+    ('2026-12-02', None, None, 2, 1, 'new', {}, '2026-11-01', '2026-07-01'),
+    ('2026-12-02', None, None, 6, 1, 'new', {}, '2026-07-01', '2026-07-01'),
+    ('2026-12-02', None, None, None, 1, 'new', {}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-09-01', 'succeeded', 2, 1, 'new', {}, '2026-09-01', '2026-07-01'),
+    ('2026-12-02', '2026-11-01', 'failed', 2, 1, 'new', {}, '2026-11-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'failed', 2, 1, 'new', {}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'failed', 2, 1, 'new', {'failed_start': '2026-09-01'}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'running', 2, 1, 'new', {'failed_start': '2026-09-01'}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 2, 'new', {}, '2026-11-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'old', {}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'daily_followup': False}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'account_id': 'another-account'}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'earliest_usage_date': date(2026, 7, 2)}, '2026-12-01', '2026-07-02'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'export_partition_start': date(2026, 11, 1)}, '2026-11-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'export_partition_end': date(2026, 12, 1)}, '2026-12-01', '2026-07-01'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'usage_start_date': date(2026, 11, 29), 'usage_end_date': date(2026, 12, 2)}, '2026-12-01', '2026-11-29'),
+    ('2026-12-02', '2026-12-01', 'succeeded', 2, 1, 'new', {'dry_run': True}, '2026-12-01', '2026-07-01'),
+])
+def test_automatic_month_boundary_request_bounds(monkeypatch, today, last_end, status, lookback, overlap,
+                                                mode, options, expected_start, expected_lower):
+    from cost_insight.jobs import sync_aws_billing_summary as aws
+
+    options = dict(options)
+    failed_start = options.pop('failed_start', last_end)
+    engine = _sqlite_engine()
+    instant = datetime.fromisoformat(today).replace(tzinfo=UTC)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            assert tz is UTC
+            return instant
+    monkeypatch.setattr(aws, 'datetime', Clock)
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', mode)
+    account = options.get('account_id', '946646677266')
+    job = source_job_name(SUMMARY_JOB_NAME, vendor='aws', account_id=account)
+    if last_end:
+        with engine.begin() as connection:
+            watermark = summary_watermark(account_id=account, export_partition_start=date.fromisoformat(failed_start),
+                export_partition_end=date.fromisoformat(last_end))
+            state_store.mark_job_started(connection, job, watermark)
+            if status == 'succeeded':
+                state_store.mark_job_succeeded(connection, job, watermark)
+            elif status == 'failed':
+                state_store.mark_job_failed(connection, job, watermark, 'previous source failed')
+    seen = {}
+    def fetch(**kwargs):
+        seen.update(kwargs)
+        raise RuntimeError('isolated provider failure')
+    try:
+        with pytest.raises(RuntimeError, match='isolated provider failure'):
+            run_sync_aws_billing_summary(engine,
+                settings=AwsBillingSettings(account_id=account, earliest_usage_date=date(2026, 7, 1),
+                    sync_initial_lookback_months=lookback, export_overlap_months=overlap),
+                source=AwsBillingSource(account, 'synthetic.aws.split', AWS_SPLIT_COST_SCHEMA_VERSION),
+                fetch_rows=fetch, **{'account_id': account, 'queue_attribution': True,
+                    'daily_followup': True, **options})
+        assert seen['export_partition_start'] == date.fromisoformat(expected_start)
+        assert seen['export_partition_end'] == date(instant.year, instant.month, 1)
+        assert seen['earliest_usage_date'] == date.fromisoformat(expected_lower)
+    finally:
+        engine.dispose()
 
 
 def test_split_source_profile_selects_its_table_and_available_date() -> None:
