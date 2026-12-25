@@ -10,9 +10,22 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 	"github.com/google/go-github/v93/github"
+	"golang.org/x/mod/semver"
 )
 
 var gsaFork = regexp.MustCompile(`(?i)^([a-z0-9_.-]+/[a-z0-9_.-]+)-ghsa(-[a-z0-9]{4}){3}$`)
+
+func validateGSAVersion(version string) error {
+	if version == "" {
+		return nil
+	}
+	// Match artifacts' assert_version limit so accepted requests cannot fail
+	// later in the image generator. This is not the 128-character OCI limit.
+	if len(version) > 64 || !semver.IsValid(version) {
+		return devbuildFieldError("version", "GSA version must be a SemVer of at most 64 characters, for example v8.5.6-20261216-b0ff608.")
+	}
+	return nil
+}
 
 // Resolve the upstream through the same configured product/edition/platform
 // policy as dev and hotfix. The fork name is only a routing convention;

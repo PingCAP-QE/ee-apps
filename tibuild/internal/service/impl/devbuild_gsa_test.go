@@ -21,6 +21,55 @@ import (
 
 const gsaTestFork = "pingcap/tidb-ghsa-aaaa-bbbb-cccc"
 
+func TestValidateGSAVersion(t *testing.T) {
+	maxLengthVersion := "v1.2.3-" + strings.Repeat("a", 57)
+	for _, tc := range []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{name: "empty falls back to Git", version: ""},
+		{name: "hotfix format", version: "v8.5.6-20261216-b0ff608"},
+		{name: "exactly 64 characters", version: maxLengthVersion},
+		{name: "missing v prefix", version: "8.5.6-20261216-b0ff608", wantErr: true},
+		{name: "invalid prerelease", version: "v1.2.3-01", wantErr: true},
+		{name: "over 64 characters", version: maxLengthVersion + "a", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateGSAVersion(tc.version)
+			if !tc.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			var badRequest *devbuild.DevBuildBadRequestError
+			require.ErrorAs(t, err, &badRequest)
+			require.Equal(t, "version", *badRequest.Field)
+		})
+	}
+}
+
+func TestGSASyntheticEventIncludesRequestedVersion(t *testing.T) {
+	const version = "v8.5.6-20261216-b0ff608"
+	s := &devbuildsrvc{}
+	record := &ent.DevBuild{
+		ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa),
+		GithubRepo: gsaTestFork, GitRef: "pull/1", GitHash: allowlistTestSHA, Version: version,
+	}
+	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{BaseRef: "release-8.5", SHA: allowlistTestSHA})
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(event.Data(), &body))
+	require.Equal(t, map[string]any{"scenario": "gsa", "version": version}, body["tibuild"])
+
+	record.Scenario = new(entdevbuild.ScenarioDev)
+	record.GitRef = "branch/master"
+	event, err = s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/master", SHA: allowlistTestSHA})
+	require.NoError(t, err)
+	body = nil
+	require.NoError(t, json.Unmarshal(event.Data(), &body))
+	require.Equal(t, map[string]any{"scenario": "dev"}, body["tibuild"])
+}
+
 func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 	s := &devbuildsrvc{}
 	record := &ent.DevBuild{ID: 42, Product: "tidb", Scenario: new(entdevbuild.ScenarioGsa), GithubRepo: gsaTestFork, GitRef: "pull/1", GitHash: allowlistTestSHA}
