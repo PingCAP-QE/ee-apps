@@ -2,8 +2,13 @@ package relationships
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+// Only a direct Workspace user may contain an email address. Match the
+// canonical lowercase form used by authzd without relaxing other object IDs.
+var workspaceEmail = regexp.MustCompile(`^[a-z0-9_+-]+(\.[a-z0-9_+-]+)*@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // ValidateTuple checks the tuple syntax before it reaches OpenFGA. The store
 // rejects malformed tuples too, but a snapshot is applied as one unit, so a
@@ -15,6 +20,12 @@ func ValidateTuple(tuple Tuple) error {
 	}
 	if err := validateRelation(tuple.Relation); err != nil {
 		return fmt.Errorf("relation %q: %w", tuple.Relation, err)
+	}
+	if email, ok := strings.CutPrefix(tuple.User, "user:google/email/"); ok {
+		if !workspaceEmail.MatchString(email) {
+			return fmt.Errorf("invalid Workspace email principal")
+		}
+		return nil
 	}
 	user, userset, hasUserset := strings.Cut(tuple.User, "#")
 	if err := validateObjectRef(user); err != nil {

@@ -284,3 +284,21 @@ func TestRunRejectsInvalidSourceConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestDryRunTiBuildWorkspaceAndEmail(t *testing.T) {
+	fga := newFakeOpenFGA(t, `[{"key":{"user":"user:google/email/release+ci@example.com","relation":"browser_builder","object":"tibuild_scenario:gsa"}}]`)
+	snapshot := snapshotFile(t, `{
+		"source":"reviewed-grants","revision":"test","generated_at":"2026-11-25T09:00:00Z","complete":true,
+		"tuples":[
+			{"user":"user:google/email/release+ci@example.com","relation":"browser_builder","object":"tibuild_scenario:gsa"},
+			{"user":"team:google-workspace/example.com#member","relation":"browser_builder","object":"tibuild_scenario:dev"},
+			{"user":"workload:google/sub/123","relation":"machine_builder","object":"tibuild_legacy:devbuilds"}
+		]}`)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--snapshot", snapshot, "--object-type", "tibuild_scenario,tibuild_legacy",
+		"--relation", "browser_builder,machine_builder", "--dry-run"}, env(fga.server.URL), &stdout, &stderr)
+	if code != 0 || fga.writes != 0 || fga.deletes != 0 ||
+		!strings.Contains(stderr.String(), `"writes":2`) || !strings.Contains(stderr.String(), `"deletes":0`) {
+		t.Fatalf("unexpected dry run: code=%d writes=%d deletes=%d log=%s", code, fga.writes, fga.deletes, stderr.String())
+	}
+}

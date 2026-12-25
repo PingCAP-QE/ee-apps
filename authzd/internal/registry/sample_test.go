@@ -260,7 +260,7 @@ func TestScenarioRerunRoutes(t *testing.T) {
 				continue
 			}
 			want := Check{Object: "tibuild_scenario:" + scenario, Relation: "access"}
-			if route == "tibuild-v2-browser" {
+			if route == "tibuild-v2-browser" && scenario != "dev" {
 				want.PrincipalSource = PrincipalGoogleWorkspaceEmail
 			}
 			if !reflect.DeepEqual(match.Rule.Checks, []Check{want}) {

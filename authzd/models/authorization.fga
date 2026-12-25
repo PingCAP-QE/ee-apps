@@ -39,7 +39,7 @@ type capability
 
 type tibuild_scenario
   relations
-    define browser_builder: [user]
+    define browser_builder: [user, team#member]
     define machine_builder: [workload]
     define access: browser_builder or machine_builder
 
