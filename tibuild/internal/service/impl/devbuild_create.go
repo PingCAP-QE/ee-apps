@@ -12,7 +12,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
-	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
@@ -75,9 +74,6 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 		return nil, gitRefInfo{}, s.refResolutionError(err, githubFullRepo, p.Request.GitRef)
 	}
 
-	if scenario == config.ScenarioRefresh && !isHex(refInfo.SHA) {
-		return nil, gitRefInfo{}, devbuildFieldError("gitRef", "Refresh builds require a full commit SHA.")
-	}
 	if scenario == "gsa" && !isHex(refInfo.SHA) {
 		return nil, gitRefInfo{}, devbuildFieldError("gitRef", "GSA source must resolve to a full commit SHA.")
 	}
