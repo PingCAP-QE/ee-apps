@@ -98,7 +98,7 @@ func TestGitHubClientFactoryScopesTransportToRepository(t *testing.T) {
 		BrokerTokenFile: "/tmp/sa-token",
 		Token:           "ghp_global",
 	}}, "")
-	got := f.transportConfig("pingcap/tidb", repoAdminPermissions)
+	got := f.transportConfig("pingcap/tidb", cherryPickReadPermissions)
 
 	if got.BrokerURL != "http://broker.example" {
 		t.Fatalf("BrokerURL = %q", got.BrokerURL)
@@ -112,8 +112,8 @@ func TestGitHubClientFactoryScopesTransportToRepository(t *testing.T) {
 	if got.Repo != "pingcap/tidb" {
 		t.Fatalf("Repo = %q", got.Repo)
 	}
-	if !reflect.DeepEqual(got.Permissions, repoAdminPermissions) {
-		t.Fatalf("Permissions = %#v, want %#v", got.Permissions, repoAdminPermissions)
+	if !reflect.DeepEqual(got.Permissions, cherryPickReadPermissions) {
+		t.Fatalf("Permissions = %#v, want %#v", got.Permissions, cherryPickReadPermissions)
 	}
 	if got.OnFallback == nil {
 		t.Fatal("OnFallback is nil, fallback-to-PAT events would be silent")
@@ -130,7 +130,7 @@ func TestGitHubClientFactoryOnFallbackLogsWarning(t *testing.T) {
 	t.Setenv(envGitHubBrokerTokenFile, "")
 
 	f := newGitHubClientFactory(config.Config{GitHub: &config.GitHubConfig{}}, "")
-	f.transportConfig("pingcap/tidb", repoAdminPermissions).OnFallback("pingcap/tidb", errors.New("token broker returned HTTP 403"))
+	f.transportConfig("pingcap/tidb", cherryPickReadPermissions).OnFallback("pingcap/tidb", errors.New("token broker returned HTTP 403"))
 
 	out := buf.String()
 	if !bytes.Contains([]byte(out), []byte("fallback")) {
@@ -149,7 +149,7 @@ func TestGitHubClientFactoryWritesTokenFileDefault(t *testing.T) {
 	t.Setenv(envGitHubBrokerTokenFile, "")
 
 	f := newGitHubClientFactory(config.Config{GitHub: &config.GitHubConfig{}}, "")
-	client := f.newClient("pingcap/tidb", repoAdminPermissions)
+	client := f.newClient("pingcap/tidb", cherryPickReadPermissions)
 	if client == nil {
 		t.Fatal("client is nil")
 	}
@@ -166,35 +166,6 @@ func TestBrokerTokenFileDefaultPath(t *testing.T) {
 	f := newGitHubClientFactory(config.Config{GitHub: &config.GitHubConfig{}}, "")
 	if f.tokenFile != path {
 		t.Fatalf("token file = %q, want %q", f.tokenFile, path)
-	}
-}
-
-func TestSetupCtxRepoAdminStoresProvider(t *testing.T) {
-	t.Setenv(envGitHubBrokerURL, "")
-	t.Setenv(envGitHubBrokerTokenFile, "")
-
-	cfg := config.Config{
-		GitHub: &config.GitHubConfig{BrokerURL: "http://broker.example"},
-		RepoAdmin: &struct {
-			config.BaseCmdConfig `yaml:",inline" json:",inline"`
-			GithubToken          string `yaml:"github_token" json:"github_token"`
-		}{GithubToken: "ghp_legacy"},
-	}
-
-	ctx := setupCtxRepoAdmin(context.Background(), cfg, nil)
-	provider, err := gitHubClientFromContext(ctx)
-	if err != nil {
-		t.Fatalf("gitHubClientFromContext() error = %v", err)
-	}
-	factory, ok := provider.(githubClientFactory)
-	if !ok {
-		t.Fatalf("provider type = %T, want githubClientFactory", provider)
-	}
-	if factory.brokerURL != "http://broker.example" {
-		t.Fatalf("broker URL = %q", factory.brokerURL)
-	}
-	if factory.fallbackToken != "ghp_legacy" {
-		t.Fatalf("fallback token = %q", factory.fallbackToken)
 	}
 }
 

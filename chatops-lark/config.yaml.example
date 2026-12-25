@@ -6,7 +6,7 @@ app_id: <app_id>
 app_secret: <app_secret>
 
 # GitHub App token broker client, shared by every command that calls the GitHub
-# API (/repo-admins, /cloud-image). Remove this block to disable the broker;
+# API (/cherry-pick-invite, /cloud-image). Remove this block to disable the broker;
 # commands then only work with a static `github_token`.
 github:
   # Optional. When the block is present and this is empty, the in-cluster
@@ -69,13 +69,6 @@ hotfix:
     webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxx" # Webhook URL for audit logs
     title: "Custom audit title" # Optional title for audit messages
     result: true # Include command results in audit logs
-
-# RepoAdmins command configuration
-repo_admins:
-  audit:
-    webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
-  # Optional broker fallback; prefer the top-level `github` block.
-  github_token: "ghp_xxx"
 
 # Debug mode
 debug: false

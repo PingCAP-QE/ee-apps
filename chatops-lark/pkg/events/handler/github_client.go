@@ -27,20 +27,9 @@ const (
 	githubAPIRequestTimeout = 30 * time.Second
 )
 
-// Permission sets requested from the token broker. Each command asks only for
-// what its GitHub API calls need.
-var (
-	// repoAdminPermissions covers listing org members (members) and repository
-	// collaborators (administration). Listing collaborators is not covered by
-	// members: read; GitHub answers 403 without administration: read.
-	repoAdminPermissions = map[string]string{
-		"members":        "read",
-		"administration": "read",
-	}
-	// registryImagePermissions covers workflow dispatch, run polling, job logs
-	// and artifact downloads for /cloud-image.
-	registryImagePermissions = map[string]string{"actions": "write"}
-)
+// registryImagePermissions covers workflow dispatch, run polling, job logs
+// and artifact downloads for /cloud-image.
+var registryImagePermissions = map[string]string{"actions": "write"}
 
 // gitHubClientProvider builds GitHub API clients scoped to one repository and
 // one permission set.
