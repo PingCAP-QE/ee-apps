@@ -48,7 +48,7 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
   const productOptions = Array.from(labels, ([value, label]) => ({ value, label }));
   if (product && !labels.has(product)) productOptions.unshift({ value: product, label: product });
 
-  const needsAccount = gsa || scope === "mine";
+  const needsAccount = gsa || scenario === "refresh" || scope === "mine";
   const listKey = ["devbuilds", {
     scenario, scope, createdBy, search, status, product, direction, account: needsAccount ? account.data?.email : undefined,
   }] as const;
@@ -130,7 +130,7 @@ export function BuildList({ creating, scenario }: { creating: boolean; scenario:
         ))}
       </nav>
       {creating && !gsa && (
-        <CreateBuildDrawer scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
+        <CreateBuildDrawer key={scenario} scenario={scenario} products={products} onClose={() => setCreating(false)} onCreated={openCreatedBuild}
           optionsError={choices.error} retryOptions={() => void choices.refetch()} />
       )}
       <BuildSuccessRate rows={accountRequired || builds.isError ? undefined : builds.data} />

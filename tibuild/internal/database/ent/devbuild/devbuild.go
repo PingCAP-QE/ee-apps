@@ -173,9 +173,10 @@ type Scenario string
 
 // Scenario values.
 const (
-	ScenarioDev    Scenario = "dev"
-	ScenarioHotfix Scenario = "hotfix"
-	ScenarioGsa    Scenario = "gsa"
+	ScenarioDev     Scenario = "dev"
+	ScenarioHotfix  Scenario = "hotfix"
+	ScenarioGsa     Scenario = "gsa"
+	ScenarioRefresh Scenario = "refresh"
 )
 
 func (s Scenario) String() string {
@@ -185,7 +186,7 @@ func (s Scenario) String() string {
 // ScenarioValidator is a validator for the "scenario" field enum values. It is called by the builders before save.
 func ScenarioValidator(s Scenario) error {
 	switch s {
-	case ScenarioDev, ScenarioHotfix, ScenarioGsa:
+	case ScenarioDev, ScenarioHotfix, ScenarioGsa, ScenarioRefresh:
 		return nil
 	default:
 		return fmt.Errorf("devbuild: invalid enum value for scenario field: %q", s)

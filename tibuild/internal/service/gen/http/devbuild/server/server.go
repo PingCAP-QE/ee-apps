@@ -28,6 +28,7 @@ type Server struct {
 	CreateByScenario http.Handler
 	GetByScenario    http.Handler
 	Rerun            http.Handler
+	RerunRefresh     http.Handler
 }
 
 // MountPoint holds information about the mounted endpoints.
@@ -65,6 +66,7 @@ func New(
 			{"CreateByScenario", "POST", "/api/v2/builds/{scenario}"},
 			{"GetByScenario", "GET", "/api/v2/builds/{scenario}/{id}"},
 			{"Rerun", "POST", "/api/v2/devbuilds/{id}/rerun"},
+			{"RerunRefresh", "POST", "/api/v2/builds/refresh/{id}/rerun"},
 		},
 		List:             NewListHandler(e.List, mux, decoder, encoder, errhandler, formatter),
 		Capabilities:     NewCapabilitiesHandler(e.Capabilities, mux, decoder, encoder, errhandler, formatter),
@@ -74,6 +76,7 @@ func New(
 		CreateByScenario: NewCreateByScenarioHandler(e.CreateByScenario, mux, decoder, encoder, errhandler, formatter),
 		GetByScenario:    NewGetByScenarioHandler(e.GetByScenario, mux, decoder, encoder, errhandler, formatter),
 		Rerun:            NewRerunHandler(e.Rerun, mux, decoder, encoder, errhandler, formatter),
+		RerunRefresh:     NewRerunRefreshHandler(e.RerunRefresh, mux, decoder, encoder, errhandler, formatter),
 	}
 }
 
@@ -90,6 +93,7 @@ func (s *Server) Use(m func(http.Handler) http.Handler) {
 	s.CreateByScenario = m(s.CreateByScenario)
 	s.GetByScenario = m(s.GetByScenario)
 	s.Rerun = m(s.Rerun)
+	s.RerunRefresh = m(s.RerunRefresh)
 }
 
 // MethodNames returns the methods served.
@@ -105,6 +109,7 @@ func Mount(mux goahttp.Muxer, h *Server) {
 	MountCreateByScenarioHandler(mux, h.CreateByScenario)
 	MountGetByScenarioHandler(mux, h.GetByScenario)
 	MountRerunHandler(mux, h.Rerun)
+	MountRerunRefreshHandler(mux, h.RerunRefresh)
 }
 
 // Mount configures the mux to serve the devbuild endpoints.
@@ -506,6 +511,59 @@ func NewRerunHandler(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
 		ctx = context.WithValue(ctx, goa.MethodKey, "rerun")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountRerunRefreshHandler configures the mux to serve the "devbuild" service
+// "rerunRefresh" endpoint.
+func MountRerunRefreshHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("POST", "/api/v2/builds/refresh/{id}/rerun", f)
+}
+
+// NewRerunRefreshHandler creates a HTTP handler which loads the HTTP request
+// and calls the "devbuild" service "rerunRefresh" endpoint.
+func NewRerunRefreshHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeRerunRefreshRequest(mux, decoder)
+		encodeResponse = EncodeRerunRefreshResponse(encoder)
+		encodeError    = EncodeRerunRefreshError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "rerunRefresh")
 		ctx = context.WithValue(ctx, goa.ServiceKey, "devbuild")
 		payload, err := decodeRequest(r)
 		if err != nil {

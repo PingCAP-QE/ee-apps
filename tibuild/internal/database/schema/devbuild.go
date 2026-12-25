@@ -115,7 +115,7 @@ func (DevBuildSpec) Fields() []ent.Field {
 		// Nullable during the migration: old rows derive their scenario from
 		// isHotfix until backfilled. New writes always persist the enum.
 		field.Enum("scenario").
-			Values("dev", "hotfix", "gsa").
+			Values("dev", "hotfix", "gsa", "refresh").
 			Optional().
 			Nillable(),
 		field.Bool("isHotfix").

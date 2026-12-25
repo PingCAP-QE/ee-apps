@@ -24,10 +24,11 @@ type Client struct {
 	CreateByScenarioEndpoint goa.Endpoint
 	GetByScenarioEndpoint    goa.Endpoint
 	RerunEndpoint            goa.Endpoint
+	RerunRefreshEndpoint     goa.Endpoint
 }
 
 // NewClient initializes a "devbuild" service client given the endpoints.
-func NewClient(list, capabilities, create, get, listByScenario, createByScenario, getByScenario, rerun goa.Endpoint) *Client {
+func NewClient(list, capabilities, create, get, listByScenario, createByScenario, getByScenario, rerun, rerunRefresh goa.Endpoint) *Client {
 	return &Client{
 		ListEndpoint:             list,
 		CapabilitiesEndpoint:     capabilities,
@@ -37,6 +38,7 @@ func NewClient(list, capabilities, create, get, listByScenario, createByScenario
 		CreateByScenarioEndpoint: createByScenario,
 		GetByScenarioEndpoint:    getByScenario,
 		RerunEndpoint:            rerun,
+		RerunRefreshEndpoint:     rerunRefresh,
 	}
 }
 
@@ -171,6 +173,23 @@ func (c *Client) GetByScenario(ctx context.Context, p *GetByScenarioPayload) (re
 func (c *Client) Rerun(ctx context.Context, p *RerunPayload) (res *DevBuild, err error) {
 	var ires any
 	ires, err = c.RerunEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*DevBuild), nil
+}
+
+// RerunRefresh calls the "rerunRefresh" endpoint of the "devbuild" service.
+// RerunRefresh may return the following errors:
+//   - "BadRequest" (type *DevBuildBadRequestError): Bad Request
+//   - "Unauthorized" (type *DevBuildUnauthorizedError): Unauthorized
+//   - "Forbidden" (type *DevBuildForbiddenError): Forbidden
+//   - "NotFound" (type *DevBuildNotFoundError): Not Found
+//   - "InternalServerError" (type *DevBuildInternalServerError): Internal Server Error
+//   - error: internal error
+func (c *Client) RerunRefresh(ctx context.Context, p *RerunRefreshPayload) (res *DevBuild, err error) {
+	var ires any
+	ires, err = c.RerunRefreshEndpoint(ctx, p)
 	if err != nil {
 		return
 	}

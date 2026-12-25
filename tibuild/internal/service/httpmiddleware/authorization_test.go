@@ -103,6 +103,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 }
 
 func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
+	refresh := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioRefresh)
 	gsa := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioGSA)
 	hotfix := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
 	legacy := devbuildsvr.CreateDevbuildPath()
@@ -123,10 +124,16 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 	devbuildsvr.MountCreateByScenarioHandler(mux, handler)
 	devbuildsvr.MountListByScenarioHandler(mux, handler)
 	devbuildsvr.MountGetByScenarioHandler(mux, handler)
+	devbuildsvr.MountRerunRefreshHandler(mux, handler)
 	for _, tc := range []struct {
 		method, path, token string
 		status              int
 	}{
+		{http.MethodPost, refresh, browserToken, http.StatusNoContent},
+		{http.MethodGet, refresh, browserToken, http.StatusNoContent},
+		{http.MethodGet, refresh + "/42", browserToken, http.StatusNoContent},
+		{http.MethodPost, refresh + "/42/rerun", browserToken, http.StatusNoContent},
+		{http.MethodPost, refresh + "/42/rerun", "", http.StatusUnauthorized},
 		{http.MethodPost, gsa, browserToken, http.StatusNoContent},
 		{http.MethodPost, hotfix, browserToken, http.StatusNoContent},
 		{http.MethodGet, gsa, browserToken, http.StatusNoContent},

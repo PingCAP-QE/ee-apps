@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/cloudevents/sdk-go/v2/protocol"
@@ -15,6 +16,7 @@ import (
 )
 
 const (
+	ceTypeRefreshPush          = "net.pingcap.tibuild.refresh.push"
 	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
 	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
 	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
@@ -38,11 +40,15 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 	// 2. Send the cloud events to tekton listener that serves for tibuild.
 	eventsCount := len(events)
 	var eventIDs []string
+	var dispatchErr error
 	for i, event := range events {
 		respEvent, result := s.tektonCloudEventClient.Request(ctx, *event)
-		if !protocol.IsACK(result) {
+		// Request may wrap a non-CloudEvent HTTP error in an ACK receipt.
+		// Check the wrapped rejection before accepting the outer receipt.
+		if protocol.IsNACK(result) || !protocol.IsACK(result) {
 			s.logger.Err(result).Msgf("failed to send cloud event(index %d/%d", i, eventsCount)
-			return nil, fmt.Errorf("failed to send cloud event: %w", result)
+			dispatchErr = fmt.Errorf("failed to send cloud event: %w", result)
+			break
 		}
 
 		// Capture the eventID from the response
@@ -57,19 +63,26 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 		}
 	}
 
-	// 3. Store the eventIDs in TektonStatus
-	if len(eventIDs) > 0 {
-		tektonStatus := record.TektonStatus
-		tektonStatus.TriggersEventIds = eventIDs
-		record, err = s.dbClient.DevBuild.UpdateOneID(record.ID).
-			SetTektonStatus(tektonStatus).
-			Save(ctx)
-		if err != nil {
-			s.logger.Err(err).Msg("failed to store eventIDs in tekton_status")
-			// Non-fatal: the build was triggered successfully, just the eventID storage failed
+	// Preserve accepted event IDs even when another platform fails to dispatch.
+	if len(eventIDs) > 0 || (dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh) {
+		status := record.TektonStatus
+		status.TriggersEventIds = eventIDs
+		update := s.dbClient.DevBuild.UpdateOneID(record.ID).SetTektonStatus(status)
+		if dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh {
+			update.SetStatus("FAILURE").SetErrMsg("Tekton did not accept all requested refresh events. Check individual platform runs before retrying.")
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		saved, saveErr := update.Save(saveCtx)
+		if saveErr != nil {
+			s.logger.Err(saveErr).Int("build_id", record.ID).Msg("failed to store event IDs")
+		} else {
+			record = saved
 		}
 	}
-
+	if dispatchErr != nil {
+		return nil, dispatchErr
+	}
 	return record, nil
 }
 
@@ -97,6 +110,14 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	event := cloudevents.NewEvent()
 	var eventData any
 	switch {
+	case scenario == config.ScenarioRefresh:
+		if !strings.HasPrefix(record.GitRef, "branch/") || !validBrowserGitRef(record.GitRef) || !isHex(refInfo.SHA) || refInfo.Ref != gitRefInfoFromRecord(record).Ref || refInfo.SHA != record.GitHash {
+			return nil, fmt.Errorf("refresh requires the recorded branch and commit")
+		}
+		event.SetType(ceTypeRefreshPush)
+		push := newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
+		push.Deleted = new(false)
+		eventData = push
 	case strings.HasPrefix(record.GitRef, "branch/"):
 		event.SetType(ceTypeFakeGHPushDevBuild)
 
@@ -125,7 +146,11 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	// Create and rerun validate the override before dispatch. Omit it when
 	// the component configuration selects the builder.
 	metadata := map[string]string{"scenario": scenario}
-	if record.BuilderImg != "" {
+	if scenario == config.ScenarioRefresh {
+		metadata["product"] = record.Product
+		metadata["edition"] = normalizeEdition(record.Edition)
+		metadata["platform"] = platform
+	} else if record.BuilderImg != "" {
 		metadata["builderImage"] = record.BuilderImg
 	}
 	data, err := json.Marshal(eventData)

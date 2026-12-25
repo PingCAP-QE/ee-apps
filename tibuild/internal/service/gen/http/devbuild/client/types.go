@@ -91,6 +91,16 @@ type RerunResponseBody struct {
 	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
 }
 
+// RerunRefreshResponseBody is the type of the "devbuild" service
+// "rerunRefresh" endpoint HTTP response body.
+type RerunRefreshResponseBody struct {
+	ID          *int                             `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	Meta        *DevBuildMetaResponseBody        `form:"meta,omitempty" json:"meta,omitempty" xml:"meta,omitempty"`
+	Spec        *DevBuildSpecResponseBody        `form:"spec,omitempty" json:"spec,omitempty" xml:"spec,omitempty"`
+	Status      *DevBuildStatusResponseBody      `form:"status,omitempty" json:"status,omitempty" xml:"status,omitempty"`
+	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
+}
+
 // ListBadRequestResponseBody is the type of the "devbuild" service "list"
 // endpoint HTTP response body for the "BadRequest" error.
 type ListBadRequestResponseBody struct {
@@ -304,6 +314,44 @@ type RerunNotFoundResponseBody struct {
 // RerunUnauthorizedResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "Unauthorized" error.
 type RerunUnauthorizedResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// RerunRefreshBadRequestResponseBody is the type of the "devbuild" service
+// "rerunRefresh" endpoint HTTP response body for the "BadRequest" error.
+type RerunRefreshBadRequestResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Input field associated with this validation error
+	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
+}
+
+// RerunRefreshForbiddenResponseBody is the type of the "devbuild" service
+// "rerunRefresh" endpoint HTTP response body for the "Forbidden" error.
+type RerunRefreshForbiddenResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// RerunRefreshInternalServerErrorResponseBody is the type of the "devbuild"
+// service "rerunRefresh" endpoint HTTP response body for the
+// "InternalServerError" error.
+type RerunRefreshInternalServerErrorResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// RerunRefreshNotFoundResponseBody is the type of the "devbuild" service
+// "rerunRefresh" endpoint HTTP response body for the "NotFound" error.
+type RerunRefreshNotFoundResponseBody struct {
+	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// RerunRefreshUnauthorizedResponseBody is the type of the "devbuild" service
+// "rerunRefresh" endpoint HTTP response body for the "Unauthorized" error.
+type RerunRefreshUnauthorizedResponseBody struct {
 	Code    *int    `form:"code,omitempty" json:"code,omitempty" xml:"code,omitempty"`
 	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
 }
@@ -1066,6 +1114,78 @@ func NewRerunUnauthorized(body *RerunUnauthorizedResponseBody) *devbuild.DevBuil
 	return v
 }
 
+// NewRerunRefreshDevBuildOK builds a "devbuild" service "rerunRefresh"
+// endpoint result from a HTTP "OK" response.
+func NewRerunRefreshDevBuildOK(body *RerunRefreshResponseBody) *devbuild.DevBuild {
+	v := &devbuild.DevBuild{
+		ID: *body.ID,
+	}
+	v.Meta = unmarshalDevBuildMetaResponseBodyToDevbuildDevBuildMeta(body.Meta)
+	v.Spec = unmarshalDevBuildSpecResponseBodyToDevbuildDevBuildSpec(body.Spec)
+	v.Status = unmarshalDevBuildStatusResponseBodyToDevbuildDevBuildStatus(body.Status)
+	if body.Permissions != nil {
+		v.Permissions = unmarshalDevBuildPermissionsResponseBodyToDevbuildDevBuildPermissions(body.Permissions)
+	}
+
+	return v
+}
+
+// NewRerunRefreshBadRequest builds a devbuild service rerunRefresh endpoint
+// BadRequest error.
+func NewRerunRefreshBadRequest(body *RerunRefreshBadRequestResponseBody) *devbuild.DevBuildBadRequestError {
+	v := &devbuild.DevBuildBadRequestError{
+		Code:    *body.Code,
+		Message: *body.Message,
+		Field:   body.Field,
+	}
+
+	return v
+}
+
+// NewRerunRefreshForbidden builds a devbuild service rerunRefresh endpoint
+// Forbidden error.
+func NewRerunRefreshForbidden(body *RerunRefreshForbiddenResponseBody) *devbuild.DevBuildForbiddenError {
+	v := &devbuild.DevBuildForbiddenError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
+// NewRerunRefreshInternalServerError builds a devbuild service rerunRefresh
+// endpoint InternalServerError error.
+func NewRerunRefreshInternalServerError(body *RerunRefreshInternalServerErrorResponseBody) *devbuild.DevBuildInternalServerError {
+	v := &devbuild.DevBuildInternalServerError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
+// NewRerunRefreshNotFound builds a devbuild service rerunRefresh endpoint
+// NotFound error.
+func NewRerunRefreshNotFound(body *RerunRefreshNotFoundResponseBody) *devbuild.DevBuildNotFoundError {
+	v := &devbuild.DevBuildNotFoundError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
+// NewRerunRefreshUnauthorized builds a devbuild service rerunRefresh endpoint
+// Unauthorized error.
+func NewRerunRefreshUnauthorized(body *RerunRefreshUnauthorizedResponseBody) *devbuild.DevBuildUnauthorizedError {
+	v := &devbuild.DevBuildUnauthorizedError{
+		Code:    *body.Code,
+		Message: *body.Message,
+	}
+
+	return v
+}
+
 // ValidateCapabilitiesResponseBody runs the validations defined on
 // CapabilitiesResponseBody
 func ValidateCapabilitiesResponseBody(body *CapabilitiesResponseBody) (err error) {
@@ -1240,6 +1360,44 @@ func ValidateGetByScenarioResponseBody(body *GetByScenarioResponseBody) (err err
 
 // ValidateRerunResponseBody runs the validations defined on RerunResponseBody
 func ValidateRerunResponseBody(body *RerunResponseBody) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Meta == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("meta", "body"))
+	}
+	if body.Spec == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("spec", "body"))
+	}
+	if body.Status == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("status", "body"))
+	}
+	if body.Meta != nil {
+		if err2 := ValidateDevBuildMetaResponseBody(body.Meta); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if body.Spec != nil {
+		if err2 := ValidateDevBuildSpecResponseBody(body.Spec); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if body.Status != nil {
+		if err2 := ValidateDevBuildStatusResponseBody(body.Status); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if body.Permissions != nil {
+		if err2 := ValidateDevBuildPermissionsResponseBody(body.Permissions); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return
+}
+
+// ValidateRerunRefreshResponseBody runs the validations defined on
+// RerunRefreshResponseBody
+func ValidateRerunRefreshResponseBody(body *RerunRefreshResponseBody) (err error) {
 	if body.ID == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
 	}
@@ -1623,6 +1781,66 @@ func ValidateRerunUnauthorizedResponseBody(body *RerunUnauthorizedResponseBody) 
 	return
 }
 
+// ValidateRerunRefreshBadRequestResponseBody runs the validations defined on
+// rerunRefresh_BadRequest_response_body
+func ValidateRerunRefreshBadRequestResponseBody(body *RerunRefreshBadRequestResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateRerunRefreshForbiddenResponseBody runs the validations defined on
+// rerunRefresh_Forbidden_response_body
+func ValidateRerunRefreshForbiddenResponseBody(body *RerunRefreshForbiddenResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateRerunRefreshInternalServerErrorResponseBody runs the validations
+// defined on rerunRefresh_InternalServerError_response_body
+func ValidateRerunRefreshInternalServerErrorResponseBody(body *RerunRefreshInternalServerErrorResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateRerunRefreshNotFoundResponseBody runs the validations defined on
+// rerunRefresh_NotFound_response_body
+func ValidateRerunRefreshNotFoundResponseBody(body *RerunRefreshNotFoundResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
+// ValidateRerunRefreshUnauthorizedResponseBody runs the validations defined on
+// rerunRefresh_Unauthorized_response_body
+func ValidateRerunRefreshUnauthorizedResponseBody(body *RerunRefreshUnauthorizedResponseBody) (err error) {
+	if body.Code == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("code", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	return
+}
+
 // ValidateDevBuildResponse runs the validations defined on DevBuildResponse
 func ValidateDevBuildResponse(body *DevBuildResponse) (err error) {
 	if body.ID == nil {
@@ -1707,8 +1925,8 @@ func ValidateDevBuildSpecResponse(body *DevBuildSpecResponse) (err error) {
 		}
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {
@@ -1980,8 +2198,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {
@@ -2042,8 +2260,8 @@ func ValidateDevBuildSpecResponseBody(body *DevBuildSpecResponseBody) (err error
 		}
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {

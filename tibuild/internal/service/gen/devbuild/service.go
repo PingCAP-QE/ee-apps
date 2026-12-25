@@ -31,6 +31,8 @@ type Service interface {
 	GetByScenario(context.Context, *GetByScenarioPayload) (res *DevBuild, err error)
 	// Rerun devbuild
 	Rerun(context.Context, *RerunPayload) (res *DevBuild, err error)
+	// Rebuild the recorded refresh SHA with official branch delivery
+	RerunRefresh(context.Context, *RerunRefreshPayload) (res *DevBuild, err error)
 }
 
 // APIName is the name of the API as defined in the design.
@@ -47,7 +49,7 @@ const ServiceName = "devbuild"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [8]string{"list", "capabilities", "create", "get", "listByScenario", "createByScenario", "getByScenario", "rerun"}
+var MethodNames = [9]string{"list", "capabilities", "create", "get", "listByScenario", "createByScenario", "getByScenario", "rerun", "rerunRefresh"}
 
 type BinArtifact struct {
 	// Prefilled request form for this binary
@@ -299,6 +301,13 @@ type RerunPayload struct {
 	ID int
 	// Dry run
 	Dryrun bool
+}
+
+// RerunRefreshPayload is the payload type of the devbuild service rerunRefresh
+// method.
+type RerunRefreshPayload struct {
+	// ID of build
+	ID int
 }
 
 type TektonPipeline struct {

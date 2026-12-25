@@ -15,6 +15,8 @@ var (
 	devbuildCreatePattern = http.MethodPost + " " + devbuildsvr.CreateDevbuildPath()
 	scenarioCreatePattern = http.MethodPost + " " + devbuildsvr.CreateByScenarioDevbuildPath("{scenario}")
 	devScenarioCreatePath = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioDev)
+	refreshScenarioPath   = devbuildsvr.ListByScenarioDevbuildPath(config.ScenarioRefresh)
+	refreshRerunPattern   = http.MethodPost + " " + refreshScenarioPath + "/{id}/rerun"
 	gsaScenarioPath       = devbuildsvr.ListByScenarioDevbuildPath(config.ScenarioGSA)
 	hotfixScenarioPath    = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
 	scenarioListPattern   = http.MethodGet + " " + devbuildsvr.ListByScenarioDevbuildPath("{scenario}")
@@ -23,12 +25,14 @@ var (
 
 func restrictedBrowserBuild(r *http.Request) bool {
 	switch {
+	case r.Pattern == refreshRerunPattern:
+		return true
 	case r.Pattern == scenarioCreatePattern:
-		return r.URL.Path == gsaScenarioPath || r.URL.Path == hotfixScenarioPath
+		return r.URL.Path == refreshScenarioPath || r.URL.Path == gsaScenarioPath || r.URL.Path == hotfixScenarioPath
 	case r.Pattern == scenarioListPattern:
-		return r.URL.Path == gsaScenarioPath
+		return r.URL.Path == gsaScenarioPath || r.URL.Path == refreshScenarioPath
 	case r.Pattern == scenarioGetPattern:
-		return strings.HasPrefix(r.URL.Path, gsaScenarioPath+"/")
+		return strings.HasPrefix(r.URL.Path, gsaScenarioPath+"/") || strings.HasPrefix(r.URL.Path, refreshScenarioPath+"/")
 	default:
 		return false
 	}

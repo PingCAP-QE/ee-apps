@@ -519,6 +519,95 @@ async function chooseTiDB(dialog: Locator) {
   await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
 }
 
+const refreshBuild = {
+  ...build, id: 57, spec: { ...build.spec, scenario: "refresh", githubRepo: "pingcap-qe/tidb" },
+} satisfies components["schemas"]["DevBuild"];
+
+test("creates a branch-only refresh build and reruns the original SHA after confirmation", async ({ page }) => {
+  const requests: unknown[] = [];
+  await page.route("**/api/v2/devbuilds/capabilities", route => route.fulfill({ json: createCapabilities }));
+  await page.route("**/api/v2/builds/refresh?*", route => route.fulfill({ json: [refreshBuild] }));
+  await page.route("**/api/v2/builds/refresh", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: refreshBuild });
+  });
+  await page.route("**/api/v2/builds/refresh/57", route => route.fulfill({ json: refreshBuild }));
+  await page.route("**/api/v2/builds/refresh/57/rerun", route => {
+    requests.push([route.request().method(), route.request().postData()]);
+    return route.fulfill({ json: { ...refreshBuild, id: 58 } });
+  });
+  await page.route("**/api/v2/builds/refresh/58", route => route.fulfill({
+    json: { ...refreshBuild, id: 58, status: { status: "PROCESSING" } },
+  }));
+  await page.goto("web/tibuild");
+  await page.getByRole("link", { name: "Refresh Build" }).click();
+  await expect(page.getByRole("link", { name: "#57" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "#42" })).toHaveCount(0);
+  await page.getByRole("button", { name: "New build" }).click();
+  const dialog = page.getByRole("dialog", { name: "New refresh build" });
+  await chooseTiDB(dialog);
+  await expect(dialog.getByText("linux/amd64", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("linux/arm64", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Advanced options")).toHaveCount(0);
+  await expect(dialog.getByRole("combobox", { name: "Ref type" })).toHaveCount(0);
+  await dialog.getByRole("combobox", { name: /Platform/ }).click();
+  await page.getByRole("option", { name: "Linux · amd64" }).click();
+  await dialog.getByRole("combobox", { name: /GitHub repository/ }).click();
+  await page.getByRole("option", { name: "pingcap-qe/tidb" }).click();
+  await dialog.getByRole("textbox", { name: /Branch/ }).fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect(page).toHaveURL(/\/web\/tibuild\/refresh\/57$/);
+  await expect(page.getByRole("region", { name: "Container images" })).toBeVisible();
+  await page.getByRole("button", { name: "Rerun build" }).click();
+  const confirm = page.getByRole("dialog", { name: /Rerun refresh build/ });
+  await expect(confirm.getByText(build.spec.gitHash)).toBeVisible();
+  await expect(confirm.getByText(/overwrite official branch tags/)).toBeVisible();
+  expect(requests).toEqual([{ request: {
+    product: "tidb", edition: "community", platform: "linux/amd64", gitRef: "branch/master", githubRepo: "pingcap-qe/tidb",
+  } }]);
+  await confirm.getByRole("button", { name: "Confirm rerun" }).click();
+  await expect(page).toHaveURL(/\/web\/tibuild\/refresh\/58$/);
+  await expect(page.getByText("Running", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rerun build" })).toHaveCount(0);
+  expect(requests[1]).toEqual(["POST", null]);
+});
+
+test("shows refresh write denials and the missing PipelineRun diagnostic", async ({ page }) => {
+  const denied = { status: 403, json: { message: "Forbidden" } };
+  await page.route("**/api/v2/builds/refresh", route => route.fulfill(denied));
+  await page.route("**/api/v2/builds/refresh/57", route => route.fulfill({
+    json: { ...refreshBuild, status: {
+      status: "ERROR", errMsg: "No PipelineRun observed for linux/amd64. Check branch eligibility and Tekton trigger health.",
+    } },
+  }));
+  await page.route("**/api/v2/builds/refresh/57/rerun", route => route.fulfill(denied));
+  await page.goto("web/tibuild/refresh/new");
+  const dialog = page.getByRole("dialog", { name: "New refresh build" });
+  await chooseTiDB(dialog);
+  await dialog.getByRole("textbox", { name: /Branch/ }).fill("master");
+  await dialog.getByRole("button", { name: "Create build", exact: true }).click();
+  await expect(dialog.getByText("You do not have permission to create a refresh build.")).toBeVisible();
+  await page.goto("web/tibuild/refresh/57");
+  await expect(page.getByText(/No PipelineRun observed/)).toBeVisible();
+  await page.getByRole("button", { name: "Rerun build" }).click();
+  await page.getByRole("button", { name: "Confirm rerun" }).click();
+  await expect(page.getByText("You do not have permission to rerun this refresh build.")).toBeVisible();
+});
+
+test("refresh build details honor rerun permissions and hide artifacts on denial", async ({ page }) => {
+  await page.route("**/api/v2/builds/refresh/57", route => route.fulfill({
+    json: { ...refreshBuild, permissions: { canRerun: false } },
+  }));
+  await page.goto("web/tibuild/refresh/57");
+  const images = page.getByRole("region", { name: "Container images" });
+  await expect(images).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rerun build" })).toHaveCount(0);
+  await page.route("**/api/v2/builds/refresh/57", route => route.fulfill({ status: 403 }));
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText("You don’t have access to build data.")).toBeVisible();
+  await expect(images).toHaveCount(0);
+});
+
 test("uses the hotfix endpoint and reports a denied write", async ({ page }) => {
   await page.route("**/api/v2/devbuilds/capabilities", (route) => route.fulfill({ json: createCapabilities }));
   await page.route("**/api/v2/builds/hotfix", (route) => route.request().method() === "POST"

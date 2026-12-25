@@ -1,6 +1,6 @@
 # Build scenarios
 
-`scenario` selects `dev`, `hotfix`, or `gsa`. Its effective default is `dev`.
+`scenario` selects `dev`, `hotfix`, `gsa`, or `refresh`. Its effective default is `dev`.
 The API keeps `isHotfix` as a deprecated compatibility input:
 
 | Request | Normalized scene |
@@ -14,7 +14,7 @@ The API field is `isHotfix` (camel case), not `is_hotfix`. The optional scenario
 pointer stays unset during HTTP decoding so omitted input can still select
 hotfix via the legacy boolean; a transport default of dev would hide that
 omission and break compatibility. Normalization applies the default afterward.
-The web form continues omitting scenario and uses this server-side dev default.
+Portal submits the scenario in the route. A conflicting request body is rejected.
 
 New records always persist the normalized scene and derived legacy boolean.
 Historical rows keep a nullable scene: reads, responses, filters and reruns
@@ -42,6 +42,51 @@ the default dev list and are skipped by shared Lark notification routing.
 Notification cards display every scenario uniformly in the title and Scenario
 field. Image sync shortcuts depend only on a configured valid sync URL, for all
 scenarios.
+
+## Refresh Build
+
+Open `/web/tibuild/refresh` to rebuild an eligible branch with the same
+publication rules as a GitHub push. The browser gateway authorizes the
+`tibuild_scenario:refresh` object independently. Legacy create and rerun
+routes cannot submit refresh jobs. The machine listener has no refresh grant.
+
+Use `POST /api/v2/builds/refresh` with a branch request such as
+
+```json
+{
+  "request": {
+    "product": "tidb",
+    "githubRepo": "pingcap/tidb",
+    "gitRef": "branch/release-8.5",
+    "edition": "community",
+    "platform": "linux/amd64"
+  }
+}
+```
+
+TiBuild resolves HEAD once, saves the SHA, and sends a signed
+`net.pingcap.tibuild.refresh.push` event per architecture. The verified
+body contains the push ref and SHA plus `tibuild.scenario`, `product`,
+`edition` and `platform` inside the tibuild object. Tekton checks branch
+eligibility and selects the official registry, profile and publisher.
+Use `linux` or `darwin` to request both architectures. A component build
+can also publish related packages, for example TiDB tools.
+
+GET the same collection or its `/{id}` resource for the result. An accepted
+event can match zero triggers. After ten minutes without a PipelineRun
+for a requested platform, check the branch rules and trigger health.
+A failed Dashboard query is retried. Check the registry and scanner for
+each architecture when verifying a CVE fix. A single-platform build may
+reuse an older image when assembling a multi-architecture tag.
+
+The creator can POST to `/api/v2/builds/refresh/{id}/rerun` after completion.
+This creates a new record with the original SHA. **Rerunning an older commit
+can move branch tags backwards.** Create a new build to refresh current HEAD.
+
+Deploy the ee-ops gateway and authenticated listener first, then the CI
+refresh triggers, then TiBuild and Portal. Verify Ent has extended the
+scenario enum before granting access. Revoke the refresh grant to pause
+submissions and inspect in-flight runs before rolling back.
 
 ## DevBuild results
 
@@ -72,7 +117,7 @@ ALTER TABLE dev_builds_v2 DROP COLUMN pipeline_build_id;
 
 ## Unified event types
 
-All scenarios now use the existing `net.pingcap.tibuild.devbuild` prefix:
+Dev, Hotfix and GSA use the existing `net.pingcap.tibuild.devbuild` prefix:
 
 - `.push` for branch/commit inputs;
 - `.pull_request` for PR inputs (the only allowed GSA input);

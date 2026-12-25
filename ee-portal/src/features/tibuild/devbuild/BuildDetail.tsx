@@ -5,6 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { useAccount } from "../account/useAccount";
 import { getBuild, type DevBuild } from "../api/devbuild";
+import { RerunRefresh } from "./RerunRefresh";
 import { BuildArtifacts } from "./BuildArtifacts";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
 import { buildScenarios, type BuildScenario } from "./buildScenarios";
@@ -43,7 +44,12 @@ export function BuildDetail({ buildID, scenario }: { buildID: string; scenario?:
           {build && !missing && <BuildStatusChip status={build.status.status} />}
         </div>
         {build && !missing && (
-          <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+          <div className="heading-with-status">
+            {build.spec.scenario === "refresh" && build.spec.gitHash && build.permissions?.canRerun && !isActiveBuild(build.status.status) && (
+              <RerunRefresh key={id} build={build} email={account.data?.email} search={listParams.toString()} />
+            )}
+            <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+          </div>
         )}
       </div>
       {submitted && build && <Alert severity="success" className="create-build-success">Build request submitted.</Alert>}

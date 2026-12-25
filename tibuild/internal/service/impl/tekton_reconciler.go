@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	tknv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -48,6 +49,14 @@ type (
 	}
 )
 
+// A listener can acknowledge a filtered event without creating a PipelineRun.
+// Bound discovery, not execution time: large builds can run for hours.
+const refreshDiscoveryTimeout = 10 * time.Minute
+
+func refreshDiscoveryExpired(build *ent.DevBuild) bool {
+	return build.Scenario != nil && *build.Scenario == entdevbuild.ScenarioRefresh && time.Since(build.CreatedAt) >= refreshDiscoveryTimeout
+}
+
 // Reconcile syncs active builds and failed builds with unfinished PipelineRuns.
 // It separates Tekton HTTP calls (slow) from DB updates (fast) to minimize lock contention.
 func (s *devbuildsrvc) Reconcile(ctx context.Context) {
@@ -68,7 +77,7 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 	builds = slices.DeleteFunc(builds, func(build *ent.DevBuild) bool {
 		tracked := len(build.TektonStatus.TriggersEventIds) > 0
 		finishedFailure := build.Status == "FAILURE" && allPipelineRunsFinished(build, build.TektonStatus.Pipelines)
-		return !tracked || finishedFailure
+		return (!tracked && !refreshDiscoveryExpired(build)) || finishedFailure
 	})
 	if len(builds) == 0 {
 		s.logger.Debug().Msg("no builds need reconciliation")
@@ -81,16 +90,22 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 	var pending []buildReconcileData
 	for _, build := range builds {
 		var allRuns []tknv1.PipelineRun
+		queryFailed := false
 		for _, eventID := range build.TektonStatus.TriggersEventIds {
 			runs, err := s.queryPipelineRuns(ctx, eventID)
 			if err != nil {
+				queryFailed = true
 				s.logger.Err(err).Int("build_id", build.ID).Str("event_id", eventID).Msg("failed to query pipeline runs")
 				continue
 			}
 			allRuns = append(allRuns, runs...)
 		}
 
-		if len(allRuns) > 0 {
+		// A failed Dashboard read is not evidence of a missing PipelineRun.
+		if queryFailed && refreshDiscoveryExpired(build) {
+			continue
+		}
+		if len(allRuns) > 0 || refreshDiscoveryExpired(build) {
 			pending = append(pending, buildReconcileData{Build: build, PipelineRuns: allRuns})
 		}
 	}
@@ -138,20 +153,35 @@ func (s *devbuildsrvc) queryPipelineRuns(ctx context.Context, eventID string) ([
 
 // updateBuildFromPipelineRuns updates a build's status based on PipelineRun status.
 func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *ent.DevBuild, pipelineRuns []tknv1.PipelineRun) error {
-	if len(pipelineRuns) == 0 {
+	tektonStatus := buildTektonStatus(pipelineRuns, build.TektonStatus, s.dashboardViewURL)
+	var missing []string
+	if refreshDiscoveryExpired(build) {
+		for _, platform := range expectedBuildPlatforms(build.Platform) {
+			if !slices.ContainsFunc(tektonStatus.Pipelines, func(p schema.TektonPipeline) bool { return p.Platform == platform }) {
+				missing = append(missing, platform)
+			}
+		}
+	}
+	if len(pipelineRuns) == 0 && len(missing) == 0 {
 		return nil
 	}
-
-	// Determine overall status from PipelineRuns
 	newStatus := determineBuildStatus(build, pipelineRuns)
 	if build.Status == "FAILURE" {
-		// A failed run may no longer be visible after Tekton prunes it.
 		newStatus = build.Status
 	}
-	tektonStatus := buildTektonStatus(pipelineRuns, build.TektonStatus, s.dashboardViewURL)
+	if len(missing) > 0 {
+		newStatus = "ERROR"
+		// Keep tracking any running sibling to completion before closing the record.
+		for _, p := range tektonStatus.Pipelines {
+			if !pipelineFinished(p) {
+				newStatus = "FAILURE"
+				break
+			}
+		}
+	}
 	// Keep the previous artifact report when a partial read omits a known run.
 	var buildReport *schema.BuildReport
-	if len(pipelineRuns) == len(tektonStatus.Pipelines) {
+	if len(pipelineRuns) > 0 && len(pipelineRuns) == len(tektonStatus.Pipelines) {
 		buildReport = buildBuildReport(pipelineRuns)
 	}
 	if newStatus == "" || (newStatus == build.Status && reflect.DeepEqual(tektonStatus, build.TektonStatus) && (buildReport == nil || reflect.DeepEqual(*buildReport, build.BuildReport))) {
@@ -174,6 +204,12 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 
 	// Update tekton status with pipeline info
 	updater.SetTektonStatus(tektonStatus)
+	if len(missing) > 0 {
+		updater.SetErrMsg("No PipelineRun observed for " + strings.Join(missing, ", ") + ". Check branch eligibility and Tekton trigger health.")
+		if newStatus == "ERROR" {
+			updater.SetPipelineEndAt(time.Now())
+		}
+	}
 
 	// Build report from pipeline runs
 	if buildReport != nil {
@@ -449,19 +485,23 @@ func getLatestCompletionTime(pipelines []schema.TektonPipeline) *time.Time {
 	return latest
 }
 
+func pipelineFinished(pipeline schema.TektonPipeline) bool {
+	// Older records may have a terminal reason without a completion timestamp.
+	switch pipeline.Status {
+	case "Succeeded", "Failed", "Cancelled", "TimedOut", "Skipped", "True", "False":
+		return true
+	}
+	return pipeline.EndAt != nil
+}
+
 func allPipelineRunsFinished(build *ent.DevBuild, pipelines []schema.TektonPipeline) bool {
 	if len(pipelines) < len(build.TektonStatus.TriggersEventIds) {
 		return false
 	}
 	finished := make(map[string]bool, len(pipelines))
 	for _, pipeline := range pipelines {
-		if pipeline.EndAt == nil {
-			// Older records can contain a terminal reason without a completion timestamp.
-			switch pipeline.Status {
-			case "Succeeded", "Failed", "Cancelled", "TimedOut", "Skipped", "True", "False":
-			default:
-				return false
-			}
+		if !pipelineFinished(pipeline) {
+			return false
 		}
 		finished[pipeline.Platform] = true
 	}

@@ -8,6 +8,9 @@ export default function TiBuildPage() {
     <Routes>
       <Route index element={<BuildList scenario="dev" creating={false} />} />
       <Route path="new" element={<BuildList scenario="dev" creating />} />
+      <Route path="refresh" element={<BuildList scenario="refresh" creating={false} />} />
+      <Route path="refresh/new" element={<BuildList scenario="refresh" creating />} />
+      <Route path="refresh/:id" element={<BuildRoute scenario="refresh" />} />
       <Route path="gsa" element={gsaBuildsEnabled ? <BuildList scenario="gsa" creating={false} /> : <NotFound />} />
       <Route path="gsa/new" element={gsaBuildsEnabled ? <Navigate to="/gsa" replace /> : <NotFound />} />
       <Route path="gsa/:id" element={gsaBuildsEnabled ? <BuildRoute scenario="gsa" /> : <NotFound />} />
