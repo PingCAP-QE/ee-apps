@@ -64,3 +64,30 @@ registry_image:
 		t.Fatalf("github config = %#v, want nil when the block is absent", cfg.GitHub)
 	}
 }
+
+func TestAnnouncementConfig(t *testing.T) {
+	cfg, err := LoadConfig(writeConfig(t, `
+app_id: app
+app_secret: secret
+announcement:
+  enabled: true
+  version: "1"
+  title: Update
+  content: Hello
+  redis_url: redis://localhost:6379
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Announcement.Enabled || cfg.Validate() != nil {
+		t.Fatal("invalid announcement")
+	}
+	for _, field := range []*string{&cfg.Announcement.Version, &cfg.Announcement.Title, &cfg.Announcement.Content, &cfg.Announcement.RedisURL} {
+		old := *field
+		*field = " "
+		if cfg.Validate() == nil {
+			t.Error("accepted incomplete announcement")
+		}
+		*field = old
+	}
+}

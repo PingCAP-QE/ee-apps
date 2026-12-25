@@ -11,6 +11,7 @@ import (
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"github.com/rs/zerolog/log"
 
@@ -81,8 +82,18 @@ func main() {
 		}
 	}()
 
+	announcements, err := handler.NewAnnouncements(cfg)
+	if err != nil {
+		log.Fatal().Err(err).Msg("Invalid announcement configuration")
+	}
+	defer announcements.Close()
+	handleMessage := handler.NewRootForMessage(cfg)
 	eventHandler := dispatcher.NewEventDispatcher("", "").
-		OnP2MessageReceiveV1(handler.NewRootForMessage(cfg))
+		OnP2ChatAccessEventBotP2pChatEnteredV1(announcements.OnEnter).
+		OnP2MessageReceiveV1(func(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+			announcements.OnMessage(ctx, event)
+			return handleMessage(ctx, event)
+		})
 
 	consumerOpts := []larkws.ClientOption{larkws.WithEventHandler(eventHandler)}
 	if cfg.Debug {
