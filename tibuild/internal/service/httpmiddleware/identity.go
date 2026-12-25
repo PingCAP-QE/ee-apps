@@ -44,17 +44,35 @@ func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, cred
 	}, tibuildidentity.Policy{
 		TrustHeaders: cfg.TrustedHeaders, ServiceIdentity: cfg.ServiceIdentity, ServiceName: cfg.ServiceName,
 	})
-	authenticate := identity.Middleware(credentials, identity.HTTPOptions{
+	// Keep the two trust domains disjoint. A Google bearer must never
+	// reach a build via the cluster listener, even for an allowlisted email.
+	local := identity.Middleware(identity.Credentials{ServiceAccount: credentials.ServiceAccount}, identity.HTTPOptions{BrowserTokenHeader: browserIDTokenHeader})
+	gatewayCredentials := credentials
+	gatewayCredentials.ServiceAccount = nil
+	gateway := identity.Middleware(gatewayCredentials, identity.HTTPOptions{
+		BrowserTokenHeader: browserIDTokenHeader,
+		BrowserMode:        func(*http.Request) identity.BrowserMode { return identity.BrowserAllowed },
+	})
+	standard := identity.Middleware(credentials, identity.HTTPOptions{
 		BrowserTokenHeader: browserIDTokenHeader,
 		BrowserMode: func(r *http.Request) identity.BrowserMode {
-			if r.Method == http.MethodGet || browserDevbuildWrite(r) ||
-				(tibuildidentity.FromGatewayBuildListener(r.Context()) && restrictedBrowserBuild(r)) {
+			if r.Method == http.MethodGet {
 				return identity.BrowserAllowed
 			}
 			return identity.BrowserDisabled
 		},
 	})
 	return func(next http.Handler) http.Handler {
-		return authenticate(fallback(next))
+		localHandler, gatewayHandler, standardHandler := local(next), gateway(next), standard(fallback(next))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case tibuildidentity.FromGatewayBuildListener(r.Context()):
+				gatewayHandler.ServeHTTP(w, r)
+			case scenarioBuild(r) || legacyBuild(r):
+				localHandler.ServeHTTP(w, r)
+			default:
+				standardHandler.ServeHTTP(w, r)
+			}
+		})
 	}
 }

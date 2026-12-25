@@ -12,12 +12,9 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos, gatewayBuild bool) error {
+func validateBrowserCreate(p *devbuild.CreatePayload, options *devbuild.DevBuildProductCapability, legacyRepos bool) error {
 	spec := p.Request
 	scenario := derefString(spec.Scenario)
-	if spec.Scenario != nil && scenario != config.ScenarioDev && !gatewayBuild {
-		return devbuildFieldError("scenario", "This browser form currently supports development builds only.")
-	}
 	if p.Dryrun || spec.IsHotfix != nil || spec.IsPushGCR != nil || spec.GitHash != nil ||
 		spec.BuildEnv != nil || spec.Features != nil || spec.TargetImg != nil ||
 		spec.ProductBaseImg != nil || spec.ProductDockerfile != nil ||

@@ -53,6 +53,8 @@ func TestRefreshHTTP(t *testing.T) {
 	id := created.ID
 	detail := fmt.Sprintf("%s/%d", path, id)
 	call("GET", detail, "", 200)
+	call("GET", fmt.Sprintf("%s/%d", legacy, id), "", 404)
+	call("GET", legacy+"?scenario=refresh", "", 400)
 	call("GET", fmt.Sprintf("/api/v2/builds/dev/%d", id), "", 404)
 	var rows devbuildsvr.ListByScenarioResponseBody
 	require.NoError(t, json.Unmarshal([]byte(call("GET", path, "", 200)), &rows))
@@ -79,11 +81,14 @@ func TestRefreshHTTP(t *testing.T) {
 		require.Equal(t, new(false), data.Deleted)
 		require.Equal(t, map[string]string{"scenario": "refresh", "product": "tidb", "edition": "community", "platform": []string{LinuxAmd64, LinuxArm64}[i]}, data.Tibuild)
 	}
+	// Authorized automation can rerun a browser build and create its own.
+	ctx = tibuildidentity.WithGatewayBuildListener(identity.WithUser(t.Context(), identity.User{Email: "ci@example.com", Service: true}))
 	var rerun devbuildsvr.RerunResponseBody
 	require.NoError(t, json.Unmarshal([]byte(call("POST", detail+"/rerun", "", 200)), &rerun))
 	require.NotEqual(t, id, rerun.ID)
 	require.Equal(t, sha, env.db.DevBuild.GetX(ctx, rerun.ID).GitHash)
 	require.Equal(t, 4, env.events())
+	call("POST", path, strings.Replace(body, `{"request"`, `{"createdBy":"builder@example.com","request"`, 1), 200)
 	env.db.DevBuild.UpdateOneID(id).SetGitHash("").ExecX(ctx)
 	call("POST", detail+"/rerun", "", 400)
 }
@@ -125,24 +130,6 @@ func TestRefreshTriggerTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, details.Permissions.CanRerun)
 	require.Equal(t, "ERROR", string(details.Status.Status))
-}
-
-func TestRefreshRequiresScenarioGateway(t *testing.T) {
-	env := newAllowlistTestEnv(t, nil, nil)
-	build := env.db.DevBuild.Create().SetScenario(entdevbuild.ScenarioRefresh).SetStatus("SUCCESS").SaveX(t.Context())
-	for _, u := range []identity.User{{Email: "direct@example.com", Browser: true}, {Email: "machine@example.com", Service: true}} {
-		ctx := identity.WithUser(t.Context(), u)
-		var forbidden *devbuild.DevBuildForbiddenError
-		_, err := env.service.CreateByScenario(ctx, &devbuild.CreateByScenarioPayload{Scenario: "refresh", Request: &devbuild.DevBuildSpec{GitRef: "branch/master"}})
-		require.ErrorAs(t, err, &forbidden)
-		_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "refresh", ID: build.ID})
-		require.ErrorAs(t, err, &forbidden)
-		_, err = env.service.Get(ctx, &devbuild.GetPayload{ID: build.ID})
-		require.ErrorAs(t, err, &forbidden)
-		_, err = env.service.List(ctx, &devbuild.ListPayload{Scenario: new("refresh")})
-		require.ErrorAs(t, err, &forbidden)
-	}
-	require.Zero(t, env.events())
 }
 
 func TestRefreshPartialDispatch(t *testing.T) {

@@ -20,8 +20,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 		t.Fatalf("version = %q, want 1", r.Version())
 	}
 	// Pin the total so changes to the sample registry are reviewed explicitly.
-	if len(r.rules) != 91 {
-		t.Fatalf("routes = %d, want 91", len(r.rules))
+	if len(r.rules) != 115 {
+		t.Fatalf("routes = %d, want 115", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -55,7 +55,7 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 	// observe while the OpenFGA read grants are being verified.
 	for _, rule := range r.Rules() {
 		wantMode := "enforce"
-		if rule.Route == "tibuild-v2-browser" {
+		if rule.Route == "tibuild-v2-browser" && !strings.HasPrefix(rule.Path, "/tibuild/api/v2/builds/") {
 			switch rule.Method {
 			case "GET", "HEAD", "OPTIONS":
 				wantMode = "observe"
@@ -64,9 +64,7 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 					t.Errorf("browser read %s checks = %+v, want the read capability", rule.ID, rule.Checks)
 				}
 			default:
-				if rule.Method != "POST" || (rule.Path != "/tibuild/api/v2/devbuilds" && !strings.HasSuffix(rule.Path, "/{id}/rerun")) {
-					t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
-				}
+				t.Errorf("unexpected browser mutation %s", rule.ID)
 			}
 		}
 		if rule.Mode != wantMode {
@@ -91,11 +89,10 @@ func TestApprovedCapabilityVocabulary(t *testing.T) {
 	}
 
 	approved := []string{
-		"tibuild_scenario:refresh", "tibuild_scenario:hotfix", "tibuild_scenario:gsa",
+		"tibuild_scenario:dev", "tibuild_scenario:refresh", "tibuild_scenario:hotfix", "tibuild_scenario:gsa",
 		"capability:github.token",
 		"capability:tibuild.artifact.read",
 		"capability:tibuild.artifact.sync",
-		"capability:tibuild.devbuild.create",
 		"capability:tibuild.devbuild.read",
 		"capability:tibuild.hotfix",
 		"capability:tibuild.hotfix.read",
@@ -186,8 +183,8 @@ func TestTiBuildHostnameAliases(t *testing.T) {
 			}
 		})
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"prow.tidb.net": 24, "prow.pingcap.net": 24}) {
-		t.Fatalf("TiBuild hostname coverage = %v, want 24 rules for each public hostname", counts)
+	if !reflect.DeepEqual(counts, map[string]int{"prow.tidb.net": 37, "prow.pingcap.net": 37}) {
+		t.Fatalf("TiBuild hostname coverage = %v, want 37 rules for each public hostname", counts)
 	}
 	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
 		for _, request := range []Request{
@@ -212,12 +209,7 @@ func TestTiBuildBrowserRouteContract(t *testing.T) {
 	}
 	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
 		request := Request{Host: host, Route: "tibuild-v2-browser", Method: "POST", ExternalPath: "/tibuild/api/v2/devbuilds"}
-		match, ok := r.Match(request)
-		want := []Check{{Object: "capability:tibuild.devbuild.create", Relation: "create"}}
-		if !ok || match.Rule.Mode != "enforce" || !reflect.DeepEqual(match.Rule.Checks, want) {
-			t.Fatalf("%s create authorization = %+v, want the enforced create capability", host, match)
-		}
-		for _, path := range []string{"/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix"} {
+		for _, path := range []string{"/tibuild/api/v2/devbuilds", "/tibuild/api/v2/devbuilds/42/rerun", "/tibuild/api/v2/hotfix"} {
 			request.ExternalPath = path
 			if _, ok := r.Match(request); ok {
 				t.Errorf("unexpected browser write on %s %s", host, path)
@@ -225,7 +217,7 @@ func TestTiBuildBrowserRouteContract(t *testing.T) {
 		}
 		for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
 			request.Method = method
-			for _, path := range []string{"/tibuild/web", "/tibuild/assets/index.js"} {
+			for _, path := range []string{"/tibuild/web", "/tibuild/assets/index.js", "/tibuild/api/v2/devbuilds", "/tibuild/api/v2/devbuilds/42"} {
 				request.ExternalPath = path
 				if match, ok := r.Match(request); ok {
 					t.Errorf("retired browser route matched %s %s %s: %s", host, method, path, match.Rule.ID)
@@ -233,8 +225,6 @@ func TestTiBuildBrowserRouteContract(t *testing.T) {
 			}
 			for _, path := range []string{
 				"/tibuild/api/v2/me",
-				"/tibuild/api/v2/devbuilds",
-				"/tibuild/api/v2/devbuilds/42",
 				"/tibuild/api/v2/devbuilds/capabilities",
 				"/tibuild/oauth2/callback",
 				"/tibuild/logout",
@@ -261,16 +251,16 @@ func TestScenarioRerunRoutes(t *testing.T) {
 		for _, route := range []string{"tibuild-v2-browser", "tibuild-v2-machine"} {
 			req := Request{Host: "prow.pingcap.net", Route: route, Method: "POST", ExternalPath: "/tibuild/api/v2/builds/" + scenario + "/42/rerun"}
 			match, ok := r.Match(req)
-			allowed := scenario != "other" && !(route == "tibuild-v2-machine" && scenario == "refresh")
+			allowed := scenario != "other"
 			if ok != allowed {
 				t.Errorf("%s %s match=%v", route, scenario, ok)
 			}
 			if !ok {
 				continue
 			}
-			want := Check{Object: "capability:tibuild.devbuild.create", Relation: "create"}
-			if route == "tibuild-v2-browser" && scenario != "dev" {
-				want = Check{Object: "tibuild_scenario:" + scenario, Relation: "access", PrincipalSource: "google_workspace_email"}
+			want := Check{Object: "tibuild_scenario:" + scenario, Relation: "access"}
+			if route == "tibuild-v2-browser" {
+				want.PrincipalSource = PrincipalGoogleWorkspaceEmail
 			}
 			if !reflect.DeepEqual(match.Rule.Checks, []Check{want}) {
 				t.Errorf("%s %s checks=%+v", route, scenario, match.Rule.Checks)

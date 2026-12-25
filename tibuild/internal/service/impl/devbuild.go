@@ -23,7 +23,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 // devbuild service example implementation.
@@ -127,6 +126,13 @@ func logTektonURLs(logger *zerolog.Logger, cfg *config.Service) {
 // List devbuild with pagination support
 func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.list")
+	if derefString(p.Scenario) == config.ScenarioRefresh {
+		return nil, devbuildFieldError("scenario", "Use the dedicated refresh build endpoint.")
+	}
+	return s.listBuilds(ctx, p)
+}
+
+func (s *devbuildsrvc) listBuilds(ctx context.Context, p *devbuild.ListPayload) ([]*devbuild.DevBuild, error) {
 	scenario, err := normalizeBuildScenario(p.Scenario, nil)
 	if p.Scenario != nil && p.Hotfix && *p.Scenario != "hotfix" {
 		return nil, devbuildFieldError("scenario", "scenario conflicts with deprecated hotfix filter.")
@@ -135,9 +141,6 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 		scenario = "hotfix"
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := requireScenarioAccess(ctx, scenario); err != nil {
 		return nil, err
 	}
 	query := s.dbClient.DevBuild.Query().
@@ -205,7 +208,7 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 }
 
 func (s *devbuildsrvc) ListByScenario(ctx context.Context, p *devbuild.ListByScenarioPayload) ([]*devbuild.DevBuild, error) {
-	return s.List(ctx, &devbuild.ListPayload{
+	return s.listBuilds(ctx, &devbuild.ListPayload{
 		Scenario:  &p.Scenario,
 		Page:      p.Page,
 		PageSize:  p.PageSize,
@@ -259,7 +262,7 @@ func (s *devbuildsrvc) createBuild(ctx context.Context, p *devbuild.CreatePayloa
 	if authenticated && user.Browser {
 		product := p.Request.Product
 		legacyRepos := products.policy.Products[product].Repositories == nil
-		if err := validateBrowserCreate(p, products.capability(product), legacyRepos, tibuildidentity.FromGatewayBuildListener(ctx)); err != nil {
+		if err := validateBrowserCreate(p, products.capability(product), legacyRepos); err != nil {
 			return nil, err
 		}
 	}
@@ -321,9 +324,6 @@ func (s *devbuildsrvc) CreateByScenario(ctx context.Context, p *devbuild.CreateB
 	spec.Scenario = &p.Scenario
 	payload := &devbuild.CreatePayload{CreatedBy: p.CreatedBy, Request: &spec, Dryrun: p.Dryrun}
 	if p.Scenario == config.ScenarioRefresh {
-		if err := requireScenarioAccess(ctx, p.Scenario); err != nil {
-			return nil, err
-		}
 		if !strings.HasPrefix(spec.GitRef, "branch/") || !validBrowserGitRef(spec.GitRef) {
 			return nil, devbuildFieldError("gitRef", "Refresh builds require a branch.")
 		}
@@ -340,9 +340,6 @@ func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbui
 }
 
 func (s *devbuildsrvc) GetByScenario(ctx context.Context, p *devbuild.GetByScenarioPayload) (*devbuild.DevBuild, error) {
-	if err := requireScenarioAccess(ctx, p.Scenario); err != nil {
-		return nil, err
-	}
 	return s.getBuild(ctx, p.ID, p.Scenario)
 }
 
@@ -359,13 +356,8 @@ func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*
 	}
 
 	actual := recordBuildScenario(build)
-	if scenario != "" && actual != scenario {
+	if (scenario != "" && actual != scenario) || (scenario == "" && actual == config.ScenarioRefresh) {
 		return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
-	}
-	if scenario == "" {
-		if err := requireScenarioAccess(ctx, actual); err != nil {
-			return nil, err
-		}
 	}
 	res := transformDevBuild(build)
 	s.applyPermissions(ctx, res)
@@ -390,14 +382,6 @@ func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*
 func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (*devbuild.DevBuild, error) {
 	if !config.ValidScenario(p.Scenario) {
 		return nil, devbuildFieldError("scenario", "Unknown build scenario.")
-	}
-	if p.Scenario == config.ScenarioRefresh {
-		if err := requireScenarioAccess(ctx, p.Scenario); err != nil {
-			return nil, err
-		}
-	}
-	if user, ok := identity.FromContext(ctx); ok && user.Browser && p.Scenario != config.ScenarioDev && !tibuildidentity.FromGatewayBuildListener(ctx) {
-		return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Use the authorized builds endpoint."}
 	}
 	id := p.ID
 	// First get the existing build

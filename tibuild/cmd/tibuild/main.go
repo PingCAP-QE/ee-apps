@@ -46,7 +46,7 @@ func main() {
 		dbgF             = flag.Bool("debug", false, "Log request and response bodies")
 		configFile       = flag.String("config", "config.yaml", "Path to config file")
 		metricsAddr      = flag.String("metrics-addr", "", "Address for the /metrics endpoint, empty disables it")
-		gatewayBuildAddr = flag.String("gateway-build-addr", "", "Address for the restricted browser build listener behind authzd")
+		gatewayBuildAddr = flag.String("gateway-build-addr", "", "Address for the Gateway build listener behind authzd")
 	)
 	flag.Parse()
 

@@ -160,3 +160,32 @@ tests:
         object: capability:tibuild.devbuild.rerun
         assertions:
           invoke: false
+
+  - name: refresh access is scoped by scenario and principal type
+    tuples:
+      - user: workload:google/sub/42
+        relation: machine_builder
+        object: tibuild_scenario:refresh
+      - user: user:google/email/release@example.com
+        relation: browser_builder
+        object: tibuild_scenario:refresh
+      - user: workload:google/sub/43
+        relation: machine_builder
+        object: tibuild_scenario:dev
+    check:
+      - user: workload:google/sub/42
+        object: tibuild_scenario:refresh
+        assertions:
+          access: true
+      - user: user:google/email/release@example.com
+        object: tibuild_scenario:refresh
+        assertions:
+          access: true
+      - user: workload:google/sub/43
+        object: tibuild_scenario:refresh
+        assertions:
+          access: false
+      - user: workload:google/sub/42
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false

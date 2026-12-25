@@ -37,7 +37,7 @@ func TestNormalizeBuildScenario(t *testing.T) {
 	}
 }
 
-func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
+func TestScenarioMigrationIncludesLegacyRowsAndSeparatesGSAReads(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
 	ctx := t.Context()
 	legacy := env.db.DevBuild.Create().SetIsHotfix(true).SaveX(ctx)
@@ -62,10 +62,6 @@ func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, dev.ID, rows[0].ID)
-	_, err = list(ctx, &devbuild.ListPayload{Scenario: new("gsa")})
-	require.IsType(t, &devbuild.DevBuildUnauthorizedError{}, err)
-	_, err = env.service.Get(ctx, &devbuild.GetPayload{ID: gsa.ID})
-	require.IsType(t, &devbuild.DevBuildUnauthorizedError{}, err)
 	loggedIn := identity.WithUser(ctx, identity.User{Email: "reader@pingcap.com"})
 	rows, err = list(loggedIn, &devbuild.ListPayload{Scenario: new("gsa")})
 	require.NoError(t, err)

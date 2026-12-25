@@ -145,8 +145,13 @@ fallback. A `Store` only publishes fully parsed immutable snapshots.
 Static checks use `object`; resource checks use both `object_from` and
 `id_from`. A rule may intentionally have one check or several.
 
-TiBuild rules carry a capability check only: object-level ownership stays in the
-service, so the gateway never resolves an owner it cannot see.
+TiBuild checks `tibuild_scenario:<scenario>#access` on create, list, detail
+and rerun. Grant `browser_builder` to a verified Workspace email or
+`machine_builder` to `workload:google/sub/<service-account-sub>`. These
+grants include both read and build access. Keep production tuples in the
+private deployment snapshot. The legacy machine API requires access to all
+three original scenarios because the Gateway cannot derive the scenario
+from the URL. TiBuild still checks record ownership for human reruns.
 
 Run the registry suite with:
 

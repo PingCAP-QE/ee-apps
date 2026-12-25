@@ -119,7 +119,7 @@ func TestPrincipalAllowedPatterns(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			p := Policy{Mode: ModeEnforce, AllowPrincipals: tc.allowed}
-			got := p.principalAllowed(identity.User{Email: tc.email})
+			got := p.PrincipalAllowed(identity.User{Email: tc.email})
 			assert.Equal(t, tc.expected, got)
 		})
 	}

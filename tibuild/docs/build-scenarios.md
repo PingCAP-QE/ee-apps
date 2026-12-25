@@ -43,24 +43,37 @@ Notification cards display every scenario uniformly in the title and Scenario
 field. Image sync shortcuts depend only on a configured valid sync URL, for all
 scenarios.
 
-## Rerun a build
+## Build access and reruns
 
-Send an empty POST to `/api/v2/builds/{scenario}/{id}/rerun` for `dev`,
-`hotfix`, `gsa` or `refresh`. The path must match the original record.
-A mismatch returns 404 before dispatch. The browser uses each scenario’s
-creation grant. The owner check still applies. Existing authorized machine
-callers can rerun Dev, Hotfix and GSA builds. Refresh requires the browser
-gateway. All four use one handler and return the new build record.
+Use `/api/v2/builds/{scenario}` for create and list, `/{id}` for detail and
+an empty POST to `/{id}/rerun` for replay. All four scenarios use the same
+HTTP middleware. TiBuild checks the stored scenario against the URL before
+returning a record or dispatching a rerun. A mismatch returns 404. A person
+can only rerun their own build. Authorized automation can rerun any build
+in the permitted scenario.
 
-This replaces `POST /api/v2/devbuilds/{id}/rerun`. Migrate callers to the
-scenario path. Legacy creation, list and detail endpoints remain available.
+* Gateway traffic reaches the isolated listener on 8081 after authzd enforces
+  `tibuild_scenario:<scenario>#access`. TiBuild verifies the forwarded browser
+  ID token or Google service account bearer. Only the Gateway can reach this
+  listener. Never expose it through the general Service.
+* Direct build calls require a Kubernetes TokenReview service account on the
+  deployment allowlist, including for reads. These accounts can use all four
+  scenarios. Browser credentials, Google ID tokens and fallback identities
+  cannot authorize direct build operations.
+* Legacy `/api/v2/devbuilds` create, list and detail are machine compatibility
+  routes for Dev, GSA and Hotfix. Gateway callers need all three grants.
+  Browser clients must use scenario URLs. The product capabilities endpoint
+  remains at `/api/v2/devbuilds/capabilities`. The old rerun URL is retired.
+
+Publish the model from `authzd/models/authorization.fga` before activating the
+registry. Coordinate the Gateway and TiBuild cutover using the
+[grant migration and rollout guide](https://github.com/PingCAP-QE/ee-ops/blob/refresh-build/docs/gcp-route-csrf.md#refresh-build).
 
 ## Refresh Build
 
-Open `/web/tibuild/refresh` to rebuild an eligible branch with the same
-publication rules as a GitHub push. The browser gateway authorizes the
-`tibuild_scenario:refresh` object independently. Legacy create and rerun
-routes cannot submit refresh jobs. The machine listener has no refresh grant.
+Open `/web/tibuild/refresh` to rebuild an eligible branch using the same
+publication rules as a GitHub push. A Gateway caller needs an explicit
+Refresh grant. The legacy API cannot create or read Refresh builds.
 
 Use `POST /api/v2/builds/refresh` with a branch request such as
 
