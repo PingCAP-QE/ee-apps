@@ -48,11 +48,6 @@ func GetByScenarioDevbuildPath(scenario string, id int) string {
 }
 
 // RerunDevbuildPath returns the URL path to the devbuild service rerun HTTP endpoint.
-func RerunDevbuildPath(id int) string {
-	return fmt.Sprintf("/api/v2/devbuilds/%v/rerun", id)
-}
-
-// RerunRefreshDevbuildPath returns the URL path to the devbuild service rerunRefresh HTTP endpoint.
-func RerunRefreshDevbuildPath(id int) string {
-	return fmt.Sprintf("/api/v2/builds/refresh/%v/rerun", id)
+func RerunDevbuildPath(scenario string, id int) string {
+	return fmt.Sprintf("/api/v2/builds/%v/%v/rerun", scenario, id)
 }

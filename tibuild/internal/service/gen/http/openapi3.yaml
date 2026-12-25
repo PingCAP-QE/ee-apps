@@ -27,9 +27,9 @@ paths:
                     type: integer
                     description: The page number of items
                     default: 1
-                    example: 5423338186918883730
+                    example: 876977399298005066
                     format: int64
-                  example: 353588804230767581
+                  example: 5423338186918883730
                 - name: pageSize
                   in: query
                   description: Page size
@@ -38,9 +38,9 @@ paths:
                     type: integer
                     description: Page size
                     default: 30
-                    example: 8672787824673187866
+                    example: 353588804230767581
                     format: int64
-                  example: 3984784776506604597
+                  example: 8672787824673187866
                 - name: status
                   in: query
                   description: Filter by task status (PENDING, PROCESSING, SUCCEEDED, FAILED)
@@ -48,13 +48,13 @@ paths:
                   schema:
                     type: string
                     description: Filter by task status (PENDING, PROCESSING, SUCCEEDED, FAILED)
-                    example: PENDING
+                    example: PROCESSING
                     enum:
                         - PENDING
                         - PROCESSING
                         - SUCCEEDED
                         - FAILED
-                  example: PROCESSING
+                  example: PENDING
                 - name: sort
                   in: query
                   description: What to sort results by
@@ -76,11 +76,11 @@ paths:
                     type: string
                     description: The direction of the sort
                     default: desc
-                    example: asc
+                    example: desc
                     enum:
                         - asc
                         - desc
-                  example: desc
+                  example: asc
             responses:
                 "200":
                     description: OK response.
@@ -114,6 +114,13 @@ paths:
                                       target: Et ab et.
                                       updatedAt: "1992-08-23T16:45:28Z"
                             example:
+                                - createdAt: "2012-05-05T03:02:17Z"
+                                  errorMessage: Non omnis aut quo laboriosam reprehenderit et.
+                                  id: 3044811260463576754
+                                  source: Voluptates nisi ex repellat quae nihil.
+                                  status: Pariatur minima quo nulla ab vel.
+                                  target: Et ab et.
+                                  updatedAt: "1992-08-23T16:45:28Z"
                                 - createdAt: "2012-05-05T03:02:17Z"
                                   errorMessage: Non omnis aut quo laboriosam reprehenderit et.
                                   id: 3044811260463576754
@@ -380,183 +387,6 @@ paths:
                                 items:
                                     $ref: '#/components/schemas/DevBuild'
                                 example:
-                                    - id: 5016561613662234490
-                                      meta:
-                                        createdAt: "1982-02-18T10:59:40Z"
-                                        createdBy: chloe@witting.net
-                                        updatedAt: "1997-05-12T01:39:50Z"
-                                      permissions:
-                                        canRerun: false
-                                      spec:
-                                        buildEnv: Beatae soluta numquam sit minima tenetur ut.
-                                        builderImg: Consequatur perferendis quos et eius omnis.
-                                        edition: fips
-                                        features: Nostrum occaecati deserunt quia.
-                                        gitHash: Maiores vel magnam maiores dolore iure.
-                                        gitRef: Molestias dolores est enim qui.
-                                        githubRepo: Nobis labore labore nemo.
-                                        isHotfix: false
-                                        isPushGCR: true
-                                        pipelineEngine: jenkins
-                                        platform: darwin/amd64
-                                        pluginGitRef: Eius blanditiis qui sit facere.
-                                        product: tici
-                                        productBaseImg: Quod amet nesciunt.
-                                        productDockerfile: Nam harum voluptate saepe ut.
-                                        scenario: dev
-                                        targetImg: Dignissimos est in quia molestiae exercitationem.
-                                        version: Et et.
-                                      status:
-                                        buildReport:
-                                            binaries:
-                                                - approvalURL: http://jacobimosciski.net/david
-                                                  component: Id nam.
-                                                  ociFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  platform: Dolorum quia nam.
-                                                  sha256OCIFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  sha256URL: http://streich.name/katheryn
-                                                  url: http://bashirian.biz/guadalupe_padberg
-                                                - approvalURL: http://jacobimosciski.net/david
-                                                  component: Id nam.
-                                                  ociFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  platform: Dolorum quia nam.
-                                                  sha256OCIFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  sha256URL: http://streich.name/katheryn
-                                                  url: http://bashirian.biz/guadalupe_padberg
-                                                - approvalURL: http://jacobimosciski.net/david
-                                                  component: Id nam.
-                                                  ociFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  platform: Dolorum quia nam.
-                                                  sha256OCIFile:
-                                                    file: Vero esse.
-                                                    repo: Maiores enim omnis voluptatum aperiam.
-                                                    tag: Nihil omnis officia sequi.
-                                                  sha256URL: http://streich.name/katheryn
-                                                  url: http://bashirian.biz/guadalupe_padberg
-                                            gitHash: nty
-                                            images:
-                                                - internalURL: Velit ducimus quasi enim quo.
-                                                  platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                  syncURL: http://kovacek.biz/anika
-                                                  url: Soluta eos enim ullam enim aperiam sed.
-                                                - internalURL: Velit ducimus quasi enim quo.
-                                                  platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                  syncURL: http://kovacek.biz/anika
-                                                  url: Soluta eos enim ullam enim aperiam sed.
-                                                - internalURL: Velit ducimus quasi enim quo.
-                                                  platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                  syncURL: http://kovacek.biz/anika
-                                                  url: Soluta eos enim ullam enim aperiam sed.
-                                            pluginGitHash: 0ho
-                                            printedVersion: Qui velit amet inventore.
-                                        errMsg: Eum possimus culpa voluptate veritatis quia.
-                                        pipelineEndAt: "1995-04-14T08:11:18Z"
-                                        pipelineStartAt: "2007-07-07T19:34:58Z"
-                                        pipelineViewURLs:
-                                            - http://mcdermottlesch.com/jaylen.gutkowski
-                                            - http://ondricka.biz/shaniya_lang
-                                            - http://buckridgeleannon.info/neoma
-                                            - http://davisrippin.info/wilburn_walker
-                                        status: FAILURE
-                                        tektonStatus:
-                                            pipelines:
-                                                - endAt: "1972-09-26T02:22:02Z"
-                                                  images:
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                  name: Sit rerum laborum dolorum.
-                                                  namespace: Molestias animi nemo perspiciatis impedit necessitatibus.
-                                                  ociArtifacts:
-                                                    - files:
-                                                        - Porro expedita fugiat.
-                                                        - Sed aut tempora nisi ullam.
-                                                        - Id ut asperiores accusantium harum natus.
-                                                        - Magni dolorem qui aut itaque.
-                                                      repo: Necessitatibus qui.
-                                                      tag: Sunt enim rem ipsum et sit.
-                                                    - files:
-                                                        - Porro expedita fugiat.
-                                                        - Sed aut tempora nisi ullam.
-                                                        - Id ut asperiores accusantium harum natus.
-                                                        - Magni dolorem qui aut itaque.
-                                                      repo: Necessitatibus qui.
-                                                      tag: Sunt enim rem ipsum et sit.
-                                                  platform: Perspiciatis aliquid doloribus delectus deserunt et velit.
-                                                  startAt: "2001-02-13T08:18:56Z"
-                                                  status: Running
-                                                  url: http://durganleannon.name/myriam
-                                                - endAt: "1972-09-26T02:22:02Z"
-                                                  images:
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                    - internalURL: Velit ducimus quasi enim quo.
-                                                      platform: Temporibus excepturi nostrum voluptates voluptatibus.
-                                                      syncURL: http://kovacek.biz/anika
-                                                      url: Soluta eos enim ullam enim aperiam sed.
-                                                  name: Sit rerum laborum dolorum.
-                                                  namespace: Molestias animi nemo perspiciatis impedit necessitatibus.
-                                                  ociArtifacts:
-                                                    - files:
-                                                        - Porro expedita fugiat.
-                                                        - Sed aut tempora nisi ullam.
-                                                        - Id ut asperiores accusantium harum natus.
-                                                        - Magni dolorem qui aut itaque.
-                                                      repo: Necessitatibus qui.
-                                                      tag: Sunt enim rem ipsum et sit.
-                                                    - files:
-                                                        - Porro expedita fugiat.
-                                                        - Sed aut tempora nisi ullam.
-                                                        - Id ut asperiores accusantium harum natus.
-                                                        - Magni dolorem qui aut itaque.
-                                                      repo: Necessitatibus qui.
-                                                      tag: Sunt enim rem ipsum et sit.
-                                                  platform: Perspiciatis aliquid doloribus delectus deserunt et velit.
-                                                  startAt: "2001-02-13T08:18:56Z"
-                                                  status: Running
-                                                  url: http://durganleannon.name/myriam
-                                            triggersEventIDs:
-                                                - faf92172-4220-4041-8c9e-22dc1e6f00ba
-                                                - 24a04b52-18d8-45b9-a37a-31f0a77f60b3
-                                                - 51ba192f-485e-4019-867b-a250b91e43ec
                                     - id: 5016561613662234490
                                       meta:
                                         createdAt: "1982-02-18T10:59:40Z"
@@ -2154,14 +1984,28 @@ paths:
                             example:
                                 code: 458182967917166385
                                 message: Incidunt aut nemo doloribus.
-    /api/v2/builds/refresh/{id}/rerun:
+    /api/v2/builds/{scenario}/{id}/rerun:
         post:
             tags:
                 - devbuild
-            summary: rerunRefresh devbuild
-            description: Rebuild the recorded refresh SHA with official branch delivery
-            operationId: devbuild#rerunRefresh
+            summary: rerun devbuild
+            description: Rerun a completed build in its original scenario
+            operationId: devbuild#rerun
             parameters:
+                - name: scenario
+                  in: path
+                  description: Build scenario selected by the path
+                  required: true
+                  schema:
+                    type: string
+                    description: Build scenario selected by the path
+                    example: dev
+                    enum:
+                        - dev
+                        - gsa
+                        - hotfix
+                        - refresh
+                  example: refresh
                 - name: id
                   in: path
                   description: ID of build
@@ -2180,7 +2024,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuild'
                             example:
-                                id: 5838481122191455784
+                                id: 4807686918222222668
                                 meta:
                                     createdAt: "2007-01-04T08:24:38Z"
                                     createdBy: retha.beier@cormier.org
@@ -2346,9 +2190,9 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuildBadRequestError'
                             example:
-                                code: 3685438880319235721
-                                field: Quia et quidem voluptatem rerum.
-                                message: In exercitationem.
+                                code: 7301412831871222457
+                                field: Est corporis dolorum illo voluptates est.
+                                message: Et dolor autem consectetur tempora aperiam qui.
                 "401":
                     description: 'Unauthorized: Unauthorized'
                     content:
@@ -2356,8 +2200,8 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuildUnauthorizedError'
                             example:
-                                code: 6592946223513960999
-                                message: Qui ea.
+                                code: 3293059352800550959
+                                message: Voluptatum dolorem eligendi.
                 "403":
                     description: 'Forbidden: Forbidden'
                     content:
@@ -2365,8 +2209,8 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuildForbiddenError'
                             example:
-                                code: 8386753646301861841
-                                message: Magnam harum quo qui ut.
+                                code: 2242803169753231344
+                                message: Numquam repudiandae maxime eum provident.
                 "404":
                     description: 'NotFound: Not Found'
                     content:
@@ -2374,8 +2218,8 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuildNotFoundError'
                             example:
-                                code: 5924381386632765349
-                                message: Aperiam est sed tempora.
+                                code: 543571885123087248
+                                message: Et nesciunt asperiores ut fuga sunt.
                 "500":
                     description: 'InternalServerError: Internal Server Error'
                     content:
@@ -2383,8 +2227,8 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/DevBuildInternalServerError'
                             example:
-                                code: 6396091656958528421
-                                message: Modi ut consequatur.
+                                code: 5838481122191455784
+                                message: Saepe in.
     /api/v2/devbuilds:
         get:
             tags:
@@ -4100,247 +3944,6 @@ paths:
                             example:
                                 code: 4732521133090448377
                                 message: Autem illum quaerat unde voluptatem explicabo natus.
-    /api/v2/devbuilds/{id}/rerun:
-        post:
-            tags:
-                - devbuild
-            summary: rerun devbuild
-            description: Rerun devbuild
-            operationId: devbuild#rerun
-            parameters:
-                - name: dryrun
-                  in: query
-                  description: Dry run
-                  allowEmptyValue: true
-                  schema:
-                    type: boolean
-                    description: Dry run
-                    default: false
-                    example: true
-                  example: false
-                - name: id
-                  in: path
-                  description: ID of build
-                  required: true
-                  schema:
-                    type: integer
-                    description: ID of build
-                    example: 1
-                    format: int64
-                  example: 1
-            responses:
-                "200":
-                    description: OK response.
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuild'
-                            example:
-                                id: 4500022143419273864
-                                meta:
-                                    createdAt: "2007-01-04T08:24:38Z"
-                                    createdBy: retha.beier@cormier.org
-                                    updatedAt: "1978-01-16T12:21:32Z"
-                                permissions:
-                                    canRerun: true
-                                spec:
-                                    buildEnv: Quo aliquam quia molestias odio sit.
-                                    builderImg: Recusandae accusamus aperiam eveniet adipisci.
-                                    edition: failpoint
-                                    features: Repellat consectetur aut rerum molestiae velit quidem.
-                                    gitHash: Possimus ex.
-                                    gitRef: Voluptatem delectus suscipit eum est rerum ducimus.
-                                    githubRepo: Et vero quas voluptatem.
-                                    isHotfix: false
-                                    isPushGCR: true
-                                    pipelineEngine: jenkins
-                                    platform: darwin/arm64
-                                    pluginGitRef: Quod ut dicta animi tenetur.
-                                    product: cassandra-on-mysql
-                                    productBaseImg: Vero eligendi veniam.
-                                    productDockerfile: Aperiam ab laborum maiores asperiores illo.
-                                    scenario: hotfix
-                                    targetImg: Sapiente magnam distinctio est ut laudantium ea.
-                                    version: Corporis earum autem vel distinctio voluptas amet.
-                                status:
-                                    buildReport:
-                                        binaries:
-                                            - approvalURL: http://mayert.biz/barbara
-                                              component: Doloribus eaque dolores perspiciatis at quasi.
-                                              ociFile:
-                                                file: Aut sint.
-                                                repo: Dolores placeat.
-                                                tag: Accusamus neque magnam sit quia.
-                                              platform: Qui tenetur.
-                                              sha256OCIFile:
-                                                file: Aut sint.
-                                                repo: Dolores placeat.
-                                                tag: Accusamus neque magnam sit quia.
-                                              sha256URL: http://okon.com/harmon
-                                              url: http://gottlieb.biz/israel
-                                            - approvalURL: http://mayert.biz/barbara
-                                              component: Doloribus eaque dolores perspiciatis at quasi.
-                                              ociFile:
-                                                file: Aut sint.
-                                                repo: Dolores placeat.
-                                                tag: Accusamus neque magnam sit quia.
-                                              platform: Qui tenetur.
-                                              sha256OCIFile:
-                                                file: Aut sint.
-                                                repo: Dolores placeat.
-                                                tag: Accusamus neque magnam sit quia.
-                                              sha256URL: http://okon.com/harmon
-                                              url: http://gottlieb.biz/israel
-                                        gitHash: kpl
-                                        images:
-                                            - internalURL: Architecto error laboriosam.
-                                              platform: Officia qui beatae qui.
-                                              syncURL: http://murphybashirian.name/lulu.muller
-                                              url: Quisquam voluptatem sint quaerat eveniet est.
-                                            - internalURL: Architecto error laboriosam.
-                                              platform: Officia qui beatae qui.
-                                              syncURL: http://murphybashirian.name/lulu.muller
-                                              url: Quisquam voluptatem sint quaerat eveniet est.
-                                        pluginGitHash: ac7
-                                        printedVersion: Unde animi.
-                                    errMsg: Ea qui voluptatem architecto veritatis harum sit.
-                                    pipelineEndAt: "2012-12-09T14:28:50Z"
-                                    pipelineStartAt: "1995-08-31T18:50:21Z"
-                                    pipelineViewURLs:
-                                        - http://boyle.biz/juvenal
-                                        - http://schuppe.biz/piper.smitham
-                                        - http://gleichnerhirthe.com/bernardo.cronin
-                                    status: PROCESSING
-                                    tektonStatus:
-                                        pipelines:
-                                            - endAt: "1979-01-11T07:55:45Z"
-                                              images:
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                              name: Et perferendis dolorem sed.
-                                              namespace: Voluptas assumenda.
-                                              ociArtifacts:
-                                                - files:
-                                                    - Qui aut reprehenderit et.
-                                                    - Aliquid vero dolore provident quam.
-                                                    - Eos ratione et deserunt molestias fugiat beatae.
-                                                    - Quasi eum.
-                                                  repo: Omnis molestiae atque beatae ut.
-                                                  tag: Nam ex.
-                                                - files:
-                                                    - Qui aut reprehenderit et.
-                                                    - Aliquid vero dolore provident quam.
-                                                    - Eos ratione et deserunt molestias fugiat beatae.
-                                                    - Quasi eum.
-                                                  repo: Omnis molestiae atque beatae ut.
-                                                  tag: Nam ex.
-                                              platform: Nisi hic voluptas asperiores vitae.
-                                              startAt: "2001-02-15T19:18:21Z"
-                                              status: Started
-                                              url: http://nienowklocko.net/alba_pfannerstill
-                                            - endAt: "1979-01-11T07:55:45Z"
-                                              images:
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                                - internalURL: Architecto error laboriosam.
-                                                  platform: Officia qui beatae qui.
-                                                  syncURL: http://murphybashirian.name/lulu.muller
-                                                  url: Quisquam voluptatem sint quaerat eveniet est.
-                                              name: Et perferendis dolorem sed.
-                                              namespace: Voluptas assumenda.
-                                              ociArtifacts:
-                                                - files:
-                                                    - Qui aut reprehenderit et.
-                                                    - Aliquid vero dolore provident quam.
-                                                    - Eos ratione et deserunt molestias fugiat beatae.
-                                                    - Quasi eum.
-                                                  repo: Omnis molestiae atque beatae ut.
-                                                  tag: Nam ex.
-                                                - files:
-                                                    - Qui aut reprehenderit et.
-                                                    - Aliquid vero dolore provident quam.
-                                                    - Eos ratione et deserunt molestias fugiat beatae.
-                                                    - Quasi eum.
-                                                  repo: Omnis molestiae atque beatae ut.
-                                                  tag: Nam ex.
-                                              platform: Nisi hic voluptas asperiores vitae.
-                                              startAt: "2001-02-15T19:18:21Z"
-                                              status: Started
-                                              url: http://nienowklocko.net/alba_pfannerstill
-                                        triggersEventIDs:
-                                            - 4653db3c-598c-4a98-97d4-94abfed0c3f5
-                                            - febfa778-2e28-488b-a6f6-62fec27ce465
-                                            - eed1d5ef-4563-413c-b112-770b733e4819
-                "400":
-                    description: 'BadRequest: Bad Request'
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuildBadRequestError'
-                            example:
-                                code: 4807686918222222668
-                                field: Consectetur tempora aperiam qui consequuntur est corporis.
-                                message: Qui et dolor.
-                "401":
-                    description: 'Unauthorized: Unauthorized'
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuildUnauthorizedError'
-                            example:
-                                code: 3816883229647978528
-                                message: Voluptates est eum non voluptatum dolorem.
-                "403":
-                    description: 'Forbidden: Forbidden'
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuildForbiddenError'
-                            example:
-                                code: 1282394786429524007
-                                message: Praesentium numquam repudiandae maxime eum.
-                "404":
-                    description: 'NotFound: Not Found'
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuildNotFoundError'
-                            example:
-                                code: 2479317396243645588
-                                message: Fugit et nesciunt.
-                "500":
-                    description: 'InternalServerError: Internal Server Error'
-                    content:
-                        application/json:
-                            schema:
-                                $ref: '#/components/schemas/DevBuildInternalServerError'
-                            example:
-                                code: 1052285435991677921
-                                message: Fuga sunt.
     /api/v2/devbuilds/capabilities:
         get:
             tags:
@@ -4939,14 +4542,16 @@ paths:
                                 type: array
                                 items:
                                     type: string
-                                    example: Facilis voluptatem ut voluptas ex quasi.
+                                    example: Nostrum ullam sequi temporibus aperiam maxime.
                                 example:
-                                    - Praesentium quisquam cumque id.
-                                    - Aut itaque.
+                                    - Cum cum a.
+                                    - Minima cupiditate esse qui voluptatem.
+                                    - Facilis voluptatem ut voluptas ex quasi.
+                                    - Quas praesentium quisquam cumque id veritatis aut.
                             example:
-                                - Qui qui placeat.
-                                - Eos animi qui aut soluta qui.
-                                - Numquam vel ipsam exercitationem sit sit.
+                                - Ipsam adipisci non itaque magni voluptas consequatur.
+                                - Qui placeat dolorum.
+                                - Animi qui aut soluta qui sunt.
                 "400":
                     description: 'BadRequest: Bad Request'
                     content:
@@ -5008,12 +4613,14 @@ paths:
                                 type: array
                                 items:
                                     type: string
-                                    example: Quia porro inventore.
+                                    example: Necessitatibus non.
                                 example:
-                                    - Necessitatibus non.
-                                    - Quo ut porro enim voluptate fugiat qui.
+                                    - Ut porro.
+                                    - Voluptate fugiat qui tempora quam voluptatem.
                             example:
-                                - Nisi doloribus voluptatem pariatur.
+                                - Ipsam exercitationem sit.
+                                - Autem sapiente.
+                                - Doloribus voluptatem pariatur.
                                 - Blanditiis ut facere facilis quibusdam.
                 "400":
                     description: 'BadRequest: Bad Request'
@@ -5088,7 +4695,7 @@ paths:
                         application/json:
                             schema:
                                 type: string
-                                example: Quam voluptatem est doloremque aspernatur ea aut.
+                                example: Doloremque aspernatur.
                             example: Nihil veritatis possimus.
                 "400":
                     description: 'BadRequest: Bad Request'
@@ -5147,7 +4754,7 @@ paths:
                         application/json:
                             schema:
                                 type: string
-                                example: queued
+                                example: success
                                 enum:
                                     - queued
                                     - processing
@@ -5183,7 +4790,7 @@ paths:
                   schema:
                     type: string
                     description: Filter by unit state
-                    example: canceled
+                    example: queued
                     enum:
                         - queued
                         - running
@@ -5191,7 +4798,7 @@ paths:
                         - partial
                         - failed
                         - canceled
-                  example: failed
+                  example: queued
                 - name: kind
                   in: query
                   description: Filter by publication kind
@@ -5199,8 +4806,8 @@ paths:
                   schema:
                     type: string
                     description: Filter by publication kind
-                    example: Dolor magni quidem nihil.
-                  example: Quasi aliquam dolorum.
+                    example: Cum quae rerum in.
+                  example: Magni quidem nihil amet.
                 - name: limit
                   in: query
                   description: Maximum number of units
@@ -5209,9 +4816,9 @@ paths:
                     type: integer
                     description: Maximum number of units
                     default: 20
-                    example: 4866848460127827342
+                    example: 913205022279805252
                     format: int64
-                  example: 5474413411626672641
+                  example: 6195298426543738692
             responses:
                 "200":
                     description: OK response.
@@ -5590,67 +5197,6 @@ paths:
                                       state: succeeded
                                       target: Facere nesciunt sapiente.
                                       unitId: Eligendi nisi dolor aliquid perspiciatis et.
-                                - artifactUrl: Fugit consectetur eveniet voluptates.
-                                  createdAt: "1996-04-06T17:21:42Z"
-                                  digest: Soluta est sit veritatis quia doloremque iure.
-                                  finishedAt: "2001-07-16T19:48:10Z"
-                                  id: Doloremque ducimus.
-                                  kind: Labore vero totam.
-                                  requestedBy: Velit et laudantium.
-                                  state: queued
-                                  steps:
-                                    - attempts: 765605776274853616
-                                      createdAt: "1996-04-14T06:05:27Z"
-                                      dependsOn: Dolorem est non asperiores suscipit.
-                                      dest: Illo quia itaque nisi eius rerum.
-                                      finishedAt: "2002-07-08T07:17:48Z"
-                                      id: Atque nesciunt fugit qui eos quae.
-                                      lastError: Qui in consequatur et illo consectetur voluptate.
-                                      payload: Sit suscipit ipsum.
-                                      result: Et cupiditate.
-                                      startedAt: "2003-01-02T10:52:10Z"
-                                      state: succeeded
-                                      target: Facere nesciunt sapiente.
-                                      unitId: Eligendi nisi dolor aliquid perspiciatis et.
-                                    - attempts: 765605776274853616
-                                      createdAt: "1996-04-14T06:05:27Z"
-                                      dependsOn: Dolorem est non asperiores suscipit.
-                                      dest: Illo quia itaque nisi eius rerum.
-                                      finishedAt: "2002-07-08T07:17:48Z"
-                                      id: Atque nesciunt fugit qui eos quae.
-                                      lastError: Qui in consequatur et illo consectetur voluptate.
-                                      payload: Sit suscipit ipsum.
-                                      result: Et cupiditate.
-                                      startedAt: "2003-01-02T10:52:10Z"
-                                      state: succeeded
-                                      target: Facere nesciunt sapiente.
-                                      unitId: Eligendi nisi dolor aliquid perspiciatis et.
-                                    - attempts: 765605776274853616
-                                      createdAt: "1996-04-14T06:05:27Z"
-                                      dependsOn: Dolorem est non asperiores suscipit.
-                                      dest: Illo quia itaque nisi eius rerum.
-                                      finishedAt: "2002-07-08T07:17:48Z"
-                                      id: Atque nesciunt fugit qui eos quae.
-                                      lastError: Qui in consequatur et illo consectetur voluptate.
-                                      payload: Sit suscipit ipsum.
-                                      result: Et cupiditate.
-                                      startedAt: "2003-01-02T10:52:10Z"
-                                      state: succeeded
-                                      target: Facere nesciunt sapiente.
-                                      unitId: Eligendi nisi dolor aliquid perspiciatis et.
-                                    - attempts: 765605776274853616
-                                      createdAt: "1996-04-14T06:05:27Z"
-                                      dependsOn: Dolorem est non asperiores suscipit.
-                                      dest: Illo quia itaque nisi eius rerum.
-                                      finishedAt: "2002-07-08T07:17:48Z"
-                                      id: Atque nesciunt fugit qui eos quae.
-                                      lastError: Qui in consequatur et illo consectetur voluptate.
-                                      payload: Sit suscipit ipsum.
-                                      result: Et cupiditate.
-                                      startedAt: "2003-01-02T10:52:10Z"
-                                      state: succeeded
-                                      target: Facere nesciunt sapiente.
-                                      unitId: Eligendi nisi dolor aliquid perspiciatis et.
                 "400":
                     description: 'BadRequest: Bad Request'
                     content:
@@ -5684,8 +5230,8 @@ paths:
                   schema:
                     type: string
                     description: Unit id
-                    example: Reiciendis harum sapiente tenetur.
-                  example: Est cum neque laboriosam non repellat cum.
+                    example: Laborum reiciendis.
+                  example: Sapiente tenetur labore est cum neque.
             responses:
                 "200":
                     description: OK response.
@@ -5762,8 +5308,8 @@ paths:
                   schema:
                     type: string
                     description: Unit id
-                    example: Vitae aut aut itaque possimus architecto et.
-                  example: Nam laborum ipsam adipisci non itaque magni.
+                    example: Voluptatum perferendis magni vitae aut.
+                  example: Itaque possimus architecto et autem.
             responses:
                 "202":
                     description: Accepted response.
@@ -5912,7 +5458,7 @@ paths:
                             schema:
                                 type: string
                                 description: request sync result message
-                                example: Dolor dolorem explicabo non.
+                                example: Illum fugiat eum dolor dolorem explicabo non.
                             example: Accusamus fugit aut voluptatem dignissimos quia eaque.
     /api/v2/tidbcloud/tidbx-component-image-builds:
         post:
@@ -6046,40 +5592,40 @@ components:
                 approvalURL:
                     type: string
                     description: Prefilled request form for this binary
-                    example: http://manngreen.name/art
+                    example: http://botsford.biz/luella_moore
                     format: uri
                 component:
                     type: string
-                    example: Quo dignissimos dicta aut et in.
+                    example: Ipsa ab sequi officiis commodi nihil.
                 ociFile:
                     $ref: '#/components/schemas/OciFile'
                 platform:
                     type: string
-                    example: Saepe dolore veniam.
+                    example: Nihil odit sit et ratione minima nobis.
                 sha256OCIFile:
                     $ref: '#/components/schemas/OciFile'
                 sha256URL:
                     type: string
-                    example: http://nader.com/justus
+                    example: http://ruecker.com/margarita.pfeffer
                     format: uri
                 url:
                     type: string
-                    example: http://boyle.name/michaela.champlin
+                    example: http://emmerichkreiger.net/alva.borer
                     format: uri
             example:
-                approvalURL: http://bergstrom.name/tiffany
-                component: Similique vitae.
+                approvalURL: http://nikolauskertzmann.name/louie
+                component: Corrupti deserunt enim veniam neque at dolorum.
                 ociFile:
                     file: Facilis fugiat.
                     repo: Quia tenetur qui.
                     tag: Voluptatum qui quas eum sit doloremque.
-                platform: Doloribus iste.
+                platform: Asperiores et dignissimos iusto omnis.
                 sha256OCIFile:
                     file: Facilis fugiat.
                     repo: Quia tenetur qui.
                     tag: Voluptatum qui quas eum sit doloremque.
-                sha256URL: http://medhurstdenesik.com/sabina.spencer
-                url: http://baumbach.biz/claude
+                sha256URL: http://schmeler.org/orval.nitzsche
+                url: http://hansen.com/gudrun_kohler
         BuildReport:
             type: object
             properties:
@@ -6127,22 +5673,9 @@ components:
                             tag: Voluptatum qui quas eum sit doloremque.
                           sha256URL: http://rippin.org/delilah
                           url: http://boyer.com/maya
-                        - approvalURL: http://kris.net/billie_torphy
-                          component: Architecto voluptas blanditiis voluptas.
-                          ociFile:
-                            file: Facilis fugiat.
-                            repo: Quia tenetur qui.
-                            tag: Voluptatum qui quas eum sit doloremque.
-                          platform: Rem vel sunt ratione quae.
-                          sha256OCIFile:
-                            file: Facilis fugiat.
-                            repo: Quia tenetur qui.
-                            tag: Voluptatum qui quas eum sit doloremque.
-                          sha256URL: http://rippin.org/delilah
-                          url: http://boyer.com/maya
                 gitHash:
                     type: string
-                    example: 6fo
+                    example: jyi
                     maxLength: 40
                 images:
                     type: array
@@ -6167,11 +5700,11 @@ components:
                           url: Quia delectus temporibus voluptatem aut sit.
                 pluginGitHash:
                     type: string
-                    example: or4
+                    example: j9v
                     maxLength: 40
                 printedVersion:
                     type: string
-                    example: Rerum beatae tenetur reprehenderit numquam.
+                    example: Et accusamus id dolores minima et.
             example:
                 binaries:
                     - approvalURL: http://kris.net/billie_torphy
@@ -6200,20 +5733,7 @@ components:
                         tag: Voluptatum qui quas eum sit doloremque.
                       sha256URL: http://rippin.org/delilah
                       url: http://boyer.com/maya
-                    - approvalURL: http://kris.net/billie_torphy
-                      component: Architecto voluptas blanditiis voluptas.
-                      ociFile:
-                        file: Facilis fugiat.
-                        repo: Quia tenetur qui.
-                        tag: Voluptatum qui quas eum sit doloremque.
-                      platform: Rem vel sunt ratione quae.
-                      sha256OCIFile:
-                        file: Facilis fugiat.
-                        repo: Quia tenetur qui.
-                        tag: Voluptatum qui quas eum sit doloremque.
-                      sha256URL: http://rippin.org/delilah
-                      url: http://boyer.com/maya
-                gitHash: dn2
+                gitHash: e1m
                 images:
                     - internalURL: Ipsam et et.
                       platform: Enim illum ratione in dolor exercitationem fugit.
@@ -6227,8 +5747,8 @@ components:
                       platform: Enim illum ratione in dolor exercitationem fugit.
                       syncURL: http://langworthkessler.net/ricky.wuckert
                       url: Quia delectus temporibus voluptatem aut sit.
-                pluginGitHash: mv1
-                printedVersion: Autem animi illo nobis.
+                pluginGitHash: v8j
+                printedVersion: Iusto aut.
         BumpTagForTidbxRequestBody:
             type: object
             properties:
@@ -6279,7 +5799,7 @@ components:
                 datacontenttype:
                     type: string
                     description: Content type of the data value
-                    example: Aut est.
+                    example: Eos laboriosam dolorem omnis et ut.
                 dataschema:
                     type: string
                     description: Identifies the schema that data adheres to
@@ -6315,7 +5835,7 @@ components:
                     duration: 3600
                     status: success
                     version: v6.1.0
-                datacontenttype: Sunt sapiente.
+                datacontenttype: Officiis tempore assumenda assumenda explicabo sapiente.
                 dataschema: https://example.com/registry/schemas/build-event.json
                 id: f81d4fae-7dec-11d0-a765-00a0c91e6bf6
                 source: /jenkins/build
@@ -6362,9 +5882,9 @@ components:
                 artifact_url:
                     type: string
                     description: Full OCI reference of the pushed artifact, including the tag.
-                    example: Cum cum a.
+                    example: Error rerum soluta quaerat et rerum.
             example:
-                artifact_url: Minima cupiditate esse qui voluptatem.
+                artifact_url: Omnis dolores deserunt sit aliquid omnis.
             required:
                 - artifact_url
         DevBuild:
@@ -6372,7 +5892,7 @@ components:
             properties:
                 id:
                     type: integer
-                    example: 1687048623756131213
+                    example: 256513697220211281
                     format: int64
                 meta:
                     $ref: '#/components/schemas/DevBuildMeta'
@@ -6383,7 +5903,7 @@ components:
                 status:
                     $ref: '#/components/schemas/DevBuildStatus'
             example:
-                id: 3916050916439886744
+                id: 8977876312888608373
                 meta:
                     createdAt: "1977-08-03T09:36:51Z"
                     createdBy: clifford@moorefunk.org
@@ -6641,19 +6161,19 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 1548865127612750647
+                    example: 2269960643872815413
                     format: int64
                 field:
                     type: string
                     description: Input field associated with this validation error
-                    example: Autem quis beatae vel dicta sint quisquam.
+                    example: Fugiat quisquam et qui.
                 message:
                     type: string
-                    example: Perferendis eos temporibus.
+                    example: Rerum dolorem totam aut esse fugit sint.
             example:
-                code: 2741630065893999512
-                field: Assumenda quasi harum voluptatibus voluptatum ea consectetur.
-                message: Doloremque illo assumenda.
+                code: 8307423628793089015
+                field: Quis beatae.
+                message: Laudantium sed ea perferendis eos temporibus repudiandae.
             required:
                 - code
                 - message
@@ -6662,24 +6182,23 @@ components:
             properties:
                 image:
                     type: string
-                    example: Dolorum ut.
+                    example: Aut in minima.
                 platforms:
                     type: array
                     items:
                         type: string
-                        example: Est voluptatibus debitis.
+                        example: Ut sit unde sit recusandae.
                     example:
-                        - Nihil nobis consequatur.
-                        - Minima perferendis dolorem sed.
-                        - Soluta facilis.
-                        - Sint recusandae tenetur omnis quo esse.
+                        - Dolores laboriosam amet.
+                        - Reprehenderit modi eligendi nostrum enim quo at.
+                        - Rem eaque aut a.
             example:
-                image: Aut eos molestiae consequatur necessitatibus.
+                image: Officia mollitia.
                 platforms:
-                    - Eveniet ad sed nemo.
-                    - Id harum et.
-                    - Ut magni.
-                    - Unde vitae velit aut.
+                    - Accusamus dolores consequatur.
+                    - Quas ut ut similique at aut.
+                    - Dolores reprehenderit nobis et.
+                    - Repudiandae corrupti iure nam eius dicta corporis.
             required:
                 - image
                 - platforms
@@ -6688,17 +6207,15 @@ components:
             properties:
                 defaultPipelineEngine:
                     type: string
-                    example: Quos minima.
+                    example: Voluptatem occaecati totam fugit doloribus voluptatem.
                 pipelineEngines:
                     type: array
                     items:
                         type: string
-                        example: Quidem ut dignissimos minus qui fugiat dolor.
+                        example: Id iure id molestiae adipisci culpa.
                     example:
-                        - Quasi id minus et cupiditate.
-                        - Assumenda fugiat quod.
-                        - Repellat dolor sint.
-                        - Omnis voluptatem excepturi explicabo consequatur.
+                        - Excepturi quas et quisquam labore.
+                        - Temporibus aut voluptatem.
                 products:
                     type: array
                     items:
@@ -6869,67 +6386,69 @@ components:
                           repositories:
                             - Repellat est facere.
                             - Qui soluta in suscipit illo.
-                        - builderImages:
-                            - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
-                              platforms:
-                                - Voluptatem perspiciatis quia occaecati.
-                                - Modi animi ut ab facere.
-                                - Sint adipisci voluptatum aut id sunt.
-                            - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
-                              platforms:
-                                - Voluptatem perspiciatis quia occaecati.
-                                - Modi animi ut ab facere.
-                                - Sint adipisci voluptatum aut id sunt.
-                          defaultEdition: Qui fugit doloremque est molestias.
-                          defaultPlatform: Cum laborum enim voluptatem architecto.
-                          defaultRepository: Quia perferendis maxime accusamus iusto et omnis.
-                          editionLabels:
-                            Et maxime vero.: In et ut quod omnis.
-                            Repellat sed aut quo ex ullam.: Dolores voluptatem harum.
-                            Sit reiciendis esse architecto quia sit beatae.: Soluta tenetur omnis ullam blanditiis.
-                          editionPlatforms:
-                            Molestiae harum.:
-                                - Praesentium porro sed dolore velit voluptas.
-                                - Officiis sint quia omnis maxime.
-                            Rerum rem.:
-                                - Libero sunt et quaerat saepe.
-                                - Ullam iure.
-                                - Autem quas rerum in consectetur.
-                                - Qui cumque.
-                            Veritatis voluptas unde maiores perspiciatis aperiam atque.:
-                                - Praesentium accusantium neque rerum qui.
-                                - Autem explicabo libero.
-                                - Est id non.
-                                - Corrupti quia fuga consectetur iusto ut sed.
-                          editionRepositories:
-                            Sunt suscipit et.:
-                                - Similique omnis iste.
-                                - Voluptas possimus molestias asperiores porro.
-                                - Ut dolor quia temporibus et.
-                          editions:
-                            - Ut exercitationem consectetur vitae sapiente.
-                            - Earum sint ad incidunt id.
-                            - Cumque laudantium molestiae.
-                            - Odio impedit dicta.
-                          id: Rerum tenetur vero eveniet soluta.
-                          label: Et saepe.
-                          platforms:
-                            - Placeat mollitia est animi sed.
-                            - Vero optio.
-                            - Tempore accusantium odio quibusdam maxime molestias est.
-                            - Sequi doloremque nihil sapiente consequuntur consequuntur quam.
-                          pluginEditions:
-                            - Deleniti eaque expedita porro.
-                            - Inventore veniam eos numquam autem non iure.
-                          repositories:
-                            - Repellat est facere.
-                            - Qui soluta in suscipit illo.
             example:
-                defaultPipelineEngine: Aut repellat.
+                defaultPipelineEngine: Sunt velit fugiat vitae id neque.
                 pipelineEngines:
-                    - Aspernatur perspiciatis.
-                    - Qui ab consequuntur tempore.
+                    - Ut ad hic maxime accusamus facilis.
+                    - Sequi minima modi repellendus repudiandae.
+                    - Officiis natus dolore placeat.
+                    - Inventore possimus perferendis consequuntur id.
                 products:
+                    - builderImages:
+                        - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
+                          platforms:
+                            - Voluptatem perspiciatis quia occaecati.
+                            - Modi animi ut ab facere.
+                            - Sint adipisci voluptatum aut id sunt.
+                        - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
+                          platforms:
+                            - Voluptatem perspiciatis quia occaecati.
+                            - Modi animi ut ab facere.
+                            - Sint adipisci voluptatum aut id sunt.
+                      defaultEdition: Qui fugit doloremque est molestias.
+                      defaultPlatform: Cum laborum enim voluptatem architecto.
+                      defaultRepository: Quia perferendis maxime accusamus iusto et omnis.
+                      editionLabels:
+                        Et maxime vero.: In et ut quod omnis.
+                        Repellat sed aut quo ex ullam.: Dolores voluptatem harum.
+                        Sit reiciendis esse architecto quia sit beatae.: Soluta tenetur omnis ullam blanditiis.
+                      editionPlatforms:
+                        Molestiae harum.:
+                            - Praesentium porro sed dolore velit voluptas.
+                            - Officiis sint quia omnis maxime.
+                        Rerum rem.:
+                            - Libero sunt et quaerat saepe.
+                            - Ullam iure.
+                            - Autem quas rerum in consectetur.
+                            - Qui cumque.
+                        Veritatis voluptas unde maiores perspiciatis aperiam atque.:
+                            - Praesentium accusantium neque rerum qui.
+                            - Autem explicabo libero.
+                            - Est id non.
+                            - Corrupti quia fuga consectetur iusto ut sed.
+                      editionRepositories:
+                        Sunt suscipit et.:
+                            - Similique omnis iste.
+                            - Voluptas possimus molestias asperiores porro.
+                            - Ut dolor quia temporibus et.
+                      editions:
+                        - Ut exercitationem consectetur vitae sapiente.
+                        - Earum sint ad incidunt id.
+                        - Cumque laudantium molestiae.
+                        - Odio impedit dicta.
+                      id: Rerum tenetur vero eveniet soluta.
+                      label: Et saepe.
+                      platforms:
+                        - Placeat mollitia est animi sed.
+                        - Vero optio.
+                        - Tempore accusantium odio quibusdam maxime molestias est.
+                        - Sequi doloremque nihil sapiente consequuntur consequuntur quam.
+                      pluginEditions:
+                        - Deleniti eaque expedita porro.
+                        - Inventore veniam eos numquam autem non iure.
+                      repositories:
+                        - Repellat est facere.
+                        - Qui soluta in suscipit illo.
                     - builderImages:
                         - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
                           platforms:
@@ -7049,14 +6568,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 3506944975565665071
+                    example: 403461640748752173
                     format: int64
                 message:
                     type: string
-                    example: Nobis ut tempore quisquam molestias veniam ipsam.
+                    example: Ea consectetur eos nemo mollitia quis.
             example:
-                code: 6222505600938391923
-                message: Quisquam recusandae culpa non.
+                code: 4172593421823479160
+                message: Rerum tempore eius.
             required:
                 - code
                 - message
@@ -7065,14 +6584,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 3274357888166307370
+                    example: 7554686523831035362
                     format: int64
                 message:
                     type: string
-                    example: Omnis et ut modi.
+                    example: Enim quidem.
             example:
-                code: 8215134490012736579
-                message: Assumenda assumenda explicabo sapiente.
+                code: 9046030356155429297
+                message: Quis illo est dignissimos doloribus inventore similique.
             required:
                 - code
                 - message
@@ -7081,20 +6600,20 @@ components:
             properties:
                 createdAt:
                     type: string
-                    example: "1980-03-19T04:00:27Z"
+                    example: "2005-02-23T17:23:37Z"
                     format: date-time
                 createdBy:
                     type: string
-                    example: hilda@boyer.net
+                    example: oda.mccullough@walsh.biz
                     format: email
                 updatedAt:
                     type: string
-                    example: "1990-09-14T02:36:10Z"
+                    example: "1976-11-24T11:07:28Z"
                     format: date-time
             example:
-                createdAt: "1990-08-25T21:59:18Z"
-                createdBy: trinity.fay@heidenreich.info
-                updatedAt: "2010-11-17T13:20:00Z"
+                createdAt: "2012-08-19T21:49:52Z"
+                createdBy: monserrate_zulauf@block.name
+                updatedAt: "2007-01-18T10:26:21Z"
             required:
                 - createdAt
                 - createdBy
@@ -7104,14 +6623,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 2236440178926815645
+                    example: 7528610962922635213
                     format: int64
                 message:
                     type: string
-                    example: Quidem impedit repudiandae quis.
+                    example: Molestiae nobis ut tempore quisquam molestias veniam.
             example:
-                code: 8775502378656985802
-                message: Dignissimos doloribus inventore similique esse eos.
+                code: 5661596383874433104
+                message: Officia quisquam recusandae culpa.
             required:
                 - code
                 - message
@@ -7120,9 +6639,9 @@ components:
             properties:
                 canRerun:
                     type: boolean
-                    example: true
+                    example: false
             example:
-                canRerun: true
+                canRerun: false
             required:
                 - canRerun
         DevBuildProductCapability:
@@ -7145,108 +6664,106 @@ components:
                             - Sint adipisci voluptatum aut id sunt.
                 defaultEdition:
                     type: string
-                    example: Sunt ducimus suscipit veniam.
+                    example: Sapiente maxime.
                 defaultPlatform:
                     type: string
-                    example: Dicta officiis ratione ea cum qui qui.
+                    example: Ut inventore provident non aperiam.
                 defaultRepository:
                     type: string
-                    example: Qui fuga rerum facere.
+                    example: Qui accusamus labore qui laboriosam.
                 editionLabels:
                     type: object
                     description: Display labels keyed by edition ID
                     example:
-                        Recusandae consequatur modi.: Laboriosam amet.
-                        Reprehenderit modi eligendi nostrum enim quo at.: Rem eaque aut a.
+                        Provident assumenda in id dolorem animi sapiente.: Voluptate voluptatem rem consequatur.
+                        Totam aliquam aut.: Quia minus.
                     additionalProperties:
                         type: string
-                        example: Minima placeat ut sit.
+                        example: Esse quas doloribus.
                 editionPlatforms:
                     type: object
                     description: Platforms available for editions with narrower platform support
                     example:
-                        Ipsum consequatur esse non consequuntur.:
-                            - Dolorum ut.
-                            - A dolorem.
-                        Perferendis tenetur ut nesciunt in in quis.:
-                            - Quas doloribus hic.
-                            - Provident assumenda in id dolorem animi sapiente.
+                        Nostrum ex consectetur officia alias.:
+                            - Molestiae sed amet veritatis illo.
+                            - Perspiciatis eaque nisi vitae sunt ducimus.
+                            - Veniam quasi dicta officiis ratione ea cum.
                     additionalProperties:
                         type: array
                         items:
                             type: string
-                            example: Ut veritatis beatae doloremque.
+                            example: Et culpa temporibus omnis.
                         example:
-                            - Qui ut et aut.
-                            - Eaque voluptates rerum.
-                            - Omnis maxime incidunt.
+                            - Molestiae harum sit illum aut.
+                            - Saepe dignissimos corrupti aut inventore.
+                            - Cupiditate ut similique.
                 editionRepositories:
                     type: object
                     description: Source repositories that replace the product list for an edition, default first
                     example:
-                        Provident nostrum ex.:
-                            - Alias praesentium nesciunt molestiae.
-                            - Amet veritatis illo quo perspiciatis eaque nisi.
-                        Quidem recusandae.:
-                            - Culpa temporibus omnis reprehenderit.
-                            - Molestiae harum sit illum aut.
-                            - Saepe dignissimos corrupti aut inventore.
-                            - Cupiditate ut similique.
+                        Ea aliquam et.:
+                            - Minima eos.
+                            - Sint nemo aut sunt consequuntur ipsum voluptatum.
+                            - Occaecati placeat est.
+                        Sint est.:
+                            - Officiis et.
+                            - Amet eius ut.
+                            - Iusto ea non et numquam cumque distinctio.
+                        Sunt illum molestiae magnam sapiente dolor.:
+                            - Molestias accusantium autem ea accusamus.
+                            - Ex aperiam laborum voluptates repellendus impedit esse.
+                            - Quod ullam aut ipsum.
+                            - Alias nihil et fugit laborum.
                     additionalProperties:
                         type: array
                         items:
                             type: string
-                            example: Voluptate voluptatem rem consequatur.
+                            example: Qui aut qui fuga rerum facere.
                         example:
-                            - Aliquam aut ut quia.
-                            - Est est debitis aperiam ad voluptatibus voluptate.
-                            - Optio aut alias cupiditate saepe ratione non.
+                            - Optio amet non adipisci.
+                            - Facere possimus illum eos consequatur.
+                            - Nulla odit quia.
                 editions:
                     type: array
                     items:
                         type: string
-                        example: Saepe vel illum aspernatur eius.
+                        example: Aut quod eaque voluptates rerum.
                     example:
-                        - Corrupti rerum ab qui quo.
-                        - Eum qui deserunt hic eum.
-                        - Velit accusantium enim libero ab.
-                        - Sunt aut.
+                        - Maxime incidunt et in ipsum consequatur esse.
+                        - Consequuntur velit nostrum.
+                        - Ut culpa a dolorem assumenda perferendis.
+                        - Ut nesciunt in in quis.
                 id:
                     type: string
-                    example: Cumque a molestiae quod.
+                    example: Ut veritatis beatae doloremque.
                 label:
                     type: string
-                    example: Voluptates aut distinctio nihil.
+                    example: Labore qui ut.
                 platforms:
                     type: array
                     items:
                         type: string
-                        example: Officia mollitia.
+                        example: Est debitis aperiam ad voluptatibus voluptate.
                     example:
-                        - Accusamus dolores consequatur.
-                        - Quas ut ut similique at aut.
-                        - Dolores reprehenderit nobis et.
-                        - Repudiandae corrupti iure nam eius dicta corporis.
+                        - Aut alias cupiditate saepe ratione non laborum.
+                        - Quidem recusandae.
                 pluginEditions:
                     type: array
                     items:
                         type: string
-                        example: Nemo aut sunt consequuntur ipsum voluptatum non.
+                        example: Quas laboriosam at.
                     example:
-                        - Est perspiciatis.
-                        - Est delectus fugiat officiis et vel amet.
-                        - Ut aut iusto ea non.
+                        - Porro in non voluptatem non debitis eligendi.
+                        - Sunt non non ullam.
                 repositories:
                     type: array
                     items:
                         type: string
-                        example: Minus optio amet non adipisci non.
+                        example: Sunt optio.
                     description: Product source repositories in default-first order
                     example:
-                        - Illum eos consequatur aut.
-                        - Odit quia.
-                        - Ea ea aliquam.
-                        - Inventore et minima eos ut.
+                        - Maiores autem repellendus beatae repellat sed qui.
+                        - Facere numquam et quibusdam molestiae qui.
             example:
                 builderImages:
                     - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
@@ -7259,53 +6776,40 @@ components:
                         - Voluptatem perspiciatis quia occaecati.
                         - Modi animi ut ab facere.
                         - Sint adipisci voluptatum aut id sunt.
-                    - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
-                      platforms:
-                        - Voluptatem perspiciatis quia occaecati.
-                        - Modi animi ut ab facere.
-                        - Sint adipisci voluptatum aut id sunt.
-                    - image: Aspernatur facilis laboriosam omnis sit consequuntur qui.
-                      platforms:
-                        - Voluptatem perspiciatis quia occaecati.
-                        - Modi animi ut ab facere.
-                        - Sint adipisci voluptatum aut id sunt.
-                defaultEdition: Veniam repellendus amet molestiae.
-                defaultPlatform: Eos est ut.
-                defaultRepository: Voluptate velit modi sequi.
+                defaultEdition: Assumenda fugiat quod.
+                defaultPlatform: Repellat dolor sint.
+                defaultRepository: Omnis voluptatem excepturi explicabo consequatur.
                 editionLabels:
-                    Maxime nulla ut inventore.: Non aperiam ab qui accusamus.
-                    Numquam et quibusdam molestiae qui ipsa.: Laboriosam at rerum at porro in non.
-                    Qui laboriosam adipisci sunt optio tenetur distinctio.: Autem repellendus beatae repellat sed qui eligendi.
+                    Distinctio impedit rerum eveniet saepe.: Laboriosam nihil eaque.
+                    Nobis consequatur dolor.: Labore ab id sed est rerum quae.
                 editionPlatforms:
-                    Quod ab officiis enim sit.:
-                        - Recusandae est alias.
-                        - Maxime iusto odio ut exercitationem.
+                    Voluptate velit modi sequi.:
+                        - Quo alias eum.
+                        - Aliquam voluptates voluptas vel.
+                        - Sit ut et et nesciunt aut.
                 editionRepositories:
-                    Distinctio impedit rerum eveniet saepe.:
-                        - Nihil eaque nemo nobis consequatur.
-                        - Quam labore ab id.
-                    Est rerum quae repudiandae laborum sunt voluptas.:
-                        - Est similique.
-                        - Sed dolore perspiciatis in aliquid.
-                        - Nihil nisi molestiae molestiae dolorem fuga non.
+                    Sunt suscipit earum molestiae tempora.:
+                        - Tenetur quae placeat facere eum nobis.
+                        - Ut dignissimos minus qui fugiat dolor et.
+                        - Quasi id minus et cupiditate.
                 editions:
-                    - Molestias accusantium autem ea accusamus.
-                    - Ex aperiam laborum voluptates repellendus impedit esse.
-                    - Quod ullam aut ipsum.
-                    - Alias nihil et fugit laborum.
-                id: Cumque distinctio et sunt.
-                label: Molestiae magnam sapiente dolor.
+                    - Recusandae est alias.
+                    - Maxime iusto odio ut exercitationem.
+                id: Iusto recusandae odio et.
+                label: Quod ab officiis enim sit.
                 platforms:
-                    - Debitis eligendi.
-                    - Sunt non non ullam.
-                    - Est iusto recusandae odio.
+                    - Sunt voluptas asperiores sit est similique quia.
+                    - Dolore perspiciatis in aliquid at nihil nisi.
+                    - Molestiae dolorem fuga non possimus veniam.
+                    - Amet molestiae molestiae eos est.
                 pluginEditions:
-                    - Sunt suscipit earum molestiae tempora.
-                    - A tenetur quae placeat.
+                    - Maiores voluptas a nisi expedita aut.
+                    - Ea quia tenetur.
                 repositories:
-                    - Quo alias eum.
-                    - Aliquam voluptates voluptas vel.
-                    - Sit ut et et nesciunt aut.
+                    - Minima facere voluptas id aspernatur perspiciatis error.
+                    - Ab consequuntur tempore.
+                    - Aut repellat.
+                    - Ullam cum aut tempore quidem iure tenetur.
             required:
                 - id
                 - label
@@ -7318,13 +6822,13 @@ components:
             properties:
                 buildEnv:
                     type: string
-                    example: Facilis ut ut sint reprehenderit omnis.
+                    example: Consequatur quaerat et harum qui.
                 builderImg:
                     type: string
-                    example: Quidem dolor aut incidunt.
+                    example: Omnis iure accusantium maxime accusantium velit quaerat.
                 edition:
                     type: string
-                    example: enterprise
+                    example: failpoint
                     enum:
                         - enterprise
                         - community
@@ -7337,16 +6841,16 @@ components:
                 features:
                     type: string
                     description: '[Deprecated] use buildEnv for custom features'
-                    example: Earum ut corrupti officiis.
+                    example: Et accusamus non earum et nihil.
                 gitHash:
                     type: string
-                    example: Enim deleniti culpa quia rem.
+                    example: Nemo magni earum.
                 gitRef:
                     type: string
-                    example: Qui non.
+                    example: Et quia cum impedit voluptate illum.
                 githubRepo:
                     type: string
-                    example: Est quis quam ipsum hic.
+                    example: Accusantium placeat ex repudiandae aut labore tempora.
                 isHotfix:
                     type: boolean
                     description: Deprecated compatibility input; use scenario instead
@@ -7356,14 +6860,14 @@ components:
                     example: true
                 pipelineEngine:
                     type: string
-                    example: jenkins
+                    example: tekton
                     enum:
                         - jenkins
                         - tekton
                 platform:
                     type: string
                     default: linux
-                    example: linux/amd64
+                    example: all
                     enum:
                         - all
                         - linux
@@ -7374,10 +6878,10 @@ components:
                         - darwin/arm64
                 pluginGitRef:
                     type: string
-                    example: Nemo itaque quia non.
+                    example: Praesentium eius.
                 product:
                     type: string
-                    example: tidb-operator
+                    example: drainer
                     enum:
                         - dm
                         - enterprise-plugin
@@ -7406,14 +6910,14 @@ components:
                         - qdrant-on-tidb
                 productBaseImg:
                     type: string
-                    example: Velit non qui corporis libero.
+                    example: Autem sit.
                 productDockerfile:
                     type: string
-                    example: Id voluptatibus nostrum laudantium.
+                    example: Molestiae alias eveniet quod qui repellat.
                 scenario:
                     type: string
                     description: Build scenario
-                    example: dev
+                    example: refresh
                     enum:
                         - dev
                         - hotfix
@@ -7421,29 +6925,29 @@ components:
                         - refresh
                 targetImg:
                     type: string
-                    example: Rerum illo aspernatur tempora.
+                    example: Qui eius cumque velit a et.
                 version:
                     type: string
-                    example: Nihil corrupti voluptatibus.
+                    example: Magnam aut ut cum.
             example:
-                buildEnv: Iure minus et iure.
-                builderImg: Soluta et tempore libero occaecati aut magni.
-                edition: community
-                features: Quaerat et harum.
-                gitHash: Maxime accusantium.
-                gitRef: Et omnis iure.
-                githubRepo: Quaerat autem.
-                isHotfix: false
+                buildEnv: Veniam sunt officia provident earum.
+                builderImg: Fuga atque sit voluptates et voluptate.
+                edition: nextgen
+                features: Sed aliquid quia dolores omnis.
+                gitHash: Doloribus soluta rem culpa in beatae saepe.
+                gitRef: Modi necessitatibus.
+                githubRepo: Dicta autem omnis et et a.
+                isHotfix: true
                 isPushGCR: false
                 pipelineEngine: tekton
-                platform: darwin/arm64
-                pluginGitRef: Earum et nihil omnis et quia.
-                product: dm
-                productBaseImg: Voluptate illum esse nemo magni earum qui.
-                productDockerfile: Placeat ex.
+                platform: linux
+                pluginGitRef: Sed voluptatum eveniet quis quia voluptates excepturi.
+                product: tidb-dashboard
+                productBaseImg: Numquam quo mollitia.
+                productDockerfile: Praesentium id quis.
                 scenario: dev
-                targetImg: Aut labore tempora rerum voluptas accusantium est.
-                version: Praesentium eius.
+                targetImg: Aut ex quibusdam placeat pariatur itaque.
+                version: Omnis soluta odio a quaerat quo.
             required:
                 - product
                 - edition
@@ -7455,29 +6959,27 @@ components:
                     $ref: '#/components/schemas/BuildReport'
                 errMsg:
                     type: string
-                    example: Sit aspernatur quo.
+                    example: Aut eligendi et itaque.
                 pipelineEndAt:
                     type: string
-                    example: "1985-10-08T02:04:00Z"
+                    example: "1993-05-11T00:47:50Z"
                     format: date-time
                 pipelineStartAt:
                     type: string
-                    example: "1984-04-10T20:38:32Z"
+                    example: "2015-01-28T19:37:28Z"
                     format: date-time
                 pipelineViewURLs:
                     type: array
                     items:
                         type: string
-                        example: http://bayerlesch.org/leila
+                        example: http://luettgenjaskolski.info/corbin
                         format: uri
                     example:
-                        - http://reichert.info/kayley_feest
-                        - http://balistrerikris.name/mandy.buckridge
-                        - http://ziemeheathcote.net/karson_ullrich
-                        - http://okeefe.net/royce.schaden
+                        - http://walshkrajcik.biz/johanna_schuppe
+                        - http://corwin.biz/geraldine.cronin
                 status:
                     type: string
-                    example: ABORTED
+                    example: PROCESSING
                     enum:
                         - PENDING
                         - PROCESSING
@@ -7536,14 +7038,13 @@ components:
                           url: Quia delectus temporibus voluptatem aut sit.
                     pluginGitHash: d9y
                     printedVersion: Qui natus quisquam consequatur porro.
-                errMsg: Architecto quo fugit quia voluptate aut provident.
-                pipelineEndAt: "1975-12-27T18:53:48Z"
-                pipelineStartAt: "1998-04-19T11:35:06Z"
+                errMsg: Tenetur qui consequatur.
+                pipelineEndAt: "1990-06-06T23:42:06Z"
+                pipelineStartAt: "1972-11-11T18:56:40Z"
                 pipelineViewURLs:
-                    - http://blanda.org/noel
-                    - http://mosciskiboyle.net/angus
-                    - http://johnston.name/esteban.kovacek
-                    - http://hudson.com/alicia
+                    - http://wilderman.net/stephany_wisoky
+                    - http://eichmannroob.org/kory.schumm
+                    - http://cummings.org/finn
                 status: ABORTED
                 tektonStatus:
                     pipelines:
@@ -7718,14 +7219,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 6028493467330183708
+                    example: 2379053848024177576
                     format: int64
                 message:
                     type: string
-                    example: Mollitia quis repellat.
+                    example: Sint quisquam ex officiis doloremque.
             example:
-                code: 4340318763006643281
-                message: Tempore eius et.
+                code: 8886025435201737321
+                message: Non assumenda quasi harum.
             required:
                 - code
                 - message
@@ -7734,14 +7235,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 238790154090185218
+                    example: 1784061591684875632
                     format: int64
                 message:
                     type: string
-                    example: Explicabo sit et sit ut.
+                    example: Rerum quia.
             example:
-                code: 9019068338785396356
-                message: Doloribus dolores adipisci et.
+                code: 4781029026069373777
+                message: Doloremque voluptatem eos et.
             required:
                 - code
                 - message
@@ -7750,14 +7251,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 2115223984424584755
+                    example: 5117953324311872699
                     format: int64
                 message:
                     type: string
-                    example: Architecto rerum rerum amet veniam qui exercitationem.
+                    example: At qui quidem quibusdam sit.
             example:
-                code: 2269960643872815413
-                message: Rerum dolorem totam aut esse fugit sint.
+                code: 3763747199602427509
+                message: Et sit ut non aut doloribus.
             required:
                 - code
                 - message
@@ -7766,14 +7267,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 752338247743960630
+                    example: 2585562625977176637
                     format: int64
                 message:
                     type: string
-                    example: Quisquam et.
+                    example: Et ipsam quis architecto rerum.
             example:
-                code: 2484057100785129600
-                message: Aperiam laudantium.
+                code: 8947506685301874869
+                message: Veniam qui exercitationem.
             required:
                 - code
                 - message
@@ -7820,23 +7321,23 @@ components:
             properties:
                 internalURL:
                     type: string
-                    example: Doloribus est mollitia voluptate facilis.
+                    example: Velit quibusdam iusto velit minima odit et.
                 platform:
                     type: string
-                    example: Id sed.
+                    example: Est voluptate sequi.
                 syncURL:
                     type: string
                     description: Image sync form for this image reference
-                    example: http://toy.net/marques_wilkinson
+                    example: http://feestweimann.info/una
                     format: uri
                 url:
                     type: string
-                    example: Possimus ut similique ea cum aut nam.
+                    example: Animi illo.
             example:
-                internalURL: Consequatur id officiis sed.
-                platform: Aliquid sit voluptas dignissimos iste.
-                syncURL: http://bergnaum.info/jarvis
-                url: Eveniet non aut totam laborum.
+                internalURL: Odio cum maxime tempore aliquid.
+                platform: Et aspernatur nostrum.
+                syncURL: http://kuhic.net/kyler
+                url: Porro fugit voluptas.
             required:
                 - platform
                 - url
@@ -7845,13 +7346,13 @@ components:
             properties:
                 source:
                     type: string
-                    example: Minus exercitationem qui nobis dicta sed qui.
+                    example: Minima ut dicta.
                 target:
                     type: string
-                    example: Maxime iste eaque similique voluptatum.
+                    example: Sint repudiandae culpa.
             example:
-                source: Et ut nam sed.
-                target: Maiores enim vero.
+                source: Minus fugit.
+                target: Doloremque magni suscipit tenetur molestias.
             required:
                 - source
                 - target
@@ -7860,36 +7361,36 @@ components:
             properties:
                 createdAt:
                     type: string
-                    example: "1987-06-23T22:34:09Z"
+                    example: "2013-01-06T16:59:56Z"
                     format: date-time
                 errorMessage:
                     type: string
-                    example: Vel aliquid saepe dolorum aut sint accusantium.
+                    example: Voluptatem hic.
                 id:
                     type: integer
-                    example: 8491379949644061661
+                    example: 9204666051228334005
                     format: int64
                 source:
                     type: string
-                    example: Consequatur est magni commodi temporibus provident aut.
+                    example: Minus porro sit veniam pariatur dolorem.
                 status:
                     type: string
-                    example: Repellat velit quibusdam aut assumenda assumenda dolorem.
+                    example: Amet tempore est pariatur.
                 target:
                     type: string
-                    example: Quo perspiciatis accusamus qui.
+                    example: Deserunt quia harum.
                 updatedAt:
                     type: string
-                    example: "2001-10-05T21:48:57Z"
+                    example: "1974-01-27T22:04:07Z"
                     format: date-time
             example:
-                createdAt: "1971-08-01T16:08:53Z"
-                errorMessage: Consequatur architecto consectetur.
-                id: 4998576898738970409
-                source: Est voluptas.
-                status: Vel nihil commodi rem eum a.
-                target: Atque sit.
-                updatedAt: "2010-05-19T09:34:35Z"
+                createdAt: "2008-10-31T12:38:19Z"
+                errorMessage: Et voluptates modi aut dolorem.
+                id: 911658070650595909
+                source: Molestiae veniam ut unde quidem.
+                status: Modi beatae laboriosam enim minima.
+                target: Excepturi maiores animi qui aut illo non.
+                updatedAt: "2003-09-03T21:22:40Z"
             required:
                 - id
                 - source
@@ -7920,23 +7421,22 @@ components:
                     type: array
                     items:
                         type: string
-                        example: Quibusdam iusto velit.
+                        example: Distinctio nobis ipsam.
                     example:
-                        - Et blanditiis quia expedita consequatur ipsam et.
-                        - Et sunt quia sed explicabo iusto.
-                        - Quia architecto.
+                        - Veniam a et.
+                        - Quisquam nam dolores provident voluptatem.
                 repo:
                     type: string
-                    example: Sed voluptatum molestias error exercitationem aut ea.
+                    example: Suscipit voluptates et.
                 tag:
                     type: string
-                    example: Vel officia.
+                    example: Alias cupiditate et consectetur veritatis praesentium.
             example:
                 files:
-                    - Laudantium aperiam nihil deleniti et.
-                    - Libero nobis dolorum doloremque ipsum voluptas.
-                repo: Accusantium rerum velit.
-                tag: Autem eveniet alias non exercitationem reiciendis ex.
+                    - Voluptas molestiae ut.
+                    - Consequatur fuga voluptatem.
+                repo: Est doloremque.
+                tag: Doloremque labore et omnis ea.
             required:
                 - files
                 - repo
@@ -7946,17 +7446,17 @@ components:
             properties:
                 file:
                     type: string
-                    example: Repellendus autem sit qui molestiae alias.
+                    example: Dicta aut et in qui saepe dolore.
                 repo:
                     type: string
-                    example: Quod qui repellat.
+                    example: Voluptatem autem esse laboriosam praesentium laudantium.
                 tag:
                     type: string
-                    example: Qui eius cumque velit a et.
+                    example: Quam ut aut amet.
             example:
-                file: Magnam aut ut cum.
-                repo: Veniam sunt officia provident earum.
-                tag: Fuga atque sit voluptates et voluptate.
+                file: Quas cum voluptas in quo et doloribus.
+                repo: Dolores natus similique voluptas quidem enim laboriosam.
+                tag: Qui ut earum ut laboriosam.
             required:
                 - file
                 - repo
@@ -7966,14 +7466,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 1196906929663354703
+                    example: 4916114933886403918
                     format: int64
                 message:
                     type: string
-                    example: Consequatur reprehenderit autem quaerat veniam itaque.
+                    example: Laboriosam error.
             example:
-                code: 4057780455268524253
-                message: Incidunt illum omnis molestiae.
+                code: 4081972973253175866
+                message: Eum animi.
             required:
                 - code
                 - message
@@ -7982,14 +7482,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 4756087425396788215
+                    example: 6578156617929767186
                     format: int64
                 message:
                     type: string
-                    example: Omnis consectetur tenetur.
+                    example: Sequi cupiditate voluptas molestias porro.
             example:
-                code: 657752071013751533
-                message: Voluptatem vel et qui quia similique.
+                code: 6405161333276848816
+                message: Modi sequi quasi.
             required:
                 - code
                 - message
@@ -7998,30 +7498,30 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 9012483929176866255
+                    example: 8560096801621413065
                     format: int64
                 existingDigest:
                     type: string
-                    example: Doloremque culpa et.
+                    example: Vel et qui quia.
                 existingUnitId:
                     type: string
-                    example: Ipsam illo velit tenetur quia exercitationem sed.
+                    example: Reprehenderit non quae commodi enim nulla.
                 message:
                     type: string
-                    example: Est rerum unde est.
+                    example: Facilis beatae.
                 newDigest:
                     type: string
-                    example: Iure consequatur vitae voluptatem et quod error.
+                    example: Eligendi sequi est rerum unde.
                 version:
                     type: string
-                    example: Non quae commodi enim nulla id.
+                    example: Voluptates omnis consectetur tenetur excepturi ex.
             example:
-                code: 530453547416223293
-                existingDigest: Explicabo architecto eum ratione dolores autem.
-                existingUnitId: Enim earum modi molestias quia eaque.
-                message: Incidunt molestias.
-                newDigest: Et non eveniet qui facere non.
-                version: Inventore natus quaerat nihil voluptatem cupiditate quas.
+                code: 5723290943877110908
+                existingDigest: Ipsam illo velit tenetur quia exercitationem sed.
+                existingUnitId: Nihil voluptatem cupiditate quas recusandae explicabo.
+                message: Doloremque culpa et.
+                newDigest: Tenetur incidunt molestias optio inventore natus.
+                version: Iure consequatur vitae voluptatem et quod error.
             required:
                 - code
                 - message
@@ -8031,27 +7531,27 @@ components:
                 artifactUrl:
                     type: string
                     description: Image reference, for example us-docker.pkg.dev/hub/pingcap/ticdc/image:v8.5.0
-                    example: Optio dolores eius.
+                    example: Quis consequatur non recusandae odit ad.
                 image:
                     type: string
                     description: Alias of artifactUrl; keeps the Tekton task parameter name working
-                    example: Reprehenderit error rerum soluta quaerat et rerum.
+                    example: Eos iure enim soluta perspiciatis voluptatem.
             example:
-                artifactUrl: Omnis dolores deserunt sit aliquid omnis.
-                image: Nostrum ullam sequi temporibus aperiam maxime.
+                artifactUrl: Dolor omnis laborum quia voluptas.
+                image: Natus optio dolores eius.
         PublishInternalServerError:
             type: object
             properties:
                 code:
                     type: integer
-                    example: 5806074688976417854
+                    example: 3060304260770287798
                     format: int64
                 message:
                     type: string
-                    example: Eos consequuntur excepturi rerum natus.
+                    example: Ut vero.
             example:
-                code: 2853550280170739830
-                message: Consectetur excepturi aut eaque hic quasi.
+                code: 228042801020313762
+                message: Illum omnis omnis quia corrupti consequatur reprehenderit.
             required:
                 - code
                 - message
@@ -8060,14 +7560,14 @@ components:
             properties:
                 code:
                     type: integer
-                    example: 46489219086964775
+                    example: 366744419884383370
                     format: int64
                 message:
                     type: string
-                    example: Sit veritatis eum animi placeat sint ut.
+                    example: Ratione dolores autem asperiores et non eveniet.
             example:
-                code: 1168527748988100471
-                message: Blanditiis illum omnis omnis.
+                code: 1287625134316825517
+                message: Non et enim earum modi molestias.
             required:
                 - code
                 - message
@@ -8077,45 +7577,45 @@ components:
                 attempts:
                     type: integer
                     description: Claim attempts
-                    example: 7181849475191600807
+                    example: 1068724791573241160
                     format: int64
                 createdAt:
                     type: string
-                    example: "2007-11-15T12:59:44Z"
+                    example: "2010-02-28T04:40:11Z"
                     format: date-time
                 dependsOn:
                     type: string
                     description: Previous step of the same unit, when ordered
-                    example: Ullam quaerat quia.
+                    example: Assumenda doloremque recusandae sed minima sunt aut.
                 dest:
                     type: string
                     description: Destination repository inside the target
-                    example: Dolorem distinctio.
+                    example: Sed dolor inventore asperiores voluptatibus blanditiis quae.
                 finishedAt:
                     type: string
-                    example: "2013-03-22T21:38:30Z"
+                    example: "1971-01-06T11:25:13Z"
                     format: date-time
                 id:
                     type: string
                     description: Step id
-                    example: Et blanditiis sed assumenda doloribus.
+                    example: Voluptas excepturi eius et assumenda tempore.
                 lastError:
                     type: string
                     description: Last failure message
-                    example: In facilis aperiam.
+                    example: Ut ullam quaerat quia.
                 payload:
                     description: Full execution parameters
-                    example: Rerum assumenda quas et quia eum.
+                    example: Laudantium neque.
                 result:
                     description: Execution outcome, when the step finished
-                    example: Neque quia doloremque est.
+                    example: Facilis aperiam corrupti rerum.
                 startedAt:
                     type: string
-                    example: "2003-09-04T15:44:27Z"
+                    example: "2009-01-19T02:55:14Z"
                     format: date-time
                 state:
                     type: string
-                    example: pending
+                    example: skipped
                     enum:
                         - blocked
                         - pending
@@ -8126,26 +7626,26 @@ components:
                 target:
                     type: string
                     description: 'Claim shard: registry host, or mirror name for TiUP'
-                    example: Assumenda doloremque recusandae sed minima sunt aut.
+                    example: Et blanditiis sed assumenda doloribus.
                 unitId:
                     type: string
                     description: Owning unit id
-                    example: Sed dolor inventore asperiores voluptatibus blanditiis quae.
+                    example: Aut voluptatem aut vero exercitationem in.
             description: One destination of a publication unit.
             example:
-                attempts: 3486869734612051780
-                createdAt: "2014-02-27T18:49:26Z"
-                dependsOn: Et aliquam doloribus excepturi aliquam facilis et.
-                dest: Reprehenderit qui qui quas rerum.
-                finishedAt: "2015-01-13T09:56:27Z"
-                id: Aperiam et culpa in adipisci quisquam possimus.
-                lastError: Ut molestiae sit molestiae quas.
-                payload: Impedit sit quo illo.
-                result: Dolorem iure.
-                startedAt: "1989-04-01T03:25:38Z"
+                attempts: 7528020229888636027
+                createdAt: "2014-06-10T13:12:59Z"
+                dependsOn: Ad aut incidunt.
+                dest: Accusamus sit sint dolores delectus.
+                finishedAt: "1999-08-03T09:12:16Z"
+                id: Nobis est reiciendis.
+                lastError: Qui qui quas rerum labore et.
+                payload: Doloribus excepturi.
+                result: Facilis et.
+                startedAt: "1974-07-22T00:52:33Z"
                 state: blocked
-                target: Ad aut incidunt.
-                unitId: Accusamus sit sint dolores delectus.
+                target: Aperiam et culpa in adipisci quisquam possimus.
+                unitId: Adipisci ut est recusandae.
             required:
                 - id
                 - unitId
@@ -8157,34 +7657,34 @@ components:
                 artifactUrl:
                     type: string
                     description: Source artifact reference
-                    example: Quidem quisquam.
+                    example: Aliquam totam.
                 createdAt:
                     type: string
-                    example: "1981-08-08T21:43:17Z"
+                    example: "1998-02-18T09:01:40Z"
                     format: date-time
                 digest:
                     type: string
                     description: Source digest pinned at planning time
-                    example: Asperiores odio inventore eligendi impedit.
+                    example: Exercitationem officia aut exercitationem dolor labore.
                 finishedAt:
                     type: string
-                    example: "1971-09-02T20:37:07Z"
+                    example: "1986-11-02T11:17:33Z"
                     format: date-time
                 id:
                     type: string
                     description: Unit id; this is the request id returned to callers
-                    example: Exercitationem dolor labore quam sed.
+                    example: Sunt enim ut aut earum sint.
                 kind:
                     type: string
                     description: Publication kind, for example image_copy
-                    example: Veritatis non impedit earum ducimus ipsum.
+                    example: Sint sequi.
                 requestedBy:
                     type: string
                     description: Caller identity, when known
-                    example: Recusandae non recusandae omnis.
+                    example: Libero veritatis non impedit earum ducimus ipsum.
                 state:
                     type: string
-                    example: failed
+                    example: running
                     enum:
                         - queued
                         - running
@@ -8223,17 +7723,43 @@ components:
                           state: blocked
                           target: Corrupti autem iste.
                           unitId: Delectus dolore libero aut.
+                        - attempts: 8470084899652537918
+                          createdAt: "2006-11-27T13:36:30Z"
+                          dependsOn: At sequi error quo aut molestiae debitis.
+                          dest: Voluptate debitis.
+                          finishedAt: "1997-04-20T15:53:44Z"
+                          id: Esse aut.
+                          lastError: Sunt a perspiciatis ratione minus sunt voluptas.
+                          payload: Quae quisquam.
+                          result: Tempora debitis dolore explicabo repellendus et error.
+                          startedAt: "2011-08-13T05:09:19Z"
+                          state: blocked
+                          target: Corrupti autem iste.
+                          unitId: Delectus dolore libero aut.
             description: One publication intent and the state of every destination.
             example:
-                artifactUrl: Facere et eveniet unde libero at.
-                createdAt: "1973-08-03T18:25:33Z"
-                digest: Sit quia tenetur voluptatum minus sint consectetur.
-                finishedAt: "1989-12-15T04:56:26Z"
-                id: Voluptates ratione iusto et necessitatibus ratione.
-                kind: Vel corporis quas cupiditate veritatis.
-                requestedBy: Dicta nulla consectetur itaque similique.
+                artifactUrl: Voluptates ratione iusto et necessitatibus ratione.
+                createdAt: "1978-04-05T20:54:58Z"
+                digest: Vel corporis quas cupiditate veritatis.
+                finishedAt: "1987-04-18T08:06:12Z"
+                id: Numquam corporis totam earum rerum quisquam perferendis.
+                kind: Illo alias aliquam iste molestiae.
+                requestedBy: Facere et eveniet unde libero at.
                 state: failed
                 steps:
+                    - attempts: 8470084899652537918
+                      createdAt: "2006-11-27T13:36:30Z"
+                      dependsOn: At sequi error quo aut molestiae debitis.
+                      dest: Voluptate debitis.
+                      finishedAt: "1997-04-20T15:53:44Z"
+                      id: Esse aut.
+                      lastError: Sunt a perspiciatis ratione minus sunt voluptas.
+                      payload: Quae quisquam.
+                      result: Tempora debitis dolore explicabo repellendus et error.
+                      startedAt: "2011-08-13T05:09:19Z"
+                      state: blocked
+                      target: Corrupti autem iste.
+                      unitId: Delectus dolore libero aut.
                     - attempts: 8470084899652537918
                       createdAt: "2006-11-27T13:36:30Z"
                       dependsOn: At sequi error quo aut molestiae debitis.
@@ -8291,6 +7817,8 @@ components:
                     example:
                         - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
                         - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
+                        - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
+                        - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
                 stage:
                     type: string
                     description: env stage
@@ -8302,6 +7830,8 @@ components:
                 images:
                     - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
                     - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
+                    - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
+                    - us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31
                 stage: dev
             required:
                 - stage
@@ -8311,23 +7841,23 @@ components:
             properties:
                 artifact_url:
                     type: string
-                    example: Quam eveniet.
+                    example: Molestias quam eveniet provident alias magni quo.
                 tiup_mirror:
                     type: string
                     description: '`staging` is http://tiup.pingcap.net:8988, `prod` is http://tiup.pingcap.net:8987.'
                     default: staging
-                    example: staging
+                    example: prod
                     enum:
                         - staging
                         - prod
                 version:
                     type: string
                     description: Force the published version instead of the artifact's own.
-                    example: Magni quo.
+                    example: Consequatur sit quae qui molestias asperiores.
             example:
-                artifact_url: Rerum consequatur sit.
+                artifact_url: Laborum quis.
                 tiup_mirror: staging
-                version: Molestias asperiores eaque laborum quis aliquid omnis.
+                version: A quia porro inventore quo.
             required:
                 - artifact_url
                 - tiup_mirror
@@ -8336,7 +7866,7 @@ components:
             properties:
                 endAt:
                     type: string
-                    example: "1993-02-19T16:47:00Z"
+                    example: "1974-01-28T09:45:50Z"
                     format: date-time
                 images:
                     type: array
@@ -8353,10 +7883,10 @@ components:
                           url: Quia delectus temporibus voluptatem aut sit.
                 name:
                     type: string
-                    example: Aut dicta iusto velit et aspernatur.
+                    example: Iste autem dolorem vel in dolor.
                 namespace:
                     type: string
-                    example: Sit porro.
+                    example: Accusantium quos id ab.
                 ociArtifacts:
                     type: array
                     items:
@@ -8378,10 +7908,10 @@ components:
                           tag: Commodi culpa necessitatibus in eum qui.
                 platform:
                     type: string
-                    example: Aliquam consequatur.
+                    example: Molestias tempora quae at aut eligendi.
                 startAt:
                     type: string
-                    example: "2013-12-26T08:44:10Z"
+                    example: "1997-10-02T22:08:07Z"
                     format: date-time
                 status:
                     type: string
@@ -8397,10 +7927,10 @@ components:
                         - ExceededNodeResources
                 url:
                     type: string
-                    example: http://rogahncrooks.info/rosemary
+                    example: http://stantonbosco.name/cristian
                     format: uri
             example:
-                endAt: "2001-01-04T10:05:29Z"
+                endAt: "1973-07-11T23:52:21Z"
                 images:
                     - internalURL: Ipsam et et.
                       platform: Enim illum ratione in dolor exercitationem fugit.
@@ -8414,12 +7944,8 @@ components:
                       platform: Enim illum ratione in dolor exercitationem fugit.
                       syncURL: http://langworthkessler.net/ricky.wuckert
                       url: Quia delectus temporibus voluptatem aut sit.
-                    - internalURL: Ipsam et et.
-                      platform: Enim illum ratione in dolor exercitationem fugit.
-                      syncURL: http://langworthkessler.net/ricky.wuckert
-                      url: Quia delectus temporibus voluptatem aut sit.
-                name: Ducimus exercitationem maxime ullam voluptatum.
-                namespace: Hic quaerat omnis.
+                name: Ut voluptas earum sint aut ut.
+                namespace: Sed ut.
                 ociArtifacts:
                     - files:
                         - Consectetur temporibus debitis ab recusandae iure.
@@ -8442,17 +7968,10 @@ components:
                         - Illo occaecati facilis consequatur temporibus sit.
                       repo: Voluptatem asperiores.
                       tag: Commodi culpa necessitatibus in eum qui.
-                    - files:
-                        - Consectetur temporibus debitis ab recusandae iure.
-                        - At eos fugit pariatur.
-                        - Fugit distinctio.
-                        - Illo occaecati facilis consequatur temporibus sit.
-                      repo: Voluptatem asperiores.
-                      tag: Commodi culpa necessitatibus in eum qui.
-                platform: Voluptas alias ducimus consequatur consequatur.
-                startAt: "2013-07-24T07:12:41Z"
+                platform: Voluptas laudantium nulla.
+                startAt: "1978-01-24T00:02:26Z"
                 status: Cancelled
-                url: http://kreiger.info/mustafa
+                url: http://renner.com/nakia_kassulke
             required:
                 - name
                 - namespace
@@ -8571,121 +8090,16 @@ components:
                           startAt: "1971-12-21T21:53:24Z"
                           status: Cancelled
                           url: http://dach.com/victor
-                        - endAt: "1973-07-20T05:10:43Z"
-                          images:
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                          name: Possimus provident quisquam illum sed ea consequuntur.
-                          namespace: Velit explicabo a qui pariatur.
-                          ociArtifacts:
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                          platform: Voluptate doloribus architecto numquam est.
-                          startAt: "1971-12-21T21:53:24Z"
-                          status: Cancelled
-                          url: http://dach.com/victor
-                        - endAt: "1973-07-20T05:10:43Z"
-                          images:
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                            - internalURL: Ipsam et et.
-                              platform: Enim illum ratione in dolor exercitationem fugit.
-                              syncURL: http://langworthkessler.net/ricky.wuckert
-                              url: Quia delectus temporibus voluptatem aut sit.
-                          name: Possimus provident quisquam illum sed ea consequuntur.
-                          namespace: Velit explicabo a qui pariatur.
-                          ociArtifacts:
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                            - files:
-                                - Consectetur temporibus debitis ab recusandae iure.
-                                - At eos fugit pariatur.
-                                - Fugit distinctio.
-                                - Illo occaecati facilis consequatur temporibus sit.
-                              repo: Voluptatem asperiores.
-                              tag: Commodi culpa necessitatibus in eum qui.
-                          platform: Voluptate doloribus architecto numquam est.
-                          startAt: "1971-12-21T21:53:24Z"
-                          status: Cancelled
-                          url: http://dach.com/victor
                 triggersEventIDs:
                     type: array
                     items:
                         type: string
-                        example: fd665c9c-822d-4640-b118-937356285620
+                        example: 31e81823-31b9-4e7b-88f8-80c027999b09
                         format: uuid
                     example:
-                        - f3ec5ec7-320a-43b4-a6c1-043b491e82a4
-                        - b818c8e0-cf4b-4fee-bbbd-1aac6fd9c06f
+                        - 9d57b3e8-485f-41b0-87d2-3bd7af51ab8a
+                        - 5b4c4f47-36fe-4f60-b0c9-68f1962e1265
+                        - 58f98554-5eae-4e19-b77d-28e06539e169
             example:
                 pipelines:
                     - endAt: "1973-07-20T05:10:43Z"
@@ -8794,117 +8208,11 @@ components:
                       startAt: "1971-12-21T21:53:24Z"
                       status: Cancelled
                       url: http://dach.com/victor
-                    - endAt: "1973-07-20T05:10:43Z"
-                      images:
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                      name: Possimus provident quisquam illum sed ea consequuntur.
-                      namespace: Velit explicabo a qui pariatur.
-                      ociArtifacts:
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                      platform: Voluptate doloribus architecto numquam est.
-                      startAt: "1971-12-21T21:53:24Z"
-                      status: Cancelled
-                      url: http://dach.com/victor
-                    - endAt: "1973-07-20T05:10:43Z"
-                      images:
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                        - internalURL: Ipsam et et.
-                          platform: Enim illum ratione in dolor exercitationem fugit.
-                          syncURL: http://langworthkessler.net/ricky.wuckert
-                          url: Quia delectus temporibus voluptatem aut sit.
-                      name: Possimus provident quisquam illum sed ea consequuntur.
-                      namespace: Velit explicabo a qui pariatur.
-                      ociArtifacts:
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                        - files:
-                            - Consectetur temporibus debitis ab recusandae iure.
-                            - At eos fugit pariatur.
-                            - Fugit distinctio.
-                            - Illo occaecati facilis consequatur temporibus sit.
-                          repo: Voluptatem asperiores.
-                          tag: Commodi culpa necessitatibus in eum qui.
-                      platform: Voluptate doloribus architecto numquam est.
-                      startAt: "1971-12-21T21:53:24Z"
-                      status: Cancelled
-                      url: http://dach.com/victor
                 triggersEventIDs:
-                    - c6a1a9e2-13dc-4c1f-86e9-218b70c4a82d
-                    - 518d9af9-5321-4eed-84fc-17fa6a8c5957
-                    - 9bb9aeea-65eb-4688-81af-da20723e0112
-                    - 7f47525d-e7a8-4a75-b011-eb38ec1cae73
+                    - 1391caa3-9d87-4344-8fc2-b67ab968b9a2
+                    - eaeb860f-487f-417c-b113-6942a475e516
+                    - 4d47f365-bdd8-4a2a-aaf2-be864e810dc6
+                    - 7d0e0a8c-26bc-4881-92ef-172b144cd1b4
             required:
                 - pipelines
         TiDBxBumpTagMeta:
@@ -8940,7 +8248,7 @@ components:
                 unified_release:
                     type: boolean
                     description: Set by the unified release flow when this request creates the first GA tag of a version series (vYY.M.0). Required for that first tag; patch releases leave it unset.
-                    example: false
+                    example: true
             example:
                 ops_req:
                     applicant: tidb
@@ -8958,29 +8266,29 @@ components:
                     example: true
                 id:
                     type: string
-                    example: Maiores aperiam eveniet quia.
+                    example: Quia dolorem quia impedit aliquam.
                 message:
                     type: string
-                    example: Cupiditate debitis ut omnis beatae officiis unde.
+                    example: Maiores aperiam eveniet quia.
                 name:
                     type: string
-                    example: Quia dolorem quia impedit aliquam.
+                    example: Earum sunt sapiente aut ipsa.
                 temporary:
                     type: boolean
                     default: false
-                    example: false
+                    example: true
                 timeout:
                     type: boolean
                     default: false
-                    example: false
+                    example: true
             description: Fault envelope of the legacy publisher.
             example:
-                fault: false
-                id: Quibusdam id.
-                message: Beatae laborum.
-                name: Dicta quis quia suscipit ad dolore.
+                fault: true
+                id: Dicta quis quia suscipit ad dolore.
+                message: Quibusdam id.
+                name: Omnis beatae officiis unde quas libero earum.
                 temporary: false
-                timeout: true
+                timeout: false
             required:
                 - name
                 - message
@@ -9005,7 +8313,7 @@ components:
                     file: Voluptatibus illo est sed qui dolorem.
                     repo: Saepe aut explicabo non.
                     tag: Sunt consequatur veniam rerum quae voluptas consequuntur.
-                type: http
+                type: oci
             required:
                 - type
         TiUPFromHTTP:
@@ -9013,57 +8321,57 @@ components:
             properties:
                 url:
                     type: string
-                    example: Cumque numquam enim ut tempora.
+                    example: Fuga autem saepe cumque numquam enim.
             example:
-                url: Qui sit aut nulla.
+                url: Tempora assumenda qui sit aut nulla quo.
         TiUPFromOCI:
             type: object
             properties:
                 file:
                     type: string
-                    example: Recusandae aut saepe velit sint.
+                    example: Laboriosam placeat recusandae aut saepe.
                 repo:
                     type: string
-                    example: Natus ipsam similique aut sed recusandae.
+                    example: Ipsam similique aut sed recusandae est.
                 tag:
                     type: string
-                    example: Iusto placeat dolorem et laboriosam.
+                    example: Placeat dolorem.
             example:
-                file: Itaque quasi.
-                repo: Ut quod dolor qui qui atque quo.
-                tag: Rem asperiores soluta voluptatem eveniet omnis doloribus.
+                file: Atque quo omnis rem asperiores soluta voluptatem.
+                repo: Sint at.
+                tag: Quod dolor qui.
         TiUPPublishInfo:
             type: object
             properties:
                 arch:
                     type: string
-                    example: Nam ut repellendus officiis sint saepe ab.
+                    example: Rem molestias enim nam.
                 description:
                     type: string
-                    example: Nisi possimus nesciunt suscipit tempore.
+                    example: Deleniti deserunt sit nisi.
                 entry_point:
                     type: string
-                    example: Corporis alias rerum alias aspernatur cum.
+                    example: Nesciunt suscipit tempore dolore.
                 name:
                     type: string
-                    example: Vero autem voluptates.
+                    example: Atque itaque.
                 os:
                     type: string
-                    example: Est rem molestias.
+                    example: Reiciendis occaecati consequatur vero autem voluptates eos.
                 standalone:
                     type: boolean
                     example: true
                 version:
                     type: string
-                    example: Error deleniti deserunt.
+                    example: Repellendus officiis sint saepe ab eos.
             example:
-                arch: Reiciendis quia accusantium hic odit.
-                description: Molestias non sed tempora est voluptas.
-                entry_point: Eius et assumenda tempore eos aut.
-                name: Expedita omnis voluptatem voluptatibus dolores.
-                os: Unde consequatur perspiciatis ut ut.
-                standalone: false
-                version: Dolorem ipsum maxime architecto quisquam.
+                arch: Voluptatibus dolores id.
+                description: Autem reiciendis quia accusantium hic odit.
+                entry_point: Dolorem ipsum maxime architecto quisquam.
+                name: Rerum alias.
+                os: Cum ducimus eius expedita omnis.
+                standalone: true
+                version: Consequatur perspiciatis ut.
             required:
                 - name
                 - os
@@ -9102,7 +8410,7 @@ components:
                     os: Culpa libero dignissimos occaecati.
                     standalone: true
                     version: Deserunt suscipit nesciunt et porro aliquid.
-                tiup_mirror: staging
+                tiup_mirror: prod
             required:
                 - from
                 - publish
@@ -9112,36 +8420,36 @@ components:
                 change_id:
                     type: string
                     description: component publish flow ID
-                    example: Aspernatur reiciendis eaque dignissimos.
+                    example: Quos iusto numquam sit ab eum.
                 component:
                     type: string
                     description: component name
-                    example: Voluptatibus rerum.
+                    example: Nostrum omnis esse sit et numquam mollitia.
                 component_version:
                     type: string
                     description: component version derived from image tag
-                    example: Aut impedit eaque minus fuga asperiores earum.
+                    example: Autem libero.
                 id:
                     type: string
                     description: ticket ID
-                    example: Eaque itaque asperiores voluptas quia velit quia.
+                    example: Quaerat veniam itaque distinctio laborum incidunt illum.
                 release_id:
                     type: string
                     description: release window ID
-                    example: Qui vel tempora.
+                    example: Possimus eos.
                 url:
                     type: string
                     description: ticket visit url
-                    example: http://farrelldeckow.com/kelli
+                    example: http://douglas.biz/arno_skiles
                     format: uri
             description: Ops ticket details
             example:
-                change_id: Consequatur non recusandae odit ad corrupti eos.
-                component: Enim soluta perspiciatis voluptatem cum.
-                component_version: Omnis laborum quia voluptas.
-                id: Ex sunt.
-                release_id: Tempore eveniet.
-                url: http://block.biz/landen
+                change_id: Beatae quas qui nihil.
+                component: At molestiae sed nulla laboriosam.
+                component_version: Consectetur ad sunt sit placeat sit ipsam.
+                id: Amet quo consequatur qui.
+                release_id: Adipisci ex autem.
+                url: http://zemlak.name/raheem
             required:
                 - id
                 - url
@@ -9169,7 +8477,7 @@ components:
             properties:
                 stage:
                     type: string
-                    example: Officiis hic fugiat corporis tenetur corrupti.
+                    example: Minima non officiis hic fugiat corporis tenetur.
                 tickets:
                     type: array
                     items:
@@ -9200,14 +8508,8 @@ components:
                           release_id: Quo et soluta aut.
                           url: http://gusikowski.name/lenny
             example:
-                stage: Aut vel qui doloribus.
+                stage: Ad aut.
                 tickets:
-                    - change_id: Cumque alias totam.
-                      component: Sint eius et.
-                      component_version: Quisquam consequuntur nesciunt maxime nostrum nulla quis.
-                      id: Iure omnis.
-                      release_id: Quo et soluta aut.
-                      url: http://gusikowski.name/lenny
                     - change_id: Cumque alias totam.
                       component: Sint eius et.
                       component_version: Quisquam consequuntur nesciunt maxime nostrum nulla quis.

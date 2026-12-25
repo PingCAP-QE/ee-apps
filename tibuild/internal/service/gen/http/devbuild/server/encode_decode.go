@@ -918,12 +918,16 @@ func DecodeRerunRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.D
 	return func(r *http.Request) (*devbuild.RerunPayload, error) {
 		var payload *devbuild.RerunPayload
 		var (
-			id     int
-			dryrun bool
-			err    error
+			scenario string
+			id       int
+			err      error
 
 			params = mux.Vars(r)
 		)
+		scenario = params["scenario"]
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
+		}
 		{
 			idRaw := params["id"]
 			v, err2 := strconv.ParseInt(idRaw, 10, strconv.IntSize)
@@ -932,20 +936,10 @@ func DecodeRerunRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.D
 			}
 			id = int(v)
 		}
-		{
-			dryrunRaw := r.URL.Query().Get("dryrun")
-			if dryrunRaw != "" {
-				v, err2 := strconv.ParseBool(dryrunRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("dryrun", dryrunRaw, "boolean"))
-				}
-				dryrun = v
-			}
-		}
 		if err != nil {
 			return payload, err
 		}
-		payload = NewRerunPayload(id, dryrun)
+		payload = NewRerunPayload(scenario, id)
 
 		return payload, nil
 	}
@@ -1022,127 +1016,6 @@ func EncodeRerunError(encoder func(context.Context, http.ResponseWriter) goahttp
 				body = formatter(ctx, res)
 			} else {
 				body = NewRerunUnauthorizedResponseBody(res)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusUnauthorized)
-			return enc.Encode(body)
-		default:
-			return encodeError(ctx, w, v)
-		}
-	}
-}
-
-// EncodeRerunRefreshResponse returns an encoder for responses returned by the
-// devbuild rerunRefresh endpoint.
-func EncodeRerunRefreshResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
-	return func(ctx context.Context, w http.ResponseWriter, v any) error {
-		res, _ := v.(*devbuild.DevBuild)
-		enc := encoder(ctx, w)
-		body := NewRerunRefreshResponseBody(res)
-		w.WriteHeader(http.StatusOK)
-		return enc.Encode(body)
-	}
-}
-
-// DecodeRerunRefreshRequest returns a decoder for requests sent to the
-// devbuild rerunRefresh endpoint.
-func DecodeRerunRefreshRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*devbuild.RerunRefreshPayload, error) {
-	return func(r *http.Request) (*devbuild.RerunRefreshPayload, error) {
-		var payload *devbuild.RerunRefreshPayload
-		var (
-			id  int
-			err error
-
-			params = mux.Vars(r)
-		)
-		{
-			idRaw := params["id"]
-			v, err2 := strconv.ParseInt(idRaw, 10, strconv.IntSize)
-			if err2 != nil {
-				err = goa.MergeErrors(err, goa.InvalidFieldTypeError("id", idRaw, "integer"))
-			}
-			id = int(v)
-		}
-		if err != nil {
-			return payload, err
-		}
-		payload = NewRerunRefreshPayload(id)
-
-		return payload, nil
-	}
-}
-
-// EncodeRerunRefreshError returns an encoder for errors returned by the
-// rerunRefresh devbuild endpoint.
-func EncodeRerunRefreshError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
-	encodeError := goahttp.ErrorEncoder(encoder, formatter)
-	return func(ctx context.Context, w http.ResponseWriter, v error) error {
-		var en goa.GoaErrorNamer
-		if !errors.As(v, &en) {
-			return encodeError(ctx, w, v)
-		}
-		switch en.GoaErrorName() {
-		case "BadRequest":
-			var res *devbuild.DevBuildBadRequestError
-			errors.As(v, &res)
-			enc := encoder(ctx, w)
-			var body any
-			if formatter != nil {
-				body = formatter(ctx, res)
-			} else {
-				body = NewRerunRefreshBadRequestResponseBody(res)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusBadRequest)
-			return enc.Encode(body)
-		case "Forbidden":
-			var res *devbuild.DevBuildForbiddenError
-			errors.As(v, &res)
-			enc := encoder(ctx, w)
-			var body any
-			if formatter != nil {
-				body = formatter(ctx, res)
-			} else {
-				body = NewRerunRefreshForbiddenResponseBody(res)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusForbidden)
-			return enc.Encode(body)
-		case "InternalServerError":
-			var res *devbuild.DevBuildInternalServerError
-			errors.As(v, &res)
-			enc := encoder(ctx, w)
-			var body any
-			if formatter != nil {
-				body = formatter(ctx, res)
-			} else {
-				body = NewRerunRefreshInternalServerErrorResponseBody(res)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusInternalServerError)
-			return enc.Encode(body)
-		case "NotFound":
-			var res *devbuild.DevBuildNotFoundError
-			errors.As(v, &res)
-			enc := encoder(ctx, w)
-			var body any
-			if formatter != nil {
-				body = formatter(ctx, res)
-			} else {
-				body = NewRerunRefreshNotFoundResponseBody(res)
-			}
-			w.Header().Set("goa-error", res.GoaErrorName())
-			w.WriteHeader(http.StatusNotFound)
-			return enc.Encode(body)
-		case "Unauthorized":
-			var res *devbuild.DevBuildUnauthorizedError
-			errors.As(v, &res)
-			enc := encoder(ctx, w)
-			var body any
-			if formatter != nil {
-				body = formatter(ctx, res)
-			} else {
-				body = NewRerunRefreshUnauthorizedResponseBody(res)
 			}
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusUnauthorized)

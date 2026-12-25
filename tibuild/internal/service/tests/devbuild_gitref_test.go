@@ -184,7 +184,7 @@ func TestRerunReusesStoredGitHash(t *testing.T) {
 	env.github.reset()
 	env.cloudEvents.reset()
 
-	rerun, err := env.service.Rerun(ctx, &devbuild.RerunPayload{ID: created.ID})
+	rerun, err := env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: created.ID})
 	require.NoError(t, err)
 	require.NotNil(t, rerun.Spec.GitHash)
 	assert.Equal(t, expectedSHA, *rerun.Spec.GitHash)
@@ -220,7 +220,7 @@ func TestRerunResolvesLegacyEmptyGitHash(t *testing.T) {
 	env.github.reset()
 	env.cloudEvents.reset()
 
-	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: legacy.ID})
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: legacy.ID})
 
 	var badRequest *devbuild.DevBuildBadRequestError
 	require.ErrorAs(t, err, &badRequest)
@@ -240,7 +240,7 @@ func TestRerunRejectsNonTerminalBuild(t *testing.T) {
 	created, err := env.service.Create(ctx, gitRefCreatePayload(creator, "branch/master", false))
 	require.NoError(t, err)
 
-	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: created.ID})
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: created.ID})
 
 	var badRequest *devbuild.DevBuildBadRequestError
 	require.ErrorAs(t, err, &badRequest)
@@ -276,7 +276,7 @@ func TestRerunLegacyRefUpstreamFailure(t *testing.T) {
 	env.github.reset()
 	env.cloudEvents.reset()
 
-	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: legacy.ID})
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: legacy.ID})
 
 	var internal *devbuild.DevBuildInternalServerError
 	require.ErrorAs(t, err, &internal)
@@ -290,7 +290,7 @@ func TestRerunNotFound(t *testing.T) {
 	env := setupTestEnv(t)
 	defer teardownTestEnv(env)
 
-	_, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{ID: 999999})
+	_, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{Scenario: "dev", ID: 999999})
 
 	var notFound *devbuild.DevBuildNotFoundError
 	require.ErrorAs(t, err, &notFound)
@@ -311,7 +311,7 @@ func TestRerunReportsTriggerFailure(t *testing.T) {
 	// A closed listener forces the CloudEvent delivery to fail.
 	env.cloudEventServer.Close()
 
-	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: created.ID})
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: created.ID})
 
 	var internal *devbuild.DevBuildInternalServerError
 	require.ErrorAs(t, err, &internal)

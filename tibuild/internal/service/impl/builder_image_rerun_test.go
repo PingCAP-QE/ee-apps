@@ -60,7 +60,7 @@ func TestRerunValidatesStoredBuilderImage(t *testing.T) {
 				SaveX(context.Background())
 
 			before := env.count(t)
-			record, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{ID: seed.ID})
+			record, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{Scenario: "dev", ID: seed.ID})
 			if tc.wantErr {
 				require.Error(t, err)
 				var forbidden *devbuild.DevBuildForbiddenError

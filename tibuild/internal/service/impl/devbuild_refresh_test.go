@@ -79,7 +79,7 @@ func TestRefreshHTTP(t *testing.T) {
 		require.Equal(t, new(false), data.Deleted)
 		require.Equal(t, map[string]string{"scenario": "refresh", "product": "tidb", "edition": "community", "platform": []string{LinuxAmd64, LinuxArm64}[i]}, data.Tibuild)
 	}
-	var rerun devbuildsvr.RerunRefreshResponseBody
+	var rerun devbuildsvr.RerunResponseBody
 	require.NoError(t, json.Unmarshal([]byte(call("POST", detail+"/rerun", "", 200)), &rerun))
 	require.NotEqual(t, id, rerun.ID)
 	require.Equal(t, sha, env.db.DevBuild.GetX(ctx, rerun.ID).GitHash)
@@ -116,7 +116,7 @@ func TestRefreshTriggerTimeout(t *testing.T) {
 	details, err := env.service.GetByScenario(gateway, &devbuild.GetByScenarioPayload{Scenario: "refresh", ID: partial.ID})
 	require.NoError(t, err)
 	require.False(t, details.Permissions.CanRerun)
-	_, err = env.service.RerunRefresh(gateway, &devbuild.RerunRefreshPayload{ID: partial.ID})
+	_, err = env.service.Rerun(gateway, &devbuild.RerunPayload{Scenario: "refresh", ID: partial.ID})
 	require.Error(t, err)
 	run.Status.Conditions[0].Status = "True"
 	run.Status.Conditions[0].Reason = "Succeeded"
@@ -135,7 +135,7 @@ func TestRefreshRequiresScenarioGateway(t *testing.T) {
 		var forbidden *devbuild.DevBuildForbiddenError
 		_, err := env.service.CreateByScenario(ctx, &devbuild.CreateByScenarioPayload{Scenario: "refresh", Request: &devbuild.DevBuildSpec{GitRef: "branch/master"}})
 		require.ErrorAs(t, err, &forbidden)
-		_, err = env.service.RerunRefresh(ctx, &devbuild.RerunRefreshPayload{ID: build.ID})
+		_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "refresh", ID: build.ID})
 		require.ErrorAs(t, err, &forbidden)
 		_, err = env.service.Get(ctx, &devbuild.GetPayload{ID: build.ID})
 		require.ErrorAs(t, err, &forbidden)

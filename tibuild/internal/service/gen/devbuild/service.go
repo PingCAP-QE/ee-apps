@@ -29,10 +29,8 @@ type Service interface {
 	CreateByScenario(context.Context, *CreateByScenarioPayload) (res *DevBuild, err error)
 	// Get a build by ID within the scenario selected by the path.
 	GetByScenario(context.Context, *GetByScenarioPayload) (res *DevBuild, err error)
-	// Rerun devbuild
+	// Rerun a completed build in its original scenario
 	Rerun(context.Context, *RerunPayload) (res *DevBuild, err error)
-	// Rebuild the recorded refresh SHA with official branch delivery
-	RerunRefresh(context.Context, *RerunRefreshPayload) (res *DevBuild, err error)
 }
 
 // APIName is the name of the API as defined in the design.
@@ -49,7 +47,7 @@ const ServiceName = "devbuild"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [9]string{"list", "capabilities", "create", "get", "listByScenario", "createByScenario", "getByScenario", "rerun", "rerunRefresh"}
+var MethodNames = [8]string{"list", "capabilities", "create", "get", "listByScenario", "createByScenario", "getByScenario", "rerun"}
 
 type BinArtifact struct {
 	// Prefilled request form for this binary
@@ -297,15 +295,8 @@ type OciFile struct {
 
 // RerunPayload is the payload type of the devbuild service rerun method.
 type RerunPayload struct {
-	// ID of build
-	ID int
-	// Dry run
-	Dryrun bool
-}
-
-// RerunRefreshPayload is the payload type of the devbuild service rerunRefresh
-// method.
-type RerunRefreshPayload struct {
+	// Build scenario selected by the path
+	Scenario string
 	// ID of build
 	ID int
 }

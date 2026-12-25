@@ -30,7 +30,7 @@ import (
 func UsageCommands() []string {
 	return []string{
 		"artifact (sync-image|get-image-sync-task|list-image-sync-tasks)",
-		"devbuild (list|capabilities|create|get|list-by-scenario|create-by-scenario|get-by-scenario|rerun|rerun-refresh)",
+		"devbuild (list|capabilities|create|get|list-by-scenario|create-by-scenario|get-by-scenario|rerun)",
 		"hotfix (bump-tag-for-tidbx|query-tag-of-tidbx)",
 		"publish (publish-images|get-unit|list-units|retry-unit|delivery-by-rules|request-to-publish|request-to-publish-single|query-publishing-status)",
 		"tidbcloud (update-component-version-in-cloudconfig|add-tidbx-image-tag-in-tcms|request-sync-kernel-image)",
@@ -118,12 +118,9 @@ func ParseEndpoint(
 		devbuildGetByScenarioScenarioFlag = devbuildGetByScenarioFlags.String("scenario", "REQUIRED", "Build scenario selected by the path")
 		devbuildGetByScenarioIDFlag       = devbuildGetByScenarioFlags.String("id", "REQUIRED", "ID of build")
 
-		devbuildRerunFlags      = flag.NewFlagSet("rerun", flag.ExitOnError)
-		devbuildRerunIDFlag     = devbuildRerunFlags.String("id", "REQUIRED", "ID of build")
-		devbuildRerunDryrunFlag = devbuildRerunFlags.String("dryrun", "", "")
-
-		devbuildRerunRefreshFlags  = flag.NewFlagSet("rerun-refresh", flag.ExitOnError)
-		devbuildRerunRefreshIDFlag = devbuildRerunRefreshFlags.String("id", "REQUIRED", "ID of build")
+		devbuildRerunFlags        = flag.NewFlagSet("rerun", flag.ExitOnError)
+		devbuildRerunScenarioFlag = devbuildRerunFlags.String("scenario", "REQUIRED", "Build scenario selected by the path")
+		devbuildRerunIDFlag       = devbuildRerunFlags.String("id", "REQUIRED", "ID of build")
 
 		hotfixFlags = flag.NewFlagSet("hotfix", flag.ContinueOnError)
 
@@ -191,7 +188,6 @@ func ParseEndpoint(
 	devbuildCreateByScenarioFlags.Usage = devbuildCreateByScenarioUsage
 	devbuildGetByScenarioFlags.Usage = devbuildGetByScenarioUsage
 	devbuildRerunFlags.Usage = devbuildRerunUsage
-	devbuildRerunRefreshFlags.Usage = devbuildRerunRefreshUsage
 
 	hotfixFlags.Usage = hotfixUsage
 	hotfixBumpTagForTidbxFlags.Usage = hotfixBumpTagForTidbxUsage
@@ -295,9 +291,6 @@ func ParseEndpoint(
 
 			case "rerun":
 				epf = devbuildRerunFlags
-
-			case "rerun-refresh":
-				epf = devbuildRerunRefreshFlags
 
 			}
 
@@ -417,10 +410,7 @@ func ParseEndpoint(
 				data, err = devbuildc.BuildGetByScenarioPayload(*devbuildGetByScenarioScenarioFlag, *devbuildGetByScenarioIDFlag)
 			case "rerun":
 				endpoint = c.Rerun()
-				data, err = devbuildc.BuildRerunPayload(*devbuildRerunIDFlag, *devbuildRerunDryrunFlag)
-			case "rerun-refresh":
-				endpoint = c.RerunRefresh()
-				data, err = devbuildc.BuildRerunRefreshPayload(*devbuildRerunRefreshIDFlag)
+				data, err = devbuildc.BuildRerunPayload(*devbuildRerunScenarioFlag, *devbuildRerunIDFlag)
 			}
 		case "hotfix":
 			c := hotfixc.NewClient(scheme, host, doer, enc, dec, restore)
@@ -574,8 +564,7 @@ func devbuildUsage() {
 	fmt.Fprintln(os.Stderr, `    list-by-scenario: List builds in the scenario selected by the path.`)
 	fmt.Fprintln(os.Stderr, `    create-by-scenario: Create and trigger a build in the scenario selected by the path.`)
 	fmt.Fprintln(os.Stderr, `    get-by-scenario: Get a build by ID within the scenario selected by the path.`)
-	fmt.Fprintln(os.Stderr, `    rerun: Rerun devbuild`)
-	fmt.Fprintln(os.Stderr, `    rerun-refresh: Rebuild the recorded refresh SHA with official branch delivery`)
+	fmt.Fprintln(os.Stderr, `    rerun: Rerun a completed build in its original scenario`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s devbuild COMMAND --help\n", os.Args[0])
@@ -753,39 +742,21 @@ func devbuildGetByScenarioUsage() {
 func devbuildRerunUsage() {
 	// Header with flags
 	fmt.Fprintf(os.Stderr, "%s [flags] devbuild rerun", os.Args[0])
-	fmt.Fprint(os.Stderr, " -id INT")
-	fmt.Fprint(os.Stderr, " -dryrun BOOL")
-	fmt.Fprintln(os.Stderr)
-
-	// Description
-	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Rerun devbuild`)
-
-	// Flags list
-	fmt.Fprintln(os.Stderr, `    -id INT: ID of build`)
-	fmt.Fprintln(os.Stderr, `    -dryrun BOOL: `)
-
-	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --id 1 --dryrun true")
-}
-
-func devbuildRerunRefreshUsage() {
-	// Header with flags
-	fmt.Fprintf(os.Stderr, "%s [flags] devbuild rerun-refresh", os.Args[0])
+	fmt.Fprint(os.Stderr, " -scenario STRING")
 	fmt.Fprint(os.Stderr, " -id INT")
 	fmt.Fprintln(os.Stderr)
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Rebuild the recorded refresh SHA with official branch delivery`)
+	fmt.Fprintln(os.Stderr, `Rerun a completed build in its original scenario`)
 
 	// Flags list
+	fmt.Fprintln(os.Stderr, `    -scenario STRING: Build scenario selected by the path`)
 	fmt.Fprintln(os.Stderr, `    -id INT: ID of build`)
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun-refresh --id 1")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --scenario \"dev\" --id 1")
 }
 
 // hotfixUsage displays the usage of the hotfix command and its subcommands.

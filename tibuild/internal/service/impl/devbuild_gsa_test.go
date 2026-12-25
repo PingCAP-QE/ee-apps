@@ -153,7 +153,7 @@ func TestGSACreateAndRerunUseBrokerSourceAndKeepRecordedSHA(t *testing.T) {
 			require.Equal(t, fork, stored.GithubRepo)
 			require.Equal(t, 1, env.events())
 			env.db.DevBuild.UpdateOne(stored).SetStatus("SUCCESS").SaveX(t.Context())
-			rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
+			rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{Scenario: "gsa", ID: stored.ID})
 			require.NoError(t, err)
 			copied := env.db.DevBuild.GetX(t.Context(), rerun.ID)
 			require.Equal(t, stored.GitHash, copied.GitHash)
@@ -163,7 +163,7 @@ func TestGSACreateAndRerunUseBrokerSourceAndKeepRecordedSHA(t *testing.T) {
 			require.Equal(t, []string{"/repos/" + fork + "/pulls/1", "/repos/" + fork + "/commits/" + allowlistTestSHA}, paths)
 			// Revoked source authorization prevents a further rerun before recording it.
 			env.service.gsaSourceClient = func(string) (*github.Client, error) { return nil, fmt.Errorf("source authorization denied") }
-			_, err = env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
+			_, err = env.service.Rerun(t.Context(), &devbuild.RerunPayload{Scenario: "gsa", ID: stored.ID})
 			require.Error(t, err)
 			require.Equal(t, 2, env.count(t))
 			require.Equal(t, 2, env.events())

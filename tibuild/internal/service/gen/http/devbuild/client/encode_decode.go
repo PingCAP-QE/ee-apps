@@ -940,16 +940,18 @@ func DecodeGetByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, r
 // set to call the "devbuild" service "rerun" endpoint
 func (c *Client) BuildRerunRequest(ctx context.Context, v any) (*http.Request, error) {
 	var (
-		id int
+		scenario string
+		id       int
 	)
 	{
 		p, ok := v.(*devbuild.RerunPayload)
 		if !ok {
 			return nil, goahttp.ErrInvalidType("devbuild", "rerun", "*devbuild.RerunPayload", v)
 		}
+		scenario = p.Scenario
 		id = p.ID
 	}
-	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RerunDevbuildPath(id)}
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RerunDevbuildPath(scenario, id)}
 	req, err := http.NewRequest("POST", u.String(), nil)
 	if err != nil {
 		return nil, goahttp.ErrInvalidURL("devbuild", "rerun", u.String(), err)
@@ -959,21 +961,6 @@ func (c *Client) BuildRerunRequest(ctx context.Context, v any) (*http.Request, e
 	}
 
 	return req, nil
-}
-
-// EncodeRerunRequest returns an encoder for requests sent to the devbuild
-// rerun server.
-func EncodeRerunRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
-	return func(req *http.Request, v any) error {
-		p, ok := v.(*devbuild.RerunPayload)
-		if !ok {
-			return goahttp.ErrInvalidType("devbuild", "rerun", "*devbuild.RerunPayload", v)
-		}
-		values := req.URL.Query()
-		values.Add("dryrun", fmt.Sprintf("%v", p.Dryrun))
-		req.URL.RawQuery = values.Encode()
-		return nil
-	}
 }
 
 // DecodeRerunResponse returns a decoder for responses returned by the devbuild
@@ -1089,148 +1076,6 @@ func DecodeRerunResponse(decoder func(*http.Response) goahttp.Decoder, restoreBo
 		default:
 			body, _ := io.ReadAll(resp.Body)
 			return nil, goahttp.ErrInvalidResponse("devbuild", "rerun", resp.StatusCode, string(body))
-		}
-	}
-}
-
-// BuildRerunRefreshRequest instantiates a HTTP request object with method and
-// path set to call the "devbuild" service "rerunRefresh" endpoint
-func (c *Client) BuildRerunRefreshRequest(ctx context.Context, v any) (*http.Request, error) {
-	var (
-		id int
-	)
-	{
-		p, ok := v.(*devbuild.RerunRefreshPayload)
-		if !ok {
-			return nil, goahttp.ErrInvalidType("devbuild", "rerunRefresh", "*devbuild.RerunRefreshPayload", v)
-		}
-		id = p.ID
-	}
-	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RerunRefreshDevbuildPath(id)}
-	req, err := http.NewRequest("POST", u.String(), nil)
-	if err != nil {
-		return nil, goahttp.ErrInvalidURL("devbuild", "rerunRefresh", u.String(), err)
-	}
-	if ctx != nil {
-		req = req.WithContext(ctx)
-	}
-
-	return req, nil
-}
-
-// DecodeRerunRefreshResponse returns a decoder for responses returned by the
-// devbuild rerunRefresh endpoint. restoreBody controls whether the response
-// body should be restored after having been read.
-// DecodeRerunRefreshResponse may return the following errors:
-//   - "BadRequest" (type *devbuild.DevBuildBadRequestError): http.StatusBadRequest
-//   - "Forbidden" (type *devbuild.DevBuildForbiddenError): http.StatusForbidden
-//   - "InternalServerError" (type *devbuild.DevBuildInternalServerError): http.StatusInternalServerError
-//   - "NotFound" (type *devbuild.DevBuildNotFoundError): http.StatusNotFound
-//   - "Unauthorized" (type *devbuild.DevBuildUnauthorizedError): http.StatusUnauthorized
-//   - error: internal error
-func DecodeRerunRefreshResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
-	return func(resp *http.Response) (any, error) {
-		if restoreBody {
-			b, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return nil, err
-			}
-			resp.Body = io.NopCloser(bytes.NewBuffer(b))
-			defer func() {
-				resp.Body = io.NopCloser(bytes.NewBuffer(b))
-			}()
-		} else {
-			defer resp.Body.Close()
-		}
-		switch resp.StatusCode {
-		case http.StatusOK:
-			var (
-				body RerunRefreshResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			res := NewRerunRefreshDevBuildOK(&body)
-			return res, nil
-		case http.StatusBadRequest:
-			var (
-				body RerunRefreshBadRequestResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshBadRequestResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			return nil, NewRerunRefreshBadRequest(&body)
-		case http.StatusForbidden:
-			var (
-				body RerunRefreshForbiddenResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshForbiddenResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			return nil, NewRerunRefreshForbidden(&body)
-		case http.StatusInternalServerError:
-			var (
-				body RerunRefreshInternalServerErrorResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshInternalServerErrorResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			return nil, NewRerunRefreshInternalServerError(&body)
-		case http.StatusNotFound:
-			var (
-				body RerunRefreshNotFoundResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshNotFoundResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			return nil, NewRerunRefreshNotFound(&body)
-		case http.StatusUnauthorized:
-			var (
-				body RerunRefreshUnauthorizedResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("devbuild", "rerunRefresh", err)
-			}
-			err = ValidateRerunRefreshUnauthorizedResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("devbuild", "rerunRefresh", err)
-			}
-			return nil, NewRerunRefreshUnauthorized(&body)
-		default:
-			body, _ := io.ReadAll(resp.Body)
-			return nil, goahttp.ErrInvalidResponse("devbuild", "rerunRefresh", resp.StatusCode, string(body))
 		}
 	}
 }

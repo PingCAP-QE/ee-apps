@@ -46,10 +46,6 @@ type Client struct {
 	// Rerun Doer is the HTTP client used to make requests to the rerun endpoint.
 	RerunDoer goahttp.Doer
 
-	// RerunRefresh Doer is the HTTP client used to make requests to the
-	// rerunRefresh endpoint.
-	RerunRefreshDoer goahttp.Doer
-
 	// RestoreResponseBody controls whether the response bodies are reset after
 	// decoding so they can be read again.
 	RestoreResponseBody bool
@@ -78,7 +74,6 @@ func NewClient(
 		CreateByScenarioDoer: doer,
 		GetByScenarioDoer:    doer,
 		RerunDoer:            doer,
-		RerunRefreshDoer:     doer,
 		RestoreResponseBody:  restoreBody,
 		scheme:               scheme,
 		host:                 host,
@@ -244,7 +239,6 @@ func (c *Client) GetByScenario() goa.Endpoint {
 // rerun server.
 func (c *Client) Rerun() goa.Endpoint {
 	var (
-		encodeRequest  = EncodeRerunRequest(c.encoder)
 		decodeResponse = DecodeRerunResponse(c.decoder, c.RestoreResponseBody)
 	)
 	return func(ctx context.Context, v any) (any, error) {
@@ -252,32 +246,9 @@ func (c *Client) Rerun() goa.Endpoint {
 		if err != nil {
 			return nil, err
 		}
-		err = encodeRequest(req, v)
-		if err != nil {
-			return nil, err
-		}
 		resp, err := c.RerunDoer.Do(req)
 		if err != nil {
 			return nil, goahttp.ErrRequestError("devbuild", "rerun", err)
-		}
-		return decodeResponse(resp)
-	}
-}
-
-// RerunRefresh returns an endpoint that makes HTTP requests to the devbuild
-// service rerunRefresh server.
-func (c *Client) RerunRefresh() goa.Endpoint {
-	var (
-		decodeResponse = DecodeRerunRefreshResponse(c.decoder, c.RestoreResponseBody)
-	)
-	return func(ctx context.Context, v any) (any, error) {
-		req, err := c.BuildRerunRefreshRequest(ctx, v)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := c.RerunRefreshDoer.Do(req)
-		if err != nil {
-			return nil, goahttp.ErrRequestError("devbuild", "rerunRefresh", err)
 		}
 		return decodeResponse(resp)
 	}

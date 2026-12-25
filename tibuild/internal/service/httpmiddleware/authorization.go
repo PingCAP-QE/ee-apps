@@ -16,7 +16,7 @@ var (
 	scenarioCreatePattern = http.MethodPost + " " + devbuildsvr.CreateByScenarioDevbuildPath("{scenario}")
 	devScenarioCreatePath = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioDev)
 	refreshScenarioPath   = devbuildsvr.ListByScenarioDevbuildPath(config.ScenarioRefresh)
-	refreshRerunPattern   = http.MethodPost + " " + refreshScenarioPath + "/{id}/rerun"
+	scenarioRerunPattern  = http.MethodPost + " " + strings.TrimSuffix(devbuildsvr.RerunDevbuildPath("{scenario}", 0), "/0/rerun") + "/{id}/rerun"
 	gsaScenarioPath       = devbuildsvr.ListByScenarioDevbuildPath(config.ScenarioGSA)
 	hotfixScenarioPath    = devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
 	scenarioListPattern   = http.MethodGet + " " + devbuildsvr.ListByScenarioDevbuildPath("{scenario}")
@@ -25,8 +25,8 @@ var (
 
 func restrictedBrowserBuild(r *http.Request) bool {
 	switch {
-	case r.Pattern == refreshRerunPattern:
-		return true
+	case r.Pattern == scenarioRerunPattern:
+		return strings.HasPrefix(r.URL.Path, refreshScenarioPath+"/") || strings.HasPrefix(r.URL.Path, gsaScenarioPath+"/") || strings.HasPrefix(r.URL.Path, hotfixScenarioPath+"/")
 	case r.Pattern == scenarioCreatePattern:
 		return r.URL.Path == refreshScenarioPath || r.URL.Path == gsaScenarioPath || r.URL.Path == hotfixScenarioPath
 	case r.Pattern == scenarioListPattern:
@@ -38,13 +38,14 @@ func restrictedBrowserBuild(r *http.Request) bool {
 	}
 }
 
-func browserDevbuildCreate(r *http.Request) bool {
+func browserDevbuildWrite(r *http.Request) bool {
 	return r.Pattern == devbuildCreatePattern ||
-		(r.Pattern == scenarioCreatePattern && r.URL.Path == devScenarioCreatePath)
+		(r.Pattern == scenarioCreatePattern && r.URL.Path == devScenarioCreatePath) ||
+		(r.Pattern == scenarioRerunPattern && strings.HasPrefix(r.URL.Path, devScenarioCreatePath+"/"))
 }
 
 // AuthorizeCaller applies the live service policy to machine requests. The
-// DevBuild create operation also accepts a verified browser identity from
+// DevBuild create and rerun operations also accept a verified browser identity from
 // callers that can reach the Service. Gateway traffic is authorized upstream.
 func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -66,7 +67,7 @@ func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
-			if user, ok := identity.FromContext(r.Context()); ok && user.Browser && browserDevbuildCreate(r) {
+			if user, ok := identity.FromContext(r.Context()); ok && user.Browser && browserDevbuildWrite(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

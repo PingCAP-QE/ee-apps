@@ -291,7 +291,7 @@ test("opens the list and detail, preserving search", async ({ page, baseURL }, t
   await expect(syncImage).toHaveAttribute("href", build.status.buildReport.images[0].syncURL);
   await expect(syncImage).toHaveAccessibleDescription("Sync image to cloud registry for testing");
   await expect(page.getByRole("link", { name: "Request customer download" })).toHaveAttribute("href", build.status.buildReport.binaries[0].approvalURL);
-  await expect(page.getByRole("button", { name: "Rerun build" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rerun build" })).toBeVisible();
   await page.reload();
   await page.getByRole("link", { name: "Development builds" }).click();
   await expect(page).toHaveURL(`${baseURL}web/tibuild?q=42&product=tidb`);
@@ -518,6 +518,57 @@ async function chooseTiDB(dialog: Locator) {
   await dialog.getByRole("combobox", { name: /Product/ }).fill("TiDB");
   await dialog.page().getByRole("option", { name: "TiDB", exact: true }).click();
 }
+
+for (const scenario of ["dev", "gsa", "hotfix"] as const) {
+  test(`reruns a ${scenario} build using the original scenario and no request body`, async ({ page, baseURL }) => {
+    test.skip(scenario === "gsa" && holdBuilds);
+    const original = scenario === "gsa" ? gsaBuild : scenario === "dev" ? build : {
+      ...build, spec: { ...build.spec, scenario, gitRef: "tag/v8.5.4", gitHash: undefined },
+    };
+    const details = scenario === "dev" ? "web/tibuild" : `web/tibuild/${scenario}`;
+    const api = `**/tibuild/api/v2/builds/${scenario}`;
+    const requests: unknown[] = [];
+    await page.route(`${api}/${original.id}`, route => route.fulfill({ json: original }));
+    await page.route(`${api}/${original.id}/rerun`, async route => {
+      const request = route.request();
+      const { origin, referer } = await request.allHeaders();
+      requests.push([request.method(), request.postData(), origin, referer]);
+      await route.fulfill({ json: { ...original, id: 71 } });
+    });
+    await page.route(`${api}/71`, route => route.fulfill({
+      json: { ...original, id: 71, status: { status: "PENDING" } },
+    }));
+
+    await page.goto(`${details}/${original.id}?q=foo`);
+    await page.getByRole("button", { name: "Rerun build" }).click();
+    const dialog = page.getByRole("dialog", { name: /Rerun .* build/ });
+    await expect(dialog.getByText(original.spec.gitRef, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(/overwrite official branch tags/)).toHaveCount(0);
+    if (original.spec.gitHash) await expect(dialog.getByText(original.spec.gitHash)).toBeVisible();
+    else await expect(dialog.getByText(/No commit was recorded/)).toBeVisible();
+    expect(requests).toHaveLength(0);
+    await dialog.getByRole("button", { name: "Confirm rerun" }).click();
+    await expect(page).toHaveURL(`${baseURL}${details}/71?q=foo`);
+    await expect(page.getByText("Queued", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rerun build" })).toHaveCount(0);
+    const origin = new URL(baseURL!).origin;
+    expect(requests).toEqual([["POST", null, origin, origin + "/"]]);
+  });
+}
+
+test("switching accounts before confirming a rerun blocks the POST", async ({ page }) => {
+  let posts = 0;
+  await page.route("**/api/v2/builds/dev/42/rerun", route => {
+    posts++;
+    return route.fulfill({ json: build });
+  });
+  await page.goto("web/tibuild/42");
+  await page.getByRole("button", { name: "Rerun build" }).click();
+  await page.route("**/tibuild/api/v2/me", route => route.fulfill({ json: { email: "other@example.org" } }));
+  await page.getByRole("button", { name: "Confirm rerun" }).click();
+  await expect(page.getByRole("button", { name: "Sign in again" })).toBeVisible();
+  expect(posts).toBe(0);
+});
 
 const refreshBuild = {
   ...build, id: 57, spec: { ...build.spec, scenario: "refresh", githubRepo: "pingcap-qe/tidb" },

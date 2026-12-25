@@ -246,32 +246,9 @@ var _ = Service("devbuild", func() {
 	})
 
 	Method("rerun", func() {
-		Description("Rerun devbuild")
+		Description("Rerun a completed build in its original scenario")
 		Payload(func() {
-			Attribute("id", Int, "ID of build", func() {
-				Example(1)
-			})
-			Attribute("dryrun", Boolean, "Dry run", func() {
-				Default(false)
-			})
-			Required("id")
-		})
-		Result(DevBuild)
-		HTTP(func() {
-			POST(devbuildPath + "/{id}/rerun")
-			Param("dryrun")
-			Response(StatusOK)
-			Response("BadRequest", StatusBadRequest)
-			Response("Unauthorized", StatusUnauthorized)
-			Response("Forbidden", StatusForbidden)
-			Response("NotFound", StatusNotFound)
-			Response("InternalServerError", StatusInternalServerError)
-		})
-	})
-
-	Method("rerunRefresh", func() {
-		Description("Rebuild the recorded refresh SHA with official branch delivery")
-		Payload(func() {
+			buildScenarioAttribute()
 			Attribute("id", Int, "ID of build", func() {
 				Example(1)
 			})
@@ -279,7 +256,7 @@ var _ = Service("devbuild", func() {
 		})
 		Result(DevBuild)
 		HTTP(func() {
-			POST("/builds/refresh/{id}/rerun")
+			POST(scenarioBuildPath + "/{id}/rerun")
 			Response(StatusOK)
 			Response("BadRequest", StatusBadRequest)
 			Response("Unauthorized", StatusUnauthorized)

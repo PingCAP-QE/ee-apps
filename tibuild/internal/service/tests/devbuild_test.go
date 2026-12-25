@@ -405,7 +405,7 @@ func TestDevBuildRerun(t *testing.T) {
 		setBuildStatus(t, env, created.ID, "SUCCESS")
 
 		// Then rerun it
-		rerunPayload := &devbuild.RerunPayload{
+		rerunPayload := &devbuild.RerunPayload{Scenario: "dev",
 			ID: created.ID,
 		}
 

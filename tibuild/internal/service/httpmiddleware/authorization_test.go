@@ -40,7 +40,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 		}),
 	}
 	createPath := devbuildsvr.CreateDevbuildPath()
-	rerunPath := createPath + "/42/rerun"
+	rerunPath := devbuildsvr.RerunDevbuildPath(config.ScenarioDev, 42)
 	devPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioDev)
 	gsaPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioGSA)
 	hotfixPath := devbuildsvr.CreateByScenarioDevbuildPath(config.ScenarioHotfix)
@@ -58,7 +58,9 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 		{"unlisted machine with browser token", createPath, "browser-id-token", "unlisted-token", "", http.StatusForbidden},
 		{"rejected bearer cannot fall back to browser", createPath, "browser-id-token", "invalid", "", http.StatusUnauthorized},
 		{"browser token is not a machine bearer", createPath, "", "browser-id-token", "", http.StatusUnauthorized},
-		{"browser cannot rerun", rerunPath, "browser-id-token", "", "", http.StatusUnauthorized},
+		{"browser can rerun dev", rerunPath, "browser-id-token", "", browser, http.StatusNoContent},
+		{"browser cannot rerun hotfix directly", hotfixPath + "/42/rerun", "browser-id-token", "", "", http.StatusUnauthorized},
+		{"browser cannot rerun gsa directly", gsaPath + "/42/rerun", "browser-id-token", "", "", http.StatusUnauthorized},
 		{"machine can rerun", rerunPath, "", "chatops-token", chatops, http.StatusNoContent},
 		{"browser can create via dev path", devPath, "browser-id-token", "", browser, http.StatusNoContent},
 		{"browser cannot create via GSA path", gsaPath, "browser-id-token", "", "", http.StatusUnauthorized},
@@ -86,7 +88,7 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 			}))
 			devbuildsvr.MountCreateHandler(mux, create)
 			devbuildsvr.MountCreateByScenarioHandler(mux, create)
-			mux.Handle(http.MethodPost, createPath+"/{id}/rerun", create.ServeHTTP)
+			devbuildsvr.MountRerunHandler(mux, create)
 
 			req := httptest.NewRequest(http.MethodPost, tc.path, nil)
 			req.Header.Set(browserIDTokenHeader, tc.token)
@@ -124,7 +126,7 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 	devbuildsvr.MountCreateByScenarioHandler(mux, handler)
 	devbuildsvr.MountListByScenarioHandler(mux, handler)
 	devbuildsvr.MountGetByScenarioHandler(mux, handler)
-	devbuildsvr.MountRerunRefreshHandler(mux, handler)
+	devbuildsvr.MountRerunHandler(mux, handler)
 	for _, tc := range []struct {
 		method, path, token string
 		status              int
@@ -133,6 +135,9 @@ func TestGatewayBuildListenerOnlyServesRestrictedBrowserRoutes(t *testing.T) {
 		{http.MethodGet, refresh, browserToken, http.StatusNoContent},
 		{http.MethodGet, refresh + "/42", browserToken, http.StatusNoContent},
 		{http.MethodPost, refresh + "/42/rerun", browserToken, http.StatusNoContent},
+		{http.MethodPost, gsa + "/42/rerun", browserToken, http.StatusNoContent},
+		{http.MethodPost, hotfix + "/42/rerun", browserToken, http.StatusNoContent},
+		{http.MethodPost, devbuildsvr.RerunDevbuildPath(config.ScenarioDev, 42), browserToken, http.StatusNotFound},
 		{http.MethodPost, refresh + "/42/rerun", "", http.StatusUnauthorized},
 		{http.MethodPost, gsa, browserToken, http.StatusNoContent},
 		{http.MethodPost, hotfix, browserToken, http.StatusNoContent},

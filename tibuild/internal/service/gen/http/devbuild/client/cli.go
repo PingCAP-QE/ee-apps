@@ -421,8 +421,18 @@ func BuildGetByScenarioPayload(devbuildGetByScenarioScenario string, devbuildGet
 
 // BuildRerunPayload builds the payload for the devbuild rerun endpoint from
 // CLI flags.
-func BuildRerunPayload(devbuildRerunID string, devbuildRerunDryrun string) (*devbuild.RerunPayload, error) {
+func BuildRerunPayload(devbuildRerunScenario string, devbuildRerunID string) (*devbuild.RerunPayload, error) {
 	var err error
+	var scenario string
+	{
+		scenario = devbuildRerunScenario
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	var id int
 	{
 		var v int64
@@ -432,36 +442,8 @@ func BuildRerunPayload(devbuildRerunID string, devbuildRerunDryrun string) (*dev
 			return nil, fmt.Errorf("invalid value for id, must be INT")
 		}
 	}
-	var dryrun bool
-	{
-		if devbuildRerunDryrun != "" {
-			dryrun, err = strconv.ParseBool(devbuildRerunDryrun)
-			if err != nil {
-				return nil, fmt.Errorf("invalid value for dryrun, must be BOOL")
-			}
-		}
-	}
 	v := &devbuild.RerunPayload{}
-	v.ID = id
-	v.Dryrun = dryrun
-
-	return v, nil
-}
-
-// BuildRerunRefreshPayload builds the payload for the devbuild rerunRefresh
-// endpoint from CLI flags.
-func BuildRerunRefreshPayload(devbuildRerunRefreshID string) (*devbuild.RerunRefreshPayload, error) {
-	var err error
-	var id int
-	{
-		var v int64
-		v, err = strconv.ParseInt(devbuildRerunRefreshID, 10, strconv.IntSize)
-		id = int(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid value for id, must be INT")
-		}
-	}
-	v := &devbuild.RerunRefreshPayload{}
+	v.Scenario = scenario
 	v.ID = id
 
 	return v, nil

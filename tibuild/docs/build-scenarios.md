@@ -43,6 +43,18 @@ Notification cards display every scenario uniformly in the title and Scenario
 field. Image sync shortcuts depend only on a configured valid sync URL, for all
 scenarios.
 
+## Rerun a build
+
+Send an empty POST to `/api/v2/builds/{scenario}/{id}/rerun` for `dev`,
+`hotfix`, `gsa` or `refresh`. The path must match the original record.
+A mismatch returns 404 before dispatch. The browser uses each scenario’s
+creation grant. The owner check still applies. Existing authorized machine
+callers can rerun Dev, Hotfix and GSA builds. Refresh requires the browser
+gateway. All four use one handler and return the new build record.
+
+This replaces `POST /api/v2/devbuilds/{id}/rerun`. Migrate callers to the
+scenario path. Legacy creation, list and detail endpoints remain available.
+
 ## Refresh Build
 
 Open `/web/tibuild/refresh` to rebuild an eligible branch with the same

@@ -386,21 +386,20 @@ func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*
 	return res, nil
 }
 
-// Rerun devbuild
-func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res *devbuild.DevBuild, err error) {
-	return s.rerunBuild(ctx, p.ID, false)
-}
-
-func (s *devbuildsrvc) RerunRefresh(ctx context.Context, p *devbuild.RerunRefreshPayload) (*devbuild.DevBuild, error) {
-	if err := requireScenarioAccess(ctx, config.ScenarioRefresh); err != nil {
-		return nil, err
+// Rerun replays a stored build only through its own authorized scenario.
+func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (*devbuild.DevBuild, error) {
+	if !config.ValidScenario(p.Scenario) {
+		return nil, devbuildFieldError("scenario", "Unknown build scenario.")
 	}
-	return s.rerunBuild(ctx, p.ID, true)
-}
-
-func (s *devbuildsrvc) rerunBuild(ctx context.Context, id int, refresh bool) (*devbuild.DevBuild, error) {
-	s.logger.Info().Msgf("devbuild.rerun")
-
+	if p.Scenario == config.ScenarioRefresh {
+		if err := requireScenarioAccess(ctx, p.Scenario); err != nil {
+			return nil, err
+		}
+	}
+	if user, ok := identity.FromContext(ctx); ok && user.Browser && p.Scenario != config.ScenarioDev && !tibuildidentity.FromGatewayBuildListener(ctx) {
+		return nil, &devbuild.DevBuildForbiddenError{Code: http.StatusForbidden, Message: "Use the authorized builds endpoint."}
+	}
+	id := p.ID
 	// First get the existing build
 	existingBuild, err := s.dbClient.DevBuild.Get(ctx, id)
 	if err != nil {
@@ -410,7 +409,7 @@ func (s *devbuildsrvc) rerunBuild(ctx context.Context, id int, refresh bool) (*d
 		s.logger.Err(err).Int("build_id", id).Msg("failed to get build for rerun")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
-	if (recordBuildScenario(existingBuild) == config.ScenarioRefresh) != refresh {
+	if recordBuildScenario(existingBuild) != p.Scenario {
 		return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
 	}
 	// Only the creator (or automation) may re-enter the pipeline with this
@@ -419,8 +418,8 @@ func (s *devbuildsrvc) rerunBuild(ctx context.Context, id int, refresh bool) (*d
 	if err := s.authorizeBuildMutation(ctx, existingBuild, "rerun"); err != nil {
 		return nil, err
 	}
-	scenario := recordBuildScenario(existingBuild)
-	if !isTerminalStatus(existingBuild.Status) || (refresh && existingBuild.Status == "FAILURE" && existingBuild.PipelineEndAt.IsZero()) {
+	scenario := p.Scenario
+	if !isTerminalStatus(existingBuild.Status) || (scenario == config.ScenarioRefresh && existingBuild.Status == "FAILURE" && existingBuild.PipelineEndAt.IsZero()) {
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
 	}
 
@@ -454,7 +453,7 @@ func (s *devbuildsrvc) rerunBuild(ctx context.Context, id int, refresh bool) (*d
 	// Reuse the stored SHA when possible; legacy rows with an empty gitHash are
 	// resolved once here so a rerun never triggers an empty revision.
 	refInfo := gitRefInfoFromRecord(existingBuild)
-	if refresh && (!isHex(refInfo.SHA) || !strings.HasPrefix(existingBuild.GitRef, "branch/") || !validBrowserGitRef(existingBuild.GitRef)) {
+	if scenario == config.ScenarioRefresh && (!isHex(refInfo.SHA) || !strings.HasPrefix(existingBuild.GitRef, "branch/") || !validBrowserGitRef(existingBuild.GitRef)) {
 		return nil, devbuildFieldError("gitRef", "Refresh reruns require the original branch and commit SHA.")
 	}
 	if refInfo.SHA == "" || scenario == "gsa" {

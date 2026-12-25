@@ -20,8 +20,8 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 		t.Fatalf("version = %q, want 1", r.Version())
 	}
 	// Pin the total so changes to the sample registry are reviewed explicitly.
-	if len(r.rules) != 83 {
-		t.Fatalf("routes = %d, want 83", len(r.rules))
+	if len(r.rules) != 91 {
+		t.Fatalf("routes = %d, want 91", len(r.rules))
 	}
 	seen := map[string]struct{}{}
 	for _, rule := range r.Rules() {
@@ -64,7 +64,7 @@ func TestTiBuildSampleRegistryIsValid(t *testing.T) {
 					t.Errorf("browser read %s checks = %+v, want the read capability", rule.ID, rule.Checks)
 				}
 			default:
-				if rule.Method != "POST" || rule.Path != "/tibuild/api/v2/devbuilds" {
+				if rule.Method != "POST" || (rule.Path != "/tibuild/api/v2/devbuilds" && !strings.HasSuffix(rule.Path, "/{id}/rerun")) {
 					t.Errorf("unexpected browser mutation rule %q: %s %s", rule.ID, rule.Method, rule.Path)
 				}
 			}
@@ -91,6 +91,7 @@ func TestApprovedCapabilityVocabulary(t *testing.T) {
 	}
 
 	approved := []string{
+		"tibuild_scenario:refresh", "tibuild_scenario:hotfix", "tibuild_scenario:gsa",
 		"capability:github.token",
 		"capability:tibuild.artifact.read",
 		"capability:tibuild.artifact.sync",
@@ -185,8 +186,8 @@ func TestTiBuildHostnameAliases(t *testing.T) {
 			}
 		})
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"prow.tidb.net": 22, "prow.pingcap.net": 22}) {
-		t.Fatalf("TiBuild hostname coverage = %v, want 22 rules for each public hostname", counts)
+	if !reflect.DeepEqual(counts, map[string]int{"prow.tidb.net": 24, "prow.pingcap.net": 24}) {
+		t.Fatalf("TiBuild hostname coverage = %v, want 24 rules for each public hostname", counts)
 	}
 	for _, host := range []string{"prow.tidb.net", "prow.pingcap.net"} {
 		for _, request := range []Request{
@@ -242,6 +243,37 @@ func TestTiBuildBrowserRouteContract(t *testing.T) {
 				if result, ok := r.Match(request); !ok || result.Rule.Mode != "observe" {
 					t.Errorf("%s %s %s authorization = %+v, want the observed read capability", host, method, path, result)
 				}
+			}
+		}
+	}
+}
+
+func TestScenarioRerunRoutes(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"dev", "hotfix", "gsa", "refresh", "other"} {
+		for _, route := range []string{"tibuild-v2-browser", "tibuild-v2-machine"} {
+			req := Request{Host: "prow.pingcap.net", Route: route, Method: "POST", ExternalPath: "/tibuild/api/v2/builds/" + scenario + "/42/rerun"}
+			match, ok := r.Match(req)
+			allowed := scenario != "other" && !(route == "tibuild-v2-machine" && scenario == "refresh")
+			if ok != allowed {
+				t.Errorf("%s %s match=%v", route, scenario, ok)
+			}
+			if !ok {
+				continue
+			}
+			want := Check{Object: "capability:tibuild.devbuild.create", Relation: "create"}
+			if route == "tibuild-v2-browser" && scenario != "dev" {
+				want = Check{Object: "tibuild_scenario:" + scenario, Relation: "access", PrincipalSource: "google_workspace_email"}
+			}
+			if !reflect.DeepEqual(match.Rule.Checks, []Check{want}) {
+				t.Errorf("%s %s checks=%+v", route, scenario, match.Rule.Checks)
 			}
 		}
 	}

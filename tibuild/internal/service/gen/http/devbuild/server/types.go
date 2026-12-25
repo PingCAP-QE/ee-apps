@@ -97,16 +97,6 @@ type RerunResponseBody struct {
 	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
 }
 
-// RerunRefreshResponseBody is the type of the "devbuild" service
-// "rerunRefresh" endpoint HTTP response body.
-type RerunRefreshResponseBody struct {
-	ID          int                              `form:"id" json:"id" xml:"id"`
-	Meta        *DevBuildMetaResponseBody        `form:"meta" json:"meta" xml:"meta"`
-	Spec        *DevBuildSpecResponseBody        `form:"spec" json:"spec" xml:"spec"`
-	Status      *DevBuildStatusResponseBody      `form:"status" json:"status" xml:"status"`
-	Permissions *DevBuildPermissionsResponseBody `form:"permissions,omitempty" json:"permissions,omitempty" xml:"permissions,omitempty"`
-}
-
 // ListBadRequestResponseBody is the type of the "devbuild" service "list"
 // endpoint HTTP response body for the "BadRequest" error.
 type ListBadRequestResponseBody struct {
@@ -320,44 +310,6 @@ type RerunNotFoundResponseBody struct {
 // RerunUnauthorizedResponseBody is the type of the "devbuild" service "rerun"
 // endpoint HTTP response body for the "Unauthorized" error.
 type RerunUnauthorizedResponseBody struct {
-	Code    int    `form:"code" json:"code" xml:"code"`
-	Message string `form:"message" json:"message" xml:"message"`
-}
-
-// RerunRefreshBadRequestResponseBody is the type of the "devbuild" service
-// "rerunRefresh" endpoint HTTP response body for the "BadRequest" error.
-type RerunRefreshBadRequestResponseBody struct {
-	Code    int    `form:"code" json:"code" xml:"code"`
-	Message string `form:"message" json:"message" xml:"message"`
-	// Input field associated with this validation error
-	Field *string `form:"field,omitempty" json:"field,omitempty" xml:"field,omitempty"`
-}
-
-// RerunRefreshForbiddenResponseBody is the type of the "devbuild" service
-// "rerunRefresh" endpoint HTTP response body for the "Forbidden" error.
-type RerunRefreshForbiddenResponseBody struct {
-	Code    int    `form:"code" json:"code" xml:"code"`
-	Message string `form:"message" json:"message" xml:"message"`
-}
-
-// RerunRefreshInternalServerErrorResponseBody is the type of the "devbuild"
-// service "rerunRefresh" endpoint HTTP response body for the
-// "InternalServerError" error.
-type RerunRefreshInternalServerErrorResponseBody struct {
-	Code    int    `form:"code" json:"code" xml:"code"`
-	Message string `form:"message" json:"message" xml:"message"`
-}
-
-// RerunRefreshNotFoundResponseBody is the type of the "devbuild" service
-// "rerunRefresh" endpoint HTTP response body for the "NotFound" error.
-type RerunRefreshNotFoundResponseBody struct {
-	Code    int    `form:"code" json:"code" xml:"code"`
-	Message string `form:"message" json:"message" xml:"message"`
-}
-
-// RerunRefreshUnauthorizedResponseBody is the type of the "devbuild" service
-// "rerunRefresh" endpoint HTTP response body for the "Unauthorized" error.
-type RerunRefreshUnauthorizedResponseBody struct {
 	Code    int    `form:"code" json:"code" xml:"code"`
 	Message string `form:"message" json:"message" xml:"message"`
 }
@@ -811,27 +763,6 @@ func NewRerunResponseBody(res *devbuild.DevBuild) *RerunResponseBody {
 	return body
 }
 
-// NewRerunRefreshResponseBody builds the HTTP response body from the result of
-// the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshResponseBody(res *devbuild.DevBuild) *RerunRefreshResponseBody {
-	body := &RerunRefreshResponseBody{
-		ID: res.ID,
-	}
-	if res.Meta != nil {
-		body.Meta = marshalDevbuildDevBuildMetaToDevBuildMetaResponseBody(res.Meta)
-	}
-	if res.Spec != nil {
-		body.Spec = marshalDevbuildDevBuildSpecToDevBuildSpecResponseBody(res.Spec)
-	}
-	if res.Status != nil {
-		body.Status = marshalDevbuildDevBuildStatusToDevBuildStatusResponseBody(res.Status)
-	}
-	if res.Permissions != nil {
-		body.Permissions = marshalDevbuildDevBuildPermissionsToDevBuildPermissionsResponseBody(res.Permissions)
-	}
-	return body
-}
-
 // NewListBadRequestResponseBody builds the HTTP response body from the result
 // of the "list" endpoint of the "devbuild" service.
 func NewListBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *ListBadRequestResponseBody {
@@ -1130,57 +1061,6 @@ func NewRerunUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *
 	return body
 }
 
-// NewRerunRefreshBadRequestResponseBody builds the HTTP response body from the
-// result of the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshBadRequestResponseBody(res *devbuild.DevBuildBadRequestError) *RerunRefreshBadRequestResponseBody {
-	body := &RerunRefreshBadRequestResponseBody{
-		Code:    res.Code,
-		Message: res.Message,
-		Field:   res.Field,
-	}
-	return body
-}
-
-// NewRerunRefreshForbiddenResponseBody builds the HTTP response body from the
-// result of the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshForbiddenResponseBody(res *devbuild.DevBuildForbiddenError) *RerunRefreshForbiddenResponseBody {
-	body := &RerunRefreshForbiddenResponseBody{
-		Code:    res.Code,
-		Message: res.Message,
-	}
-	return body
-}
-
-// NewRerunRefreshInternalServerErrorResponseBody builds the HTTP response body
-// from the result of the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshInternalServerErrorResponseBody(res *devbuild.DevBuildInternalServerError) *RerunRefreshInternalServerErrorResponseBody {
-	body := &RerunRefreshInternalServerErrorResponseBody{
-		Code:    res.Code,
-		Message: res.Message,
-	}
-	return body
-}
-
-// NewRerunRefreshNotFoundResponseBody builds the HTTP response body from the
-// result of the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshNotFoundResponseBody(res *devbuild.DevBuildNotFoundError) *RerunRefreshNotFoundResponseBody {
-	body := &RerunRefreshNotFoundResponseBody{
-		Code:    res.Code,
-		Message: res.Message,
-	}
-	return body
-}
-
-// NewRerunRefreshUnauthorizedResponseBody builds the HTTP response body from
-// the result of the "rerunRefresh" endpoint of the "devbuild" service.
-func NewRerunRefreshUnauthorizedResponseBody(res *devbuild.DevBuildUnauthorizedError) *RerunRefreshUnauthorizedResponseBody {
-	body := &RerunRefreshUnauthorizedResponseBody{
-		Code:    res.Code,
-		Message: res.Message,
-	}
-	return body
-}
-
 // NewListPayload builds a devbuild service list endpoint payload.
 func NewListPayload(page int, pageSize int, hotfix bool, scenario *string, sort string, direction string, createdBy *string, scope string, status *string, product *string, q *string) *devbuild.ListPayload {
 	v := &devbuild.ListPayload{}
@@ -1266,18 +1146,9 @@ func NewGetByScenarioPayload(scenario string, id int) *devbuild.GetByScenarioPay
 }
 
 // NewRerunPayload builds a devbuild service rerun endpoint payload.
-func NewRerunPayload(id int, dryrun bool) *devbuild.RerunPayload {
+func NewRerunPayload(scenario string, id int) *devbuild.RerunPayload {
 	v := &devbuild.RerunPayload{}
-	v.ID = id
-	v.Dryrun = dryrun
-
-	return v
-}
-
-// NewRerunRefreshPayload builds a devbuild service rerunRefresh endpoint
-// payload.
-func NewRerunRefreshPayload(id int) *devbuild.RerunRefreshPayload {
-	v := &devbuild.RerunRefreshPayload{}
+	v.Scenario = scenario
 	v.ID = id
 
 	return v

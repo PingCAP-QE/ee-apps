@@ -329,7 +329,7 @@ func TestRerunRepoAllowlist(t *testing.T) {
 				SaveX(context.Background())
 
 			before := env.count(t)
-			record, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{ID: seed.ID})
+			record, err := env.service.Rerun(context.Background(), &devbuild.RerunPayload{Scenario: "dev", ID: seed.ID})
 			if tc.wantErr {
 				require.Error(t, err)
 				var forbidden *devbuild.DevBuildForbiddenError
@@ -477,18 +477,18 @@ func TestScopedRepositoriesUseTheSameOrderForCreateRerunAndCapabilities(t *testi
 	_, err = env.db.DevBuild.UpdateOneID(first.ID).SetStatus("SUCCESS").Save(t.Context())
 	require.NoError(t, err)
 	configure(alternate, primary)
-	rerun, err := env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	rerun, err := env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: first.ID})
 	require.NoError(t, err)
 	require.Equal(t, primary, derefString(rerun.Spec.GithubRepo))
 
 	configure(alternate)
-	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	_, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: first.ID})
 	require.True(t, isRepoDenied(err), "%v", err)
 	// The legacy row has no stored repository or SHA. Both must resolve using
 	// the current edition default.
 	_, err = env.db.DevBuild.UpdateOneID(first.ID).SetGithubRepo("").SetGitHash("").Save(t.Context())
 	require.NoError(t, err)
-	rerun, err = env.service.Rerun(ctx, &devbuild.RerunPayload{ID: first.ID, Dryrun: true})
+	rerun, err = env.service.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: first.ID})
 	require.NoError(t, err)
 	require.Equal(t, alternate, derefString(rerun.Spec.GithubRepo))
 	require.NotEmpty(t, rerun.Spec.GitHash)

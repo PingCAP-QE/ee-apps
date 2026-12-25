@@ -54,7 +54,7 @@ func TestBuilderImageInSignedEvents(t *testing.T) {
 			first := check()
 			id := env.db.DevBuild.Query().OnlyIDX(ctx)
 			env.db.DevBuild.UpdateOneID(id).SetStatus("SUCCESS").SaveX(ctx)
-			_, err = s.Rerun(ctx, &devbuild.RerunPayload{ID: id})
+			_, err = s.Rerun(ctx, &devbuild.RerunPayload{Scenario: "dev", ID: id})
 			require.NoError(t, err)
 			require.NotEqual(t, first, check())
 		})

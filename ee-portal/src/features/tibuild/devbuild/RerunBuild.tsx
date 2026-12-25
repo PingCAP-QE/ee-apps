@@ -3,15 +3,21 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { APIError } from "../api/client";
-import { rerunRefresh, type DevBuild } from "../api/devbuild";
-import { buildScenarios } from "./buildScenarios";
+import { rerunBuild, type DevBuild } from "../api/devbuild";
+import { buildScenarios, type BuildScenario } from "./buildScenarios";
 
-export function RerunRefresh({ build, email, search }: { build: DevBuild; email?: string; search: string }) {
+export function RerunBuild({ scenario, build, email, search }: {
+  scenario: BuildScenario;
+  build: DevBuild;
+  email?: string;
+  search: string;
+}) {
+  const { name, path } = buildScenarios[scenario];
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const client = useQueryClient();
   const mutation = useMutation({
-    mutationFn: () => rerunRefresh(build.id, email),
+    mutationFn: () => rerunBuild(scenario, build.id, email),
     retry: false,
     networkMode: "always",
   });
@@ -21,7 +27,7 @@ export function RerunRefresh({ build, email, search }: { build: DevBuild; email?
     mutation.mutate(undefined, {
       onSuccess: ({ id }) => {
         void client.invalidateQueries({ queryKey: ["devbuilds"] });
-        navigate({ pathname: `${buildScenarios.refresh.path}/${id}`, search }, { state: { createdBuildID: id } });
+        navigate({ pathname: `${path}/${id}`, search }, { state: { createdBuildID: id } });
       },
     });
   }
@@ -30,10 +36,14 @@ export function RerunRefresh({ build, email, search }: { build: DevBuild; email?
     <>
       <Button variant="contained" onClick={() => setOpen(true)}>Rerun build</Button>
       <Dialog open={open} onClose={() => !mutation.isPending && setOpen(false)} aria-labelledby="rerun-title">
-        <DialogTitle id="rerun-title">Rerun refresh build #{build.id}?</DialogTitle>
+        <DialogTitle id="rerun-title">Rerun {name} build #{build.id}?</DialogTitle>
         <DialogContent>
-          <p>This reruns the original commit <code>{build.spec.gitHash}</code> for <code>{build.spec.gitRef}</code>.</p>
-          <Alert severity="warning">This may overwrite official branch tags even if the branch has advanced.</Alert>
+          {build.spec.gitHash
+            ? <p>This reruns the original commit <code>{build.spec.gitHash}</code> for <code>{build.spec.gitRef}</code>.</p>
+            : <p>No commit was recorded. TiBuild will resolve <code>{build.spec.gitRef}</code> again.</p>}
+          {scenario === "refresh" && (
+            <Alert severity="warning">This may overwrite official branch tags even if the branch has advanced.</Alert>
+          )}
           {mutation.error && (
             <Alert severity="error">{uncertain
               ? "The rerun may have started. Check My builds before trying again."

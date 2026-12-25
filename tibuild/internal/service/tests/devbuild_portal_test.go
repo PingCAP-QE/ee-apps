@@ -63,7 +63,7 @@ func TestPortalDevBuildIdentityAndCapabilities(t *testing.T) {
 	notOwned, err := env.service.Get(bobCtx, &devbuild.GetPayload{ID: created.ID})
 	require.NoError(t, err)
 	assert.False(t, notOwned.Permissions.CanRerun)
-	_, err = env.service.Rerun(bobCtx, &devbuild.RerunPayload{ID: created.ID})
+	_, err = env.service.Rerun(bobCtx, &devbuild.RerunPayload{Scenario: "dev", ID: created.ID})
 	var forbidden *devbuild.DevBuildForbiddenError
 	require.ErrorAs(t, err, &forbidden)
 	assert.Equal(t, "Forbidden", forbidden.GoaErrorName())
@@ -115,7 +115,7 @@ func TestServicePrincipalRerunsRegardlessOfCreator(t *testing.T) {
 		Email:   "tcms@pingcap-testing-account.iam.gserviceaccount.com",
 		Service: true,
 	})
-	rerun, err := env.service.Rerun(serviceCtx, &devbuild.RerunPayload{ID: created.ID})
+	rerun, err := env.service.Rerun(serviceCtx, &devbuild.RerunPayload{Scenario: "dev", ID: created.ID})
 	require.NoError(t, err)
 	assert.Equal(t, "alice@pingcap.com", rerun.Meta.CreatedBy)
 }

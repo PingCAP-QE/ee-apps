@@ -82,14 +82,14 @@ export async function createBuild(scenario: BuildScenario, request: CreateBuildR
   return requireBuildID(read(result, denied));
 }
 
-export async function rerunRefresh(id: number, expectedEmail: string | undefined): Promise<DevBuild> {
+export async function rerunBuild(scenario: BuildScenario, id: number, expectedEmail: string | undefined): Promise<DevBuild> {
   await prepareBuildWrite(expectedEmail);
-  const result = await api.POST("/api/v2/builds/refresh/{id}/rerun", {
+  const result = await api.POST("/api/v2/builds/{scenario}/{id}/rerun", {
     referrerPolicy: "strict-origin",
-    params: { path: { id } },
+    params: { path: { scenario, id } },
   });
   if (result.response.status === 403) {
-    throw new APIError(403, "You do not have permission to rerun this refresh build.");
+    throw new APIError(403, `You do not have permission to rerun this ${buildScenarios[scenario].name} build.`);
   }
   return requireBuildID(read(result));
 }

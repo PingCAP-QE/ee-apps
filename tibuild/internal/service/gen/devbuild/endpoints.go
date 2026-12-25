@@ -24,7 +24,6 @@ type Endpoints struct {
 	CreateByScenario goa.Endpoint
 	GetByScenario    goa.Endpoint
 	Rerun            goa.Endpoint
-	RerunRefresh     goa.Endpoint
 }
 
 // NewEndpoints wraps the methods of the "devbuild" service with endpoints.
@@ -38,7 +37,6 @@ func NewEndpoints(s Service) *Endpoints {
 		CreateByScenario: NewCreateByScenarioEndpoint(s),
 		GetByScenario:    NewGetByScenarioEndpoint(s),
 		Rerun:            NewRerunEndpoint(s),
-		RerunRefresh:     NewRerunRefreshEndpoint(s),
 	}
 }
 
@@ -52,7 +50,6 @@ func (e *Endpoints) Use(m func(goa.Endpoint) goa.Endpoint) {
 	e.CreateByScenario = m(e.CreateByScenario)
 	e.GetByScenario = m(e.GetByScenario)
 	e.Rerun = m(e.Rerun)
-	e.RerunRefresh = m(e.RerunRefresh)
 }
 
 // NewListEndpoint returns an endpoint function that calls the method "list" of
@@ -123,14 +120,5 @@ func NewRerunEndpoint(s Service) goa.Endpoint {
 	return func(ctx context.Context, req any) (any, error) {
 		p := req.(*RerunPayload)
 		return s.Rerun(ctx, p)
-	}
-}
-
-// NewRerunRefreshEndpoint returns an endpoint function that calls the method
-// "rerunRefresh" of service "devbuild".
-func NewRerunRefreshEndpoint(s Service) goa.Endpoint {
-	return func(ctx context.Context, req any) (any, error) {
-		p := req.(*RerunRefreshPayload)
-		return s.RerunRefresh(ctx, p)
 	}
 }
