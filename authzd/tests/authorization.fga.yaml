@@ -294,3 +294,28 @@ tests:
         object: tibuild_legacy:devbuilds
         assertions:
           access: false
+
+  - name: Workspace membership grants Dev only
+    tuples:
+      - user: team:google-workspace/example.com#member
+        relation: browser_builder
+        object: tibuild_scenario:dev
+      - user: user:google/sub/123
+        relation: member
+        object: team:google-workspace/example.com
+      - user: user:google/sub/456
+        relation: member
+        object: team:google-workspace/other.example.com
+    check:
+      - user: user:google/sub/123
+        object: tibuild_scenario:dev
+        assertions:
+          access: true
+      - users: [user:google/sub/456, user:unverified, workload:google/sub/123]
+        object: tibuild_scenario:dev
+        assertions:
+          access: false
+      - user: user:google/sub/123
+        objects: [tibuild_scenario:gsa, tibuild_scenario:hotfix, tibuild_scenario:refresh, tibuild_legacy:devbuilds]
+        assertions:
+          access: false
