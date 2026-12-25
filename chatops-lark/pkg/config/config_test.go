@@ -23,7 +23,7 @@ github:
   broker_url: http://github-token-broker.github-token-broker.svc
   broker_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
   token: ghp_fallback
-repo_admins:
+registry_image:
   github_token: ghp_legacy
 `)
 
@@ -43,8 +43,8 @@ repo_admins:
 	if cfg.GitHub.Token != "ghp_fallback" {
 		t.Fatalf("token = %q", cfg.GitHub.Token)
 	}
-	if cfg.RepoAdmin == nil || cfg.RepoAdmin.GithubToken != "ghp_legacy" {
-		t.Fatalf("legacy repo_admins.github_token was not parsed")
+	if cfg.RegistryImage == nil || cfg.RegistryImage.GitHubToken != "ghp_legacy" {
+		t.Fatalf("legacy registry_image.github_token was not parsed")
 	}
 }
 
@@ -52,7 +52,7 @@ func TestLoadConfigWithoutGitHubBlock(t *testing.T) {
 	path := writeConfig(t, `
 app_id: app
 app_secret: secret
-repo_admins:
+registry_image:
   github_token: ghp_legacy
 `)
 

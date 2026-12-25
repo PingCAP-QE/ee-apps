@@ -64,14 +64,6 @@ type Config struct {
 		ApiURL string `yaml:"api_url" json:"api_url"`
 	} `yaml:"hotfix" json:"hotfix"`
 
-	// RepoAdmin command configuration
-	RepoAdmin *struct {
-		BaseCmdConfig `yaml:",inline" json:",inline"`
-
-		// GithubToken is the legacy static token used as the broker fallback.
-		GithubToken string `yaml:"github_token" json:"github_token"`
-	} `yaml:"repo_admins" json:"repo_admins"`
-
 	// GitHub configures the shared GitHub App token broker client used by all
 	// commands that call the GitHub API. When the block is absent the broker is
 	// disabled and commands only work with a static token.

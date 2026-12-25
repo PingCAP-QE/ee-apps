@@ -215,14 +215,6 @@ func (r *rootHandler) initialize() error {
 			SetupContext: setupAskCtx,
 		}
 	}
-	if r.Config.RepoAdmin != nil {
-		r.commandRegistry["/repo-admins"] = CommandConfig{
-			Description:  "Query repository administrators",
-			Handler:      runCommandRepoAdmin,
-			Audit:        r.Config.RepoAdmin.Audit,
-			SetupContext: setupCtxRepoAdmin,
-		}
-	}
 	if r.Config.Hotfix != nil {
 		r.commandRegistry["/bump-tidbx-hotfix-tag"] = CommandConfig{
 			Description:  "Bump TiDB-X style hotfix tag for a GitHub repo",
