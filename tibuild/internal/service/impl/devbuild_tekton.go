@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	ceTypeRefreshPush          = "net.pingcap.tibuild.refresh.push"
 	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
 	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
 	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
@@ -114,7 +113,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 		if !strings.HasPrefix(record.GitRef, "branch/") || !validBrowserGitRef(record.GitRef) || !isHex(refInfo.SHA) || refInfo.Ref != gitRefInfoFromRecord(record).Ref || refInfo.SHA != record.GitHash {
 			return nil, fmt.Errorf("refresh requires the recorded branch and commit")
 		}
-		event.SetType(ceTypeRefreshPush)
+		event.SetType(ceTypeFakeGHPushDevBuild)
 		push := newFakeGitHubPushEventPayload(record.GithubRepo, refInfo.Ref, refInfo.SHA)
 		push.Deleted = new(false)
 		eventData = push

@@ -93,7 +93,9 @@ Use `POST /api/v2/builds/refresh` with a branch request such as
 ```
 
 TiBuild resolves HEAD once, saves the SHA, and sends a signed
-`net.pingcap.tibuild.refresh.push` event per architecture. The verified
+`net.pingcap.tibuild.devbuild.push` event per architecture. Dev and Hotfix share
+this event type. The listener selects the dedicated Refresh triggers only
+when the signed body has `tibuild.scenario == "refresh"`. The verified
 body contains the push ref and SHA plus `tibuild.scenario`, `product`,
 `edition` and `platform` inside the tibuild object. Tekton checks branch
 eligibility and selects the official registry, profile and publisher.

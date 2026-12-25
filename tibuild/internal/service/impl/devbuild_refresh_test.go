@@ -69,7 +69,7 @@ func TestRefreshHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	for i, event := range events {
-		require.Equal(t, "net.pingcap.tibuild.refresh.push", event.Type())
+		require.Equal(t, "net.pingcap.tibuild.devbuild.push", event.Type())
 		var data struct {
 			Ref, After string
 			Tibuild    map[string]string
