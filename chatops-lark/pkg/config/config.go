@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -20,6 +21,8 @@ type Config struct {
 	UserCustomAttrIDs       *struct {
 		GitHubID string `yaml:"github_id" json:"github_id"`
 	} `yaml:"user_custom_attr_ids,omitempty" json:"user_custom_attr_ids,omitempty"`
+
+	Announcement AnnouncementConfig `yaml:"announcement" json:"announcement"`
 
 	// Cherry pick configuration
 	CherryPickInvite *struct {
@@ -106,6 +109,14 @@ type AuditConfig struct {
 	Result  bool   `yaml:"result" json:"result"`   // if true, include command result in audit
 }
 
+type AnnouncementConfig struct {
+	Enabled  bool   `yaml:"enabled" json:"enabled"`
+	Version  string `yaml:"version" json:"version"`
+	Title    string `yaml:"title" json:"title"`
+	Content  string `yaml:"content" json:"content"`
+	RedisURL string `yaml:"redis_url" json:"redis_url"`
+}
+
 // LoadConfig loads the configuration from the specified YAML file
 func LoadConfig(path string) (*Config, error) {
 	f, err := os.Open(path)
@@ -125,7 +136,10 @@ func LoadConfig(path string) (*Config, error) {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
-	// Add validation logic as needed
+	a := c.Announcement
+	if a.Enabled && (strings.TrimSpace(a.Version) == "" || strings.TrimSpace(a.Title) == "" || strings.TrimSpace(a.Content) == "" || strings.TrimSpace(a.RedisURL) == "") {
+		return errors.New("enabled announcement requires version, title, content and redis_url")
+	}
 	if c.AppID == "" {
 		return errors.New("app_id is required")
 	}

@@ -5,6 +5,16 @@
 app_id: <app_id>
 app_secret: <app_secret>
 
+# Optional private chat announcement. Change version for each new announcement.
+announcement:
+  enabled: false
+  version: "2026-12-25.1"
+  title: "EE ChatOps update"
+  content: |
+    The repository administrator lookup command has been retired.
+    Send /help to see the available commands.
+  redis_url: "redis://localhost:6379/0" # Use a shared persistent store in production.
+
 # GitHub App token broker client, shared by every command that calls the GitHub
 # API (/cherry-pick-invite, /cloud-image). Remove this block to disable the broker;
 # commands then only work with a static `github_token`.
