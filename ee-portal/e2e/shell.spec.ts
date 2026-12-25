@@ -20,6 +20,7 @@ test("static server only falls back for known pages", async ({request}) => {
   test.skip(!process.env.PORTAL_URL, "Nginx container");
   for (const path of [
     "/web", "/web/", "/web/tibuild", "/web/tibuild/123", "/web/tibuild/new", "/web/tibuild/gsa", "/web/tibuild/gsa/123", "/web/tibuild/hotfix", "/web/tibuild/hotfix/new", "/web/tibuild/hotfix/123",
+    "/web/tibuild/refresh", "/web/tibuild/refresh/new", "/web/tibuild/refresh/123",
     "/web/delivery/new", "/web/delivery/requests/test-id", "/web/delivery/pending",
     "/web/gsa", "/web/gsa/snapshots", "/web/gsa/policies", "/web/github/policies", "/web/github/permissions",
   ]) {

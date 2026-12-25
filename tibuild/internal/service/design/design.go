@@ -246,20 +246,17 @@ var _ = Service("devbuild", func() {
 	})
 
 	Method("rerun", func() {
-		Description("Rerun devbuild")
+		Description("Rerun a completed build in its original scenario")
 		Payload(func() {
+			buildScenarioAttribute()
 			Attribute("id", Int, "ID of build", func() {
 				Example(1)
-			})
-			Attribute("dryrun", Boolean, "Dry run", func() {
-				Default(false)
 			})
 			Required("id")
 		})
 		Result(DevBuild)
 		HTTP(func() {
-			POST(devbuildPath + "/{id}/rerun")
-			Param("dryrun")
+			POST(scenarioBuildPath + "/{id}/rerun")
 			Response(StatusOK)
 			Response("BadRequest", StatusBadRequest)
 			Response("Unauthorized", StatusUnauthorized)
@@ -272,7 +269,7 @@ var _ = Service("devbuild", func() {
 
 func buildScenarioAttribute() {
 	Attribute("scenario", String, "Build scenario selected by the path", func() {
-		Enum(config.ScenarioDev, config.ScenarioGSA, config.ScenarioHotfix)
+		Enum(config.ScenarioDev, config.ScenarioGSA, config.ScenarioHotfix, config.ScenarioRefresh)
 	})
 	Required("scenario")
 }
@@ -291,7 +288,7 @@ func devbuildListPayload(byScenario bool) {
 			Default(false)
 		})
 		Attribute("scenario", String, "Build scenario; replaces the legacy hotfix filter", func() {
-			Enum("dev", "hotfix", "gsa")
+			Enum("dev", "hotfix", "gsa", "refresh")
 		})
 	}
 	Attribute("sort", String, "What to sort results by", func() {
@@ -488,7 +485,7 @@ var DevBuildSpec = Type("DevBuildSpec", func() {
 	Attribute("gitHash", String)
 	Attribute("githubRepo", String)
 	Attribute("scenario", String, "Build scenario", func() {
-		Enum("dev", "hotfix", "gsa")
+		Enum("dev", "hotfix", "gsa", "refresh")
 	})
 	Attribute("isHotfix", Boolean, "Deprecated compatibility input; use scenario instead")
 	Attribute("isPushGCR", Boolean)

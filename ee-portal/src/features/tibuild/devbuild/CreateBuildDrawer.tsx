@@ -31,6 +31,7 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
   const [touched, setTouched] = useState<Partial<Record<BuildFormField, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
   const [remoteErrors, setRemoteErrors] = useState<FormErrors>({});
+  const refresh = scenario === "refresh";
   const product = products.find(({ id }) => id === draft.product);
   const account = useAccount();
   const upstreams = editionRepositories(product, draft.edition);
@@ -75,7 +76,7 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
   }
 
   function focusField(name: string) {
-    if ((!selection || name !== "githubRepo") && advancedFields.some((field) => field === name)) setAdvanced(true);
+    if (!refresh && (!selection || name !== "githubRepo") && advancedFields.some((field) => field === name)) setAdvanced(true);
     requestAnimationFrame(() => document.getElementById(`create-build-${name}`)?.focus());
   }
 
@@ -94,7 +95,8 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
     mutation.mutate(toCreateBuildRequest(draft, selection), {
       onSuccess: onCreated,
       onError: (error) => {
-        if (error instanceof APIError && error.field && Object.hasOwn(draft, error.field) && error.field !== "kind") {
+        if (error instanceof APIError && error.field && Object.hasOwn(draft, error.field) && error.field !== "kind" &&
+            !(refresh && ["version", "pluginGitRef", "builderImg"].includes(error.field))) {
           setRemoteErrors({ [error.field]: error.message });
           focusField(error.field);
         }
@@ -106,13 +108,23 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
     if (!mutation.isPending) onClose();
   }
 
+  const repositoryField = (
+    <TextField {...fieldProps("githubRepo")} select label="GitHub repository" value={draft.githubRepo}
+      slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+      disabled={!product || mutation.isPending}
+      onChange={(event) => update({ githubRepo: event.target.value, gitRef: "", pluginGitRef: "" })}>
+      <MenuItem value="">{defaultRepository ? `${defaultRepository} · Default` : "Choose a product first"}</MenuItem>
+      {repositories.map((repo) => <MenuItem key={repo} value={repo}>{repo}</MenuItem>)}
+    </TextField>
+  );
+
   return (
     <Drawer anchor="right" open onClose={close} slotProps={{
       paper: { role: "dialog", "aria-modal": true, "aria-labelledby": "create-build-heading", className: "create-build-drawer" },
     }}>
       <Box component="form" className="create-build-form" noValidate onSubmit={submit} aria-busy={mutation.isPending}>
         <header className="create-build-heading">
-          <h2 id="create-build-heading">{scenario === "gsa" ? "New GSA build" : scenario === "hotfix" ? "New hotfix build" : "New development build"}</h2>
+          <h2 id="create-build-heading">New {buildScenarios[scenario].name} build</h2>
           <IconButton aria-label="Close create build" disabled={mutation.isPending} onClick={close}><CloseRounded /></IconButton>
         </header>
         <div className="create-build-fields">
@@ -150,6 +162,10 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
             onChange={(_, option) => {
               let edition = option?.defaultEdition ?? "";
               let platform = option?.defaultPlatform ?? "";
+              if (refresh && option) {
+                const platforms = editionPlatforms(option, edition);
+                platform = platforms.find((value) => value === "linux" || value === "darwin") ?? platform;
+              }
               if (selection && option) {
                 const supported = gsaEditions(option, selection.source.upstream);
                 if (!supported.includes(edition)) edition = supported[0] ?? "";
@@ -190,7 +206,15 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
               {product ? editionPlatforms(product, draft.edition).map((value) => <MenuItem key={value} value={value}>{platformLabels[value] ?? value}</MenuItem>) : <MenuItem value="" disabled>Choose a product first</MenuItem>}
             </TextField>
           </div>
-          {!selection && (
+          {refresh && (
+            <>
+              {repositoryField}
+              <TextField {...fieldProps("gitRef")} label="Branch" required placeholder={refKinds.branch.placeholder}
+                value={draft.gitRef} onChange={(event) => update({ gitRef: event.target.value })} />
+              <Alert severity="warning">Tekton applies the automatic build rules for this branch and edition. The build uses the latest commit and may overwrite official branch tags.</Alert>
+            </>
+          )}
+          {!selection && !refresh && (
             <div className="create-build-ref">
               <TextField select label="Ref type" size="small" value={draft.kind} disabled={mutation.isPending}
                 onChange={(event) => update({ kind: event.target.value as RefKind, gitRef: "" })}>
@@ -209,20 +233,14 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
               <div>{platformTargets(draft.platform).map((target) => <Chip label={target} key={target} size="small" />)}</div>
             </div>
           )}
-          <div>
+          {!refresh && <div>
             <Button className="create-build-advanced" color="inherit" aria-expanded={advanced} aria-controls="create-build-advanced"
               endIcon={<ExpandMoreRounded className={advanced ? "expanded" : undefined} />} onClick={() => setAdvanced(!advanced)}>
               Advanced options
             </Button>
             <Collapse in={advanced} id="create-build-advanced">
               <div className="create-build-advanced-fields">
-                {!selection && <TextField {...fieldProps("githubRepo")} select label="GitHub repository" value={draft.githubRepo}
-                  slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-                  disabled={!product || mutation.isPending}
-                  onChange={(event) => update({ githubRepo: event.target.value, gitRef: "", pluginGitRef: "" })}>
-                  <MenuItem value="">{defaultRepository ? `${defaultRepository} · Default` : "Choose a product first"}</MenuItem>
-                  {repositories.map((repo) => <MenuItem key={repo} value={repo}>{repo}</MenuItem>)}
-                </TextField>}
+                {!selection && repositoryField}
                 <TextField {...fieldProps("version", "Saved with the request. Artifact version comes from Git.")}
                   label="Requested version (optional)" value={draft.version} placeholder="v8.5.0-test.1"
                   onChange={(event) => update({ version: event.target.value })} />
@@ -237,7 +255,7 @@ export function CreateBuildDrawer({ scenario, selection, products, optionsError,
                 </TextField>
               </div>
             </Collapse>
-          </div>
+          </div>}
         </div>
         <footer className="create-build-actions">
           <Button variant="outlined" disabled={mutation.isPending} onClick={close}>Cancel</Button>

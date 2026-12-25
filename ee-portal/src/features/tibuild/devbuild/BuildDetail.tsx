@@ -5,6 +5,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { APIError } from "../api/client";
 import { useAccount } from "../account/useAccount";
 import { getBuild, type DevBuild } from "../api/devbuild";
+import { RerunBuild } from "./RerunBuild";
 import { BuildArtifacts } from "./BuildArtifacts";
 import { BuildStatusChip, CopyValue, ExternalLink, LoadError, Status } from "./BuildUI";
 import { buildScenarios, type BuildScenario } from "./buildScenarios";
@@ -28,8 +29,8 @@ export function BuildDetail({ buildID, scenario }: { buildID: string; scenario?:
     },
   });
   const build = query.isError || !account.isSuccess ? undefined : query.data;
-  const gsa = build?.spec.scenario === "gsa";
-  const { path, label } = buildScenarios[build?.spec.scenario ?? scenario ?? "dev"];
+  const currentScenario = build?.spec.scenario ?? scenario ?? "dev";
+  const { path, label } = buildScenarios[currentScenario];
   const missing = !valid || (query.error instanceof APIError && query.error.status === 404);
   return (
     <>
@@ -39,11 +40,18 @@ export function BuildDetail({ buildID, scenario }: { buildID: string; scenario?:
       <div className="page-heading">
         <div className="heading-with-status">
           <h1>{missing ? "Build not found" : `Build #${id}`}</h1>
-          {gsa && <Chip label="GSA" size="small" variant="outlined" />}
+          {build && currentScenario === "gsa" && <Chip label="GSA" size="small" variant="outlined" />}
           {build && !missing && <BuildStatusChip status={build.status.status} />}
         </div>
         {build && !missing && (
-          <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+          <div className="heading-with-status">
+            {build.permissions?.canRerun && !isActiveBuild(build.status.status) &&
+              (currentScenario !== "refresh" || build.spec.gitHash) && (
+                <RerunBuild key={`${id}:${account.data?.email}`} scenario={currentScenario} build={build}
+                  email={account.data?.email} search={listParams.toString()} />
+            )}
+            <Button variant="outlined" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+          </div>
         )}
       </div>
       {submitted && build && <Alert severity="success" className="create-build-success">Build request submitted.</Alert>}

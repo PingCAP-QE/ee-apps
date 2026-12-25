@@ -41,8 +41,8 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 		{"direct service", http.MethodPost, "/api/v2/devbuilds", "Bearer good-workload-token", "", "serviceaccount:chatops-lark:chatops-lark"},
 		{"invalid direct credential", http.MethodPost, "/api/v2/devbuilds", "Bearer invalid", "", ""},
 		{"browser read", http.MethodGet, "/api/v2/me", "", "good-browser-token", dev.Email},
-		{"credential-free local create", http.MethodPost, "/api/v2/devbuilds", "", "", "local@example.com"},
-		{"browser create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", dev.Email},
+		{"credential-free build denied", http.MethodPost, "/api/v2/devbuilds", "", "", ""},
+		{"browser create", http.MethodPost, "/api/v2/devbuilds", "", "good-browser-token", ""},
 		{"invalid browser token cannot fall back to local create", http.MethodPost, "/api/v2/devbuilds", "", "invalid", ""},
 		{"browser token cannot authenticate a rerun", http.MethodPost, "/api/v2/devbuilds/42/rerun", "", "good-browser-token", ""},
 	} {

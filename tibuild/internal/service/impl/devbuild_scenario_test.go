@@ -37,7 +37,7 @@ func TestNormalizeBuildScenario(t *testing.T) {
 	}
 }
 
-func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
+func TestScenarioMigrationIncludesLegacyRowsAndSeparatesGSAReads(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
 	ctx := t.Context()
 	legacy := env.db.DevBuild.Create().SetIsHotfix(true).SaveX(ctx)
@@ -62,10 +62,6 @@ func TestScenarioMigrationIncludesLegacyRowsAndProtectsGSAReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, dev.ID, rows[0].ID)
-	_, err = list(ctx, &devbuild.ListPayload{Scenario: new("gsa")})
-	require.IsType(t, &devbuild.DevBuildUnauthorizedError{}, err)
-	_, err = env.service.Get(ctx, &devbuild.GetPayload{ID: gsa.ID})
-	require.IsType(t, &devbuild.DevBuildUnauthorizedError{}, err)
 	loggedIn := identity.WithUser(ctx, identity.User{Email: "reader@pingcap.com"})
 	rows, err = list(loggedIn, &devbuild.ListPayload{Scenario: new("gsa")})
 	require.NoError(t, err)
@@ -87,7 +83,7 @@ func TestScenarioCreatePinsSceneAndRejectsInvalidGSA(t *testing.T) {
 	require.Equal(t, "hotfix", *created.Spec.Scenario)
 	stored := env.db.DevBuild.GetX(t.Context(), created.ID)
 	stored = env.db.DevBuild.UpdateOne(stored).SetStatus("SUCCESS").SaveX(t.Context())
-	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: stored.ID})
+	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{Scenario: "hotfix", ID: stored.ID})
 	require.NoError(t, err)
 	copy := env.db.DevBuild.GetX(t.Context(), rerun.ID)
 	require.Equal(t, stored.GitHash, copy.GitHash)
@@ -153,7 +149,7 @@ func TestLegacyScenarioReadsDoNotRewriteAndRerunsPersistEnum(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "hotfix", *got.Spec.Scenario)
 	require.Nil(t, env.db.DevBuild.GetX(t.Context(), legacy.ID).Scenario, "read compatibility must not mutate historical rows")
-	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{ID: legacy.ID})
+	rerun, err := env.service.Rerun(t.Context(), &devbuild.RerunPayload{Scenario: "hotfix", ID: legacy.ID})
 	require.NoError(t, err)
 	stored := env.db.DevBuild.GetX(t.Context(), rerun.ID)
 	require.Equal(t, new(entdevbuild.ScenarioHotfix), stored.Scenario)

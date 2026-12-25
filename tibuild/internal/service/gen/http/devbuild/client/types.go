@@ -1707,8 +1707,8 @@ func ValidateDevBuildSpecResponse(body *DevBuildSpecResponse) (err error) {
 		}
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {
@@ -1980,8 +1980,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.platform", body.Platform, []any{"all", "linux", "darwin", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"}))
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {
@@ -2042,8 +2042,8 @@ func ValidateDevBuildSpecResponseBody(body *DevBuildSpecResponseBody) (err error
 		}
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {

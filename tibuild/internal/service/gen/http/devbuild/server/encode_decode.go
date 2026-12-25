@@ -91,8 +91,8 @@ func DecodeListRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.De
 			scenario = &scenarioRaw
 		}
 		if scenario != nil {
-			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa") {
-				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa"}))
+			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa" || *scenario == "refresh") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 			}
 		}
 		sortRaw := qp.Get("sort")
@@ -500,8 +500,8 @@ func DecodeListByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request) 
 			params = mux.Vars(r)
 		)
 		scenario = params["scenario"]
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		qp := r.URL.Query()
 		{
@@ -697,8 +697,8 @@ func DecodeCreateByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request
 			params = mux.Vars(r)
 		)
 		scenario = params["scenario"]
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		{
 			dryrunRaw := r.URL.Query().Get("dryrun")
@@ -812,8 +812,8 @@ func DecodeGetByScenarioRequest(mux goahttp.Muxer, decoder func(*http.Request) g
 			params = mux.Vars(r)
 		)
 		scenario = params["scenario"]
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		{
 			idRaw := params["id"]
@@ -918,12 +918,16 @@ func DecodeRerunRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.D
 	return func(r *http.Request) (*devbuild.RerunPayload, error) {
 		var payload *devbuild.RerunPayload
 		var (
-			id     int
-			dryrun bool
-			err    error
+			scenario string
+			id       int
+			err      error
 
 			params = mux.Vars(r)
 		)
+		scenario = params["scenario"]
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
+		}
 		{
 			idRaw := params["id"]
 			v, err2 := strconv.ParseInt(idRaw, 10, strconv.IntSize)
@@ -932,20 +936,10 @@ func DecodeRerunRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.D
 			}
 			id = int(v)
 		}
-		{
-			dryrunRaw := r.URL.Query().Get("dryrun")
-			if dryrunRaw != "" {
-				v, err2 := strconv.ParseBool(dryrunRaw)
-				if err2 != nil {
-					err = goa.MergeErrors(err, goa.InvalidFieldTypeError("dryrun", dryrunRaw, "boolean"))
-				}
-				dryrun = v
-			}
-		}
 		if err != nil {
 			return payload, err
 		}
-		payload = NewRerunPayload(id, dryrun)
+		payload = NewRerunPayload(scenario, id)
 
 		return payload, nil
 	}

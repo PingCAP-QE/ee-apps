@@ -1146,10 +1146,10 @@ func NewGetByScenarioPayload(scenario string, id int) *devbuild.GetByScenarioPay
 }
 
 // NewRerunPayload builds a devbuild service rerun endpoint payload.
-func NewRerunPayload(id int, dryrun bool) *devbuild.RerunPayload {
+func NewRerunPayload(scenario string, id int) *devbuild.RerunPayload {
 	v := &devbuild.RerunPayload{}
+	v.Scenario = scenario
 	v.ID = id
-	v.Dryrun = dryrun
 
 	return v
 }
@@ -1210,8 +1210,8 @@ func ValidateDevBuildSpecRequestBody(body *DevBuildSpecRequestBody) (err error) 
 		}
 	}
 	if body.Scenario != nil {
-		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa"}))
+		if !(*body.Scenario == "dev" || *body.Scenario == "hotfix" || *body.Scenario == "gsa" || *body.Scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.scenario", *body.Scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 		}
 	}
 	if body.PipelineEngine != nil {

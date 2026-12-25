@@ -29,7 +29,7 @@ type Service interface {
 	CreateByScenario(context.Context, *CreateByScenarioPayload) (res *DevBuild, err error)
 	// Get a build by ID within the scenario selected by the path.
 	GetByScenario(context.Context, *GetByScenarioPayload) (res *DevBuild, err error)
-	// Rerun devbuild
+	// Rerun a completed build in its original scenario
 	Rerun(context.Context, *RerunPayload) (res *DevBuild, err error)
 }
 
@@ -295,10 +295,10 @@ type OciFile struct {
 
 // RerunPayload is the payload type of the devbuild service rerun method.
 type RerunPayload struct {
+	// Build scenario selected by the path
+	Scenario string
 	// ID of build
 	ID int
-	// Dry run
-	Dryrun bool
 }
 
 type TektonPipeline struct {

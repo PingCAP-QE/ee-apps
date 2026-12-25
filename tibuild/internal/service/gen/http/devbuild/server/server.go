@@ -64,7 +64,7 @@ func New(
 			{"ListByScenario", "GET", "/api/v2/builds/{scenario}"},
 			{"CreateByScenario", "POST", "/api/v2/builds/{scenario}"},
 			{"GetByScenario", "GET", "/api/v2/builds/{scenario}/{id}"},
-			{"Rerun", "POST", "/api/v2/devbuilds/{id}/rerun"},
+			{"Rerun", "POST", "/api/v2/builds/{scenario}/{id}/rerun"},
 		},
 		List:             NewListHandler(e.List, mux, decoder, encoder, errhandler, formatter),
 		Capabilities:     NewCapabilitiesHandler(e.Capabilities, mux, decoder, encoder, errhandler, formatter),
@@ -485,7 +485,7 @@ func MountRerunHandler(mux goahttp.Muxer, h http.Handler) {
 			h.ServeHTTP(w, r)
 		}
 	}
-	mux.Handle("POST", "/api/v2/devbuilds/{id}/rerun", f)
+	mux.Handle("POST", "/api/v2/builds/{scenario}/{id}/rerun", f)
 }
 
 // NewRerunHandler creates a HTTP handler which loads the HTTP request and

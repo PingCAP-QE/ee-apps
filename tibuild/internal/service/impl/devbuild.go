@@ -23,7 +23,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 )
 
 // devbuild service example implementation.
@@ -127,6 +126,13 @@ func logTektonURLs(logger *zerolog.Logger, cfg *config.Service) {
 // List devbuild with pagination support
 func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.list")
+	if derefString(p.Scenario) == config.ScenarioRefresh {
+		return nil, devbuildFieldError("scenario", "Use the dedicated refresh build endpoint.")
+	}
+	return s.listBuilds(ctx, p)
+}
+
+func (s *devbuildsrvc) listBuilds(ctx context.Context, p *devbuild.ListPayload) ([]*devbuild.DevBuild, error) {
 	scenario, err := normalizeBuildScenario(p.Scenario, nil)
 	if p.Scenario != nil && p.Hotfix && *p.Scenario != "hotfix" {
 		return nil, devbuildFieldError("scenario", "scenario conflicts with deprecated hotfix filter.")
@@ -135,9 +141,6 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 		scenario = "hotfix"
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := requireScenarioRead(ctx, scenario); err != nil {
 		return nil, err
 	}
 	query := s.dbClient.DevBuild.Query().
@@ -205,7 +208,7 @@ func (s *devbuildsrvc) List(ctx context.Context, p *devbuild.ListPayload) ([]*de
 }
 
 func (s *devbuildsrvc) ListByScenario(ctx context.Context, p *devbuild.ListByScenarioPayload) ([]*devbuild.DevBuild, error) {
-	return s.List(ctx, &devbuild.ListPayload{
+	return s.listBuilds(ctx, &devbuild.ListPayload{
 		Scenario:  &p.Scenario,
 		Page:      p.Page,
 		PageSize:  p.PageSize,
@@ -246,13 +249,20 @@ var supportedPlatforms = config.DevBuildPlatforms()
 
 // Create and trigger devbuild
 func (s *devbuildsrvc) Create(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
+	if derefString(p.Request.Scenario) == config.ScenarioRefresh {
+		return nil, devbuildFieldError("scenario", "Use the dedicated refresh build endpoint.")
+	}
+	return s.createBuild(ctx, p)
+}
+
+func (s *devbuildsrvc) createBuild(ctx context.Context, p *devbuild.CreatePayload) (*devbuild.DevBuild, error) {
 	s.logger.Info().Msgf("devbuild.create")
 	products := s.currentProducts()
 	user, authenticated := identity.FromContext(ctx)
 	if authenticated && user.Browser {
 		product := p.Request.Product
 		legacyRepos := products.policy.Products[product].Repositories == nil
-		if err := validateBrowserCreate(p, products.capability(product), legacyRepos, tibuildidentity.FromGatewayBuildListener(ctx)); err != nil {
+		if err := validateBrowserCreate(p, products.capability(product), legacyRepos); err != nil {
 			return nil, err
 		}
 	}
@@ -312,7 +322,16 @@ func (s *devbuildsrvc) CreateByScenario(ctx context.Context, p *devbuild.CreateB
 		return nil, devbuildFieldError("scenario", "scenario conflicts with the request path.")
 	}
 	spec.Scenario = &p.Scenario
-	return s.Create(ctx, &devbuild.CreatePayload{CreatedBy: p.CreatedBy, Request: &spec, Dryrun: p.Dryrun})
+	payload := &devbuild.CreatePayload{CreatedBy: p.CreatedBy, Request: &spec, Dryrun: p.Dryrun}
+	if p.Scenario == config.ScenarioRefresh {
+		if !strings.HasPrefix(spec.GitRef, "branch/") || !validBrowserGitRef(spec.GitRef) {
+			return nil, devbuildFieldError("gitRef", "Refresh builds require a branch.")
+		}
+		if derefString(spec.Version) != "" || derefString(spec.PluginGitRef) != "" {
+			return nil, devbuildFieldError("request", "Refresh builds use official branch build settings.")
+		}
+	}
+	return s.createBuild(ctx, payload)
 }
 
 // Get devbuild
@@ -321,9 +340,6 @@ func (s *devbuildsrvc) Get(ctx context.Context, p *devbuild.GetPayload) (*devbui
 }
 
 func (s *devbuildsrvc) GetByScenario(ctx context.Context, p *devbuild.GetByScenarioPayload) (*devbuild.DevBuild, error) {
-	if err := requireScenarioRead(ctx, p.Scenario); err != nil {
-		return nil, err
-	}
 	return s.getBuild(ctx, p.ID, p.Scenario)
 }
 
@@ -340,13 +356,8 @@ func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*
 	}
 
 	actual := recordBuildScenario(build)
-	if scenario != "" && actual != scenario {
+	if (scenario != "" && actual != scenario) || (scenario == "" && actual == config.ScenarioRefresh) {
 		return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
-	}
-	if scenario == "" {
-		if err := requireScenarioRead(ctx, actual); err != nil {
-			return nil, err
-		}
 	}
 	res := transformDevBuild(build)
 	s.applyPermissions(ctx, res)
@@ -367,18 +378,23 @@ func (s *devbuildsrvc) getBuild(ctx context.Context, id int, scenario string) (*
 	return res, nil
 }
 
-// Rerun devbuild
-func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res *devbuild.DevBuild, err error) {
-	s.logger.Info().Msgf("devbuild.rerun")
-
+// Rerun replays a stored build only through its own authorized scenario.
+func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (*devbuild.DevBuild, error) {
+	if !config.ValidScenario(p.Scenario) {
+		return nil, devbuildFieldError("scenario", "Unknown build scenario.")
+	}
+	id := p.ID
 	// First get the existing build
-	existingBuild, err := s.dbClient.DevBuild.Get(ctx, p.ID)
+	existingBuild, err := s.dbClient.DevBuild.Get(ctx, id)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
 		}
-		s.logger.Err(err).Int("build_id", p.ID).Msg("failed to get build for rerun")
+		s.logger.Err(err).Int("build_id", id).Msg("failed to get build for rerun")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
+	}
+	if recordBuildScenario(existingBuild) != p.Scenario {
+		return nil, &devbuild.DevBuildNotFoundError{Code: http.StatusNotFound, Message: "build not found"}
 	}
 	// Only the creator (or automation) may re-enter the pipeline with this
 	// build's stored spec; the rule lives in authorizeBuildMutation so a missing
@@ -386,8 +402,8 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	if err := s.authorizeBuildMutation(ctx, existingBuild, "rerun"); err != nil {
 		return nil, err
 	}
-	scenario := recordBuildScenario(existingBuild)
-	if !isTerminalStatus(existingBuild.Status) {
+	scenario := p.Scenario
+	if !isTerminalStatus(existingBuild.Status) || (scenario == config.ScenarioRefresh && existingBuild.Status == "FAILURE" && existingBuild.PipelineEndAt.IsZero()) {
 		return nil, &devbuild.DevBuildBadRequestError{Code: http.StatusBadRequest, Message: "only terminal builds can be rerun"}
 	}
 
@@ -421,6 +437,9 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 	// Reuse the stored SHA when possible; legacy rows with an empty gitHash are
 	// resolved once here so a rerun never triggers an empty revision.
 	refInfo := gitRefInfoFromRecord(existingBuild)
+	if scenario == config.ScenarioRefresh && (!isHex(refInfo.SHA) || !strings.HasPrefix(existingBuild.GitRef, "branch/") || !validBrowserGitRef(existingBuild.GitRef)) {
+		return nil, devbuildFieldError("gitRef", "Refresh reruns require the original branch and commit SHA.")
+	}
 	if refInfo.SHA == "" || scenario == "gsa" {
 		client, clientErr := s.buildSourceClient(scenario, githubRepo)
 		if clientErr != nil {
@@ -462,7 +481,7 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		SetCreatedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
-		s.logger.Err(err).Int("build_id", p.ID).Msg("failed to create rerun build")
+		s.logger.Err(err).Int("build_id", id).Msg("failed to create rerun build")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
 
@@ -471,7 +490,7 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (res
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to trigger rerun build"}
 	}
 
-	res = transformDevBuild(newBuild)
+	res := transformDevBuild(newBuild)
 	s.applyPermissions(ctx, res)
 	return res, nil
 }
@@ -484,6 +503,10 @@ func (s *devbuildsrvc) applyPermissions(ctx context.Context, build *devbuild.Dev
 		// the API would actually allow.
 		owner := user.Service || strings.EqualFold(user.Email, build.Meta.CreatedBy)
 		canRerun = owner && isTerminalStatus(string(build.Status.Status))
+		// A failed refresh may still have a sibling architecture publishing.
+		if build.Spec != nil && derefString(build.Spec.Scenario) == config.ScenarioRefresh && build.Status.Status == "FAILURE" && build.Status.PipelineEndAt == nil {
+			canRerun = false
+		}
 	}
 	build.Permissions = &devbuild.DevBuildPermissions{CanRerun: canRerun}
 }

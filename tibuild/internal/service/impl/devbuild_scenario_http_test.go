@@ -21,6 +21,11 @@ import (
 func TestBuildPathsHTTPContract(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/"+gsaTestFork+"/commits/"+allowlistTestSHA {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"sha":%q}`, allowlistTestSHA)
+			return
+		}
 		if r.URL.Path != "/repos/"+gsaTestFork+"/pulls/1" {
 			http.NotFound(w, r)
 			return
@@ -102,10 +107,6 @@ func TestBuildPathsHTTPContract(t *testing.T) {
 				detail := call(t, ctx, http.MethodGet, detailPath, "", http.StatusOK)
 				require.JSONEq(t, call(t, ctx, http.MethodGet, legacyDetailPath, "", http.StatusOK), detail)
 				call(t, ctx, http.MethodGet, fmt.Sprintf("%s%s/%d", buildPath, tc.otherScenario, build.ID), "", http.StatusNotFound)
-				if tc.scenario == "gsa" {
-					call(t, t.Context(), http.MethodGet, detailPath, "", http.StatusUnauthorized)
-					call(t, t.Context(), http.MethodGet, legacyDetailPath, "", http.StatusUnauthorized)
-				}
 			}
 
 			call(t, ctx, http.MethodPost, path, makeBody(`,"scenario":"`+tc.otherScenario+`"`), http.StatusBadRequest)
@@ -127,19 +128,24 @@ func TestBuildPathsHTTPContract(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(filtered), &rows))
 			require.Len(t, rows, 1)
 			require.Equal(t, created[0].ID, rows[0].ID)
-			if tc.scenario == "gsa" {
-				call(t, t.Context(), http.MethodGet, path, "", http.StatusUnauthorized)
-				call(t, t.Context(), http.MethodGet, legacyPath+"?scenario=gsa", "", http.StatusUnauthorized)
-				browser := identity.WithUser(t.Context(), identity.User{Email: "reader@pingcap.com", Browser: true})
-				idPath := fmt.Sprintf("/%d", created[0].ID)
-				call(t, browser, http.MethodGet, legacyPath+"?scenario=gsa", "", http.StatusForbidden)
-				call(t, browser, http.MethodGet, legacyPath+idPath, "", http.StatusForbidden)
-				call(t, browser, http.MethodGet, path+idPath, "", http.StatusForbidden)
-				gateway := tibuildidentity.WithGatewayBuildListener(browser)
-				call(t, gateway, http.MethodGet, path, "", http.StatusOK)
-				call(t, gateway, http.MethodGet, path+idPath, "", http.StatusOK)
-				call(t, gateway, http.MethodPost, path, makeBody(""), http.StatusOK)
-			}
+			id := created[0].ID
+			browser := identity.WithUser(t.Context(), identity.User{Email: "operator@pingcap.com", Browser: true})
+			gateway := tibuildidentity.WithGatewayBuildListener(browser)
+			call(t, gateway, http.MethodGet, path, "", http.StatusOK)
+			call(t, gateway, http.MethodGet, fmt.Sprintf("%s/%d", path, id), "", http.StatusOK)
+			env.db.DevBuild.UpdateOneID(id).SetStatus("SUCCESS").ExecX(ctx)
+			suffix := fmt.Sprintf("/%d/rerun", id)
+			before := env.events()
+			call(t, gateway, http.MethodPost, legacyPath+suffix, "", http.StatusNotFound)
+			call(t, gateway, http.MethodPost, buildPath+tc.otherScenario+suffix, "", http.StatusNotFound)
+			call(t, gateway, http.MethodPost, buildPath+"unknown"+suffix, "", http.StatusBadRequest)
+			require.Equal(t, before, env.events())
+			var replay devbuildsvr.RerunResponseBody
+			require.NoError(t, json.Unmarshal([]byte(call(t, gateway, http.MethodPost, path+suffix, "", http.StatusOK)), &replay))
+			require.NotEqual(t, id, replay.ID)
+			require.Equal(t, tc.scenario, *replay.Spec.Scenario)
+			require.Equal(t, allowlistTestSHA, *replay.Spec.GitHash)
+			require.Equal(t, before+1, env.events())
 			if tc.oldID != 0 {
 				call(t, ctx, http.MethodGet, fmt.Sprintf("%s/%d", path, tc.oldID), "", http.StatusOK)
 				require.Nil(t, env.db.DevBuild.GetX(ctx, tc.oldID).Scenario)

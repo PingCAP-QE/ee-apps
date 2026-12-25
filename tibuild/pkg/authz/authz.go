@@ -116,19 +116,19 @@ func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action
 	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
 		return Decision{Allowed: false, Reason: "no authenticated principal", Enforced: enforced}
 	}
-	if action != ActionRead && !p.principalAllowed(principal) {
+	if action != ActionRead && !p.PrincipalAllowed(principal) {
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
 }
 
-// principalAllowed matches the principal against AllowPrincipals.
+// PrincipalAllowed matches the principal against AllowPrincipals.
 //
 // A pattern without a leading "*" must match the whole address. A pattern with
 // a leading "*" matches its suffix, so "*@pingcap.com" accepts every address in
 // that domain. Matching is case-insensitive and never falls back to "allow all"
 // on an empty list.
-func (p Policy) principalAllowed(principal identity.User) bool {
+func (p Policy) PrincipalAllowed(principal identity.User) bool {
 	email := strings.ToLower(strings.TrimSpace(principal.Email))
 	if email == "" {
 		// A principal without an email cannot be matched by an email pattern,

@@ -1,7 +1,7 @@
 import { expireSession, isSessionExpired } from "../../../shared/api/session";
 import { APIError, api, read } from "./client";
 import type { components, operations } from "./schema";
-import { gsaBuildsEnabled, type BuildScenario } from "../devbuild/buildScenarios";
+import { buildScenarios, gsaBuildsEnabled, type BuildScenario } from "../devbuild/buildScenarios";
 
 export type DevBuild = components["schemas"]["DevBuild"];
 export type BuildStatus = DevBuild["status"]["status"];
@@ -24,13 +24,13 @@ export async function getBuild(id: number, signal: AbortSignal, scenario?: Build
   if (scenario) return getScenarioBuild(scenario, id, signal);
   // Older links carry only the shared build ID. Resolve them through the typed
   // endpoints without treating a network failure as a missing build.
-  const scenarios: BuildScenario[] = gsaBuildsEnabled ? ["dev", "hotfix", "gsa"] : ["dev", "hotfix"];
+  const scenarios: BuildScenario[] = gsaBuildsEnabled ? ["dev", "hotfix", "gsa", "refresh"] : ["dev", "hotfix", "refresh"];
   for (const candidate of scenarios) {
     try {
       return await getScenarioBuild(candidate, id, signal);
     } catch (error) {
       if (!(error instanceof APIError) ||
-          (error.status !== 404 && !(candidate === "gsa" && error.status === 403))) throw error;
+          (error.status !== 404 && !((candidate === "gsa" || candidate === "refresh") && error.status === 403))) throw error;
     }
   }
   throw new APIError(404, "The requested build could not be found.");
@@ -60,10 +60,14 @@ async function verifyAccount(expected: string | undefined) {
   }
 }
 
-export async function createBuild(scenario: BuildScenario, request: CreateBuildRequest, expectedEmail: string | undefined): Promise<DevBuild> {
+async function prepareBuildWrite(expectedEmail: string | undefined) {
   if (!navigator.onLine) throw new APIError(0, "You are offline. No build request was sent.");
   await verifyAccount(expectedEmail);
   if (isSessionExpired()) throw new APIError(401, "Session expired.");
+}
+
+export async function createBuild(scenario: BuildScenario, request: CreateBuildRequest, expectedEmail: string | undefined): Promise<DevBuild> {
+  await prepareBuildWrite(expectedEmail);
   const result = await api.POST("/api/v2/builds/{scenario}", {
     // With no-referrer and same-origin mode, WebKit sends Origin: null.
     // Send only the origin on this write, never the page path or query.
@@ -71,9 +75,26 @@ export async function createBuild(scenario: BuildScenario, request: CreateBuildR
     params: { path: { scenario } },
     body: { request },
   });
-  const build = read(result, result.response.status === 403
-    ? `You do not have permission to create a ${scenario === "dev" ? "development" : scenario === "gsa" ? "GSA" : "hotfix"} build.`
-    : undefined);
+  const denied = result.response.status === 403
+    ? `You do not have permission to create a ${buildScenarios[scenario].name} build.`
+    : undefined;
+  if (scenario === "refresh" && denied) throw new APIError(403, denied);
+  return requireBuildID(read(result, denied));
+}
+
+export async function rerunBuild(scenario: BuildScenario, id: number, expectedEmail: string | undefined): Promise<DevBuild> {
+  await prepareBuildWrite(expectedEmail);
+  const result = await api.POST("/api/v2/builds/{scenario}/{id}/rerun", {
+    referrerPolicy: "strict-origin",
+    params: { path: { scenario, id } },
+  });
+  if (result.response.status === 403) {
+    throw new APIError(403, `You do not have permission to rerun this ${buildScenarios[scenario].name} build.`);
+  }
+  return requireBuildID(read(result));
+}
+
+function requireBuildID(build?: DevBuild) {
   if (!build || !Number.isSafeInteger(build.id) || build.id <= 0) {
     throw new Error("The server did not return a build ID.");
   }

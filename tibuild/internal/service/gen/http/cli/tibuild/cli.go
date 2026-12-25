@@ -40,10 +40,10 @@ func UsageCommands() []string {
 
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
-	return os.Args[0] + " " + "artifact sync-image --body '{\n      \"source\": \"Nihil sit.\",\n      \"target\": \"Illo pariatur optio ut.\"\n   }'" + "\n" +
-		os.Args[0] + " " + "devbuild list --page 3833756437271128101 --page-size 5690768440184371229 --hotfix false --scenario \"gsa\" --sort \"createdAt\" --direction \"desc\" --created-by \"Quam quia.\" --scope \"mine\" --status \"PENDING\" --product \"Aut iure autem dolores quibusdam et sed.\" --q \"Eligendi impedit totam aut et ad.\"" + "\n" +
-		os.Args[0] + " " + "hotfix bump-tag-for-tidbx --body '{\n      \"author\": \"abc@test.com\",\n      \"branch\": \"release-8.5\",\n      \"commit\": \"abc123def456\",\n      \"meta\": {\n         \"ops_req\": {\n            \"applicant\": \"tidb\",\n            \"change_id\": \"c1\",\n            \"execution_id\": \"5b022051-d3ab-4644-ba9f-b0001bbce33c\",\n            \"release_id\": \"r1\",\n            \"step_key\": \"00000000-0000-4000-8000-000000000001\"\n         },\n         \"unified_release\": true\n      },\n      \"repo\": \"pingcap/tidb\"\n   }'" + "\n" +
-		os.Args[0] + " " + "publish publish-images --body '{\n      \"artifactUrl\": \"Cumque fugiat minus quas ut voluptatibus.\",\n      \"image\": \"Accusantium aut facere accusantium.\"\n   }'" + "\n" +
+	return os.Args[0] + " " + "artifact sync-image --body '{\n      \"source\": \"Dignissimos totam.\",\n      \"target\": \"Sint explicabo quam dolor dolor accusantium.\"\n   }'" + "\n" +
+		os.Args[0] + " " + "devbuild list --page 3887793846467709507 --page-size 6859856885917462856 --hotfix false --scenario \"refresh\" --sort \"createdAt\" --direction \"desc\" --created-by \"Itaque veniam similique quis eligendi.\" --scope \"all\" --status \"ERROR\" --product \"Dolor voluptatibus.\" --q \"Eius quo consequatur excepturi non.\"" + "\n" +
+		os.Args[0] + " " + "hotfix bump-tag-for-tidbx --body '{\n      \"author\": \"abc@test.com\",\n      \"branch\": \"release-8.5\",\n      \"commit\": \"abc123def456\",\n      \"meta\": {\n         \"ops_req\": {\n            \"applicant\": \"tidb\",\n            \"change_id\": \"c1\",\n            \"execution_id\": \"5b022051-d3ab-4644-ba9f-b0001bbce33c\",\n            \"release_id\": \"r1\",\n            \"step_key\": \"00000000-0000-4000-8000-000000000001\"\n         },\n         \"unified_release\": false\n      },\n      \"repo\": \"pingcap/tidb\"\n   }'" + "\n" +
+		os.Args[0] + " " + "publish publish-images --body '{\n      \"artifactUrl\": \"Consectetur quos odio fuga.\",\n      \"image\": \"Voluptatem tempora explicabo vel a.\"\n   }'" + "\n" +
 		os.Args[0] + " " + "tidbcloud update-component-version-in-cloudconfig --body '{\n      \"image\": \"xxx.com/component:v26.3.1-nextgen\",\n      \"stage\": \"prod\"\n   }'" + "\n" +
 		""
 }
@@ -118,9 +118,9 @@ func ParseEndpoint(
 		devbuildGetByScenarioScenarioFlag = devbuildGetByScenarioFlags.String("scenario", "REQUIRED", "Build scenario selected by the path")
 		devbuildGetByScenarioIDFlag       = devbuildGetByScenarioFlags.String("id", "REQUIRED", "ID of build")
 
-		devbuildRerunFlags      = flag.NewFlagSet("rerun", flag.ExitOnError)
-		devbuildRerunIDFlag     = devbuildRerunFlags.String("id", "REQUIRED", "ID of build")
-		devbuildRerunDryrunFlag = devbuildRerunFlags.String("dryrun", "", "")
+		devbuildRerunFlags        = flag.NewFlagSet("rerun", flag.ExitOnError)
+		devbuildRerunScenarioFlag = devbuildRerunFlags.String("scenario", "REQUIRED", "Build scenario selected by the path")
+		devbuildRerunIDFlag       = devbuildRerunFlags.String("id", "REQUIRED", "ID of build")
 
 		hotfixFlags = flag.NewFlagSet("hotfix", flag.ContinueOnError)
 
@@ -410,7 +410,7 @@ func ParseEndpoint(
 				data, err = devbuildc.BuildGetByScenarioPayload(*devbuildGetByScenarioScenarioFlag, *devbuildGetByScenarioIDFlag)
 			case "rerun":
 				endpoint = c.Rerun()
-				data, err = devbuildc.BuildRerunPayload(*devbuildRerunIDFlag, *devbuildRerunDryrunFlag)
+				data, err = devbuildc.BuildRerunPayload(*devbuildRerunScenarioFlag, *devbuildRerunIDFlag)
 			}
 		case "hotfix":
 			c := hotfixc.NewClient(scheme, host, doer, enc, dec, restore)
@@ -505,7 +505,7 @@ func artifactSyncImageUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "artifact sync-image --body '{\n      \"source\": \"Nihil sit.\",\n      \"target\": \"Illo pariatur optio ut.\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "artifact sync-image --body '{\n      \"source\": \"Dignissimos totam.\",\n      \"target\": \"Sint explicabo quam dolor dolor accusantium.\"\n   }'")
 }
 
 func artifactGetImageSyncTaskUsage() {
@@ -549,7 +549,7 @@ func artifactListImageSyncTasksUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "artifact list-image-sync-tasks --page 1385445815349684413 --page-size 6780816801257717792 --status \"PROCESSING\" --sort \"createdAt\" --direction \"asc\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "artifact list-image-sync-tasks --page 6407219508319174123 --page-size 3438777357145872456 --status \"PROCESSING\" --sort \"updatedAt\" --direction \"desc\"")
 }
 
 // devbuildUsage displays the usage of the devbuild command and its subcommands.
@@ -564,7 +564,7 @@ func devbuildUsage() {
 	fmt.Fprintln(os.Stderr, `    list-by-scenario: List builds in the scenario selected by the path.`)
 	fmt.Fprintln(os.Stderr, `    create-by-scenario: Create and trigger a build in the scenario selected by the path.`)
 	fmt.Fprintln(os.Stderr, `    get-by-scenario: Get a build by ID within the scenario selected by the path.`)
-	fmt.Fprintln(os.Stderr, `    rerun: Rerun devbuild`)
+	fmt.Fprintln(os.Stderr, `    rerun: Rerun a completed build in its original scenario`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s devbuild COMMAND --help\n", os.Args[0])
@@ -604,7 +604,7 @@ func devbuildListUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list --page 3833756437271128101 --page-size 5690768440184371229 --hotfix false --scenario \"gsa\" --sort \"createdAt\" --direction \"desc\" --created-by \"Quam quia.\" --scope \"mine\" --status \"PENDING\" --product \"Aut iure autem dolores quibusdam et sed.\" --q \"Eligendi impedit totam aut et ad.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list --page 3887793846467709507 --page-size 6859856885917462856 --hotfix false --scenario \"refresh\" --sort \"createdAt\" --direction \"desc\" --created-by \"Itaque veniam similique quis eligendi.\" --scope \"all\" --status \"ERROR\" --product \"Dolor voluptatibus.\" --q \"Eius quo consequatur excepturi non.\"")
 }
 
 func devbuildCapabilitiesUsage() {
@@ -640,7 +640,7 @@ func devbuildCreateUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create --body '{\n      \"createdBy\": \"malachi@littel.name\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }' --dryrun true")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create --body '{\n      \"createdBy\": \"sherman.weber@purdy.info\",\n      \"request\": {\n         \"buildEnv\": \"Facere aliquam quis error.\",\n         \"builderImg\": \"Delectus ullam quidem vel natus.\",\n         \"edition\": \"enterprise\",\n         \"features\": \"Illo illum eum at alias.\",\n         \"gitHash\": \"Laborum eos soluta ad doloribus aut.\",\n         \"gitRef\": \"Sint est laborum repellat.\",\n         \"githubRepo\": \"Aut natus alias aliquam voluptas mollitia voluptatibus.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Quia odit quasi sint voluptatum.\",\n         \"product\": \"tidb-tools\",\n         \"productBaseImg\": \"Molestias explicabo officia necessitatibus ea ut quas.\",\n         \"productDockerfile\": \"Qui et.\",\n         \"scenario\": \"gsa\",\n         \"targetImg\": \"Sunt est incidunt natus reprehenderit quaerat fuga.\",\n         \"version\": \"Aspernatur aspernatur qui esse praesentium.\"\n      }\n   }' --dryrun true")
 }
 
 func devbuildGetUsage() {
@@ -694,7 +694,7 @@ func devbuildListByScenarioUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list-by-scenario --scenario \"dev\" --page 4066817901995278490 --page-size 5579961550688467939 --sort \"updatedAt\" --direction \"desc\" --created-by \"Non sint.\" --scope \"mine\" --status \"FAILURE\" --product \"Totam inventore repellendus qui.\" --q \"Voluptatem ad facere quae neque.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild list-by-scenario --scenario \"dev\" --page 4607902459510054570 --page-size 1219818719415251417 --sort \"createdAt\" --direction \"desc\" --created-by \"Possimus odit aut.\" --scope \"mine\" --status \"ABORTED\" --product \"Deserunt qui in maiores.\" --q \"Eius ut.\"")
 }
 
 func devbuildCreateByScenarioUsage() {
@@ -716,7 +716,7 @@ func devbuildCreateByScenarioUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create-by-scenario --body '{\n      \"createdBy\": \"lester.glover@botsforddietrich.com\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }' --scenario \"hotfix\" --dryrun false")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild create-by-scenario --body '{\n      \"createdBy\": \"ewell@doyle.biz\",\n      \"request\": {\n         \"buildEnv\": \"Facere aliquam quis error.\",\n         \"builderImg\": \"Delectus ullam quidem vel natus.\",\n         \"edition\": \"enterprise\",\n         \"features\": \"Illo illum eum at alias.\",\n         \"gitHash\": \"Laborum eos soluta ad doloribus aut.\",\n         \"gitRef\": \"Sint est laborum repellat.\",\n         \"githubRepo\": \"Aut natus alias aliquam voluptas mollitia voluptatibus.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Quia odit quasi sint voluptatum.\",\n         \"product\": \"tidb-tools\",\n         \"productBaseImg\": \"Molestias explicabo officia necessitatibus ea ut quas.\",\n         \"productDockerfile\": \"Qui et.\",\n         \"scenario\": \"gsa\",\n         \"targetImg\": \"Sunt est incidunt natus reprehenderit quaerat fuga.\",\n         \"version\": \"Aspernatur aspernatur qui esse praesentium.\"\n      }\n   }' --scenario \"refresh\" --dryrun false")
 }
 
 func devbuildGetByScenarioUsage() {
@@ -736,27 +736,27 @@ func devbuildGetByScenarioUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild get-by-scenario --scenario \"gsa\" --id 1")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild get-by-scenario --scenario \"hotfix\" --id 1")
 }
 
 func devbuildRerunUsage() {
 	// Header with flags
 	fmt.Fprintf(os.Stderr, "%s [flags] devbuild rerun", os.Args[0])
+	fmt.Fprint(os.Stderr, " -scenario STRING")
 	fmt.Fprint(os.Stderr, " -id INT")
-	fmt.Fprint(os.Stderr, " -dryrun BOOL")
 	fmt.Fprintln(os.Stderr)
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Rerun devbuild`)
+	fmt.Fprintln(os.Stderr, `Rerun a completed build in its original scenario`)
 
 	// Flags list
+	fmt.Fprintln(os.Stderr, `    -scenario STRING: Build scenario selected by the path`)
 	fmt.Fprintln(os.Stderr, `    -id INT: ID of build`)
-	fmt.Fprintln(os.Stderr, `    -dryrun BOOL: `)
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --id 1 --dryrun true")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "devbuild rerun --scenario \"dev\" --id 1")
 }
 
 // hotfixUsage displays the usage of the hotfix command and its subcommands.
@@ -785,7 +785,7 @@ func hotfixBumpTagForTidbxUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "hotfix bump-tag-for-tidbx --body '{\n      \"author\": \"abc@test.com\",\n      \"branch\": \"release-8.5\",\n      \"commit\": \"abc123def456\",\n      \"meta\": {\n         \"ops_req\": {\n            \"applicant\": \"tidb\",\n            \"change_id\": \"c1\",\n            \"execution_id\": \"5b022051-d3ab-4644-ba9f-b0001bbce33c\",\n            \"release_id\": \"r1\",\n            \"step_key\": \"00000000-0000-4000-8000-000000000001\"\n         },\n         \"unified_release\": true\n      },\n      \"repo\": \"pingcap/tidb\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "hotfix bump-tag-for-tidbx --body '{\n      \"author\": \"abc@test.com\",\n      \"branch\": \"release-8.5\",\n      \"commit\": \"abc123def456\",\n      \"meta\": {\n         \"ops_req\": {\n            \"applicant\": \"tidb\",\n            \"change_id\": \"c1\",\n            \"execution_id\": \"5b022051-d3ab-4644-ba9f-b0001bbce33c\",\n            \"release_id\": \"r1\",\n            \"step_key\": \"00000000-0000-4000-8000-000000000001\"\n         },\n         \"unified_release\": false\n      },\n      \"repo\": \"pingcap/tidb\"\n   }'")
 }
 
 func hotfixQueryTagOfTidbxUsage() {
@@ -840,7 +840,7 @@ func publishPublishImagesUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish publish-images --body '{\n      \"artifactUrl\": \"Cumque fugiat minus quas ut voluptatibus.\",\n      \"image\": \"Accusantium aut facere accusantium.\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish publish-images --body '{\n      \"artifactUrl\": \"Consectetur quos odio fuga.\",\n      \"image\": \"Voluptatem tempora explicabo vel a.\"\n   }'")
 }
 
 func publishGetUnitUsage() {
@@ -858,7 +858,7 @@ func publishGetUnitUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish get-unit --id \"Maiores unde delectus.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish get-unit --id \"Unde assumenda similique cupiditate.\"")
 }
 
 func publishListUnitsUsage() {
@@ -880,7 +880,7 @@ func publishListUnitsUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish list-units --status \"canceled\" --kind \"Illo enim alias facere voluptas quis.\" --limit 7091816222732781805")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish list-units --status \"succeeded\" --kind \"Praesentium est necessitatibus hic.\" --limit 655025739785430086")
 }
 
 func publishRetryUnitUsage() {
@@ -898,7 +898,7 @@ func publishRetryUnitUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish retry-unit --id \"Debitis voluptas.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish retry-unit --id \"Inventore fugiat accusantium qui quis.\"")
 }
 
 func publishDeliveryByRulesUsage() {
@@ -916,7 +916,7 @@ func publishDeliveryByRulesUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish delivery-by-rules --body '{\n      \"artifact_url\": \"Rerum neque temporibus quia exercitationem.\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish delivery-by-rules --body '{\n      \"artifact_url\": \"Autem aut est repellat.\"\n   }'")
 }
 
 func publishRequestToPublishUsage() {
@@ -934,7 +934,7 @@ func publishRequestToPublishUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish request-to-publish --body '{\n      \"artifact_url\": \"Enim totam.\",\n      \"tiup_mirror\": \"prod\",\n      \"version\": \"Laborum est non velit velit.\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish request-to-publish --body '{\n      \"artifact_url\": \"Rerum quis quo earum.\",\n      \"tiup_mirror\": \"prod\",\n      \"version\": \"Qui dolor non illo.\"\n   }'")
 }
 
 func publishRequestToPublishSingleUsage() {
@@ -952,7 +952,7 @@ func publishRequestToPublishSingleUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish request-to-publish-single --body '{\n      \"from\": {\n         \"http\": {\n            \"url\": \"Laborum reiciendis accusantium sint et.\"\n         },\n         \"oci\": {\n            \"file\": \"Nam maiores assumenda et inventore quam.\",\n            \"repo\": \"Non voluptatem cupiditate voluptatem eos.\",\n            \"tag\": \"Dignissimos atque id dolores.\"\n         },\n         \"type\": \"http\"\n      },\n      \"publish\": {\n         \"arch\": \"Ullam animi expedita non et.\",\n         \"description\": \"Velit perferendis eligendi voluptatem eaque.\",\n         \"entry_point\": \"Corporis ut vel architecto in.\",\n         \"name\": \"Quasi similique veritatis.\",\n         \"os\": \"Deserunt laboriosam.\",\n         \"standalone\": false,\n         \"version\": \"Totam libero beatae possimus aut est.\"\n      },\n      \"tiup_mirror\": \"prod\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish request-to-publish-single --body '{\n      \"from\": {\n         \"http\": {\n            \"url\": \"Doloribus magnam.\"\n         },\n         \"oci\": {\n            \"file\": \"Laboriosam repellat numquam nam ipsum delectus.\",\n            \"repo\": \"Corporis enim debitis provident sint molestiae.\",\n            \"tag\": \"Nemo enim ut rerum ut qui.\"\n         },\n         \"type\": \"http\"\n      },\n      \"publish\": {\n         \"arch\": \"Incidunt tempore dicta.\",\n         \"description\": \"Est dolorum quidem.\",\n         \"entry_point\": \"Vel eos consequatur voluptates architecto.\",\n         \"name\": \"Perspiciatis molestiae.\",\n         \"os\": \"Neque eius sed rem accusamus nulla.\",\n         \"standalone\": true,\n         \"version\": \"Doloremque perspiciatis laudantium.\"\n      },\n      \"tiup_mirror\": \"prod\"\n   }'")
 }
 
 func publishQueryPublishingStatusUsage() {
@@ -970,7 +970,7 @@ func publishQueryPublishingStatusUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish query-publishing-status --request-id \"Necessitatibus impedit distinctio beatae ex.\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "publish query-publishing-status --request-id \"Aut iusto.\"")
 }
 
 // tidbcloudUsage displays the usage of the tidbcloud command and its
@@ -1037,7 +1037,7 @@ func tidbcloudRequestSyncKernelImageUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "tidbcloud request-sync-kernel-image --body '{\n      \"images\": [\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\",\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\"\n      ],\n      \"stage\": \"dev\"\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "tidbcloud request-sync-kernel-image --body '{\n      \"images\": [\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\",\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\",\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\",\n         \"us.gcr.io/pingcap-public/tidbx/tikv:v8.5.4-nextgen.202510.31\"\n      ],\n      \"stage\": \"dev\"\n   }'")
 }
 
 // accountUsage displays the usage of the account command and its subcommands.

@@ -940,16 +940,18 @@ func DecodeGetByScenarioResponse(decoder func(*http.Response) goahttp.Decoder, r
 // set to call the "devbuild" service "rerun" endpoint
 func (c *Client) BuildRerunRequest(ctx context.Context, v any) (*http.Request, error) {
 	var (
-		id int
+		scenario string
+		id       int
 	)
 	{
 		p, ok := v.(*devbuild.RerunPayload)
 		if !ok {
 			return nil, goahttp.ErrInvalidType("devbuild", "rerun", "*devbuild.RerunPayload", v)
 		}
+		scenario = p.Scenario
 		id = p.ID
 	}
-	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RerunDevbuildPath(id)}
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RerunDevbuildPath(scenario, id)}
 	req, err := http.NewRequest("POST", u.String(), nil)
 	if err != nil {
 		return nil, goahttp.ErrInvalidURL("devbuild", "rerun", u.String(), err)
@@ -959,21 +961,6 @@ func (c *Client) BuildRerunRequest(ctx context.Context, v any) (*http.Request, e
 	}
 
 	return req, nil
-}
-
-// EncodeRerunRequest returns an encoder for requests sent to the devbuild
-// rerun server.
-func EncodeRerunRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
-	return func(req *http.Request, v any) error {
-		p, ok := v.(*devbuild.RerunPayload)
-		if !ok {
-			return goahttp.ErrInvalidType("devbuild", "rerun", "*devbuild.RerunPayload", v)
-		}
-		values := req.URL.Query()
-		values.Add("dryrun", fmt.Sprintf("%v", p.Dryrun))
-		req.URL.RawQuery = values.Encode()
-		return nil
-	}
 }
 
 // DecodeRerunResponse returns a decoder for responses returned by the devbuild

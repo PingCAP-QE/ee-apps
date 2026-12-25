@@ -56,8 +56,8 @@ func BuildListPayload(devbuildListPage string, devbuildListPageSize string, devb
 	{
 		if devbuildListScenario != "" {
 			scenario = &devbuildListScenario
-			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa") {
-				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa"}))
+			if !(*scenario == "dev" || *scenario == "hotfix" || *scenario == "gsa" || *scenario == "refresh") {
+				err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", *scenario, []any{"dev", "hotfix", "gsa", "refresh"}))
 			}
 			if err != nil {
 				return nil, err
@@ -157,7 +157,7 @@ func BuildCreatePayload(devbuildCreateBody string, devbuildCreateDryrun string) 
 	{
 		err = json.Unmarshal([]byte(devbuildCreateBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"malachi@littel.name\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"sherman.weber@purdy.info\",\n      \"request\": {\n         \"buildEnv\": \"Facere aliquam quis error.\",\n         \"builderImg\": \"Delectus ullam quidem vel natus.\",\n         \"edition\": \"enterprise\",\n         \"features\": \"Illo illum eum at alias.\",\n         \"gitHash\": \"Laborum eos soluta ad doloribus aut.\",\n         \"gitRef\": \"Sint est laborum repellat.\",\n         \"githubRepo\": \"Aut natus alias aliquam voluptas mollitia voluptatibus.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Quia odit quasi sint voluptatum.\",\n         \"product\": \"tidb-tools\",\n         \"productBaseImg\": \"Molestias explicabo officia necessitatibus ea ut quas.\",\n         \"productDockerfile\": \"Qui et.\",\n         \"scenario\": \"gsa\",\n         \"targetImg\": \"Sunt est incidunt natus reprehenderit quaerat fuga.\",\n         \"version\": \"Aspernatur aspernatur qui esse praesentium.\"\n      }\n   }'")
 		}
 		if body.Request == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
@@ -220,8 +220,8 @@ func BuildListByScenarioPayload(devbuildListByScenarioScenario string, devbuildL
 	var scenario string
 	{
 		scenario = devbuildListByScenarioScenario
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		if err != nil {
 			return nil, err
@@ -341,7 +341,7 @@ func BuildCreateByScenarioPayload(devbuildCreateByScenarioBody string, devbuildC
 	{
 		err = json.Unmarshal([]byte(devbuildCreateByScenarioBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"lester.glover@botsforddietrich.com\",\n      \"request\": {\n         \"buildEnv\": \"Explicabo placeat tenetur voluptatem labore repellendus quia.\",\n         \"builderImg\": \"Incidunt soluta debitis pariatur.\",\n         \"edition\": \"nextgen\",\n         \"features\": \"Magnam velit debitis consequatur eum.\",\n         \"gitHash\": \"Minus quidem eos et reiciendis.\",\n         \"gitRef\": \"Quidem est eos laboriosam facilis.\",\n         \"githubRepo\": \"Quibusdam dignissimos ipsum recusandae.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"jenkins\",\n         \"platform\": \"linux/amd64\",\n         \"pluginGitRef\": \"Libero aperiam dolores.\",\n         \"product\": \"tici\",\n         \"productBaseImg\": \"Non quia rerum facere perspiciatis veritatis quae.\",\n         \"productDockerfile\": \"Pariatur quo aliquam quia molestias.\",\n         \"scenario\": \"dev\",\n         \"targetImg\": \"Sit ratione recusandae accusamus aperiam eveniet.\",\n         \"version\": \"Autem eligendi ea repellat consectetur.\"\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"createdBy\": \"ewell@doyle.biz\",\n      \"request\": {\n         \"buildEnv\": \"Facere aliquam quis error.\",\n         \"builderImg\": \"Delectus ullam quidem vel natus.\",\n         \"edition\": \"enterprise\",\n         \"features\": \"Illo illum eum at alias.\",\n         \"gitHash\": \"Laborum eos soluta ad doloribus aut.\",\n         \"gitRef\": \"Sint est laborum repellat.\",\n         \"githubRepo\": \"Aut natus alias aliquam voluptas mollitia voluptatibus.\",\n         \"isHotfix\": false,\n         \"isPushGCR\": true,\n         \"pipelineEngine\": \"tekton\",\n         \"platform\": \"all\",\n         \"pluginGitRef\": \"Quia odit quasi sint voluptatum.\",\n         \"product\": \"tidb-tools\",\n         \"productBaseImg\": \"Molestias explicabo officia necessitatibus ea ut quas.\",\n         \"productDockerfile\": \"Qui et.\",\n         \"scenario\": \"gsa\",\n         \"targetImg\": \"Sunt est incidunt natus reprehenderit quaerat fuga.\",\n         \"version\": \"Aspernatur aspernatur qui esse praesentium.\"\n      }\n   }'")
 		}
 		if body.Request == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("request", "body"))
@@ -361,8 +361,8 @@ func BuildCreateByScenarioPayload(devbuildCreateByScenarioBody string, devbuildC
 	var scenario string
 	{
 		scenario = devbuildCreateByScenarioScenario
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		if err != nil {
 			return nil, err
@@ -396,8 +396,8 @@ func BuildGetByScenarioPayload(devbuildGetByScenarioScenario string, devbuildGet
 	var scenario string
 	{
 		scenario = devbuildGetByScenarioScenario
-		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix") {
-			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix"}))
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
 		}
 		if err != nil {
 			return nil, err
@@ -421,8 +421,18 @@ func BuildGetByScenarioPayload(devbuildGetByScenarioScenario string, devbuildGet
 
 // BuildRerunPayload builds the payload for the devbuild rerun endpoint from
 // CLI flags.
-func BuildRerunPayload(devbuildRerunID string, devbuildRerunDryrun string) (*devbuild.RerunPayload, error) {
+func BuildRerunPayload(devbuildRerunScenario string, devbuildRerunID string) (*devbuild.RerunPayload, error) {
 	var err error
+	var scenario string
+	{
+		scenario = devbuildRerunScenario
+		if !(scenario == "dev" || scenario == "gsa" || scenario == "hotfix" || scenario == "refresh") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("scenario", scenario, []any{"dev", "gsa", "hotfix", "refresh"}))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	var id int
 	{
 		var v int64
@@ -432,18 +442,9 @@ func BuildRerunPayload(devbuildRerunID string, devbuildRerunDryrun string) (*dev
 			return nil, fmt.Errorf("invalid value for id, must be INT")
 		}
 	}
-	var dryrun bool
-	{
-		if devbuildRerunDryrun != "" {
-			dryrun, err = strconv.ParseBool(devbuildRerunDryrun)
-			if err != nil {
-				return nil, fmt.Errorf("invalid value for dryrun, must be BOOL")
-			}
-		}
-	}
 	v := &devbuild.RerunPayload{}
+	v.Scenario = scenario
 	v.ID = id
-	v.Dryrun = dryrun
 
 	return v, nil
 }

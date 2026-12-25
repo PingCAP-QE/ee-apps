@@ -239,15 +239,10 @@ func (c *Client) GetByScenario() goa.Endpoint {
 // rerun server.
 func (c *Client) Rerun() goa.Endpoint {
 	var (
-		encodeRequest  = EncodeRerunRequest(c.encoder)
 		decodeResponse = DecodeRerunResponse(c.decoder, c.RestoreResponseBody)
 	)
 	return func(ctx context.Context, v any) (any, error) {
 		req, err := c.BuildRerunRequest(ctx, v)
-		if err != nil {
-			return nil, err
-		}
-		err = encodeRequest(req, v)
 		if err != nil {
 			return nil, err
 		}

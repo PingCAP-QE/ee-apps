@@ -132,7 +132,7 @@ func TestDevbuildHTTP_DeniedRerunIsForbidden(t *testing.T) {
 	handler := newDevbuildHTTPHandler(env.service)
 	before := countBuildsByCreator(t, env, "http-rerun@test")
 
-	rec := postJSON(handler, "/api/v2/devbuilds/"+strconv.Itoa(created.ID)+"/rerun?dryrun=true", "")
+	rec := postJSON(handler, "/api/v2/builds/dev/"+strconv.Itoa(created.ID)+"/rerun", "")
 
 	require.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "tidbcloud/cloud-storage-engine")
