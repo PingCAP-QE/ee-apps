@@ -11,15 +11,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]
@@ -34,15 +26,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]
@@ -57,15 +41,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]
@@ -365,15 +341,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]
@@ -388,15 +356,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]
@@ -411,15 +371,7 @@
       "mode": "enforce",
       "checks": [
         {
-          "object": "tibuild_scenario:dev",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:gsa",
-          "relation": "access"
-        },
-        {
-          "object": "tibuild_scenario:hotfix",
+          "object": "tibuild_legacy:devbuilds",
           "relation": "access"
         }
       ]

@@ -189,3 +189,108 @@ tests:
         object: tibuild_scenario:gsa
         assertions:
           access: false
+
+  - name: TiRelease and TCMS have separate scenario grants and shared legacy access
+    tuples:
+      - user: workload:tirelease
+        relation: machine_builder
+        object: tibuild_scenario:hotfix
+      - user: workload:tirelease
+        relation: machine_builder
+        object: tibuild_scenario:gsa
+      - user: workload:tirelease
+        relation: machine_builder
+        object: tibuild_legacy:devbuilds
+      - user: workload:tcms
+        relation: machine_builder
+        object: tibuild_scenario:dev
+      - user: workload:tcms
+        relation: machine_builder
+        object: tibuild_legacy:devbuilds
+      - user: workload:legacy-only
+        relation: machine_builder
+        object: tibuild_legacy:devbuilds
+      - user: workload:scenario-only
+        relation: machine_builder
+        object: tibuild_scenario:dev
+    check:
+      - user: workload:tirelease
+        object: tibuild_scenario:dev
+        assertions:
+          access: false
+      - user: workload:tirelease
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: true
+      - user: workload:tirelease
+        object: tibuild_scenario:gsa
+        assertions:
+          access: true
+      - user: workload:tirelease
+        object: tibuild_scenario:refresh
+        assertions:
+          access: false
+      - user: workload:tirelease
+        object: tibuild_legacy:devbuilds
+        assertions:
+          access: true
+      - user: workload:tcms
+        object: tibuild_scenario:dev
+        assertions:
+          access: true
+      - user: workload:tcms
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: false
+      - user: workload:tcms
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false
+      - user: workload:tcms
+        object: tibuild_scenario:refresh
+        assertions:
+          access: false
+      - user: workload:tcms
+        object: tibuild_legacy:devbuilds
+        assertions:
+          access: true
+      - user: workload:legacy-only
+        object: tibuild_scenario:dev
+        assertions:
+          access: false
+      - user: workload:legacy-only
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: false
+      - user: workload:legacy-only
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false
+      - user: workload:legacy-only
+        object: tibuild_scenario:refresh
+        assertions:
+          access: false
+      - user: workload:legacy-only
+        object: tibuild_legacy:devbuilds
+        assertions:
+          access: true
+      - user: workload:scenario-only
+        object: tibuild_scenario:dev
+        assertions:
+          access: true
+      - user: workload:scenario-only
+        object: tibuild_scenario:hotfix
+        assertions:
+          access: false
+      - user: workload:scenario-only
+        object: tibuild_scenario:gsa
+        assertions:
+          access: false
+      - user: workload:scenario-only
+        object: tibuild_scenario:refresh
+        assertions:
+          access: false
+      - user: workload:scenario-only
+        object: tibuild_legacy:devbuilds
+        assertions:
+          access: false

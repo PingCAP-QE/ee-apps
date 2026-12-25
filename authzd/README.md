@@ -149,9 +149,11 @@ TiBuild checks `tibuild_scenario:<scenario>#access` on create, list, detail
 and rerun. Grant `browser_builder` to a verified Workspace email or
 `machine_builder` to `workload:google/sub/<service-account-sub>`. These
 grants include both read and build access. Keep production tuples in the
-private deployment snapshot. The legacy machine API requires access to all
-three original scenarios because the Gateway cannot derive the scenario
-from the URL. TiBuild still checks record ownership for human reruns.
+private deployment snapshot. The machine-only compatibility API has a separate
+`tibuild_legacy:devbuilds#access` check through `machine_builder`. It covers
+legacy reads and creation across Dev, Hotfix and GSA. It grants no access
+to scenario URLs. TiRelease needs Hotfix and GSA, TCMS needs Dev, and both
+need the legacy grant. TiBuild still checks record ownership for human reruns.
 
 Run the registry suite with:
 

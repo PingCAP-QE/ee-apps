@@ -89,6 +89,7 @@ func TestApprovedCapabilityVocabulary(t *testing.T) {
 	}
 
 	approved := []string{
+		"tibuild_legacy:devbuilds",
 		"tibuild_scenario:dev", "tibuild_scenario:refresh", "tibuild_scenario:hotfix", "tibuild_scenario:gsa",
 		"capability:github.token",
 		"capability:tibuild.artifact.read",
@@ -264,6 +265,27 @@ func TestScenarioRerunRoutes(t *testing.T) {
 			}
 			if !reflect.DeepEqual(match.Rule.Checks, []Check{want}) {
 				t.Errorf("%s %s checks=%+v", route, scenario, match.Rule.Checks)
+			}
+		}
+	}
+}
+
+func TestLegacyBuildMachineGrants(t *testing.T) {
+	data, err := os.ReadFile("../../policies/registry-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"prow.pingcap.net", "prow.tidb.net"} {
+		for _, op := range []struct{ method, path string }{{"GET", ""}, {"GET", "/42"}, {"POST", ""}} {
+			req := Request{Host: host, Route: "tibuild-v2-machine", Method: op.method, ExternalPath: "/tibuild/api/v2/devbuilds" + op.path}
+			match, ok := r.Match(req)
+			want := []Check{{Object: "tibuild_legacy:devbuilds", Relation: "access"}}
+			if !ok || match.Rule.Mode != "enforce" || !reflect.DeepEqual(match.Rule.Checks, want) {
+				t.Errorf("%+v: unexpected grant %+v", req, match)
 			}
 		}
 	}

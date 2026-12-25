@@ -42,3 +42,8 @@ type tibuild_scenario
     define browser_builder: [user]
     define machine_builder: [workload]
     define access: browser_builder or machine_builder
+
+type tibuild_legacy
+  relations
+    define machine_builder: [workload]
+    define access: machine_builder

@@ -61,7 +61,10 @@ in the permitted scenario.
   scenarios. Browser credentials, Google ID tokens and fallback identities
   cannot authorize direct build operations.
 * Legacy `/api/v2/devbuilds` create, list and detail are machine compatibility
-  routes for Dev, GSA and Hotfix. Gateway callers need all three grants.
+  routes for Dev, GSA and Hotfix. Gateway callers need the independent
+  `tibuild_legacy:devbuilds#access` grant. It covers all three legacy
+  scenarios regardless of the caller’s grants on the scenario URLs.
+  TiRelease uses Hotfix and GSA on the new API. TCMS uses Dev.
   Browser clients must use scenario URLs. The product capabilities endpoint
   remains at `/api/v2/devbuilds/capabilities`. The old rerun URL is retired.
 
