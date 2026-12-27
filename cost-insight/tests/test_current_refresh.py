@@ -1,6 +1,7 @@
 """Change-driven refresh through real source/SQL/publication entry points."""
 from copy import deepcopy
 from datetime import date
+from decimal import Decimal, localcontext
 
 import pytest
 from sqlalchemy import event, text
@@ -204,6 +205,369 @@ def month_boundary_daily(schema, monkeypatch, capsys):
         result = json.loads(capsys.readouterr().out)
         return status, result
     return run, feed, requests
+
+
+def test_automatic_aws_tail_difference_preserves_completed_day(schema, month_boundary_daily):
+    run, feed, requests = month_boundary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = snapshot(schema, day)
+    with schema.connect() as connection:
+        raw_before = [dict(row) for row in connection.execute(text(
+            'SELECT * FROM cost_bq_export_summary_daily ORDER BY id')).mappings()]
+    feed[0]['net_cost'] = str(Decimal(feed[0]['net_cost']) + Decimal('0.000000004'))
+    writes = []
+    def observe(c, cursor, statement, *args):
+        clean = ' '.join(statement.replace('`', '').upper().split())
+        if clean.startswith(('INSERT ', 'UPDATE ', 'DELETE ')) and any(
+                table.upper() in clean for table in ('cost_bq_export_summary_daily',
+                'cost_unmatched_resource_daily', 'cost_attribution_daily', p.DAILY, p.PUBLICATION)):
+            writes.append(clean)
+    event.listen(schema, 'before_cursor_execute', observe)
+    try:
+        status, result = run(date(2026, 12, 11))
+    finally:
+        event.remove(schema, 'before_cursor_execute', observe)
+    assert writes == []
+    assert result['summary']['touched_usage_dates'] == []
+    assert status == 0
+    assert result['summary']['rows_seen'] == 2 and result['summary']['rows_written'] == 0
+    assert result['recovery']['completed'] == 0
+    assert snapshot(schema, day) == before
+    with schema.connect() as connection:
+        assert [dict(row) for row in connection.execute(text(
+            'SELECT * FROM cost_bq_export_summary_daily ORDER BY id')).mappings()] == raw_before
+    assert requests[-1]['export_partition_start'] == date(2026, 12, 1)
+
+
+@pytest.fixture
+def ordinary_daily(schema, month_boundary_daily):
+    from cost_insight.jobs import state_store
+    from cost_insight.jobs.job_keys import source_job_name
+
+    # Start inside the ordinary month, with the same frozen D scope on every run.
+    with schema.begin() as connection:
+        state_store.mark_job_succeeded(connection,
+            source_job_name('sync_aws_billing_summary', vendor='aws', account_id=ACCOUNT),
+            {'export_partition_start': '2026-12-01', 'export_partition_end': '2026-12-01'})
+    return month_boundary_daily
+
+
+def retained_day(engine, day):
+    w = p.window('aws', ACCOUNT, day)
+    with engine.connect() as connection:
+        return (p.load(connection, w), p.queue(connection, w), [
+            [dict(row) for row in connection.execute(text('SELECT * FROM '+table+' WHERE '+p.where()), w).mappings()]
+            for table in ('cost_bq_export_summary_daily', 'cost_unmatched_resource_daily',
+                          'cost_attribution_daily', p.DAILY, p.PUBLICATION)])
+
+
+@pytest.mark.parametrize('field', ['list_cost', 'effective_cost', 'credit_amount', 'net_cost'])
+@pytest.mark.parametrize('delta,unchanged', [
+    ('0.000000004', True), ('-0.000000004', True), ('0.0001', True), ('-0.0001', True),
+    ('0.0001000000001', False), ('-0.0001000000001', False)])
+def test_ordinary_summary_raw_decimal_boundaries(schema, ordinary_daily, field, delta, unchanged):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, day)
+    feed[0][field] = str(Decimal(feed[0][field]) + Decimal(delta))
+    status, result = run(date(2026, 12, 11))
+    assert status == 0
+    assert result['summary']['touched_usage_dates'] == ([] if unchanged else [str(day)])
+    assert result['summary']['rows_written'] == (0 if unchanged else 2)
+    if unchanged:
+        assert retained_day(schema, day) == before
+    else:
+        assert snapshot(schema, day)[0]['inputs']['S']['generation'] != before[0]['inputs']['S']['generation']
+
+
+@pytest.mark.parametrize('field', ['list_cost', 'effective_cost', 'credit_amount', 'net_cost'])
+@pytest.mark.parametrize('sign', [1, -1])
+def test_ordinary_summary_does_not_round_arbitrarily_fine_overflow(schema, ordinary_daily, field, sign):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    with localcontext() as context:
+        context.prec = 200
+        delta = Decimal('0.0001' + '0' * 90 + '1') * sign
+        feed[0][field] = str(Decimal(feed[0][field]) + delta)
+    status, result = run(date(2026, 12, 11))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(day)]
+
+
+@pytest.mark.parametrize('field', ['list_cost', 'effective_cost', 'credit_amount', 'net_cost'])
+@pytest.mark.parametrize('deltas,unchanged', [
+    (('0.00006', '0.00006'), False), (('0.00011', '-0.00011'), False),
+    (('0.0001', '-0.0001'), True)])
+def test_ordinary_summary_checks_each_row_and_signed_daily_total(schema, ordinary_daily, field, deltas, unchanged):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, day)
+    for row, delta in zip(feed, deltas):
+        row[field] = str(Decimal(row[field]) + Decimal(delta))
+    status, result = run(date(2026, 12, 11))
+    assert status == 0
+    assert result['summary']['touched_usage_dates'] == ([] if unchanged else [str(day)])
+    if unchanged:
+        assert retained_day(schema, day) == before
+
+
+@pytest.mark.parametrize('field', ['list_cost', 'effective_cost', 'credit_amount', 'net_cost'])
+@pytest.mark.parametrize('old,new,unchanged', [(None, None, True), (None, '0', False),
+    ('0', None, False), ('0', '-0.000000000', True)])
+def test_ordinary_summary_preserves_null_mask_and_numeric_zero(schema, ordinary_daily, field, old, new, unchanged):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    feed[0][field] = old
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, day)
+    feed[0][field] = new
+    status, result = run(date(2026, 12, 11))
+    assert status == 0
+    assert result['summary']['touched_usage_dates'] == ([] if unchanged else [str(day)])
+    if unchanged:
+        assert retained_day(schema, day) == before
+
+
+@pytest.mark.parametrize('change', ['dimension', 'tags', 'add', 'remove', 'stored-identity', 'stored-partition'])
+def test_ordinary_summary_real_business_changes_remain_strict(schema, ordinary_daily, change):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    if change == 'dimension':
+        feed[0]['region'] = 'changed'
+    elif change == 'tags':
+        feed[0]['vendor_tags_json'] = '{"owner":"changed"}'
+    elif change == 'add':
+        feed.append({**feed[0], 'resource_name': 'new', 'summary_resource_name': 'new'})
+    elif change == 'remove':
+        feed.pop()
+    else:
+        with schema.begin() as connection:
+            column, value = ('source_row_hash', 'different') if change == 'stored-identity' else ('export_partition_date', '2026-11-01')
+            connection.execute(text('UPDATE cost_bq_export_summary_daily SET '+column+'=:value WHERE id=1'), {'value': value})
+    status, result = run(date(2026, 12, 11))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(day)]
+
+
+def test_ordinary_summary_duplicate_and_currency_fail_before_admission(schema, ordinary_daily):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, day)
+    feed.append(deepcopy(feed[0]))
+    status, result = run(date(2026, 12, 11))
+    assert status == 1 and result['summary'] is None
+    assert retained_day(schema, day) == before
+    feed.pop()
+    feed[0]['currency'] = 'CNY'
+    status, result = run(date(2026, 12, 11))
+    assert status == 1 and result['summary'] is None
+    assert retained_day(schema, day) == before
+
+
+def test_ordinary_summary_mixed_days_and_tolerance_baseline_do_not_drift(schema, ordinary_daily):
+    run, feed, _ = ordinary_daily
+    a, b, c = date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3)
+    feed[:] = rows(a) + rows(b)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, a)
+    feed[0]['net_cost'] = '25.00006'
+    feed[2]['region'] = 'real-change'
+    feed.extend(rows(c))
+    status, result = run(date(2026, 12, 11))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(b), str(c)]
+    assert retained_day(schema, a) == before
+    feed[0]['net_cost'] = '25.00012'
+    status, result = run(date(2026, 12, 12))
+    assert status == 0 and result['summary']['touched_usage_dates'] == [str(a)]
+    assert snapshot(schema, a)[0]['inputs']['S']['generation'] != before[0]['inputs']['S']['generation']
+
+
+@pytest.mark.parametrize('incomplete', ['S-running', 'S-unknown', 'A', 'D', 'writer', 'certificate', 'queue',
+    'followup-parent', 'followup-kubernetes', 'followup-detail', 'D-generation'])
+def test_ordinary_tolerance_cannot_hide_unfinished_or_wrong_generation_day(schema, ordinary_daily, incomplete):
+    from cost_insight.jobs import state_store
+
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    w = p.window('aws', ACCOUNT, day)
+    with schema.begin() as connection:
+        state = p.lock(connection, w)
+        previous_generation = state['inputs']['S']['generation']
+        if incomplete.startswith('S-'):
+            state['inputs']['S'].update(status=incomplete[2:].lower(), lease_expires=0)
+        elif incomplete in ('A', 'D'):
+            state['inputs'][incomplete]['status'] = 'unknown'
+        elif incomplete == 'writer':
+            state['writer']['phase'] = 'unknown'
+        elif incomplete == 'certificate':
+            connection.execute(text('DELETE FROM '+p.PUBLICATION))
+        elif incomplete == 'queue':
+            state_store.mark_job_started(connection, p.queue_name(w), {'generation': state['queue_gen']})
+            connection.execute(text("UPDATE cost_job_state SET last_status='pending' WHERE job_name=:name"),
+                {'name': p.queue_name(w)})
+        elif incomplete.startswith('followup-'):
+            state['inputs']['S']['followup'][incomplete.removeprefix('followup-')] = 'pending'
+        else:
+            state['inputs']['D']['summary_generation'] = 'previous-summary'
+        p.save(connection, state)
+    feed[0]['net_cost'] = '25.000000004'
+    _, result = run(date(2026, 12, 11))
+    assert result['summary']['touched_usage_dates'] == [str(day)]
+    with schema.connect() as connection:
+        assert p.load(connection, w)['inputs']['S']['generation'] != previous_generation
+
+
+def test_ordinary_summary_does_not_bypass_busy_source_token(schema, ordinary_daily):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    with schema.begin() as connection:
+        state = p.lock(connection, p.window('aws', ACCOUNT, day))
+        state['inputs']['S'].update(status='running', lease_expires=p.database_now(connection) + 3600)
+        p.save(connection, state)
+    before = retained_day(schema, day)
+    feed[0]['net_cost'] = '25.000000004'
+    status, result = run(date(2026, 12, 11))
+    assert status == 1 and result['summary'] is None
+    assert retained_day(schema, day) == before
+
+
+def test_wrong_detail_generation_keeps_original_exact_equality_behavior(schema, ordinary_daily):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    with schema.begin() as connection:
+        state = p.lock(connection, p.window('aws', ACCOUNT, day))
+        state['inputs']['D']['summary_generation'] = 'previous-summary'
+        p.save(connection, state)
+    before = retained_day(schema, day)
+    status, result = run(date(2026, 12, 11))
+    assert status == 0 and result['summary']['touched_usage_dates'] == []
+    assert retained_day(schema, day) == before
+
+
+@pytest.mark.parametrize('explicit', ['export-start', 'export-end', 'earliest', 'usage', 'replacement', 'not-daily'])
+def test_nonordinary_summary_entries_keep_strict_money_comparison(schema, ordinary_daily, explicit):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    options = {'daily_followup': True}
+    if explicit == 'export-start':
+        options['export_partition_start'] = day
+    elif explicit == 'export-end':
+        options['export_partition_end'] = day
+    elif explicit == 'earliest':
+        options['earliest_usage_date'] = day
+    elif explicit in ('usage', 'replacement'):
+        options.update(usage_start_date=day, usage_end_date=day,
+                       replace_existing_usage_dates=explicit == 'replacement')
+    else:
+        options['daily_followup'] = False
+    feed[0]['net_cost'] = '25.000000004'
+    result = run_sync_aws_billing_summary(schema, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+        fetch_rows=lambda **_: iter(deepcopy(feed)), queue_attribution=True, **options)
+    assert result.touched_usage_dates == (day,)
+
+
+def test_ordinary_summary_row_order_json_and_export_metadata_do_not_write(schema, ordinary_daily):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = [{**row, 'vendor_tags_json': '{"a":"1","b":"2"}'} for row in rows(day)]
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, day)
+    feed.reverse()
+    for row in feed:
+        row.update(vendor_tags_json='{"b":"2", "a":"1"}', source_export_time='2026-12-11T01:00:00')
+    status, result = run(date(2026, 12, 11))
+    assert status == 0 and result['summary']['rows_written'] == 0
+    assert retained_day(schema, day) == before
+
+
+@pytest.mark.parametrize('phase', ['protected', 'copying'])
+def test_ordinary_summary_tail_does_not_relax_historical_admission(schema, ordinary_daily, phase):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    baseline(schema, day=day, phase=phase)
+    before = retained_day(schema, day)
+    feed[0]['net_cost'] = '25.000000004'
+    status, result = run(date(2026, 12, 11))
+    if phase == 'copying':
+        assert status == 1 and result['summary'] is None
+        assert retained_day(schema, day) == before
+    else:
+        assert status == 0 and result['summary']['touched_usage_dates'] == [str(day)]
+        assert snapshot(schema, day)[0]['mode'] == 'live'
+
+
+def test_old_mode_keeps_raw_summary_replacement(schema, ordinary_daily, monkeypatch):
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 1)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 10))[0] == 0
+    monkeypatch.setenv('COST_RESOURCE_SERVING_MODE', 'old')
+    feed[0]['net_cost'] = '25.000000004'
+    result = run_sync_aws_billing_summary(schema, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+        fetch_rows=lambda **_: iter(deepcopy(feed)), queue_attribution=True, daily_followup=True)
+    assert result.rows_written == 2 and result.touched_usage_dates == (day,)
+    with schema.connect() as connection:
+        assert connection.execute(text("SELECT net_cost FROM cost_bq_export_summary_daily WHERE resource_name='B'")).scalar_one() == 25.000000004
+
+
+def test_original_broad_replay_stays_strict_for_healthy_overlap(schema, ordinary_daily):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+
+    run, feed, requests = ordinary_daily
+    a, b = date(2026, 12, 1), date(2026, 12, 2)
+    feed[:] = rows(a) + rows(b)
+    assert run(date(2026, 12, 10))[0] == 0
+    before = retained_day(schema, a)
+    feed[2]['net_cost'] = '26'
+    def fail(c, cursor, statement, *args):
+        if statement.lstrip().startswith('INSERT INTO `cost_bq_export_summary_daily`'):
+            raise RuntimeError('source write interrupted before recovery')
+    event.listen(schema, 'before_cursor_execute', fail)
+    try:
+        with pytest.raises(p.CurrentConflict):
+            run_sync_aws_billing_summary(schema, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+                export_partition_start=a, export_partition_end=a,
+                queue_attribution=True, daily_followup=True)
+    finally:
+        event.remove(schema, 'before_cursor_execute', fail)
+    with schema.connect() as connection:
+        replay = p.load(connection, p.window('aws', ACCOUNT, b))['inputs']['S']['replay']
+        assert replay['arguments']['daily_followup'] is True
+    assert retained_day(schema, a) == before
+    feed[0]['net_cost'] = '25.000000004'
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    current_refresh.resume_inputs(schema, p.window('aws', ACCOUNT, b), settings=settings)
+    with schema.connect() as connection:
+        after = p.load(connection, p.window('aws', ACCOUNT, a))
+        assert after['inputs']['S']['generation'] != before[0]['inputs']['S']['generation']
+        assert p.queue(connection, after['W']) is not None
+        assert after['inputs']['S']['scope'] == before[0]['inputs']['S']['scope']
+    assert requests[-1]['export_partition_start'] == a
+    assert requests[-1]['export_partition_end'] == a
+    assert requests[-1]['earliest_usage_date'] == SETTINGS.earliest_usage_date
 
 
 def test_automatic_month_boundary_fills_partial_and_missing_days_idempotently(schema, month_boundary_daily):

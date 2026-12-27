@@ -96,6 +96,7 @@ persisted row identities are rejected rather than treated as a complete source.
 - AWS split complete usage-range replacement can remove/zero only the dates in
   that authoritative range. Sparse changed days are retained individually; an
   unchanged middle day is not re-admitted or re-queued.
+  Only ordinary automatic AWS split daily imports may retain an already published day with no pending queue, complete follow-ups and same-generation D when identities, non-money fields and NULLs match and each raw Decimal money difference, per row and per account/usage-day total, is at most `0.0001` in the original currency; ignored observations never rewrite the stored baseline, and explicit repair, recovery, historical admission and other sources remain strict.
 - Tencent freezes the complete bill-day partition, including EOF and an exact
   fetched outer-row-count match with the first page's Total, before replacement.
   Missing/mismatched Total stops before admission or deletion. Other bill partitions remain intact, including late orders whose

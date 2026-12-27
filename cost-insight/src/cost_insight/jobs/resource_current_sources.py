@@ -15,7 +15,7 @@ import tempfile
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from functools import wraps
 from uuid import uuid4
 
@@ -26,6 +26,39 @@ from cost_insight.jobs import state_store
 
 TABLES = {'S':'cost_bq_export_summary_daily','A':'cost_attribution_daily','D':'cost_unmatched_resource_daily'}
 LOG = logging.getLogger(__name__)
+SUMMARY_AMOUNTS = ('list_cost', 'effective_cost', 'credit_amount', 'net_cost')
+SUMMARY_TOLERANCE = Decimal('0.0001')
+
+
+def _same_summary_amounts(candidate, previous):
+    if len(candidate) != len(previous):
+        return False
+    seen = set()
+    with localcontext() as context:
+        totals = [Decimal(0) for _ in SUMMARY_AMOUNTS]
+        for identity, (business, amounts) in previous:
+            if identity in seen or identity not in candidate:
+                return False
+            seen.add(identity)
+            new_business, new_amounts = candidate[identity][1]
+            if business != new_business:
+                return False
+            for i, (old, new) in enumerate(zip(amounts, new_amounts)):
+                if old is None or new is None:
+                    if old is not new:
+                        return False
+                    continue
+                if not old.is_finite() or not new.is_finite():
+                    return False
+                # Align all raw digits, including provider tails beyond SQL scale.
+                values = (old, new, totals[i])
+                context.prec = max(context.prec, max(v.adjusted() for v in values)
+                                   - min(v.as_tuple().exponent for v in values) + 3)
+                delta = new - old
+                if abs(delta) > SUMMARY_TOLERANCE:
+                    return False
+                totals[i] += delta
+        return all(abs(total) <= SUMMARY_TOLERANCE for total in totals)
 
 
 def dates(start,end):
@@ -91,7 +124,7 @@ class SourceEngine:
 
     def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None,
                          month_boundary=None, ordinary_first=None, reprove_detail=False, connection=None,
-                         before_takeover=None):
+                         before_takeover=None, summary_tolerance=False):
         """Freeze the effective source change under the same W locks as admission.
 
         Upserts compare returned keys only: absence is never deletion evidence.
@@ -102,7 +135,7 @@ class SourceEngine:
         from cost_insight.jobs.billing_cutover import assert_legacy_scope
         columns = {col['name'] for col in inspect_db(self.engine).get_columns(TABLES[self.kind])}
         ignored = {'id', 'created_at', 'updated_at', 'source_export_time'}
-        def fingerprint(row, keys):
+        def fingerprint(row, keys, *, with_amounts=False):
             value = {k: row.get(k) for k in keys}
             for k, v in value.items():
                 if v is None:
@@ -114,7 +147,12 @@ class SourceEngine:
                     value[k] = json.loads(v)
                 elif isinstance(v, date):
                     value[k] = str(v)
-            return protocol.digest(value)
+            exact = protocol.digest(value)
+            if not with_amounts:
+                return exact
+            amounts = tuple(None if row.get(k) is None else row[k] if isinstance(row[k], Decimal)
+                            else Decimal(str(row[k])) for k in SUMMARY_AMOUNTS)
+            return exact, (protocol.digest({k: v for k, v in value.items() if k not in SUMMARY_AMOUNTS}), amounts)
         # Retain row identity + full business fingerprint, not a second complete
         # billing payload in memory alongside the already frozen source spool.
         grouped = {protocol.canonical(w): {} for w in windows}
@@ -131,7 +169,7 @@ class SourceEngine:
             identity = (str(row['export_partition_date']), row['source_row_hash'])
             if identity in grouped[key]:
                 raise protocol.CurrentConflict('Frozen source has duplicate persisted row identities')
-            grouped[key][identity] = fingerprint(row, keys)
+            grouped[key][identity] = fingerprint(row, keys, with_amounts=summary_tolerance)
         keys = keys or columns - ignored
         self.manifest = windows
         selected = []
@@ -151,16 +189,29 @@ class SourceEngine:
                 if self.transaction_guard:
                     self.transaction_guard(c)
                 assert_legacy_scope(c, w['vendor'], w['account_id'], date.fromisoformat(w['usage_date']), date.fromisoformat(w['usage_date']))
+                slot = state['inputs'].get(self.kind, {})
+                # S completion alone must not relax an unfinished day's recovery.
+                tolerate = (summary_tolerance and self.kind == 'S' and w['vendor'] == 'aws'
+                    and state['mode'] == 'live' and slot.get('status') == 'complete'
+                    and state['inputs'].get('D', {}).get('summary_generation') == slot.get('generation')
+                    and (not slot.get('followup') or all(slot['followup'].get(stage) == 'complete'
+                         for stage in ('parent', 'kubernetes', 'detail')))
+                    and protocol.current_certificate(c, state) is not None and protocol.queue(c, w) is None)
                 previous = []
+                previous_observations = []
                 stored = c.execute(text('SELECT * FROM '+TABLES[self.kind]+' WHERE '+protocol.where()), w).mappings()
                 for row in stored:
                     if partitions is not None and not str(partitions[0]) <= str(row['export_partition_date']) <= str(partitions[1]):
                         continue
                     identity = (str(row['export_partition_date']), row['source_row_hash'])
                     if replacement or identity in candidate:
-                        previous.append(fingerprint(row, keys))
-                slot = state['inputs'].get(self.kind, {})
-                same = sorted(candidate.values()) == sorted(previous)
+                        compared = fingerprint(row, keys, with_amounts=tolerate)
+                        if tolerate:
+                            previous_observations.append((identity, compared[1]))
+                        else:
+                            previous.append(compared)
+                same = (_same_summary_amounts(candidate, previous_observations) if tolerate else
+                        sorted(value[0] if summary_tolerance else value for value in candidate.values()) == sorted(previous))
                 stale_detail = (reprove_detail and slot.get('status') == 'complete'
                     and slot.get('summary_generation') != state['inputs'].get('S', {}).get('generation'))
                 if stale_detail and not protocol.scope_covers(slot.get('scope'), scope):
@@ -327,6 +378,13 @@ def fetched(kind):
                 configured = values.get('source')
                 schema = configured.schema_version if configured else module.AWS_CUR_LEGACY_SCHEMA_VERSION
                 original = module._default_fetch_rows(schema)
+            configured = values.get('source')
+            summary_tolerance = (kind == 'S' and function.__name__ == 'run_sync_aws_billing_summary'
+                and configured is not None and configured.schema_version == 'aws_split_cost_v1'
+                and values.get('queue_attribution') and values.get('daily_followup')
+                and not values.get('replace_existing_partitions') and not values.get('replace_existing_usage_dates')
+                and all(values.get(key) is None for key in ('export_partition_start', 'export_partition_end',
+                    'earliest_usage_date', 'usage_start_date', 'usage_end_date', '_month_boundary_export_start_date')))
             source = SourceEngine(engine,kind)
             source.transaction_guard = values.get('transaction_guard')
             source.on_complete = values.get('on_complete')
@@ -454,7 +512,7 @@ def fetched(kind):
                                 partitions=((fetch_kwargs['export_partition_start'], fetch_kwargs['export_partition_end'])
                                             if values.get('replace_existing_partitions') else None), detail_profile=profile,
                                 month_boundary=fetch_kwargs['export_partition_end'] if month_boundary_start is not None else None,
-                                ordinary_first=ordinary_first,
+                                ordinary_first=ordinary_first, summary_tolerance=summary_tolerance,
                                 reprove_detail=(kind == 'D' and configured is not None
                                     and configured.schema_version == 'aws_split_cost_v1'
                                     and source.transaction_guard is not None
