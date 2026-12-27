@@ -12,7 +12,7 @@ import logging
 import pickle
 import sys
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -90,7 +90,8 @@ class SourceEngine:
             connection=connection)
 
     def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None,
-                         month_boundary=None, ordinary_first=None, reprove_detail=False):
+                         month_boundary=None, ordinary_first=None, reprove_detail=False, connection=None,
+                         before_takeover=None):
         """Freeze the effective source change under the same W locks as admission.
 
         Upserts compare returned keys only: absence is never deletion evidence.
@@ -134,7 +135,7 @@ class SourceEngine:
         keys = keys or columns - ignored
         self.manifest = windows
         selected = []
-        with self.engine.begin() as c:
+        with (self.engine.begin() if connection is None else nullcontext(connection)) as c:
             for w in sorted(windows, key=protocol.canonical):
                 candidate = grouped[protocol.canonical(w)]
                 # Extra old rows must not make missing month-end or ordinary
@@ -173,6 +174,8 @@ class SourceEngine:
                     try:
                         if self.kind != 'S' or not replacement or partitions is not None:
                             raise protocol.CurrentConflict('Historical takeover requires a complete authoritative summary')
+                        if before_takeover:
+                            before_takeover(c, w)
                         from cost_insight.jobs.current_baseline import admit
                         admit(c, state)
                     except protocol.CurrentConflict as exc:

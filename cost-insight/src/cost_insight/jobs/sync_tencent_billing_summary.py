@@ -427,6 +427,8 @@ def _import_bill_day(
 
         final_page = len(page.details) < settings.page_size
         with engine.begin() as connection:
+            if isinstance(engine, SourceEngine) and engine.transaction_guard:
+                engine.transaction_guard(connection.connection)
             _write_summary_rows(
                 connection,
                 summary_rows,
@@ -479,6 +481,9 @@ def _import_bill_day(
                 )
                 for key in _INFLIGHT_KEYS:
                     watermark.pop(key, None)
+                if isinstance(engine, SourceEngine):
+                    from cost_insight.jobs.tencent_loaded_partitions import SCOPE_KEY
+                    watermark.pop(SCOPE_KEY, None)
             state_store.checkpoint_job_watermark(connection, state_job_name, watermark)
             if final_page and isinstance(engine,SourceEngine):
                 connection.current_job_status(state_job_name,'succeeded')
@@ -528,8 +533,15 @@ def _current_import_bill_day(engine, **options):
             context = page.context
         if type(expected_total) is not int or expected_total < 0 or outer_count != expected_total:
             raise resource_current.CurrentConflict('Tencent partition EOF/count is not authoritative')
+        if not options.get('allow_empty', False) and outer_count == 0:
+            raise ValueError(f'Tencent bill day {day} is empty; refusing to advance')
         with engine.connect() as c:
             windows.update(_partition_usage_dates(c,account_id=settings.account_id,bill_day=day))
+        if settings.account_id == TENCENT_CI_SOURCE[1]:
+            from cost_insight.jobs.tencent_loaded_partitions import SCOPE_KEY
+            saved = options['watermark'].get(SCOPE_KEY, {})
+            if saved.get('bill_day') == str(day):
+                windows.update(date.fromisoformat(d) for d in saved.get('usage_manifest', []))
         if not windows:
             raise ValueError('Tencent source has no proven usage-date scope')
         def normalized_rows():
@@ -538,12 +550,17 @@ def _current_import_bill_day(engine, **options):
                 page = pickle.load(spool)
                 for raw in expand_tencent_bill_details(page.details, expected_bill_day=day, account_id=settings.account_id):
                     yield _normalize_summary_row(raw, preserve_source_row_hash=True)
-        source.register_changed([resource_current.window(VENDOR,settings.account_id,d) for d in sorted(windows)],
-            scope={'bill_day':str(day),'account':settings.account_id}, rows=normalized_rows(),
-            replacement=True, partitions=(day, day),
-            detail_profile=({'profile':'tencent_ci','vendor':VENDOR,'account_id':settings.account_id,
-                'evidence':{'entrypoint':'sync_tencent_billing_summary','bill_day':str(day)}}
-                if settings.account_id==TENCENT_CI_SOURCE[1] else None))
+        if settings.account_id == TENCENT_CI_SOURCE[1]:
+            from cost_insight.jobs.tencent_loaded_partitions import register_partition
+            register_partition(source, state_job_name=options['state_job_name'],
+                watermark=options['watermark'], account=settings.account_id, bill_day=day,
+                incoming_rows=normalized_rows, windows=windows,
+                profile={'profile': 'tencent_ci', 'vendor': VENDOR, 'account_id': settings.account_id,
+                    'evidence': {'entrypoint': 'sync_tencent_billing_summary', 'bill_day': str(day)}})
+        else:
+            source.register_changed([resource_current.window(VENDOR,settings.account_id,d) for d in sorted(windows)],
+                scope={'bill_day':str(day),'account':settings.account_id}, rows=normalized_rows(),
+                replacement=True, partitions=(day, day))
         source.name,source.eof,source.currency = options['state_job_name'],True,'CNY'
         # Only this full, EOF-frozen bill partition authorizes removal. Ordinary
         # incremental upserts elsewhere retain their existing absence semantics.
