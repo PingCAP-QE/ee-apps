@@ -90,7 +90,7 @@ class SourceEngine:
             connection=connection)
 
     def register_changed(self, windows, scope, rows, *, replacement=False, partitions=None, detail_profile=None,
-                         month_boundary=None, ordinary_first=None):
+                         month_boundary=None, ordinary_first=None, reprove_detail=False):
         """Freeze the effective source change under the same W locks as admission.
 
         Upserts compare returned keys only: absence is never deletion evidence.
@@ -160,7 +160,11 @@ class SourceEngine:
                         previous.append(fingerprint(row, keys))
                 slot = state['inputs'].get(self.kind, {})
                 same = sorted(candidate.values()) == sorted(previous)
-                if same and (slot.get('status') == 'complete' or (state['mode'] == 'snapshot_only'
+                stale_detail = (reprove_detail and slot.get('status') == 'complete'
+                    and slot.get('summary_generation') != state['inputs'].get('S', {}).get('generation'))
+                if stale_detail and not protocol.scope_covers(slot.get('scope'), scope):
+                    raise protocol.CurrentConflict('Detail reproof requires its complete previous scope')
+                if same and not stale_detail and (slot.get('status') == 'complete' or (state['mode'] == 'snapshot_only'
                         and state['writer']['phase'] == 'protected' and protocol.queue(c, w) is None)):
                     if state['mode'] != 'live':
                         LOG.info('Unchanged input preserves protected baseline without takeover: %s', protocol.job_name(w))
@@ -447,7 +451,13 @@ def fetched(kind):
                                 partitions=((fetch_kwargs['export_partition_start'], fetch_kwargs['export_partition_end'])
                                             if values.get('replace_existing_partitions') else None), detail_profile=profile,
                                 month_boundary=fetch_kwargs['export_partition_end'] if month_boundary_start is not None else None,
-                                ordinary_first=ordinary_first)
+                                ordinary_first=ordinary_first,
+                                reprove_detail=(kind == 'D' and configured is not None
+                                    and configured.schema_version == 'aws_split_cost_v1'
+                                    and source.transaction_guard is not None
+                                    and values.get('replace_existing_usage_dates', False)
+                                    and values.get('split_replacement_by_day', False)
+                                    and values['usage_start_date'] == values['usage_end_date']))
                         else:
                             source.register(manifest, scope=scope, detail_profile=profile)
                     elif not set(windows).issubset(source.attempt['tokens']):
