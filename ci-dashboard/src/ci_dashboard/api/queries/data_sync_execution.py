@@ -53,23 +53,23 @@ def _bindings() -> tuple[Binding, ...]:
         ("azure", "aaa5414d-7537-4e24-99bd-a7a841221810", "azure-dev"),
     ]
     result = [Binding(
-        f"cost/{vendor}/{account}", f"cost-insight-l4-{suffix}", "费用同步与归因",
+        f"cost/{vendor}/{account}", f"cost-insight-l4-{suffix}", "Sync and attribute costs",
         ("sync-public-billing-daily", "--vendor", vendor, "--account-id", account,
          "--enable-pub-billing"), ("cost-insight",), "cost-insight-public-billing-daily",
     ) for vendor, account, suffix in public]
     result.extend([
         Binding("cost/alibaba/5028760335873601", "cost-insight-sync-alibaba-billing-summary",
-                "费用同步与归因", ("sync-alibaba-public-daily", "--account-id",
+                "Sync and attribute costs", ("sync-alibaba-public-daily", "--account-id",
                 "5028760335873601", "--enable-pub-billing"), ("cost-insight",)),
         Binding("cost/aws/946646677266", "cost-insight-sync-aws-billing-summary",
-                "费用同步与归因", ("sync-aws-billing-summary", "--account-id",
+                "Sync and attribute costs", ("sync-aws-billing-summary", "--account-id",
                 "946646677266", "--daily-attribution"), ("cost-insight",)),
         Binding("cost/tencent/100050658403", "cost-insight-sync-tencent-billing-summary",
-                "费用同步与归因", ("sync-tencent-billing-summary", "--daily-attribution"),
+                "Sync and attribute costs", ("sync-tencent-billing-summary", "--daily-attribution"),
                 ("cost-insight",), account_env=("COST_INSIGHT_TENCENT_ACCOUNT_ID", "100050658403")),
     ])
-    for phase, label in (("aws-plan", "生成采集计划"), ("aws-work", "采集机器指标"),
-                         ("tencent", "采集机器指标")):
+    for phase, label in (("aws-plan", "Plan metric collection"), ("aws-work", "Collect machine metrics"),
+                         ("tencent", "Collect machine metrics")):
         vendor = "tencent" if phase == "tencent" else "aws"
         suffix = "tencent-machine-daily" if vendor == "tencent" else phase.replace(
             "aws-", "aws-ec2-daily-")
@@ -80,7 +80,7 @@ def _bindings() -> tuple[Binding, ...]:
             profile=("profile", "tencent-machine-utilization-daily-profile")
             if vendor == "tencent" else None,
         ))
-    for phase, label in (("publish", "发布采集任务"), ("drain", "采集机器指标")):
+    for phase, label in (("publish", "Queue collection tasks"), ("drain", "Collect machine metrics")):
         result.append(Binding(
             "utilization/azure/aaa5414d-7537-4e24-99bd-a7a841221810",
             f"cost-insight-azure-utilization-daily-{phase}", label,
@@ -88,17 +88,17 @@ def _bindings() -> tuple[Binding, ...]:
             ("cost-insight",), profile=("config", "azure-dev-utilization-daily-profile"),
         ))
     for key, command, label in (
-        ("builds", "sync-builds", "同步构建数据"),
-        ("builds", "refresh-build-derived", "更新派生数据"),
-        ("pr-events", "sync-pr-events", "同步 PR 事件"),
-        ("flaky-issues", "sync-flaky-issues", "同步 Flaky Issue"),
-        ("error-analysis", "archive-error-logs", "归档错误日志"),
-        ("error-analysis", "analyze-errors", "分析错误"),
+        ("builds", "sync-builds", "Sync builds"),
+        ("builds", "refresh-build-derived", "Refresh derived build data"),
+        ("pr-events", "sync-pr-events", "Sync pull request events"),
+        ("flaky-issues", "sync-flaky-issues", "Sync flaky test issues"),
+        ("error-analysis", "archive-error-logs", "Archive error logs"),
+        ("error-analysis", "analyze-errors", "Analyze errors"),
     ):
         args = (command, "--limit", "100") if command in (
             "archive-error-logs", "analyze-errors") else (command,)
         result.append(Binding(f"ci/{key}", f"ci-dashboard-{command}", label, args))
-    result.append(Binding("roster", "roster-sync", "同步组织与人员", ("sync-roster",)))
+    result.append(Binding("roster", "roster-sync", "Sync teams and employees", ("sync-roster",)))
     return tuple(result)
 
 
