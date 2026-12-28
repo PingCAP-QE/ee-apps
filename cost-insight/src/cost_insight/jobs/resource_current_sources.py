@@ -81,6 +81,9 @@ class SourceEngine:
         self.replay = None
         self.followup = None
         self.transaction_guard = None
+        # Opt-in producer guard returns its already locked/checked input slots.
+        # The result is used only by this statement, never across transactions.
+        self.transaction_input_guard = None
         self.on_complete = None
         self.rows_written = 0
 
@@ -93,7 +96,12 @@ class SourceEngine:
             with self.engine.begin() as c:
                 if c.dialect.name!='sqlite':
                     c.execute(text("SET SESSION tidb_txn_mode='pessimistic'"))
-                yield SourceConnection(c,self)
+                facade = SourceConnection(c, self)
+                if self.transaction_input_guard is not None:
+                    # Establish W -> job -> registry order before the writer's
+                    # cutover/read checks; consume this proof on its first write.
+                    facade.initial_owned = self.transaction_input_guard(c)
+                yield facade
         except protocol.CurrentConflict:
             raise
         except Exception as exc:
@@ -258,6 +266,7 @@ class SourceEngine:
 class SourceConnection:
     def __init__(self, connection, source):
         self.connection,self.source = connection,source
+        self.initial_owned = None
 
     def __getattr__(self,name):
         return getattr(self.connection,name)
@@ -295,10 +304,15 @@ class SourceConnection:
                         statement.text += ' AND usage_date IN ('+days+')'
                     else:
                         statement = statement.where(column('usage_date').in_(sorted(self.source.selected)))
-            if self.source.transaction_guard:
-                self.source.transaction_guard(self.connection)
-            owned = [protocol.input_guard(self.connection,self.source.attempt,w)
-                     for w in self.source.attempt['windows']]
+            if self.source.transaction_input_guard is not None:
+                owned, self.initial_owned = self.initial_owned, None
+                if owned is None:
+                    owned = self.source.transaction_input_guard(self.connection)
+            else:
+                if self.source.transaction_guard:
+                    self.source.transaction_guard(self.connection)
+                owned = [protocol.input_guard(self.connection,self.source.attempt,w)
+                         for w in self.source.attempt['windows']]
         result = self.connection.execute(statement,parameters,*args,**kwargs)
         if changes and self.source.selected is not None and sql.startswith('INSERT '):
             self.source.rows_written += len(parameters) if isinstance(parameters, (list, tuple)) else 1
