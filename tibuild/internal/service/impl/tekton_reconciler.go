@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,7 +75,12 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 		return
 	}
 
+	candidates := make(map[string]*ent.DevBuild)
 	builds = slices.DeleteFunc(builds, func(build *ent.DevBuild) bool {
+		if needsEventRecovery(build) {
+			candidates[strconv.Itoa(build.ID)] = build
+			return false
+		}
 		tracked := len(build.TektonStatus.TriggersEventIds) > 0
 		finishedFailure := build.Status == "FAILURE" && allPipelineRunsFinished(build, build.TektonStatus.Pipelines)
 		return (!tracked && !refreshDiscoveryExpired(build)) || finishedFailure
@@ -88,8 +94,16 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 
 	// Phase 1: Fetch Tekton PipelineRuns for all builds (slow HTTP calls, no DB locks).
 	var pending []buildReconcileData
+	recovered, discoveryErr := s.discoverBuildRuns(ctx, candidates)
+	if discoveryErr != nil {
+		s.logger.Err(discoveryErr).Msg("failed to discover untracked Tekton builds")
+	}
 	for _, build := range builds {
-		var allRuns []tknv1.PipelineRun
+		allRuns := recovered[build.ID]
+		if discoveryErr != nil && candidates[strconv.Itoa(build.ID)] != nil {
+			// A discovery outage must not expire refresh builds.
+			continue
+		}
 		queryFailed := false
 		for _, eventID := range build.TektonStatus.TriggersEventIds {
 			runs, err := s.queryPipelineRuns(ctx, eventID)
@@ -120,10 +134,13 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 
 // queryPipelineRuns queries PipelineRuns from the Tekton Dashboard API by event ID.
 func (s *devbuildsrvc) queryPipelineRuns(ctx context.Context, eventID string) ([]tknv1.PipelineRun, error) {
+	return s.listPipelineRuns(ctx, eventIDLabel+"="+eventID)
+}
+
+func (s *devbuildsrvc) listPipelineRuns(ctx context.Context, labelSelector string) ([]tknv1.PipelineRun, error) {
 	if s.dashboardAPIURL == "" {
 		return nil, fmt.Errorf("tekton api url is not configured")
 	}
-	labelSelector := fmt.Sprintf("triggers.tekton.dev/triggers-eventid=%s", eventID)
 	apiURL := fmt.Sprintf("%s/apis/tekton.dev/v1/pipelineruns/?labelSelector=%s",
 		s.dashboardAPIURL, url.QueryEscape(labelSelector))
 
@@ -202,6 +219,18 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		SetStatus(newStatus).
 		SetUpdatedAt(time.Now())
 
+	recovering := needsEventRecovery(build)
+	if recovering {
+		// A delayed writer or another replica may have filled the IDs since
+		// discovery, even within the same updated_at timestamp.
+		updater.Where(entdevbuild.StatusEQ("PENDING"), entdevbuild.TektonStatusIsNil())
+		for _, run := range pipelineRuns {
+			if id := run.Labels[eventIDLabel]; id != "" && !slices.Contains(tektonStatus.TriggersEventIds, id) {
+				tektonStatus.TriggersEventIds = append(tektonStatus.TriggersEventIds, id)
+			}
+		}
+	}
+
 	// Update tekton status with pipeline info
 	updater.SetTektonStatus(tektonStatus)
 	if len(missing) > 0 {
@@ -227,8 +256,14 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		}
 	}
 
-	if err := updater.Exec(ctx); err != nil && !ent.IsNotFound(err) {
+	if err := updater.Exec(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("failed to update build: %w", err)
+	}
+	if recovering && len(tektonStatus.TriggersEventIds) > 0 {
+		logger.Info().Strs("event_ids", tektonStatus.TriggersEventIds).Msg("recovered Tekton event IDs")
 	}
 
 	return nil

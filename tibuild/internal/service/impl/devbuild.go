@@ -485,12 +485,13 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (*de
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
 
-	if _, err := s.triggerTknBuild(ctx, newBuild, refInfo); err != nil {
+	triggered, err := s.triggerTknBuild(ctx, newBuild, refInfo)
+	if err != nil {
 		s.logger.Err(err).Int("build_id", newBuild.ID).Msg("failed to trigger rerun build")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to trigger rerun build"}
 	}
 
-	res := transformDevBuild(newBuild)
+	res := transformDevBuild(triggered)
 	s.applyPermissions(ctx, res)
 	return res, nil
 }

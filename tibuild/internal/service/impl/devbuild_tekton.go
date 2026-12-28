@@ -12,10 +12,13 @@ import (
 	"github.com/cloudevents/sdk-go/v2/protocol"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
+	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/schema"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
+	devBuildEventSource        = "tibuild.pingcap.net/api/v2/devbuilds/"
 	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
 	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
 	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
@@ -63,18 +66,14 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 	}
 
 	// Preserve accepted event IDs even when another platform fails to dispatch.
-	if len(eventIDs) > 0 || (dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh) {
-		status := record.TektonStatus
-		status.TriggersEventIds = eventIDs
-		update := s.dbClient.DevBuild.UpdateOneID(record.ID).SetTektonStatus(status)
-		if dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh {
-			update.SetStatus("FAILURE").SetErrMsg("Tekton did not accept all requested refresh events. Check individual platform runs before retrying.")
-		}
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		saved, saveErr := update.Save(saveCtx)
-		if saveErr != nil {
-			s.logger.Err(saveErr).Int("build_id", record.ID).Msg("failed to store event IDs")
+	failedRefresh := dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh
+	if len(eventIDs) > 0 || failedRefresh {
+		saved, err := s.saveEventIDs(ctx, record.ID, eventIDs, failedRefresh)
+		if err != nil {
+			// The listener already accepted these events. Preserve the receipt for
+			// the caller and for operators even if Tekton later prunes the runs.
+			s.logger.Err(err).Int("build_id", record.ID).Strs("event_ids", eventIDs).Msg("failed to store event IDs")
+			record.TektonStatus.TriggersEventIds = eventIDs
 		} else {
 			record = saved
 		}
@@ -83,6 +82,29 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 		return nil, dispatchErr
 	}
 	return record, nil
+}
+
+// Only retry persistence. Retrying the CloudEvent would start a second build.
+func (s *devbuildsrvc) saveEventIDs(ctx context.Context, id int, ids []string, failedRefresh bool) (*ent.DevBuild, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeOperationTimeout)
+	defer cancel()
+	return retryStoreOperation(ctx, storeRetryAttempts, isStoreConnectionError, func(ctx context.Context) (*ent.DevBuild, error) {
+		attempt, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		update := s.dbClient.DevBuild.UpdateOneID(id).
+			Where(entdevbuild.StatusEQ("PENDING"), entdevbuild.TektonStatusIsNil()).
+			SetTektonStatus(schema.TektonStatus{TriggersEventIds: ids})
+		if failedRefresh {
+			update.SetStatus("FAILURE").SetErrMsg("Tekton did not accept all requested refresh events. Check individual platform runs before retrying.")
+		}
+		saved, err := update.Save(attempt)
+		if ent.IsNotFound(err) {
+			// An earlier attempt may have committed despite a lost response.
+			// Return the current state without overwriting reconciler progress.
+			return s.dbClient.DevBuild.Get(attempt, id)
+		}
+		return saved, err
+	})
 }
 
 func (s *devbuildsrvc) newDevBuildCloudEvents(record *ent.DevBuild, refInfo gitRefInfo) ([]*cloudevents.Event, error) {
@@ -168,7 +190,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 		return nil, err
 	}
 	event.SetSubject(fmt.Sprint(record.ID))
-	event.SetSource("tibuild.pingcap.net/api/v2/devbuilds/" + fmt.Sprint(record.ID))
+	event.SetSource(devBuildEventSource + fmt.Sprint(record.ID))
 	event.SetExtension("user", record.CreatedBy)
 	event.SetExtension("paramProduct", record.Product)
 	if isHex(refInfo.SHA) {

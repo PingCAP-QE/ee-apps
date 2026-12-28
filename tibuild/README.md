@@ -191,6 +191,25 @@ go test ./...
 
 > WIP
 
+## Recovering Tekton event IDs
+
+After the listener accepts a build, TiBuild retries transient database errors
+up to three attempts within eight seconds. Each attempt can write only to a
+pending row with no Tekton status. TiBuild never resends a CloudEvent to
+recover a missing receipt.
+
+If a pending Tekton build still has no IDs after 30 seconds, the reconciler
+looks for PipelineRuns from the `tibuild` listener in `ee-cd`. It matches the
+CloudEvent source, subject, event type, Git commit and requested platforms.
+It waits for an unambiguous run per platform before saving the IDs and build
+results together. Refresh builds retain their existing discovery deadline.
+
+Recovery requires the runs to remain available in Tekton and the build to be
+within `tekton.reconciler_since`. If a build stays pending, search the API
+logs for `failed to store event IDs` and `recovered Tekton event IDs` by
+`build_id`. The `event_ids` field lets operators trace accepted events after
+the runs have been pruned.
+
 ## Lark build notifications
 
 Notifications use Card JSON 2.0 (Lark client 7.20 or newer). Image results are
