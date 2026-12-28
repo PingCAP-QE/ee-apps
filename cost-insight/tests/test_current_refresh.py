@@ -789,6 +789,204 @@ def test_queue_without_control_is_reported_without_inventing_input(schema, monke
         assert p.queue(c, w) == 'legacy-pending'
 
 
+@pytest.fixture
+def stale_daily_detail(schema, ordinary_daily):
+    run, feed, requests = ordinary_daily
+    day, adjacent = date(2026, 12, 16), date(2026, 12, 15)
+    feed[:] = rows(day) + rows(adjacent)
+    assert run(date(2026, 12, 20))[0] == 0
+    neighbor = retained_day(schema, adjacent)
+    w = p.window('aws', ACCOUNT, day)
+    with schema.connect() as c:
+        old = p.load(c, w)
+    feed[0]['net_cost'] = '26'
+    run_sync_aws_billing_summary(schema, settings=SETTINGS, account_id=ACCOUNT, source=SOURCE,
+        export_partition_start=day.replace(day=1), export_partition_end=day.replace(day=1),
+        fetch_rows=lambda **_: iter(deepcopy(feed[:2])), queue_attribution=True, daily_followup=True)
+    with schema.begin() as c:
+        state = p.lock(c, w)
+        slot = state['inputs']['D']
+        slot.update(status='running', lease_expires=0)
+        slot.pop('completion_proof', None)
+        p.save(c, state)
+        assert slot['summary_generation'] == old['inputs']['S']['generation']
+        assert slot['summary_generation'] != state['inputs']['S']['generation']
+        assert 'A' not in state['inputs']
+        assert all(state['inputs']['S']['followup'][k] == 'pending' for k in ('parent', 'kubernetes', 'detail'))
+        assert p.queue(c, w) is not None
+    return run, feed, requests, w, adjacent, neighbor
+
+
+@pytest.mark.parametrize('entry', ['daily', 'recover'])
+def test_stale_expired_daily_detail_uses_new_summary_and_exact_ack(schema, stale_daily_detail, entry):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+
+    run, _, requests, w, adjacent, neighbor = stale_daily_detail
+    summary_fetches = len(requests)
+    with schema.connect() as c:
+        before = p.load(c, w)
+    publications, acknowledgements = [], []
+    def observe(c, cursor, statement, *args):
+        clean = ' '.join(statement.replace('`', '').split())
+        if clean.startswith('INSERT INTO '+p.PUBLICATION):
+            publications.append(True)
+        if clean.startswith('DELETE FROM cost_job_state') and "last_status='pending'" in clean:
+            acknowledgements.append(cursor.rowcount)
+    event.listen(schema, 'after_cursor_execute', observe)
+    try:
+        if entry == 'daily':
+            status, result = run(date(2026, 12, 21))
+            assert status == 0
+            assert result['recovery']['failed'] == [] and result['recovery']['completed'] == 1
+        else:
+            settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+                'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+            result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+            assert result['failed'] == [] and result['completed'] == 1
+            assert len(requests) == summary_fetches
+        after = snapshot(schema, date.fromisoformat(w['usage_date']))
+        state, certificate, _, queue = after
+        assert state['inputs']['S'] == {**before['inputs']['S'], 'followup': {
+            **before['inputs']['S']['followup'], 'parent': 'complete', 'kubernetes': 'complete', 'detail': 'complete'}}
+        assert state['inputs']['D']['summary_generation'] == state['inputs']['S']['generation']
+        assert state['inputs']['D']['token'] != before['inputs']['D']['token']
+        assert state['inputs']['D']['scope'] == before['inputs']['D']['scope']
+        assert state['inputs']['D']['status'] == state['inputs']['A']['status'] == 'complete'
+        assert state['ack_receipt'] == p.ack_request(state, certificate) and queue is None
+        assert publications == [True] and acknowledgements == [1]
+        assert run(date(2026, 12, 22))[0] == 0
+        assert snapshot(schema, date.fromisoformat(w['usage_date'])) == after
+        assert publications == [True] and acknowledgements == [1]
+    finally:
+        event.remove(schema, 'after_cursor_execute', observe)
+    assert retained_day(schema, adjacent) == neighbor
+
+
+@pytest.mark.parametrize('drift', ['queue', 'summary', 'registry'])
+def test_daily_detail_fetch_cannot_write_for_successor(schema, stale_daily_detail, monkeypatch, drift):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+    from cost_insight.jobs.daily_attribution import enqueue_days
+
+    _, feed, _, w, adjacent, neighbor = stale_daily_detail
+    successor = []
+    def fetch(**request):
+        with schema.begin() as c:
+            if drift == 'queue':
+                enqueue_days(c, 'aws', ACCOUNT, [date.fromisoformat(w['usage_date'])])
+            elif drift == 'summary':
+                state = p.lock(c, w)
+                state['inputs']['S']['generation'] = 'successor-summary'
+                p.revoke(c, state)
+                p.save(c, state)
+            else:
+                c.execute(text("UPDATE cost_sources SET source_table='synthetic.changed' WHERE vendor='aws' AND account_id=:account"),
+                    {'account': ACCOUNT})
+        successor.append(retained_day(schema, date.fromisoformat(w['usage_date'])))
+        return iter(deepcopy(feed[:2]))
+    monkeypatch.setattr(resources, 'fetch_aws_split_cost_unmatched_resource_rows', fetch)
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['completed'] == 0
+    assert result['failed'] == [{'window': p.job_name(w), 'error': 'CurrentConflict'}]
+    assert len(successor) == 1
+    assert retained_day(schema, date.fromisoformat(w['usage_date'])) == successor[0]
+    assert retained_day(schema, adjacent) == neighbor
+
+
+@pytest.mark.parametrize('phase', ['after_parent', 'after_detail', 'attribution', 'publication', 'ack'])
+def test_daily_recovery_queue_change_never_publishes_or_acks_successor(schema, stale_daily_detail, monkeypatch, phase):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+    from cost_insight.jobs import refresh_attribution_daily as attribution
+    from cost_insight.jobs import sync_aws_parent_residual_allocations as parent
+    from cost_insight.jobs import sync_aws_unmatched_resources as resources
+    from cost_insight.jobs.daily_attribution import enqueue_days
+
+    _, _, _, w, adjacent, neighbor = stale_daily_detail
+    successor = []
+    def supersede():
+        with schema.begin() as c:
+            enqueue_days(c, 'aws', ACCOUNT, [date.fromisoformat(w['usage_date'])])
+        successor.append(retained_day(schema, date.fromisoformat(w['usage_date'])))
+    if phase in ('after_parent', 'after_detail', 'attribution'):
+        module, name = {
+            'after_parent': (parent, 'run_sync_aws_parent_residual_allocations'),
+            'after_detail': (resources, 'run_sync_aws_unmatched_resources'),
+            'attribution': (attribution, '_stage_split_day'),
+        }[phase]
+        original = getattr(module, name)
+        def interrupted(*args, **kwargs):
+            result = original(*args, **kwargs)
+            supersede()
+            return result
+    else:
+        module, name = p, 'materialize' if phase == 'publication' else 'acknowledge'
+        original = getattr(module, name)
+        def interrupted(*args, **kwargs):
+            supersede()
+            return original(*args, **kwargs)
+    monkeypatch.setattr(module, name, interrupted)
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['completed'] == 0
+    assert result['failed'] == [{'window': p.job_name(w), 'error': 'CurrentConflict'}]
+    assert len(successor) == 1
+    assert retained_day(schema, date.fromisoformat(w['usage_date'])) == successor[0]
+    assert retained_day(schema, adjacent) == neighbor
+
+
+def test_completed_daily_followup_without_queue_is_noop(schema, ordinary_daily):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+
+    run, feed, _ = ordinary_daily
+    day = date(2026, 12, 16)
+    feed[:] = rows(day)
+    assert run(date(2026, 12, 20))[0] == 0
+    before = retained_day(schema, day)
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    w = p.window('aws', ACCOUNT, day)
+    guard = current_refresh.resume_inputs(schema, w, settings=settings)
+    current_refresh.resume_window(schema, w, transaction_guard=guard)
+    p.acknowledge(schema, w, before[0]['ack_receipt'],
+        transaction_guard=lambda _: pytest.fail('historical exact receipt must remain a no-op'))
+    assert retained_day(schema, day) == before
+
+
+@pytest.mark.parametrize('invalid', ['lease', 'scope', 'profile', 'request'])
+def test_stale_daily_detail_preserves_lease_and_replay_identity(schema, stale_daily_detail, invalid):
+    from cost_insight.common.config import load_settings
+    from cost_insight.jobs import current_refresh
+
+    _, _, _, w, adjacent, neighbor = stale_daily_detail
+    with schema.begin() as c:
+        state = p.lock(c, w)
+        slot = state['inputs']['D']
+        if invalid == 'lease':
+            slot['lease_expires'] = p.database_now(c) + 3600
+        elif invalid == 'scope':
+            slot['scope']['usage_start'] = '2026-12-01'
+        elif invalid == 'profile':
+            slot['replay']['profile'] = 'aws_cur_legacy_v1'
+        else:
+            slot['replay']['request']['usage_start_date'] = '2026-12-01'
+        p.save(c, state)
+    before = retained_day(schema, date.fromisoformat(w['usage_date']))
+    settings = load_settings({'COST_INSIGHT_DB_URL': 'sqlite://',
+        'COST_INSIGHT_TCMS_ALLOCATION_TABLE': 'resource_allocation'})
+    result = current_refresh.recover(schema, vendor='aws', account_id=ACCOUNT, settings=settings)
+    assert result['completed'] == 0
+    assert result['failed'] == [{'window': p.job_name(w), 'error': 'CurrentConflict'}]
+    assert retained_day(schema, date.fromisoformat(w['usage_date'])) == before
+    assert retained_day(schema, adjacent) == neighbor
+
+
 def test_recovery_resumes_aws_after_parent_without_reimporting_summary(schema, monkeypatch):
     from cost_insight.common.config import load_settings
     from cost_insight.jobs import current_refresh

@@ -10,7 +10,47 @@ from cost_insight.jobs import resource_current as p
 from cost_insight.jobs import state_store
 
 
-def prepare_aws(engine, w, *, settings, source):
+def _aws_followup_guard(c, w, source):
+    """Bind one follow-up to its completed S, queue and registered source."""
+    from cost_insight.jobs.cost_sources import get_cost_source
+
+    state = p.lock(c, w)
+    slot = state['inputs'].get('S', {})
+    authority = p.canonical({key: slot.get(key) for key in ('token', 'generation', 'owner', 'scope', 'replay')})
+    bounds = {key: slot.get('followup', {}).get(key) for key in ('export_start', 'export_end')}
+    q, queue_gen = p.queue(c, w), state['queue_gen']
+
+    def guard(c):
+        state = p.lock(c, w)
+        current = state['inputs'].get('S', {})
+        registered = get_cost_source(c, vendor=w['vendor'], account_id=w['account_id'], for_update=True)
+        replay = current.get('replay', {})
+        available = str(source.available_from) if source.available_from else None
+        if (state['mode'] != 'live' or state['writer']['phase'] == 'rolled_back'
+                or current.get('status') != 'complete' or not current.get('followup')
+                or p.canonical({key: current.get(key) for key in ('token', 'generation', 'owner', 'scope', 'replay')}) != authority
+                or {key: current['followup'].get(key) for key in bounds} != bounds
+                or p.queue(c, w) != q or state['queue_gen'] != queue_gen
+                or (q is not None and q != queue_gen)):
+            raise p.CurrentConflict('AWS daily source/queue follow-up superseded')
+        if (w['vendor'] != 'aws' or source.account_id != w['account_id']
+                or registered is None or not registered.is_active
+                or registered.source_table != source.billing_table
+                or registered.source_schema_version != source.schema_version
+                or registered.source_available_from != source.available_from
+                or replay.get('profile') != source.schema_version
+                or replay.get('request', {}).get('billing_table') != source.billing_table
+                or replay.get('available_from') != available):
+            raise p.CurrentConflict('AWS daily source identity/profile changed')
+        if state_store.get_job_state(c, f'pub_billing:{w["vendor"]}:{w["account_id"]}:{w["usage_date"]}'):
+            raise p.CurrentConflict('Public window requires its original bound owner')
+        return state
+
+    guard(c)
+    return guard
+
+
+def prepare_aws(engine, w, *, settings, source, transaction_guard=None):
     """Each completed prerequisite is recorded in its real write transaction."""
     from cost_insight.jobs.sync_aws_kubernetes_workload_allocations import (
         run_sync_aws_kubernetes_workload_allocations,
@@ -27,19 +67,30 @@ def prepare_aws(engine, w, *, settings, source):
         generation = slot.get('generation')
         if not followup:
             return
-        replay = slot.get('replay', {})
-        if (source.account_id != w['account_id'] or replay.get('profile') != source.schema_version
-                or replay.get('request', {}).get('billing_table') != source.billing_table
-                or replay.get('available_from') != (str(source.available_from) if source.available_from else None)):
-            raise p.CurrentConflict('AWS daily source identity/profile changed')
+        guard = transaction_guard or _aws_followup_guard(c, w, source)
+        if transaction_guard:
+            guard(c)
+        detail_slot = state['inputs'].get('D', {})
+        if source.schema_version == 'aws_split_cost_v1' and detail_slot.get('status') in ('running', 'failed', 'unknown'):
+            scope = {'job': 'run_sync_aws_unmatched_resources', 'usage_start': w['usage_date'],
+                'usage_end': w['usage_date'], 'export_start': followup['export_start'], 'export_end': followup['export_end']}
+            replay = detail_slot.get('replay', {})
+            previous_scope = detail_slot.get('scope', {})
+            request = replay.get('request', {})
+            if (not p.scope_covers(previous_scope, scope)
+                    or replay.get('job') != scope['job']
+                    or request.get('account_id') != w['account_id']
+                    or any(request.get(key) != previous_scope.get(field) for key, field in (
+                        ('usage_start_date', 'usage_start'), ('usage_end_date', 'usage_end'),
+                        ('export_partition_start', 'export_start'), ('export_partition_end', 'export_end')))
+                    or replay.get('profile') != source.schema_version
+                    or replay.get('available_from') != (str(source.available_from) if source.available_from else None)
+                    or replay.get('request', {}).get('billing_table') != source.billing_table):
+                raise p.CurrentConflict('AWS daily detail requires its original scope/profile')
+            if detail_slot['status'] == 'running' and detail_slot.get('lease_expires', float('inf')) > p.database_now(c):
+                raise p.CurrentConflict('AWS daily detail input is busy')
+
     for stage in ('parent', 'kubernetes', 'detail'):
-        def guard(c):
-            state = p.lock(c, w)
-            current = state['inputs'].get('S', {})
-            if (state['mode'] != 'live' or current.get('generation') != generation
-                    or current.get('status') != 'complete' or current.get('followup') is None):
-                raise p.CurrentConflict('AWS daily source follow-up superseded')
-            return state
         def completed(c, stage=stage):
             state = guard(c)
             state['inputs']['S']['followup'][stage] = 'complete'
@@ -69,10 +120,12 @@ def prepare_aws(engine, w, *, settings, source):
                 allow_empty_replacement=True)
 
 
-def resume_window(engine, w, *, refresh=None, expected_generation=None):
+def resume_window(engine, w, *, refresh=None, expected_generation=None, transaction_guard=None):
     """Resume A -> serving -> exact ACK; completed stages are not repeated."""
     with engine.begin() as c:
         state = p.lock(c, w)
+        if transaction_guard:
+            transaction_guard(c)
         public = state_store.get_job_state(c, f'pub_billing:{w["vendor"]}:{w["account_id"]}:{w["usage_date"]}')
         if public or state['mode'] != 'live':
             raise p.CurrentConflict('Protected/public window requires its original bound owner')
@@ -92,9 +145,12 @@ def resume_window(engine, w, *, refresh=None, expected_generation=None):
     elif not published:
         from cost_insight.jobs.materialize_resource_serving import run_materialize_resource_serving
         run_materialize_resource_serving(engine, start_date=day, end_date=day,
-                                        vendor=w['vendor'], account_id=w['account_id'])
+                                        vendor=w['vendor'], account_id=w['account_id'],
+                                        **({'transaction_guard': transaction_guard} if transaction_guard else {}))
     with engine.begin() as c:
         state = p.lock(c, w)
+        if transaction_guard:
+            transaction_guard(c)
         certificate = p.verify_certificate(c, w)
         q = p.queue(c, w)
         if q is None:
@@ -102,7 +158,7 @@ def resume_window(engine, w, *, refresh=None, expected_generation=None):
         if expected_generation is not None and q != expected_generation:
             raise p.CurrentConflict('Refresh queue superseded before ACK')
         request = p.ack_request(state, certificate)
-    p.acknowledge(engine, w, request)
+    p.acknowledge(engine, w, request, **({'transaction_guard': transaction_guard} if transaction_guard else {}))
 
 
 def resume_inputs(engine, w, *, settings):
@@ -122,16 +178,21 @@ def resume_inputs(engine, w, *, settings):
         registered = get_cost_source(c, vendor=w['vendor'], account_id=w['account_id'])
         if registered is None or not registered.is_active:
             raise p.CurrentConflict('Recovery source is missing or inactive')
+    transaction_guard = None
     if w['vendor'] == 'aws':
         source = AwsBillingSource(registered.account_id, registered.source_table, registered.source_schema_version, registered.source_available_from)
         for kind in ('S', 'D'):
             with engine.begin() as c:
                 state = p.lock(c, w)
                 slot = state['inputs'].get(kind, {})
-            if kind == 'D' and (not slot or (slot.get('summary_generation') == state['inputs']['S'].get('generation')
-                    and state['inputs']['S'].get('followup') and slot.get('scope', {}).get('usage_start') == w['usage_date']
+                if kind == 'D' and source.schema_version == 'aws_split_cost_v1' and state['inputs'].get('S', {}).get('followup'):
+                    transaction_guard = _aws_followup_guard(c, w, source)
+            if kind == 'D' and (not slot or (state['inputs']['S'].get('followup')
+                    and (source.schema_version == 'aws_split_cost_v1'
+                         or slot.get('summary_generation') == state['inputs']['S'].get('generation'))
+                    and slot.get('scope', {}).get('usage_start') == w['usage_date']
                     and slot.get('scope', {}).get('usage_end') == w['usage_date'])):
-                prepare_aws(engine, w, settings=settings.aws_billing, source=source)
+                prepare_aws(engine, w, settings=settings.aws_billing, source=source, transaction_guard=transaction_guard)
                 with engine.begin() as c:
                     slot = p.lock(c, w)['inputs'].get(kind, {})
             if slot.get('status') in (('complete',) if kind == 'S' else ('complete', 'not_applicable')):
@@ -151,9 +212,11 @@ def resume_inputs(engine, w, *, settings):
             if (request.get('billing_table') != source.billing_table or replay.get('profile') != source.schema_version
                     or replay.get('available_from') != (str(source.available_from) if source.available_from else None)):
                 raise p.CurrentConflict('Recovery source registry changed')
+            if kind == 'D' and (arguments.get('allow_empty_replacement') or transaction_guard):
+                raise p.CurrentConflict('Daily detail follow-up requires its exact single-day scope')
             function = run_sync_aws_billing_summary if kind == 'S' else run_sync_aws_unmatched_resources
             function(engine, settings=settings.aws_billing, account_id=w['account_id'], source=source, **arguments)
-        prepare_aws(engine, w, settings=settings.aws_billing, source=source)
+        prepare_aws(engine, w, settings=settings.aws_billing, source=source, transaction_guard=transaction_guard)
     elif w['vendor'] == 'tencent':
         from cost_insight.jobs.sync_tencent_billing_summary import resume_current_bill_day
         with engine.begin() as c:
@@ -164,8 +227,10 @@ def resume_inputs(engine, w, *, settings):
         raise p.CurrentConflict('Source recovery is limited to active ordinary AWS/Tencent producers')
     with engine.begin() as c:
         state = p.lock(c, w)
+        if transaction_guard:
+            transaction_guard(c)
         if p.complete(c, state):
-            return
+            return transaction_guard
         slot = state['inputs'].get('A', {})
         scope = slot.get('scope', {})
     day = date.fromisoformat(w['usage_date'])
@@ -181,7 +246,9 @@ def resume_inputs(engine, w, *, settings):
     else:
         run_refresh_cost_attribution_from_summary(engine,
             source=CostAttributionSource('aws', w['account_id'], source.schema_version), start_date=first, end_date=last,
-            tcms_allocation_table=settings.tcms_allocation.allocation_table)
+            tcms_allocation_table=settings.tcms_allocation.allocation_table,
+            **({'transaction_guard': transaction_guard} if transaction_guard else {}))
+    return transaction_guard
 
 
 def _json_value(engine, expression, path):
@@ -310,9 +377,8 @@ def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None):
                     if p.current_certificate(c, state) is not None and p.queue(c, w) is None:
                         continue
                 attempted += 1
-                if settings is not None:
-                    resume_inputs(engine, w, settings=settings)
-                resume_window(engine, w)
+                transaction_guard = resume_inputs(engine, w, settings=settings) if settings is not None else None
+                resume_window(engine, w, **({'transaction_guard': transaction_guard} if transaction_guard else {}))
                 result['completed'] += 1
             except Exception as exc:  # noqa: BLE001 - retain failures and continue independent W
                 p.hide_statement_parameters(exc)
