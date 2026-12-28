@@ -44,7 +44,9 @@ func TestBuilderImageInSignedEvents(t *testing.T) {
 				}
 				require.Equal(t, want, body.Tibuild)
 				require.Equal(t, tc.override, event.header.Get("ce-paramBuilderImage"))
-				return event.header.Get("ce-subject")
+				subject := event.header.Get("ce-subject")
+				require.Equal(t, "tibuild.pingcap.net/api/v2/builds/dev/"+subject, event.header.Get("ce-source"))
+				return subject
 			}
 			_, err = s.Create(ctx, &devbuild.CreatePayload{
 				Request:   &devbuild.DevBuildSpec{Product: "pd", GitRef: "branch/main", Platform: "linux/amd64", BuilderImg: &tc.override},

@@ -21,10 +21,8 @@ import (
 
 const eventContextAnnotationKey = "tekton.dev/ce-context"
 
-// devbuildSourceReg matches the cloud event sources of devbuilds created by
-// both tibuild v1 (tibuild.pingcap.net/api/devbuilds/<id>) and tibuild-v2
-// (tibuild.pingcap.net/api/v2/devbuilds/<id>).
-var devbuildSourceReg = regexp.MustCompile(`^tibuild\.pingcap\.net/api/(v2/)?devbuilds/`)
+// Recognize scenario build detail paths and both legacy devbuild paths.
+var devbuildSourceReg = regexp.MustCompile(`^tibuild\.pingcap\.net/api/((v2/)?devbuilds|v2/builds/[a-z][a-z0-9-]*)/[0-9]+$`)
 
 func NewHandler(cfg config.Tekton) (handler.EventHandler, error) {
 	larkClient := lark.NewClient(cfg.Lark.AppID, cfg.Lark.AppSecret)

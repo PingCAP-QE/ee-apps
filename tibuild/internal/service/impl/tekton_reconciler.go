@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,9 +50,20 @@ type (
 	}
 )
 
-// A listener can acknowledge a filtered event without creating a PipelineRun.
-// Bound discovery, not execution time: large builds can run for hours.
-const refreshDiscoveryTimeout = 10 * time.Minute
+const (
+	// Allow dispatch and its bounded write retries to finish before discovery.
+	eventRecoveryDelay = 30 * time.Second
+	// A listener can acknowledge a filtered event without creating a PipelineRun.
+	// Bound discovery, not execution time: large builds can run for hours.
+	refreshDiscoveryTimeout = 10 * time.Minute
+)
+
+// Count dispatched events here. One "all" event can start four runs.
+func needsEventRecovery(b *ent.DevBuild) bool {
+	return b.PipelineEngine == tektonEngine && b.GithubRepo != "" && isHex(b.GitHash) &&
+		time.Since(b.CreatedAt) >= eventRecoveryDelay &&
+		len(b.TektonStatus.TriggersEventIds) < len(parsePlatforms(b.Platform))
+}
 
 func refreshDiscoveryExpired(build *ent.DevBuild) bool {
 	return build.Scenario != nil && *build.Scenario == entdevbuild.ScenarioRefresh && time.Since(build.CreatedAt) >= refreshDiscoveryTimeout
@@ -74,24 +86,30 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 		return
 	}
 
-	builds = slices.DeleteFunc(builds, func(build *ent.DevBuild) bool {
-		tracked := len(build.TektonStatus.TriggersEventIds) > 0
-		finishedFailure := build.Status == "FAILURE" && allPipelineRunsFinished(build, build.TektonStatus.Pipelines)
-		return (!tracked && !refreshDiscoveryExpired(build)) || finishedFailure
+	builds = slices.DeleteFunc(builds, func(b *ent.DevBuild) bool {
+		return b.Status == "FAILURE" && allPipelineRunsFinished(b, b.TektonStatus.Pipelines)
 	})
 	if len(builds) == 0 {
-		s.logger.Debug().Msg("no builds need reconciliation")
 		return
 	}
 
-	s.logger.Info().Int("count", len(builds)).Msg("found builds to reconcile")
+	candidates := make(map[string]*ent.DevBuild)
+	for _, b := range builds {
+		if needsEventRecovery(b) {
+			candidates[strconv.Itoa(b.ID)] = b
+		}
+	}
+	index, discoveryErr := s.discoverEventIDs(ctx, candidates)
+	if discoveryErr != nil {
+		s.logger.Err(discoveryErr).Msg("failed to discover missing Tekton event IDs")
+	}
 
-	// Phase 1: Fetch Tekton PipelineRuns for all builds (slow HTTP calls, no DB locks).
+	// Phase 1: Fetch PipelineRuns without holding DB locks.
 	var pending []buildReconcileData
 	for _, build := range builds {
 		var allRuns []tknv1.PipelineRun
-		queryFailed := false
-		for _, eventID := range build.TektonStatus.TriggersEventIds {
+		queryFailed := discoveryErr != nil && candidates[strconv.Itoa(build.ID)] != nil
+		for _, eventID := range index.forBuild(build) {
 			runs, err := s.queryPipelineRuns(ctx, eventID)
 			if err != nil {
 				queryFailed = true
@@ -118,37 +136,123 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 	}
 }
 
-// queryPipelineRuns queries PipelineRuns from the Tekton Dashboard API by event ID.
-func (s *devbuildsrvc) queryPipelineRuns(ctx context.Context, eventID string) ([]tknv1.PipelineRun, error) {
-	if s.dashboardAPIURL == "" {
-		return nil, fmt.Errorf("tekton api url is not configured")
+const (
+	eventIDLabel  = "triggers.tekton.dev/triggers-eventid"
+	listenerLabel = "triggers.tekton.dev/eventlistener"
+)
+
+type runKey struct {
+	buildID  int
+	platform string
+}
+
+type eventIDIndex map[runKey]string
+
+func (index eventIDIndex) forBuild(b *ent.DevBuild) []string {
+	stored := b.TektonStatus.TriggersEventIds
+	if len(index) == 0 {
+		return stored
 	}
-	labelSelector := fmt.Sprintf("triggers.tekton.dev/triggers-eventid=%s", eventID)
-	apiURL := fmt.Sprintf("%s/apis/tekton.dev/v1/pipelineruns/?labelSelector=%s",
-		s.dashboardAPIURL, url.QueryEscape(labelSelector))
+	ids := slices.Clip(stored) // Appending must not modify the stored slice.
+	for _, platform := range expectedBuildPlatforms(b.Platform) {
+		if id := index[runKey{b.ID, platform}]; id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > len(parsePlatforms(b.Platform)) {
+		return stored // More receipts than dispatched events would be ambiguous.
+	}
+	return ids
+}
+
+// Fetch just metadata once per cycle, only when receipts are missing.
+func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[string]*ent.DevBuild) (eventIDIndex, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var metadata metav1.PartialObjectMetadataList
+	if err := s.listPipelineRuns(ctx, "namespaces/ee-cd/", listenerLabel+"=tibuild", &metadata); err != nil {
+		return nil, err
+	}
+	byPlatform := make(eventIDIndex)
+	for i := range metadata.Items {
+		m := &metadata.Items[i].ObjectMeta
+		id := m.Labels[eventIDLabel]
+		b := matchBuildContext(m, candidates)
+		if id == "" || b == nil {
+			continue
+		}
+		key := runKey{b.ID, m.Annotations["tibuild.pingcap.net/platform"]}
+		if previous, ok := byPlatform[key]; ok && previous != id {
+			id = "" // Ambiguous. Never choose between conflicting receipts.
+		}
+		byPlatform[key] = id
+	}
+	return byPlatform, nil
+}
+
+// CloudEvent headers are outside the body signature. Check the repository
+// and revision recorded by the trigger before following a receipt.
+func matchBuildContext(m *metav1.ObjectMeta, candidates map[string]*ent.DevBuild) *ent.DevBuild {
+	var ce struct{ Source, Subject string }
+	if m.Namespace != "ee-cd" || m.Labels[listenerLabel] != "tibuild" ||
+		json.Unmarshal([]byte(m.Annotations["tekton.dev/ce-context"]), &ce) != nil {
+		return nil
+	}
+	b := candidates[ce.Subject]
+	if b == nil || m.Annotations["tibuild.pingcap.net/git-repo"] != "https://github.com/"+b.GithubRepo+".git" {
+		return nil
+	}
+	if ce.Source != buildEventSource(recordBuildScenario(b), b.ID) {
+		return nil
+	}
+	revision := b.GitHash
+	if tag, ok := strings.CutPrefix(b.GitRef, "tag/"); ok {
+		revision = tag // Tag triggers bind body.ref as git-revision.
+	}
+	if m.Annotations["tibuild.pingcap.net/git-revision"] != revision {
+		return nil
+	}
+	return b
+}
+
+func (s *devbuildsrvc) queryPipelineRuns(ctx context.Context, eventID string) ([]tknv1.PipelineRun, error) {
+	var list tknv1.PipelineRunList
+	err := s.listPipelineRuns(ctx, "", eventIDLabel+"="+eventID, &list)
+	return list.Items, err
+}
+
+func (s *devbuildsrvc) listPipelineRuns(ctx context.Context, scope, labelSelector string, list any) error {
+	if s.dashboardAPIURL == "" {
+		return fmt.Errorf("tekton api url is not configured")
+	}
+	apiURL := fmt.Sprintf("%s/apis/tekton.dev/v1/%spipelineruns/?labelSelector=%s",
+		s.dashboardAPIURL, scope, url.QueryEscape(labelSelector))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("failed to create request: %w", err)
 	}
 
+	if _, metadataOnly := list.(*metav1.PartialObjectMetadataList); metadataOnly {
+		req.Header.Set("Accept", "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1")
+	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return fmt.Errorf("failed to execute request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("unexpected status code: %d, body: %s", resp.StatusCode, string(body))
 	}
 
-	var pipelineRunList tknv1.PipelineRunList
-	if err := json.NewDecoder(resp.Body).Decode(&pipelineRunList); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(list); err != nil {
+		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	return pipelineRunList.Items, nil
+	return nil
 }
 
 // updateBuildFromPipelineRuns updates a build's status based on PipelineRun status.
@@ -202,6 +306,11 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		SetStatus(newStatus).
 		SetUpdatedAt(time.Now())
 
+	// A concurrent dispatch can store its receipts within the same updated_at second.
+	if build.Status == "PENDING" && len(build.TektonStatus.TriggersEventIds) == 0 && len(build.TektonStatus.Pipelines) == 0 {
+		updater.Where(entdevbuild.StatusEQ("PENDING"), entdevbuild.TektonStatusIsNil())
+	}
+
 	// Update tekton status with pipeline info
 	updater.SetTektonStatus(tektonStatus)
 	if len(missing) > 0 {
@@ -227,8 +336,14 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		}
 	}
 
-	if err := updater.Exec(ctx); err != nil && !ent.IsNotFound(err) {
+	if err := updater.Exec(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("failed to update build: %w", err)
+	}
+	if len(tektonStatus.TriggersEventIds) > len(build.TektonStatus.TriggersEventIds) {
+		logger.Info().Strs("event_ids", tektonStatus.TriggersEventIds).Msg("recovered Tekton event IDs")
 	}
 
 	return nil
@@ -284,7 +399,11 @@ func getSucceededCondition(pr tknv1.PipelineRun) *knative.Condition {
 func buildTektonStatus(pipelineRuns []tknv1.PipelineRun, existing schema.TektonStatus, viewURL string) schema.TektonStatus {
 	// A partial read can omit an already observed run, for example after it was pruned.
 	pipelines := slices.Clone(existing.Pipelines)
+	existing.TriggersEventIds = slices.Clone(existing.TriggersEventIds)
 	for _, pr := range pipelineRuns {
+		if id := pr.Labels[eventIDLabel]; id != "" && !slices.Contains(existing.TriggersEventIds, id) {
+			existing.TriggersEventIds = append(existing.TriggersEventIds, id)
+		}
 		pipeline := schema.TektonPipeline{
 			Name:      pr.GetName(),
 			Namespace: pr.GetNamespace(),

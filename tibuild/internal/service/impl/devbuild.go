@@ -2,7 +2,6 @@ package impl
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"sort"
@@ -485,12 +484,13 @@ func (s *devbuildsrvc) Rerun(ctx context.Context, p *devbuild.RerunPayload) (*de
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to rerun build"}
 	}
 
-	if _, err := s.triggerTknBuild(ctx, newBuild, refInfo); err != nil {
+	triggered, err := s.triggerTknBuild(ctx, newBuild, refInfo)
+	if err != nil {
 		s.logger.Err(err).Int("build_id", newBuild.ID).Msg("failed to trigger rerun build")
 		return nil, &devbuild.DevBuildInternalServerError{Code: http.StatusInternalServerError, Message: "unable to trigger rerun build"}
 	}
 
-	res := transformDevBuild(newBuild)
+	res := transformDevBuild(triggered)
 	s.applyPermissions(ctx, res)
 	return res, nil
 }
@@ -623,41 +623,6 @@ func buildArtifactURL(base string, file *devbuild.OciFile) string {
 	query.Set("file", file.File)
 	u.RawQuery = query.Encode()
 	return u.String()
-}
-
-func (s *devbuildsrvc) extractDevBuildID(data any, source string) (int, error) {
-	// First try to extract from PipelineRun annotations (Tekton callback)
-	if data != nil {
-		if dataMap, ok := data.(map[string]any); ok {
-			if pipelineRun, ok := dataMap["pipelineRun"].(map[string]any); ok {
-				if metadata, ok := pipelineRun["metadata"].(map[string]any); ok {
-					if annotations, ok := metadata["annotations"].(map[string]any); ok {
-						if ceContext, ok := annotations["tekton.dev/ce-context"].(string); ok {
-							var context struct {
-								Source  string `json:"source"`
-								Subject string `json:"subject"`
-							}
-							if err := json.Unmarshal([]byte(ceContext), &context); err == nil {
-								if strings.Contains(context.Source, "tibuild.pingcap.net/api/devbuild") {
-									return strconv.Atoi(context.Subject)
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Fallback: try to extract from event source
-	if strings.Contains(source, "tibuild.pingcap.net/api/devbuilds/") {
-		parts := strings.Split(source, "/")
-		if len(parts) > 0 {
-			return strconv.Atoi(parts[len(parts)-1])
-		}
-	}
-
-	return 0, nil
 }
 
 func getInternalImageURL(img string, mirrors map[string]string) *string {
