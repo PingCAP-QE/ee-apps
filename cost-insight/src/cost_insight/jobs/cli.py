@@ -1585,8 +1585,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_current_daily(engine, *, settings, vendor, account, source=None):
+    from cost_insight.jobs import resource_current
     from cost_insight.jobs.current_refresh import recover
-    summary, error = None, None
+    summary, error, failed_partition = None, None, None
+    unknown_tencent_commit = False
     try:
         if vendor == 'aws':
             summary = run_sync_aws_billing_summary(engine, settings=settings.aws_billing, account_id=account,
@@ -1596,7 +1598,26 @@ def _run_current_daily(engine, *, settings, vendor, account, source=None):
     except Exception as exc:  # noqa: BLE001 - recover independent obligations after any import failure
         # Today's source outage must not gate already durable independent work.
         error = {'type': type(exc).__name__, 'window': getattr(exc, 'current_window', None)}
-    result = recover(engine, vendor=vendor, account_id=account, settings=settings)
+        if vendor == 'tencent':
+            failed_partition = getattr(exc, 'tencent_bill_day', None)
+            unknown_tencent_commit = isinstance(exc, resource_current.UnknownCommit)
+    if unknown_tencent_commit:
+        # An unconfirmed source COMMIT is not authority for immediate raw/A
+        # replay. A later invocation must verify and fence the exact old scope.
+        result = {'completed': 0, 'failed': [{'error': 'UnknownCommit', 'stage': 'source-confirmation-required'}],
+            'protected': 0, 'public': 0}
+    else:
+        try:
+            result = recover(engine, vendor=vendor, account_id=account, settings=settings,
+                **({'blocked_tencent_partitions': {(account, failed_partition)}} if failed_partition else {}))
+        except Exception as exc:
+            if vendor != 'tencent':
+                raise
+            # The daily command emits a safe failure result, not a driver/SDK
+            # traceback whose chained exception may contain parameters/payloads.
+            from cost_insight.jobs.sync_tencent_billing_summary import _error_errno
+            result = {'completed': 0, 'failed': [{'error': type(exc).__name__,
+                'errno': _error_errno(exc), 'stage': 'recovery-initialization'}], 'protected': 0, 'public': 0}
     print(json.dumps({'summary': _summary_to_json(summary) if summary is not None else None,
                       'import_error': error, 'recovery': result}, indent=2, sort_keys=True))
     return int(error is not None or bool(result['failed']))

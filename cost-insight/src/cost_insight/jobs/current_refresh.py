@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from datetime import date
 
 from sqlalchemy import text
 
 from cost_insight.jobs import resource_current as p
 from cost_insight.jobs import state_store
+
+LOG = logging.getLogger(__name__)
 
 
 def _aws_followup_guard(c, w, source):
@@ -147,18 +151,29 @@ def resume_window(engine, w, *, refresh=None, expected_generation=None, transact
         run_materialize_resource_serving(engine, start_date=day, end_date=day,
                                         vendor=w['vendor'], account_id=w['account_id'],
                                         **({'transaction_guard': transaction_guard} if transaction_guard else {}))
-    with engine.begin() as c:
-        state = p.lock(c, w)
-        if transaction_guard:
-            transaction_guard(c)
-        certificate = p.verify_certificate(c, w)
-        q = p.queue(c, w)
-        if q is None:
-            return  # D-only completion never manufactures an ACK.
-        if expected_generation is not None and q != expected_generation:
-            raise p.CurrentConflict('Refresh queue superseded before ACK')
-        request = p.ack_request(state, certificate)
-    p.acknowledge(engine, w, request, **({'transaction_guard': transaction_guard} if transaction_guard else {}))
+    ack_started = time.monotonic()
+    if w['vendor'] == 'tencent':
+        LOG.info('Tencent billing stage started stage=verify-exact-ack usage_date=%s', w['usage_date'])
+    try:
+        with engine.begin() as c:
+            state = p.lock(c, w)
+            if transaction_guard:
+                transaction_guard(c)
+            certificate = p.verify_certificate(c, w)
+            q = p.queue(c, w)
+            if q is None:
+                return  # D-only completion never manufactures an ACK.
+            if expected_generation is not None and q != expected_generation:
+                raise p.CurrentConflict('Refresh queue superseded before ACK')
+            request = p.ack_request(state, certificate)
+        p.acknowledge(engine, w, request, **({'transaction_guard': transaction_guard} if transaction_guard else {}))
+    except Exception as exc:
+        if w['vendor'] == 'tencent':
+            exc.tencent_stage = 'verify-exact-ack'
+        raise
+    if w['vendor'] == 'tencent':
+        LOG.info('Tencent billing stage complete stage=verify-exact-ack usage_date=%s elapsed_s=%.3f',
+            w['usage_date'], time.monotonic()-ack_started)
 
 
 def resume_inputs(engine, w, *, settings):
@@ -242,7 +257,12 @@ def resume_inputs(engine, w, *, settings):
         )
         with engine.connect() as c:
             require_complete_tencent_raw_input(c, account_id=w['account_id'])
-        run_allocate_tencent_ci_cost(engine, start_date=first, end_date=last)
+        try:
+            run_allocate_tencent_ci_cost(engine, start_date=first, end_date=last)
+        except Exception as exc:
+            if not hasattr(exc, 'tencent_stage'):
+                exc.tencent_stage = 'attribution'
+            raise
     else:
         run_refresh_cost_attribution_from_summary(engine,
             source=CostAttributionSource('aws', w['account_id'], source.schema_version), start_date=first, end_date=last,
@@ -315,7 +335,7 @@ def _scan_rows(engine, cursor, page_size, where='', parameters=None):
                 break
 
 
-def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None):
+def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None, blocked_tencent_partitions=()):
     """Resume a fair bounded slice; scan cursors never acknowledge obligations."""
     if not p.enabled():
         raise ValueError('Current recovery requires COST_RESOURCE_SERVING_MODE=new')
@@ -358,6 +378,8 @@ def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None):
             where += ' AND '+_scope_equals(engine, _json_value(engine, 'watermark_json', '$.W.'+key), key)
     cursor = _open_scan(engine, 'windows', scope, p.PREFIX)
     after, attempted = cursor['after'], 0
+    failed_tencent_scopes = set()
+    blocked_tencent_partitions = set(blocked_tencent_partitions)
     try:
         for row in _scan_rows(engine, cursor, min(200, limit), where, scope):
             after = row['job_name']
@@ -365,6 +387,7 @@ def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None):
             w = state['W']
             if (vendor is not None and w['vendor'] != vendor) or (account_id is not None and w['account_id'] != account_id):
                 continue
+            tencent_scope, started = None, time.monotonic()
             try:
                 with engine.begin() as c:
                     state = p.lock(c, w)
@@ -376,13 +399,34 @@ def recover(engine, *, vendor=None, account_id=None, limit=100, settings=None):
                         continue
                     if p.current_certificate(c, state) is not None and p.queue(c, w) is None:
                         continue
+                    if w['vendor'] == 'tencent':
+                        for kind in ('S', 'A'):
+                            slot = state['inputs'].get(kind, {})
+                            if slot.get('status') in ('running', 'unknown', 'failed'):
+                                tencent_scope = (w['account_id'], kind, p.canonical(slot.get('scope')))
+                                if ((kind == 'S' and (w['account_id'], slot.get('scope', {}).get('bill_day'))
+                                        in blocked_tencent_partitions) or tencent_scope in failed_tencent_scopes):
+                                    raise p.CurrentConflict('Tencent original scope already failed in this invocation')
+                                break
                 attempted += 1
                 transaction_guard = resume_inputs(engine, w, settings=settings) if settings is not None else None
                 resume_window(engine, w, **({'transaction_guard': transaction_guard} if transaction_guard else {}))
                 result['completed'] += 1
+                if w['vendor'] == 'tencent':
+                    LOG.info('Tencent billing stage complete stage=recovery-publication-ack usage_date=%s elapsed_s=%.3f',
+                        w['usage_date'], time.monotonic()-started)
             except Exception as exc:  # noqa: BLE001 - retain failures and continue independent W
                 p.hide_statement_parameters(exc)
                 result['failed'].append({'window': p.job_name(w), 'error': type(exc).__name__})
+                if w['vendor'] == 'tencent':
+                    if tencent_scope is not None:
+                        failed_tencent_scopes.add(tencent_scope)
+                    from cost_insight.jobs.sync_tencent_billing_summary import _error_errno
+                    LOG.error('Tencent billing failed stage=%s usage_date=%s error_type=%s errno=%s elapsed_s=%.3f',
+                        getattr(exc, 'tencent_stage', 'recovery'), w['usage_date'], type(exc).__name__,
+                        _error_errno(exc), time.monotonic()-started)
+                    if isinstance(exc, p.UnknownCommit):
+                        break  # Confirm/fence the outcome in a later invocation, never blindly replay.
             _advance_scan(engine, cursor, after)
             if attempted >= limit:
                 break

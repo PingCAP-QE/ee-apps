@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import time as clock
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +36,7 @@ _SUPERNODE_PREFIX = "sp_eks_supernode"
 _AMOUNT_FIELDS = ("list_cost", "effective_cost", "credit_amount", "net_cost")
 _AMOUNT_QUANTUM = Decimal("0.000000001")
 _BEIJING = ZoneInfo("Asia/Shanghai")
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,8 @@ def run_allocate_tencent_ci_cost(
                 shared_rows = _shared_rows(connection, current, summary_rows, product_codes)
             rows_written += len(shared_rows)
         else:
+            started = clock.monotonic()
+            LOG.info('Tencent billing stage started stage=attribution usage_date=%s', current)
             day_engine = engine
             if current_source:
                 day_engine = SourceEngine(engine,'A',owner=current_source.owner)
@@ -100,13 +105,16 @@ def run_allocate_tencent_ci_cost(
                     )
                 if current_source:
                     connection.current_job_status(day_engine.name,'succeeded')
-            publication = run_materialize_resource_serving(
-                engine,
-                start_date=current,
-                end_date=current,
-                vendor=VENDOR,
-                account_id=ACCOUNT_ID,
-            )
+            LOG.info('Tencent billing stage complete stage=attribution usage_date=%s summary_rows=%d shared_rows=%d elapsed_s=%.3f',
+                current, len(summary_rows), len(shared_rows), clock.monotonic()-started)
+            try:
+                publication = run_materialize_resource_serving(
+                    engine, start_date=current, end_date=current, vendor=VENDOR, account_id=ACCOUNT_ID,
+                )
+            except Exception as exc:
+                if not hasattr(exc, 'tencent_stage'):
+                    exc.tencent_stage = 'current-publication'
+                raise
             if on_materialized is not None:
                 on_materialized(publication)
             rows_written += len(shared_rows)

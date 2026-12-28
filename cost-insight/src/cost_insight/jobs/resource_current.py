@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import time
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from datetime import date
@@ -20,6 +22,7 @@ DAILY = 'cost_resource_serving_current_daily'
 PUBLICATION = 'cost_resource_serving_current_publication'
 PREFIX = 'resource_current:'
 LEASE_SECONDS = 600
+LOG = logging.getLogger(__name__)
 
 
 class CurrentConflict(RuntimeError):
@@ -362,8 +365,22 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
             if row['currency'] != currency:
                 raise CurrentConflict('Frozen output has a foreign currency')
             yield row
-    bundle = resource_essd.compact_rows(checked(), w)
+    started = time.monotonic()
+    if w['vendor'] == 'tencent':
+        LOG.info('Tencent billing stage started stage=essd-freeze usage_date=%s', w['usage_date'])
+    try:
+        bundle = resource_essd.compact_rows(checked(), w)
+    except Exception as exc:
+        if w['vendor'] == 'tencent':
+            exc.tencent_stage = 'essd-freeze'
+        raise
+    if w['vendor'] == 'tencent':
+        LOG.info('Tencent billing stage complete stage=essd-freeze usage_date=%s logical_rows=%d ordinary_rows=%d disks=%d members=%d elapsed_s=%.3f',
+            w['usage_date'], bundle.logical_count, len(bundle.ordinary), len(bundle.disks), len(bundle.members), time.monotonic()-started)
     expected = bundle.ordinary
+    started = time.monotonic()
+    if w['vendor'] == 'tencent':
+        LOG.info('Tencent billing stage started stage=current-publication usage_date=%s', w['usage_date'])
     _assert_conserved(source_rows, [{'currency': currency, **bundle.totals}])
     run_id = uuid4().hex if run_id is None else run_id
     if not isinstance(run_id,str) or not run_id or len(run_id)>64:
@@ -452,9 +469,14 @@ def materialize(engine, *, w, source_rows, serving_rows, captured_revision, curr
             save(c,state)
             if publication_complete:
                 publication_complete(c)
+        if w['vendor'] == 'tencent':
+            LOG.info('Tencent billing stage complete stage=current-publication usage_date=%s write_batches=%d logical_rows=%d source_rows=%d elapsed_s=%.3f',
+                w['usage_date'], seq, proof['output_row_count'], proof['source_row_count'], time.monotonic()-started)
         return proof
     except Exception as exc:
         hide_statement_parameters(exc)
+        if w['vendor'] == 'tencent':
+            exc.tencent_stage = 'current-publication'
         with engine.begin() as c:
             state = lock(c,w)
             if (state['writer'].get('run') == request['run'] and state['writer']['epoch'] == request['epoch']

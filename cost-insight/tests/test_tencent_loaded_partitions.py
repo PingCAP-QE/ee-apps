@@ -244,7 +244,8 @@ def exercise_failure(engine, monkeypatch, old, pointer, digest, fault, *, restar
                 event.listen(engine, 'commit', lose_ack, once=True)
             else:
                 raise RuntimeError('synthetic source failure')
-    # page_size=1 gives a committed first row before the second-row fault.
+    # Force separate DB batches as well as API pages for the committed-prefix fault.
+    monkeypatch.setattr(source, '_CURRENT_BATCH_ROWS', 1)
     original_settings = globals()['SETTINGS']
     globals()['SETTINGS'] = TencentBillingSettings(account_id=ACCOUNT, page_size=1, earliest_bill_day=DAY, import_lag_days=1)
     event.listen(engine, 'before_cursor_execute', fail)
@@ -408,7 +409,7 @@ def test_raw_read_amplification_is_not_per_page_and_writes_are_partition_bounded
         result, requests = run(engine, values)
     finally:
         event.remove(engine, 'before_cursor_execute', observe)
-    assert len(reads) == 6  # 2 W x (initial freeze, business comparison, final verification)
+    assert len(reads) == 4  # 2 W x (one lock-consistent comparison, final full verification)
     assert len(requests) == len(values)//page_size+1
     assert result.rows_written == len(values) and writes
     assert_preserved(engine, old, pointer, digest)

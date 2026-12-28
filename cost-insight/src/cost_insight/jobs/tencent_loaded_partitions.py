@@ -38,21 +38,39 @@ def row_digest(row, fields):
     return p.digest(value)
 
 
-def snapshot(rows, fields):
-    """Order-independent digest of ALL persisted business columns, including NULLs."""
-    hashes, partitions, identities = [], {}, set()
-    for row in rows:
+class _Observation:
+    """Retain identities/digests, never another complete normalized billing payload."""
+    def __init__(self):
+        self.identities, self.partitions = set(), {}
+
+    def add(self, row, fingerprint):
         day = str(row['export_partition_date'])
         identity = (day, row['source_row_hash'])
-        if identity in identities:
+        if identity in self.identities:
             raise p.CurrentConflict('Tencent observation has duplicate persisted identities')
-        identities.add(identity)
-        fingerprint = row_digest(row, fields)
-        hashes.append(fingerprint)
-        partitions.setdefault(day, []).append(fingerprint)
-    return {'row_count': len(hashes), 'business_digest': p.digest(sorted(hashes)),
-        'partitions': {day: {'row_count': len(values), 'business_digest': p.digest(sorted(values))}
-                       for day, values in sorted(partitions.items())}}
+        self.identities.add(identity)
+        self.partitions.setdefault(day, []).append(fingerprint)
+
+    def extend(self, other):
+        if self.identities & other.identities:
+            raise p.CurrentConflict('Tencent observation has duplicate persisted identities')
+        self.identities.update(other.identities)
+        for day, values in other.partitions.items():
+            self.partitions.setdefault(day, []).extend(values)
+
+    def snapshot(self):
+        hashes = [value for values in self.partitions.values() for value in values]
+        return {'row_count': len(hashes), 'business_digest': p.digest(sorted(hashes)),
+            'partitions': {day: {'row_count': len(values), 'business_digest': p.digest(sorted(values))}
+                           for day, values in sorted(self.partitions.items())}}
+
+
+def snapshot(rows, fields):
+    """Order-independent digest of ALL persisted business columns, including NULLs."""
+    observation = _Observation()
+    for row in rows:
+        observation.add(row, row_digest(row, fields))
+    return observation.snapshot()
 
 
 def read_window(connection, w):
@@ -91,7 +109,7 @@ def _require_history(proof):
         raise p.CurrentConflict('Missing verified historical completion provenance')
 
 
-def _admission_evidence(connection, w, rows, fields):
+def _admission_evidence(connection, w, actual):
     path = os.environ.get(EVIDENCE_ENV)
     if not path:
         raise p.CurrentConflict('Protected Tencent window requires explicit loaded-base evidence')
@@ -104,7 +122,6 @@ def _admission_evidence(connection, w, rows, fields):
             or evidence.get('contract') != 'accepted_loaded_observations_v1'):
         raise p.CurrentConflict('Tencent loaded-base evidence identity/contract mismatch')
     approved = evidence.get('windows', {}).get(w['usage_date'])
-    actual = snapshot(rows, fields)
     if not isinstance(approved, dict) or not actual['partitions']:
         raise p.CurrentConflict('Protected Tencent window is not approved')
     if approved.get('control_digest') != p.digest(p.load(connection, w)):
@@ -140,6 +157,9 @@ def register_partition(source, *, state_job_name, watermark, account, bill_day, 
         windows = {date.fromisoformat(day) for day in original_days}
     manifest = [p.window('tencent', account, day) for day in sorted(windows)]
     with source.engine.begin() as c:
+        # Acquire all W before the first snapshot read. Otherwise the admission
+        # scan could pin a pre-lock TiDB repeatable-read view of business rows.
+        states = {w['usage_date']: p.lock(c, w, create_mode='live') for w in sorted(manifest, key=p.canonical)}
         def json_value(path):
             expression = f"JSON_EXTRACT(watermark_json, '{path}')"
             return expression if c.dialect.name == 'sqlite' else 'JSON_UNQUOTE('+expression+')'
@@ -152,14 +172,43 @@ def register_partition(source, *, state_job_name, watermark, account, bill_day, 
             state = state_store._parse_watermark(raw)
             if not recovering or state['inputs']['S']['scope'] != saved or state['W'] not in manifest:
                 raise p.CurrentConflict('Tencent original complete recovery manifest is missing or changed')
-        states = {w['usage_date']: p.lock(c, w, create_mode='live') for w in sorted(manifest, key=p.canonical)}
         fields = business_fields(c)
-        incoming = list(incoming_rows())
-        payload = snapshot(incoming, fields)
-        loaded = {w['usage_date']: read_window(c, w) for w in manifest}
-        retained = {day: [r for r in rows if str(r['export_partition_date']) != str(bill_day)]
-                    for day, rows in loaded.items()}
-        base = {day: snapshot(rows, fields) for day, rows in retained.items()}
+        incoming = {w['usage_date']: _Observation() for w in manifest}
+        payload_observation = _Observation()
+        for row in incoming_rows():
+            if (row['vendor'] != 'tencent' or row['account_id'] != account
+                    or str(row['export_partition_date']) != str(bill_day)
+                    or str(row['usage_date']) not in incoming):
+                raise p.CurrentConflict('Tencent normalized input exceeds its frozen partition/manifest')
+            fingerprint = row_digest(row, fields)
+            incoming[str(row['usage_date'])].add(row, fingerprint)
+            payload_observation.add(row, fingerprint)
+        payload = payload_observation.snapshot()
+        base, expected, accepted, unchanged = {}, {}, {}, set()
+        for w in manifest:
+            day = w['usage_date']
+            rows = read_window(c, w)
+            loaded, retained = _Observation(), _Observation()
+            for row in rows:
+                fingerprint = row_digest(row, fields)
+                loaded.add(row, fingerprint)
+                if str(row['export_partition_date']) != str(bill_day):
+                    retained.add(row, fingerprint)
+            previous = loaded.snapshot()
+            base[day] = retained.snapshot()
+            retained.extend(incoming.pop(day))
+            expected[day] = retained.snapshot()
+            state = states[day]
+            if previous == expected[day] and (state['inputs'].get('S', {}).get('status') == 'complete'
+                    or (state['mode'] == 'snapshot_only' and state['writer']['phase'] == 'protected'
+                        and p.queue(c, w) is None)):
+                unchanged.add(day)
+            elif not recovering and state['mode'] != 'live':
+                try:
+                    accepted[day] = _admission_evidence(c, w, previous)
+                except p.CurrentConflict as exc:
+                    exc.current_window = p.job_name(w)
+                    raise
         if recovering:
             scope = saved
             if scope.get('payload') != payload or scope.get('base') != base:
@@ -171,10 +220,7 @@ def register_partition(source, *, state_job_name, watermark, account, bill_day, 
         else:
             scope = {'kind': 'tencent_loaded_partition_v1', 'bill_day': str(bill_day), 'account': account,
                 'usage_manifest': [w['usage_date'] for w in manifest], 'base': base,
-                'payload': payload, 'accepted_history': {}}
-        candidates = [r for rows in retained.values() for r in rows] + incoming
-        expected = {w['usage_date']: snapshot((r for r in candidates if str(r['usage_date']) == w['usage_date']), fields)
-                    for w in manifest}
+                'payload': payload, 'accepted_history': accepted}
         if recovering and scope.get('candidate') != expected:
             raise p.CurrentConflict('Tencent frozen candidate changed')
         scope['candidate'] = expected
@@ -182,27 +228,29 @@ def register_partition(source, *, state_job_name, watermark, account, bill_day, 
         unchanged_revisions = {}
         registered = False
 
-        def before_takeover(connection, w):
-            if recovering:
-                raise p.CurrentConflict('Tencent recovery cannot newly admit a protected window')
-            # Called only AFTER the native full-business comparison found change.
-            scope['accepted_history'][w['usage_date']] = _admission_evidence(
-                connection, w, loaded[w['usage_date']], fields)
-
         def guard(connection):
             # Full business reads occur only at registration/reentry and final
             # completion. Page transactions use the original all-W lock/fence.
+            owned = []
             for w in sorted(manifest, key=p.canonical):
                 state = p.lock(connection, w)
                 if w['usage_date'] in unchanged_revisions and state['source_revision'] != unchanged_revisions[w['usage_date']]:
                     raise p.CurrentConflict('Tencent unchanged manifest window changed during source write')
-            if source.attempt is not None:
-                for w in source.attempt['windows']:
-                    p.input_guard(connection, source.attempt, w)
+                if w['usage_date'] in source.selected:
+                    slot = state['inputs'].get('S', {})
+                    if (state['mode'] != 'live' or state['writer']['phase'] == 'rolled_back'
+                            or slot.get('status') != 'running'
+                            or slot.get('token') != source.attempt['tokens'].get(p.canonical(w))
+                            or slot.get('owner') != source.owner):
+                        raise p.CurrentConflict('Tencent input attempt was superseded or is not running')
+                    owned.append((state, slot))
             job = state_store.get_job_state(connection, state_job_name, for_update=True)
             if (not job or job.watermark.get(state_store.CURRENT_SOURCE_OWNER) != source.owner
                     or (registered and job.watermark.get(SCOPE_KEY) != scope)):
                 raise p.CurrentConflict('Tencent original partition checkpoint superseded')
+            from cost_insight.jobs.billing_cutover import assert_legacy_scope
+            assert_legacy_scope(connection, 'tencent', account, min(windows), max(windows))
+            return owned
 
         def complete(connection):
             old_days = {str(d) for d in connection.execute(text('SELECT DISTINCT usage_date FROM '+TABLE+
@@ -218,13 +266,34 @@ def register_partition(source, *, state_job_name, watermark, account, bill_day, 
         job = state_store.get_job_state(c, state_job_name, for_update=True)
         if not job or job.watermark.get(state_store.CURRENT_SOURCE_OWNER) != source.owner:
             raise p.CurrentConflict('Tencent source owner superseded before registration')
-        source.transaction_guard, source.on_complete = guard, complete
-        source.register_changed(manifest, scope, candidates, replacement=True,
-            detail_profile=profile, connection=c, before_takeover=before_takeover)
+        from cost_insight.jobs.billing_cutover import assert_legacy_scope
+        assert_legacy_scope(c, 'tencent', account, min(windows), max(windows))
+        selected = []
+        for w in sorted(manifest, key=p.canonical):
+            state = states[w['usage_date']]
+            if w['usage_date'] in unchanged:
+                continue
+            if state['mode'] != 'live':
+                if recovering:
+                    raise p.CurrentConflict('Tencent recovery cannot newly admit a protected window')
+                from cost_insight.jobs.current_baseline import admit
+                try:
+                    admit(c, state)
+                except p.CurrentConflict as exc:
+                    exc.current_window = p.job_name(w)
+                    raise
+            selected.append(w)
+        source.manifest = manifest
+        source.selected = {w['usage_date'] for w in selected}
+        source.transaction_guard, source.transaction_input_guard, source.on_complete = guard, guard, complete
+        if selected:
+            source.register(selected, scope, detail_profile=profile, connection=c)
+        else:
+            source.attempt = {'windows': [], 'tokens': {}, 'kind': 'S', 'scope': scope, 'owner': source.owner}
         # Admission evidence, exact S scope and original checkpoint commit atomically.
         watermark[SCOPE_KEY] = scope
         state_store.checkpoint_job_watermark(c, state_job_name, watermark)
         registered = True
-        unchanged_revisions.update({w['usage_date']: p.load(c, w)['source_revision']
-            for w in manifest if w['usage_date'] not in source.selected})
+        unchanged_revisions.update({day: state['source_revision']
+            for day, state in states.items() if day not in source.selected})
     return scope
