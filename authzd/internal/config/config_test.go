@@ -22,6 +22,21 @@ func TestLoadRequiresPinnedOpenFGAAndCredentialConfiguration(t *testing.T) {
 	if cfg.GRPCAddress != ":9002" || cfg.PrivateAddress != "127.0.0.1:9003" {
 		t.Fatalf("default listener addresses = %q/%q", cfg.GRPCAddress, cfg.PrivateAddress)
 	}
+	base["AUTHZD_GRPC_MTLS_ADDR"] = ":9004"
+	if _, err := Load(get); err == nil {
+		t.Fatal("accepted incomplete mTLS configuration")
+	}
+	base["AUTHZD_GRPC_MTLS_CERT_FILE"] = "tls.crt"
+	base["AUTHZD_GRPC_MTLS_KEY_FILE"] = "tls.key"
+	base["AUTHZD_GRPC_MTLS_CLIENT_CA_FILE"] = "ca.crt"
+	base["AUTHZD_GRPC_MTLS_CLIENT_DNS"] = "*.infra.svc"
+	if _, err := Load(get); err == nil {
+		t.Fatal("accepted a wildcard client identity")
+	}
+	base["AUTHZD_GRPC_MTLS_CLIENT_DNS"] = "eg-internal-authzd-client.infra.svc"
+	if _, err := Load(get); err != nil {
+		t.Fatal(err)
+	}
 	delete(base, "AUTHZD_OPENFGA_MODEL_ID")
 	if _, err := Load(get); err == nil {
 		t.Fatal("Load() accepted an unpinned OpenFGA model")

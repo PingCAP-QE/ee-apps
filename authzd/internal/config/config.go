@@ -36,7 +36,12 @@ func (c Credential) AudienceValues() []string {
 	return slices.Clone(c.Audiences)
 }
 
+type GRPCMTLS struct {
+	Address, CertFile, KeyFile, ClientCAFile, ClientDNS string
+}
+
 type Config struct {
+	MTLS            GRPCMTLS
 	GRPCAddress     string
 	PrivateAddress  string
 	RegistryPath    string
@@ -55,6 +60,13 @@ type Config struct {
 
 func Load(getenv func(string) string) (Config, error) {
 	cfg := Config{
+		MTLS: GRPCMTLS{
+			Address:      getenv("AUTHZD_GRPC_MTLS_ADDR"),
+			CertFile:     getenv("AUTHZD_GRPC_MTLS_CERT_FILE"),
+			KeyFile:      getenv("AUTHZD_GRPC_MTLS_KEY_FILE"),
+			ClientCAFile: getenv("AUTHZD_GRPC_MTLS_CLIENT_CA_FILE"),
+			ClientDNS:    getenv("AUTHZD_GRPC_MTLS_CLIENT_DNS"),
+		},
 		GRPCAddress:         defaultValue(getenv("AUTHZD_GRPC_ADDR"), ":9002"),
 		PrivateAddress:      defaultValue(getenv("AUTHZD_PRIVATE_ADDR"), "127.0.0.1:9003"),
 		RegistryPath:        getenv("AUTHZD_REGISTRY_PATH"),
@@ -67,6 +79,14 @@ func Load(getenv func(string) string) (Config, error) {
 		KubernetesAPIURL:    defaultValue(getenv("AUTHZD_KUBERNETES_API_URL"), "https://kubernetes.default.svc"),
 		KubernetesTokenFile: defaultValue(getenv("AUTHZD_KUBERNETES_TOKEN_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/token"),
 		KubernetesCAFile:    defaultValue(getenv("AUTHZD_KUBERNETES_CA_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
+	}
+	if m := cfg.MTLS; m != (GRPCMTLS{}) {
+		if m.Address == "" || m.CertFile == "" || m.KeyFile == "" || m.ClientCAFile == "" || m.ClientDNS == "" {
+			return Config{}, errors.New("AUTHZD_GRPC_MTLS requires ADDR, CERT_FILE, KEY_FILE, CLIENT_CA_FILE and CLIENT_DNS together")
+		}
+		if strings.ContainsAny(m.ClientDNS, "*, /\\\t\r\n") {
+			return Config{}, errors.New("AUTHZD_GRPC_MTLS_CLIENT_DNS must be one exact DNS name")
+		}
 	}
 	credentialsJSON := getenv("AUTHZD_CREDENTIAL_MODES")
 	if strings.TrimSpace(credentialsJSON) != "" {
