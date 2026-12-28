@@ -83,7 +83,7 @@ export function DashboardLayout({
             caption="Pod and Jenkins diagnosis"
           />
           {canViewUtilization && (
-            <NavItem to={DATA_SYNC_PATH} label="数据同步管理" caption="只读查看执行状态与数据进度" />
+            <NavItem to={DATA_SYNC_PATH} label="Data Sync" caption="Read-only execution status and data progress" />
           )}
         </nav>
 

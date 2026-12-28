@@ -3,16 +3,16 @@ import { useEffect, useRef, useState } from "react";
 import { fetchJson } from "./api";
 
 export const SYNC_MODULES = ["Cloud Cost", "CI", "Cloud Utilization", "Roster"];
-export const SYNC_MODULE_LABELS = { "Cloud Cost": "云成本", CI: "CI 数据", "Cloud Utilization": "资源利用率", Roster: "组织名册" };
+export const SYNC_MODULE_LABELS = { "Cloud Cost": "Cloud Cost", CI: "CI Data", "Cloud Utilization": "Resource Utilization", Roster: "Roster" };
 export const SYNC_STATUSES = {
-  failed: { label: "定时失败", icon: "!", rank: 0 },
-  unknown: { label: "执行未知", icon: "?", rank: 1 },
-  running: { label: "执行中", icon: "↻", rank: 2 },
-  success: { label: "最近成功", icon: "✓", rank: 3 },
-  paused: { label: "已暂停", icon: "Ⅱ", rank: 4 },
-  excluded: { label: "不参与", icon: "−", rank: 5 },
+  failed: { label: "Scheduled run failed", icon: "!", rank: 0 },
+  unknown: { label: "Unknown status", icon: "?", rank: 1 },
+  running: { label: "Running", icon: "↻", rank: 2 },
+  success: { label: "Last success", icon: "✓", rank: 3 },
+  paused: { label: "Paused", icon: "Ⅱ", rank: 4 },
+  excluded: { label: "Excluded", icon: "−", rank: 5 },
 };
-export const SYNC_SOURCES = { scheduled: "定时", manual: "手动", unknown: "来源未知" };
+export const SYNC_SOURCES = { scheduled: "Scheduled", manual: "Manual", unknown: "Unknown source" };
 const SECTIONS = ["catalog", "progress", "execution"];
 const initialSections = () => Object.fromEntries(SECTIONS.map((key) => [key, { data: null, loading: true, error: false }]));
 const timestamp = (value) => typeof value === "string" && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
@@ -37,9 +37,9 @@ export function syncDate(value) {
 export function syncDuration(run) {
   const seconds = Math.floor((timestamp(run?.finishedAt) - timestamp(run?.startedAt)) / 1000);
   if (!Number.isFinite(seconds) || seconds < 0 || !["success", "failed"].includes(run?.status)) return "—";
-  if (seconds < 60) return `${seconds} 秒`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-  return `${Math.floor(seconds / 3600)} 时 ${Math.floor(seconds % 3600 / 60)} 分`;
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 }
 
 export function mergeSyncRows(sections) {

@@ -256,7 +256,7 @@ export default function App() {
         <Route path={CI_WEEKLY_COST_PATH} element={<CICostWeeklyPage />} />
         <Route path={DATA_SYNC_PATH} element={canViewUtilization
           ? <DataSyncPage onAccessDenied={revokeUtilizationAccess} />
-          : <EmptyState message={utilizationAccess.loading ? "正在核验访问权限…" : "此页面仅对有资源利用率查看权限的用户开放。"} />
+          : <EmptyState message={utilizationAccess.loading ? "Checking access…" : "This page requires Resource Utilization access."} />
         } />
         <Route path={UTILIZATION_PATH} element={canViewUtilization
           ? <UtilizationPage key={accountId} account={utilizationAccount} status={utilizationStatus} filters={filters} />

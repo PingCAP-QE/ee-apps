@@ -15,11 +15,11 @@ from ci_dashboard.common.cost_serving import current_enabled, serving_tables
 
 VENDOR_NAMES = {"aws": "AWS", "gcp": "GCP", "azure": "Azure", "tencent": "Tencent", "alibaba": "Alibaba"}
 STATIC_OBJECTS = (
-    ("ci/builds", "CI", "CI 构建数据"),
-    ("ci/pr-events", "CI", "PR 事件数据"),
-    ("ci/flaky-issues", "CI", "Flaky Issue 数据"),
-    ("ci/error-analysis", "CI", "CI 错误分析"),
-    ("roster", "Roster", "组织架构与人员信息"),
+    ("ci/builds", "CI", "CI builds"),
+    ("ci/pr-events", "CI", "Pull request events"),
+    ("ci/flaky-issues", "CI", "Flaky test issues"),
+    ("ci/error-analysis", "CI", "CI error analysis"),
+    ("roster", "Roster", "Teams and employees"),
 )
 SOURCE_BUDGET_SECONDS = 4
 QUERY_TIMEOUT_MS = 1800
