@@ -202,10 +202,9 @@ Add these environment entries to the Dashboard **app** HelmRelease values:
 Confirm the approved Workspace `hd` domain(s) before rollout. Multiple approved
 domains may be supplied as a comma-separated exact list, not wildcard/suffix
 patterns. The audience must match the client used by the Dashboard OIDC policy.
-`CI_DASHBOARD_AUTH_DISABLED` is no longer read by the application: no environment
-value can disable authentication in the production entrypoint.
+Production ignores `CI_DASHBOARD_AUTH_DISABLED`; no environment opt-out exists.
 
-Authentication is always enforced by the production entrypoint. Missing/invalid configuration produces
+Authentication is enforced by default. Missing/invalid configuration produces
 503 for protected paths and readiness, never anonymous access. Missing, invalid,
 expired or forged tokens produce 401; a verified noncompany/unverified-email
 identity produces 403. Certificate unavailability produces 503, not fail-open.
@@ -248,43 +247,23 @@ identity produces 403. Certificate unavailability produces 503, not fail-open.
 
 Rollback to the previous image reopens the internal bypass and needs explicit
 approval. Gateway forwarding/environment can remain in place during an approved
-rollback. There is no production environment switch for disabling authentication.
+rollback. Never use `CI_DASHBOARD_AUTH_DISABLED=true` as a production login fix.
 
-## API container security defaults
-
-The app image runs as UID/GID `10001:10001`; installed code and static files remain
-root-owned and read-only to that user. The Dashboard chart defaults to non-root
-UID/GID 10001, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`,
-`capabilities.drop: [ALL]`, and pod `seccompProfile.type: RuntimeDefault`.
-The API writes no application files at runtime and bytecode generation is disabled;
-no temporary writable volume is added. The existing optional CA Secret mount stays
-read-only. These defaults apply only to the Dashboard API, not jobs, and do not
-change resources. Confirm the effective security context and any `env`/volume
-or command overrides during the separately authorized image/Helm rollout.
+The API image/chart default to non-root UID/GID 10001, no privilege escalation,
+a read-only root filesystem, dropped capabilities and RuntimeDefault seccomp.
+Verify effective settings during the separately authorized rollout; jobs are unchanged.
 
 ## Local development and regression tests
 
-`make api` and `make api-tidb` launch the separate `scripts/dev_api.py` development
-server, bound explicitly to `127.0.0.1`. A manual equivalent is
-`PYTHONPATH=src python scripts/dev_api.py`. This entrypoint is outside the installed
-Python package and is not copied into `Dockerfile.app`. Do not expose it externally
-or use it with untrusted real data. `make api-tidb` retains its existing local DB
-environment preparation; it does not install or start a database.
+`make api` / `make api-tidb` use `scripts/dev_api.py` on `127.0.0.1`, excluded from
+`Dockerfile.app`. Only browser identity is skipped; no company email is fabricated,
+and explicit API-key headers always use production validation without fallback.
+Readiness checks DB connectivity without Google configuration. Do not expose this
+server externally or use untrusted real data. `make api-tidb` reads Kubernetes
+Secrets using the current context and needs separate environment authorization.
 
-Only browser identity is omitted in the development app; no company email is
-fabricated, so Utilization's email allowlist still denies anonymous access.
-Any explicit API-key header (even empty/invalid/duplicate) still selects the
-unchanged production key validator and exact permissions. Development readiness
-checks the configured DB without requiring Google configuration. Production
-readiness always checks Google configuration and returns 503 if it is missing,
-regardless of the old `CI_DASHBOARD_AUTH_DISABLED` variable. `make api-tidb`
-preparation reads Kubernetes Secrets using the current context; do not run it
-without separate authorization for that environment. Use a local SQLite URL with
-`make api` for offline development.
-
-Existing query tests explicitly substitute this non-shipping development
-middleware. The dedicated auth suite restores the production middleware and
-uses generated RSA keys plus mocked public
+Query tests bypass only browser identity; auth and development suites restore it.
+The auth suite uses generated RSA keys plus mocked public
 certificate HTTP responses; no live credentials, provider calls or real cost
 records are needed. It covers actual app routes, signed claim checks, signature
 forgery, duplicate headers, clock skew, certificate rotation/caching/failure/concurrency,

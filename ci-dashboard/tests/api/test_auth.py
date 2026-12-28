@@ -23,7 +23,7 @@ from google.auth import crypt, jwt
 
 from ci_dashboard.api import auth
 from ci_dashboard.api.dependencies import get_engine
-from ci_dashboard.api.main import create_app
+from ci_dashboard.api.main import app, create_app
 from ci_dashboard.api.routes import utilization
 
 CLIENT_ID = "dashboard-test.apps.googleusercontent.com"
@@ -56,6 +56,15 @@ def api_key_settings(monkeypatch):
 
     configure([record])
     return record, configure
+
+
+def test_query_fixture_preserves_api_key_validation(api_key_settings, sqlite_engine, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_engine, lambda: sqlite_engine)
+    with TestClient(app) as client:
+        assert client.get("/openapi.json").status_code == 200
+        for key in ("", "malformed", "B" * 43):
+            assert client.get("/openapi.json", headers={API_KEY_HEADER: key}).status_code == 401
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 200
 
 
 def test_api_key_can_read_flaky_without_personal_login(

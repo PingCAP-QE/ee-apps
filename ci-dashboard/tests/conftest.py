@@ -11,18 +11,23 @@ from ci_dashboard.common.db import install_sqlite_functions
 
 @pytest.fixture(autouse=True)
 def local_api_auth(monkeypatch):
-    # Query tests explicitly substitute the separate, non-shipping development middleware.
-    from scripts.dev_api import LocalDevelopmentIdentityMiddleware
-    from starlette.middleware import Middleware
+    # Bypass only browser identity; explicit API keys always use production validation.
+    from starlette.datastructures import Headers
 
-    from ci_dashboard.api import main
     from ci_dashboard.api.auth import (
-        CompanyIdentityMiddleware, _warn_configuration, get_api_clients, get_identity_verifier,
+        API_KEY_HEADER, CompanyIdentityMiddleware, _warn_configuration, get_api_clients,
+        get_identity_verifier,
     )
 
-    monkeypatch.setattr(main, "CompanyIdentityMiddleware", LocalDevelopmentIdentityMiddleware)
-    monkeypatch.setattr(main.app, "user_middleware", [Middleware(LocalDevelopmentIdentityMiddleware)])
-    monkeypatch.setattr(main.app, "middleware_stack", None)
+    production_call = CompanyIdentityMiddleware.__call__
+
+    async def query_call(self, scope, receive, send):
+        if scope["type"] == "http" and Headers(scope=scope).getlist(API_KEY_HEADER):
+            await production_call(self, scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+    monkeypatch.setattr(CompanyIdentityMiddleware, "__call__", query_call)
     monkeypatch.setenv("CI_DASHBOARD_OIDC_CLIENT_ID", "dashboard-test.apps.googleusercontent.com")
     monkeypatch.setenv("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "pingcap.com")
     monkeypatch.delenv("CI_DASHBOARD_AUTH_DISABLED", raising=False)
@@ -32,9 +37,7 @@ def local_api_auth(monkeypatch):
     _warn_configuration.cache_clear()
 
     def enable_production_auth():
-        monkeypatch.setattr(main, "CompanyIdentityMiddleware", CompanyIdentityMiddleware)
-        monkeypatch.setattr(main.app, "user_middleware", [Middleware(CompanyIdentityMiddleware)])
-        monkeypatch.setattr(main.app, "middleware_stack", None)
+        monkeypatch.setattr(CompanyIdentityMiddleware, "__call__", production_call)
 
     yield enable_production_auth
     get_identity_verifier.cache_clear()
