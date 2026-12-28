@@ -202,7 +202,7 @@ Add these environment entries to the Dashboard **app** HelmRelease values:
 Confirm the approved Workspace `hd` domain(s) before rollout. Multiple approved
 domains may be supplied as a comma-separated exact list, not wildcard/suffix
 patterns. The audience must match the client used by the Dashboard OIDC policy.
-Do not set `CI_DASHBOARD_AUTH_DISABLED` in production.
+Production ignores `CI_DASHBOARD_AUTH_DISABLED`; no environment opt-out exists.
 
 Authentication is enforced by default. Missing/invalid configuration produces
 503 for protected paths and readiness, never anonymous access. Missing, invalid,
@@ -232,7 +232,7 @@ identity produces 403. Certificate unavailability produces 503, not fail-open.
 3. Once the canary passes, roll out that same verified image with the required
    environment entries. No cluster CNI or database change
    is needed. A failed readiness check should stop the rolling replacement;
-   do not make it pass by enabling the development bypass.
+   do not replace the production entrypoint with the development server.
 4. Confirm `/livez` and `/readyz`, company browser login and Cost/CI reads. Test
    session refresh as well as initial login. The browser needs no new header or
    frontend token storage: Envoy forwards the token after OIDC authentication.
@@ -249,15 +249,21 @@ Rollback to the previous image reopens the internal bypass and needs explicit
 approval. Gateway forwarding/environment can remain in place during an approved
 rollback. Never use `CI_DASHBOARD_AUTH_DISABLED=true` as a production login fix.
 
+The API image/chart default to non-root UID/GID 10001, no privilege escalation,
+a read-only root filesystem, dropped capabilities and RuntimeDefault seccomp.
+Verify effective settings during the separately authorized rollout; jobs are unchanged.
+
 ## Local development and regression tests
 
-`make api` and `make api-tidb` explicitly set `CI_DASHBOARD_AUTH_DISABLED=true`
-for the loopback-only development server. For a manually launched local server,
-set this variable explicitly; do not use it with externally reachable listeners
-or untrusted real data. Other values such as `yes` fail closed.
+`make api` / `make api-tidb` use `scripts/dev_api.py` on `127.0.0.1`, excluded from
+`Dockerfile.app`. Only browser identity is skipped; no company email is fabricated,
+and explicit API-key headers always use production validation without fallback.
+Readiness checks DB connectivity without Google configuration. Do not expose this
+server externally or use untrusted real data. `make api-tidb` reads Kubernetes
+Secrets using the current context and needs separate environment authorization.
 
-Existing query tests explicitly use local-development mode. The dedicated auth
-suite removes that bypass and uses generated RSA keys plus mocked public
+Query tests bypass only browser identity; auth and development suites restore it.
+The auth suite uses generated RSA keys plus mocked public
 certificate HTTP responses; no live credentials, provider calls or real cost
 records are needed. It covers actual app routes, signed claim checks, signature
 forgery, duplicate headers, clock skew, certificate rotation/caching/failure/concurrency,
@@ -265,7 +271,7 @@ fail-closed configuration, probes, and the authenticated cost-sources route.
 
 ```bash
 cd ci-dashboard
-python -m pytest tests/api/test_auth.py tests/test_api_main.py
+PYTHONPATH=src python -m pytest tests/api/test_auth.py tests/test_api_main.py tests/test_dev_api.py
 COVERAGE_FILE=/tmp/ci-dashboard.coverage python -m pytest \
   --cov=src/ci_dashboard --cov-report=term-missing
 ```

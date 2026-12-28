@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -46,8 +46,7 @@ def _check_database() -> None:
         connection.execute(text("SELECT 1")).scalar_one()
 
 
-async def readyz() -> dict[str, str]:
-    get_identity_verifier()
+async def readyz(_identity=Depends(get_identity_verifier)) -> dict[str, str]:
     try:
         await run_in_threadpool(_check_database)
     except (SQLAlchemyError, ValueError):

@@ -23,7 +23,7 @@ from google.auth import crypt, jwt
 
 from ci_dashboard.api import auth
 from ci_dashboard.api.dependencies import get_engine
-from ci_dashboard.api.main import create_app
+from ci_dashboard.api.main import app, create_app
 from ci_dashboard.api.routes import utilization
 
 CLIENT_ID = "dashboard-test.apps.googleusercontent.com"
@@ -56,6 +56,15 @@ def api_key_settings(monkeypatch):
 
     configure([record])
     return record, configure
+
+
+def test_query_fixture_preserves_api_key_validation(api_key_settings, sqlite_engine, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_engine, lambda: sqlite_engine)
+    with TestClient(app) as client:
+        assert client.get("/openapi.json").status_code == 200
+        for key in ("", "malformed", "B" * 43):
+            assert client.get("/openapi.json", headers={API_KEY_HEADER: key}).status_code == 401
+        assert client.get("/api/v1/flaky/trend", headers={API_KEY_HEADER: API_KEY}).status_code == 200
 
 
 def test_api_key_can_read_flaky_without_personal_login(
@@ -110,7 +119,7 @@ def signing_keys():
 
 @pytest.fixture()
 def secured_app(monkeypatch, local_api_auth, signing_keys):
-    monkeypatch.delenv("CI_DASHBOARD_AUTH_DISABLED")
+    local_api_auth()
     monkeypatch.setenv("CI_DASHBOARD_OIDC_CLIENT_ID", CLIENT_ID)
     monkeypatch.setenv("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "pingcap.com")
     auth.get_identity_verifier.cache_clear()
@@ -229,7 +238,6 @@ def test_only_allowlisted_company_emails_can_access_utilization(secured_app, tok
 
 
 def test_utilization_does_not_trust_email_headers_without_company_auth(monkeypatch):
-    monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", "true")
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ENABLED", "true")
     monkeypatch.setenv("CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS", "employee@pingcap.com")
     with TestClient(create_app()) as client:
@@ -682,7 +690,6 @@ def test_failed_key_fetch_is_retried_after_cooldown(secured_app, token, monkeypa
         ("CI_DASHBOARD_OIDC_CLIENT_ID", ""),
         ("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", ""),
         ("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "*"),
-        ("CI_DASHBOARD_AUTH_DISABLED", "yes"),
     ],
 )
 def test_bad_configuration_is_closed(secured_app, monkeypatch, variable, value):
@@ -700,7 +707,6 @@ def test_bad_configuration_is_closed(secured_app, monkeypatch, variable, value):
     [
         ("CI_DASHBOARD_OIDC_CLIENT_ID", ""),
         ("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "*.private-company-domain.example"),
-        ("CI_DASHBOARD_AUTH_DISABLED", "private-invalid-value"),
     ],
 )
 def test_configuration_failure_logs_variable_name_only_once(
@@ -722,6 +728,7 @@ def test_configuration_failure_logs_variable_name_only_once(
 
 
 def test_unconfigured_default_is_not_anonymous(monkeypatch, local_api_auth):
+    local_api_auth()
     for variable in (
         "CI_DASHBOARD_AUTH_DISABLED",
         "CI_DASHBOARD_OIDC_CLIENT_ID",
@@ -732,9 +739,22 @@ def test_unconfigured_default_is_not_anonymous(monkeypatch, local_api_auth):
         assert client.get("/api/v1/pages/cost-sources").status_code == 503
 
 
-def test_explicit_local_development_opt_out(monkeypatch, local_api_auth):
-    with TestClient(create_app()) as client:
-        assert client.get("/openapi.json").status_code == 200
+@pytest.mark.parametrize("value", ["true", "TRUE", " true ", "false", "yes", ""])
+@pytest.mark.parametrize("configured", [True, False])
+def test_environment_cannot_disable_production_authentication(
+    secured_app, monkeypatch, value, configured,
+):
+    monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", value)
+    if not configured:
+        monkeypatch.delenv("CI_DASHBOARD_OIDC_CLIENT_ID")
+    secured_app.dependency_overrides[get_engine] = lambda: pytest.fail("anonymous request reached DB")
+    with TestClient(secured_app) as client:
+        for path in ("/api/v1/pages/cost-sources", "/openapi.json", "/", "/assets/app.js"):
+            assert client.get(path).status_code == (401 if configured else 503)
+        if not configured:
+            assert client.get("/readyz").status_code == 503
+        assert client.get("/livez").status_code == 200
+    assert secured_app.state.certificate_requests == []
 
 
 def test_probes_are_available_without_identity(secured_app, sqlite_engine, monkeypatch):

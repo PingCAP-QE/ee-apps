@@ -11,15 +11,35 @@ from ci_dashboard.common.db import install_sqlite_functions
 
 @pytest.fixture(autouse=True)
 def local_api_auth(monkeypatch):
-    # Query tests use explicit local-development mode; auth tests re-enable the gate.
-    from ci_dashboard.api.auth import _warn_configuration, get_api_clients, get_identity_verifier
+    # Bypass only browser identity; explicit API keys always use production validation.
+    from starlette.datastructures import Headers
 
-    monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", "true")
+    from ci_dashboard.api.auth import (
+        API_KEY_HEADER, CompanyIdentityMiddleware, _warn_configuration, get_api_clients,
+        get_identity_verifier,
+    )
+
+    production_call = CompanyIdentityMiddleware.__call__
+
+    async def query_call(self, scope, receive, send):
+        if scope["type"] == "http" and Headers(scope=scope).getlist(API_KEY_HEADER):
+            await production_call(self, scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+    monkeypatch.setattr(CompanyIdentityMiddleware, "__call__", query_call)
+    monkeypatch.setenv("CI_DASHBOARD_OIDC_CLIENT_ID", "dashboard-test.apps.googleusercontent.com")
+    monkeypatch.setenv("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "pingcap.com")
+    monkeypatch.delenv("CI_DASHBOARD_AUTH_DISABLED", raising=False)
     monkeypatch.delenv("CI_DASHBOARD_API_CLIENTS_JSON", raising=False)
     get_identity_verifier.cache_clear()
     get_api_clients.cache_clear()
     _warn_configuration.cache_clear()
-    yield
+
+    def enable_production_auth():
+        monkeypatch.setattr(CompanyIdentityMiddleware, "__call__", production_call)
+
+    yield enable_production_auth
     get_identity_verifier.cache_clear()
     get_api_clients.cache_clear()
     _warn_configuration.cache_clear()

@@ -241,13 +241,7 @@ def _warn_configuration(variable: str) -> None:
 
 
 @lru_cache(maxsize=1)
-def get_identity_verifier() -> CompanyIdentityVerifier | None:
-    disabled = os.environ.get("CI_DASHBOARD_AUTH_DISABLED", "false").strip().lower()
-    if disabled == "true":
-        return None
-    if disabled != "false":
-        _warn_configuration("CI_DASHBOARD_AUTH_DISABLED")
-        raise _unavailable()
+def get_identity_verifier() -> CompanyIdentityVerifier:
     client_id = os.environ.get("CI_DASHBOARD_OIDC_CLIENT_ID", "").strip()
     domains = frozenset(
         domain.strip().lower()
@@ -287,7 +281,6 @@ class CompanyIdentityMiddleware:
             return
         tokens = Headers(scope=scope).getlist(API_KEY_HEADER)
         machine = bool(tokens)
-        verifier = None
         state = scope.setdefault("state", {})
         state["verified_company_email"] = None
         state["api_client_id"] = None
@@ -303,13 +296,12 @@ class CompanyIdentityMiddleware:
                     raise HTTPException(status_code=403, detail="API key access denied")
             else:
                 verifier = get_identity_verifier()
-                if verifier is not None:
-                    tokens = Headers(scope=scope).getlist(ID_TOKEN_HEADER)
-                    if len(tokens) != 1:
-                        raise _unauthorized()
-                    state["verified_company_email"] = await run_in_threadpool(
-                        verifier.verify, tokens[0]
-                    )
+                tokens = Headers(scope=scope).getlist(ID_TOKEN_HEADER)
+                if len(tokens) != 1:
+                    raise _unauthorized()
+                state["verified_company_email"] = await run_in_threadpool(
+                    verifier.verify, tokens[0]
+                )
         except HTTPException as exc:
             if machine:
                 _audit_api_key(scope, "deny", {401: "invalid_key", 403: "permission_denied", 503: "configuration_unavailable"}[exc.status_code])
@@ -323,7 +315,7 @@ class CompanyIdentityMiddleware:
 
         async def authenticated_send(message):
             if (
-                (machine or verifier is not None and scope["path"].startswith("/api/"))
+                (machine or scope["path"].startswith("/api/"))
                 and message["type"] == "http.response.start"
             ):
                 MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"

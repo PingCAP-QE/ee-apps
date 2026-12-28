@@ -49,6 +49,11 @@ RUN python -m pip install --no-deps .
 
 COPY --from=web-build /app/web/dist ./web/dist
 
+# Keep application code/static files root-owned and readable, not writable by the API.
+RUN groupadd --gid 10001 dashboard \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dashboard
+USER 10001:10001
+
 EXPOSE 8000
 
 CMD ["uvicorn", "ci_dashboard.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
