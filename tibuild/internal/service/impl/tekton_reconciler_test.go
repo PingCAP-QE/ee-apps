@@ -3,6 +3,7 @@ package impl
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -19,7 +20,7 @@ import (
 
 func TestQueryPipelineRunsRequiresAPIURL(t *testing.T) {
 	s := &devbuildsrvc{}
-	_, err := s.queryPipelineRuns(context.Background(), "test-event")
+	_, err := s.listPipelineRuns(context.Background(), "", eventIDLabel+"=test-event")
 	require.ErrorContains(t, err, "tekton api url is not configured")
 }
 
@@ -40,9 +41,10 @@ func TestReconcileUsesSeparateAPIAndViewURLs(t *testing.T) {
 	var apiRequests, viewRequests int
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiRequests++
-		require.Equal(t, "/apis/tekton.dev/v1/pipelineruns/", r.URL.Path)
+		require.Equal(t, "/apis/tekton.dev/v1/namespaces/ee-cd/pipelineruns/", r.URL.Path)
 
 		var pr tknv1.PipelineRun
+		pr.Labels = map[string]string{buildIDLabel: fmt.Sprint(build.ID), eventIDLabel: "test-event"}
 		pr.Name = "test-pipeline"
 		pr.Namespace = "ee-cd"
 		pr.Spec.Params = tknv1.Params{
@@ -115,6 +117,10 @@ func TestReconcileContinuesTrackingRunsAfterBuildFails(t *testing.T) {
 			var lastRunFinished atomic.Bool
 			var requests atomic.Int32
 			apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/apis/tekton.dev/v1/namespaces/ee-cd/pipelineruns/" {
+					_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{})
+					return
+				}
 				requests.Add(1)
 				items := []tknv1.PipelineRun{}
 				switch r.URL.Query().Get("labelSelector") {

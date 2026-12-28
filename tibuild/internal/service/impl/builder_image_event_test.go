@@ -36,7 +36,7 @@ func TestBuilderImageInSignedEvents(t *testing.T) {
 					Tibuild map[string]string `json:"tibuild"`
 				}
 				require.NoError(t, json.Unmarshal(event.body, &body))
-				want := map[string]string{"scenario": "dev"}
+				want := map[string]string{"scenario": "dev", "buildId": event.header.Get("ce-subject")}
 				if tc.override != "" {
 					want["builderImage"] = tc.override
 					changed := bytes.Replace(event.body, []byte(image), []byte(image+"-changed"), 1)

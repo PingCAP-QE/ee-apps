@@ -3,6 +3,7 @@ package impl
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -250,6 +251,7 @@ func TestReconcileDoesNotRequireVersionOrArtifacts(t *testing.T) {
 					SetTektonStatus(schema.TektonStatus{TriggersEventIds: []string{"test-event"}}).Save(ctx)
 				require.NoError(t, err)
 				var pr tknv1.PipelineRun
+				pr.Labels = map[string]string{buildIDLabel: fmt.Sprint(build.ID), eventIDLabel: "test-event"}
 				pr.Name = "test-pipeline"
 				pr.Spec.Params = tknv1.Params{
 					{Name: "os", Value: *tknv1.NewStructuredValues("linux")},
@@ -261,7 +263,7 @@ func TestReconcileDoesNotRequireVersionOrArtifacts(t *testing.T) {
 					pr.Status.Results = []tknv1.PipelineRunResult{{Name: "printed-version", Value: *tknv1.NewStructuredValues(printedVersion)}}
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					require.Equal(t, "/apis/tekton.dev/v1/pipelineruns/", r.URL.Path)
+					require.Equal(t, "/apis/tekton.dev/v1/namespaces/ee-cd/pipelineruns/", r.URL.Path)
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{Items: []tknv1.PipelineRun{pr}})
 				}))

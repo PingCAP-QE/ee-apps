@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	devBuildEventSource        = "tibuild.pingcap.net/api/v2/devbuilds/"
 	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
 	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
 	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
@@ -166,7 +165,8 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	// The existing HMAC authenticates the JSON body, not CloudEvent headers.
 	// Create and rerun validate the override before dispatch. Omit it when
 	// the component configuration selects the builder.
-	metadata := map[string]string{"scenario": scenario}
+	buildID := strconv.Itoa(record.ID)
+	metadata := map[string]string{"scenario": scenario, "buildId": buildID}
 	if scenario == config.ScenarioRefresh {
 		metadata["product"] = record.Product
 		metadata["edition"] = normalizeEdition(record.Edition)
@@ -189,8 +189,8 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 	if err := event.SetData(cloudevents.ApplicationJSON, payload); err != nil {
 		return nil, err
 	}
-	event.SetSubject(fmt.Sprint(record.ID))
-	event.SetSource(devBuildEventSource + fmt.Sprint(record.ID))
+	event.SetSubject(buildID)
+	event.SetSource("tibuild.pingcap.net/api/v2/devbuilds/" + buildID)
 	event.SetExtension("user", record.CreatedBy)
 	event.SetExtension("paramProduct", record.Product)
 	if isHex(refInfo.SHA) {

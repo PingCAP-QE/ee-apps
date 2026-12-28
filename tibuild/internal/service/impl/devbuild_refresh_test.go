@@ -79,7 +79,7 @@ func TestRefreshHTTP(t *testing.T) {
 		require.Equal(t, "refs/heads/master", data.Ref)
 		require.Equal(t, sha, data.After)
 		require.Equal(t, new(false), data.Deleted)
-		require.Equal(t, map[string]string{"scenario": "refresh", "product": "tidb", "edition": "community", "platform": []string{LinuxAmd64, LinuxArm64}[i]}, data.Tibuild)
+		require.Equal(t, map[string]string{"scenario": "refresh", "buildId": fmt.Sprint(id), "product": "tidb", "edition": "community", "platform": []string{LinuxAmd64, LinuxArm64}[i]}, data.Tibuild)
 	}
 	// Authorized automation can rerun a browser build and create its own.
 	ctx = tibuildidentity.WithGatewayBuildListener(identity.WithUser(t.Context(), identity.User{Email: "ci@example.com", Service: true}))
@@ -95,6 +95,11 @@ func TestRefreshHTTP(t *testing.T) {
 
 func TestRefreshTriggerTimeout(t *testing.T) {
 	env := newAllowlistTestEnv(t, nil, nil)
+	dashboard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer dashboard.Close()
+	env.service.dashboardAPIURL = dashboard.URL
 	ctx := t.Context()
 	env.service.reconcilerSince = time.Hour
 	start := time.Now().Add(-2 * refreshDiscoveryTimeout)

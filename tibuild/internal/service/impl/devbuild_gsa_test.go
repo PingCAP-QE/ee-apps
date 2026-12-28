@@ -29,7 +29,7 @@ func TestGSASyntheticEventsUseExistingSourceFields(t *testing.T) {
 	require.Equal(t, ceTypeFakeGHPrDevBuild, event.Type())
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(event.Data(), &body))
-	require.Equal(t, map[string]any{"scenario": "gsa"}, body["tibuild"])
+	require.Equal(t, map[string]any{"scenario": "gsa", "buildId": "42"}, body["tibuild"])
 	require.Equal(t, gsaTestFork, body["repository"].(map[string]any)["full_name"])
 	require.Equal(t, allowlistTestSHA, body["pull_request"].(map[string]any)["head"].(map[string]any)["sha"])
 	require.Equal(t, allowlistTestSHA, event.Extensions()["paramgitrevision"])

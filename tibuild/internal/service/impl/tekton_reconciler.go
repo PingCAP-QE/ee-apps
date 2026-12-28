@@ -75,15 +75,8 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 		return
 	}
 
-	candidates := make(map[string]*ent.DevBuild)
 	builds = slices.DeleteFunc(builds, func(build *ent.DevBuild) bool {
-		if needsEventRecovery(build) {
-			candidates[strconv.Itoa(build.ID)] = build
-			return false
-		}
-		tracked := len(build.TektonStatus.TriggersEventIds) > 0
-		finishedFailure := build.Status == "FAILURE" && allPipelineRunsFinished(build, build.TektonStatus.Pipelines)
-		return (!tracked && !refreshDiscoveryExpired(build)) || finishedFailure
+		return build.Status == "FAILURE" && allPipelineRunsFinished(build, build.TektonStatus.Pipelines)
 	})
 	if len(builds) == 0 {
 		s.logger.Debug().Msg("no builds need reconciliation")
@@ -94,29 +87,11 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 
 	// Phase 1: Fetch Tekton PipelineRuns for all builds (slow HTTP calls, no DB locks).
 	var pending []buildReconcileData
-	recovered, discoveryErr := s.discoverBuildRuns(ctx, candidates)
-	if discoveryErr != nil {
-		s.logger.Err(discoveryErr).Msg("failed to discover untracked Tekton builds")
-	}
 	for _, build := range builds {
-		allRuns := recovered[build.ID]
-		if discoveryErr != nil && candidates[strconv.Itoa(build.ID)] != nil {
-			// A discovery outage must not expire refresh builds.
-			continue
-		}
-		queryFailed := false
-		for _, eventID := range build.TektonStatus.TriggersEventIds {
-			runs, err := s.queryPipelineRuns(ctx, eventID)
-			if err != nil {
-				queryFailed = true
-				s.logger.Err(err).Int("build_id", build.ID).Str("event_id", eventID).Msg("failed to query pipeline runs")
-				continue
-			}
-			allRuns = append(allRuns, runs...)
-		}
-
-		// A failed Dashboard read is not evidence of a missing PipelineRun.
-		if queryFailed && refreshDiscoveryExpired(build) {
+		allRuns, err := s.queryBuildRuns(ctx, build)
+		if err != nil {
+			// An incomplete Dashboard read must not expire a refresh build.
+			s.logger.Err(err).Int("build_id", build.ID).Msg("failed to query pipeline runs")
 			continue
 		}
 		if len(allRuns) > 0 || refreshDiscoveryExpired(build) {
@@ -132,17 +107,47 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 	}
 }
 
-// queryPipelineRuns queries PipelineRuns from the Tekton Dashboard API by event ID.
-func (s *devbuildsrvc) queryPipelineRuns(ctx context.Context, eventID string) ([]tknv1.PipelineRun, error) {
-	return s.listPipelineRuns(ctx, eventIDLabel+"="+eventID)
+const (
+	buildIDLabel = "tibuild.pingcap.net/build-id"
+	eventIDLabel = "triggers.tekton.dev/triggers-eventid"
+)
+
+// A build ID is known before dispatch. Event IDs arrive later and may be
+// missing, or cover only some of the platforms during a rolling upgrade.
+func (s *devbuildsrvc) queryBuildRuns(ctx context.Context, build *ent.DevBuild) ([]tknv1.PipelineRun, error) {
+	id := strconv.Itoa(build.ID)
+	runs, err := s.listPipelineRuns(ctx, "namespaces/ee-cd/", buildIDLabel+"="+id+",triggers.tekton.dev/eventlistener=tibuild")
+	if err != nil {
+		return nil, err
+	}
+
+	// Older templates have no build label. Only look up receipts that the
+	// label query didn't cover, and never adopt a different build's runs.
+	for _, eventID := range build.TektonStatus.TriggersEventIds {
+		if slices.ContainsFunc(runs, func(run tknv1.PipelineRun) bool {
+			return run.Labels[eventIDLabel] == eventID
+		}) {
+			continue
+		}
+		legacy, err := s.listPipelineRuns(ctx, "", eventIDLabel+"="+eventID)
+		if err != nil {
+			return nil, fmt.Errorf("query event %s: %w", eventID, err)
+		}
+		for _, run := range legacy {
+			if run.Labels[buildIDLabel] == "" {
+				runs = append(runs, run)
+			}
+		}
+	}
+	return runs, nil
 }
 
-func (s *devbuildsrvc) listPipelineRuns(ctx context.Context, labelSelector string) ([]tknv1.PipelineRun, error) {
+func (s *devbuildsrvc) listPipelineRuns(ctx context.Context, scope, labelSelector string) ([]tknv1.PipelineRun, error) {
 	if s.dashboardAPIURL == "" {
 		return nil, fmt.Errorf("tekton api url is not configured")
 	}
-	apiURL := fmt.Sprintf("%s/apis/tekton.dev/v1/pipelineruns/?labelSelector=%s",
-		s.dashboardAPIURL, url.QueryEscape(labelSelector))
+	apiURL := fmt.Sprintf("%s/apis/tekton.dev/v1/%spipelineruns/?labelSelector=%s",
+		s.dashboardAPIURL, scope, url.QueryEscape(labelSelector))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -219,16 +224,9 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		SetStatus(newStatus).
 		SetUpdatedAt(time.Now())
 
-	recovering := needsEventRecovery(build)
-	if recovering {
-		// A delayed writer or another replica may have filled the IDs since
-		// discovery, even within the same updated_at timestamp.
+	// A concurrent dispatch can store its receipts within the same updated_at second.
+	if build.Status == "PENDING" && len(build.TektonStatus.TriggersEventIds) == 0 && len(build.TektonStatus.Pipelines) == 0 {
 		updater.Where(entdevbuild.StatusEQ("PENDING"), entdevbuild.TektonStatusIsNil())
-		for _, run := range pipelineRuns {
-			if id := run.Labels[eventIDLabel]; id != "" && !slices.Contains(tektonStatus.TriggersEventIds, id) {
-				tektonStatus.TriggersEventIds = append(tektonStatus.TriggersEventIds, id)
-			}
-		}
 	}
 
 	// Update tekton status with pipeline info
@@ -262,7 +260,7 @@ func (s *devbuildsrvc) updateBuildFromPipelineRuns(ctx context.Context, build *e
 		}
 		return fmt.Errorf("failed to update build: %w", err)
 	}
-	if recovering && len(tektonStatus.TriggersEventIds) > 0 {
+	if len(tektonStatus.TriggersEventIds) > len(build.TektonStatus.TriggersEventIds) {
 		logger.Info().Strs("event_ids", tektonStatus.TriggersEventIds).Msg("recovered Tekton event IDs")
 	}
 
@@ -319,7 +317,11 @@ func getSucceededCondition(pr tknv1.PipelineRun) *knative.Condition {
 func buildTektonStatus(pipelineRuns []tknv1.PipelineRun, existing schema.TektonStatus, viewURL string) schema.TektonStatus {
 	// A partial read can omit an already observed run, for example after it was pruned.
 	pipelines := slices.Clone(existing.Pipelines)
+	existing.TriggersEventIds = slices.Clone(existing.TriggersEventIds)
 	for _, pr := range pipelineRuns {
+		if id := pr.Labels[eventIDLabel]; id != "" && !slices.Contains(existing.TriggersEventIds, id) {
+			existing.TriggersEventIds = append(existing.TriggersEventIds, id)
+		}
 		pipeline := schema.TektonPipeline{
 			Name:      pr.GetName(),
 			Namespace: pr.GetNamespace(),

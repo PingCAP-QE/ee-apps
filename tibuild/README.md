@@ -198,11 +198,17 @@ up to three attempts within eight seconds. Each attempt can write only to a
 pending row with no Tekton status. TiBuild never resends a CloudEvent to
 recover a missing receipt.
 
-If a pending Tekton build still has no IDs after 30 seconds, the reconciler
-looks for PipelineRuns from the `tibuild` listener in `ee-cd`. It matches the
-CloudEvent source, subject, event type, Git commit and requested platforms.
-It waits for an unambiguous run per platform before saving the IDs and build
-results together. Refresh builds retain their existing discovery deadline.
+TiBuild signs the decimal build ID in `tibuild.buildId` with the rest of the
+event body. The reconciler queries the `tibuild` listener's PipelineRuns in
+`ee-cd` by the `tibuild.pingcap.net/build-id` label. It saves newly observed
+event IDs with the usual status and artifact updates, even when platforms
+appear in different reconciliation cycles.
+
+Deploy the [Tekton trigger changes](https://github.com/PingCAP-QE/ci/pull/5778)
+before rolling out TiBuild. For older runs and mixed deployments, the
+reconciler also looks up saved event IDs missing from the label results.
+A historical run with neither a build label nor a saved event ID cannot
+be linked automatically.
 
 Recovery requires the runs to remain available in Tekton and the build to be
 within `tekton.reconciler_since`. If a build stays pending, search the API
