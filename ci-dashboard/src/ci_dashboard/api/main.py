@@ -18,6 +18,7 @@ from ci_dashboard.common.logging import configure_logging, configure_uvicorn_log
 from ci_dashboard.api.auth import CompanyIdentityMiddleware, get_identity_verifier
 from ci_dashboard.api.dependencies import get_engine
 from ci_dashboard.api.routes.builds import router as builds_router
+from ci_dashboard.api.routes.data_sync import router as data_sync_router
 from ci_dashboard.api.routes.failures import router as failures_router
 from ci_dashboard.api.routes.filters import router as filters_router
 from ci_dashboard.api.routes.flaky import router as flaky_router
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(failures_router)
     app.include_router(pages_router)
     app.include_router(utilization_router)
+    app.include_router(data_sync_router)
     app.get("/healthz")(healthz)
     app.get("/livez")(livez)
     app.get("/readyz")(readyz)

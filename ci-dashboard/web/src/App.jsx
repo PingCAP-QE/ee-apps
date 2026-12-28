@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Route, Routes, useLocation, useMatch, useNavigate } from "react-router-dom";
 
 import { EmptyState } from "./components/charts";
 import { DashboardLayout } from "./components/layout";
 import WeeklySummaryPage from "./pages/WeeklySummaryPage";
+import DataSyncPage from "./pages/DataSyncPage";
 import BuildTrendPage from "./pages/BuildTrendPage";
 import MigrateStatusPage from "./pages/MigrateStatusPage";
 import FlakyPage from "./pages/FlakyPage";
@@ -26,6 +27,7 @@ import {
   COST_PATH,
   DEFAULT_COST_SOURCE,
   DEFAULT_UTILIZATION_ACCOUNT,
+  DATA_SYNC_PATH,
   getUtilizationDateWindows,
   MIGRATE_STATUS_PATH,
   normalizeUtilizationDates,
@@ -61,9 +63,12 @@ export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
   const isUtilizationPage = Boolean(useMatch(UTILIZATION_PATH));
-  const pathname = isUtilizationPage ? UTILIZATION_PATH : location.pathname;
+  const isDataSyncPage = Boolean(useMatch(DATA_SYNC_PATH));
+  const pathname = isUtilizationPage ? UTILIZATION_PATH : isDataSyncPage ? DATA_SYNC_PATH : location.pathname;
   const utilizationAccess = useApiData("/api/v1/utilization/access");
-  const canViewUtilization = utilizationAccess.data?.allowed === true;
+  const [accessRevoked, setAccessRevoked] = useState(false);
+  const revokeUtilizationAccess = useCallback(() => setAccessRevoked(true), []);
+  const canViewUtilization = utilizationAccess.data?.allowed === true && !accessRevoked;
   const showUtilization = isUtilizationPage && canViewUtilization;
   const accountId = showUtilization ? readUtilizationAccount(location.search) : "";
   const statusParams = { account_id: accountId };
@@ -86,7 +91,7 @@ export default function App() {
   const isWeeklySummaryPage = pathname === "/";
   const isWeeklyCostPage = pathname === WEEKLY_COST_PATH;
   const isCIWeeklyCostPage = pathname === CI_WEEKLY_COST_PATH;
-  const needsCIFilters = !isCostPage && !isWeeklySummaryPage && !isWeeklyCostPage && !isCIWeeklyCostPage && !isUtilizationPage;
+  const needsCIFilters = !isCostPage && !isWeeklySummaryPage && !isWeeklyCostPage && !isCIWeeklyCostPage && !isUtilizationPage && !isDataSyncPage;
 
   useEffect(() => {
     const urlFilters = readFiltersFromSearch(defaultRange, pathname, location.search, utilizationWindows);
@@ -249,6 +254,10 @@ export default function App() {
         />
         <Route path={WEEKLY_COST_PATH} element={<WeeklyCostPage />} />
         <Route path={CI_WEEKLY_COST_PATH} element={<CICostWeeklyPage />} />
+        <Route path={DATA_SYNC_PATH} element={canViewUtilization
+          ? <DataSyncPage onAccessDenied={revokeUtilizationAccess} />
+          : <EmptyState message={utilizationAccess.loading ? "正在核验访问权限…" : "此页面仅对有资源利用率查看权限的用户开放。"} />
+        } />
         <Route path={UTILIZATION_PATH} element={canViewUtilization
           ? <UtilizationPage key={accountId} account={utilizationAccount} status={utilizationStatus} filters={filters} />
           : <EmptyState message={utilizationAccess.loading ? "Checking access…" : "This page is restricted."} />

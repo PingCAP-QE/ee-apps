@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 
 import CostFilterControls from "./CostFilterControls";
-import { CI_WEEKLY_COST_PATH, COST_PATH, UTILIZATION_PATH, WEEKLY_COST_PATH } from "../lib/filterUrl";
+import { CI_WEEKLY_COST_PATH, COST_PATH, DATA_SYNC_PATH, UTILIZATION_PATH, WEEKLY_COST_PATH } from "../lib/filterUrl";
 
 export function DashboardLayout({
   filters,
@@ -82,6 +82,9 @@ export function DashboardLayout({
             label="CI details insight"
             caption="Pod and Jenkins diagnosis"
           />
+          {canViewUtilization && (
+            <NavItem to={DATA_SYNC_PATH} label="数据同步管理" caption="只读查看执行状态与数据进度" />
+          )}
         </nav>
 
         <div className="sidebar-note">

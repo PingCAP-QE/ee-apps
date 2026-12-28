@@ -5,6 +5,7 @@ export const COST_PATH = "/cost";
 export const WEEKLY_COST_PATH = "/qa-cost-weekly";
 export const CI_WEEKLY_COST_PATH = "/ci-cost-weekly";
 export const UTILIZATION_PATH = "/utilization";
+export const DATA_SYNC_PATH = "/admin/data-sync";
 export const DEFAULT_UTILIZATION_ACCOUNT = "100050658403";
 export const ALL_COST_SOURCES = "all";
 export const DEFAULT_COST_SOURCE = "gcp:pingcap-testing-account";
@@ -47,6 +48,7 @@ export const NAV_PATHS = [
   WEEKLY_COST_PATH,
   CI_WEEKLY_COST_PATH,
   UTILIZATION_PATH,
+  DATA_SYNC_PATH,
   RUNTIME_INSIGHTS_PATH,
 ];
 
@@ -161,6 +163,7 @@ export function normalizeFiltersForPath(pathname, filters) {
 }
 
 export function readFiltersFromSearch(defaultRange, pathname, search, utilizationStatus) {
+  if (pathname === DATA_SYNC_PATH) return {};
   const params = new URLSearchParams(search);
   if (pathname === UTILIZATION_PATH) {
     const next = Object.fromEntries(UTILIZATION_QUERY_KEYS.map((key) => [key, params.get(key) || ""]));
@@ -200,7 +203,7 @@ export function readFiltersFromSearch(defaultRange, pathname, search, utilizatio
 }
 
 export function buildFilterSearch(filters, pathname) {
-  if (pathname === "/" || pathname === WEEKLY_COST_PATH || pathname === CI_WEEKLY_COST_PATH) {
+  if (pathname === "/" || pathname === WEEKLY_COST_PATH || pathname === CI_WEEKLY_COST_PATH || pathname === DATA_SYNC_PATH) {
     return "";
   }
   const isUtilization = pathname === UTILIZATION_PATH;
@@ -233,7 +236,7 @@ export function buildNavSearchByPath(filtersByPath, defaultRange, currentFilters
       accumulator[pathname] = buildFilterSearch(filtersByPath[pathname] || {}, pathname);
       return accumulator;
     }
-    const keepRouteDates = currentPath === UTILIZATION_PATH || (pathname === COST_PATH && !hasRouteFilters && activeRangeIsDefault);
+    const keepRouteDates = currentPath === UTILIZATION_PATH || currentPath === DATA_SYNC_PATH || (pathname === COST_PATH && !hasRouteFilters && activeRangeIsDefault);
     return {
       ...accumulator,
       [pathname]: buildFilterSearch(
