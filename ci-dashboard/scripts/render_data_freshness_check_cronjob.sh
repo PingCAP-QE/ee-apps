@@ -4,10 +4,10 @@ set -euo pipefail
 namespace="apps"
 image="ghcr.io/pingcap-qe/ee-apps/ci-dashboard-jobs:latest"
 cronjob_name="ci-dashboard-data-freshness-check"
-schedule="0 7 * * *"
+schedule="10 9 * * *"
 time_zone="Asia/Shanghai"
 db_secret="ci-dashboard-db"
-lark_webhook_url=""
+notify_open_id=""
 dry_run="false"
 log_level="INFO"
 image_pull_policy="IfNotPresent"
@@ -24,8 +24,8 @@ cpu_limit="1"
 memory_limit="1Gi"
 successful_jobs_history="3"
 failed_jobs_history="3"
-backoff_limit="1"
-active_deadline_seconds="600"
+backoff_limit="0"
+active_deadline_seconds="3600"
 starting_deadline_seconds="300"
 concurrency_policy="Forbid"
 suspend="false"
@@ -37,14 +37,12 @@ Render a Kubernetes CronJob manifest for daily data freshness checks.
 Usage:
   render_data_freshness_check_cronjob.sh [options]
 
-Required:
-  --lark-webhook-url URL        Lark incoming webhook URL for alerts.
-
 Optional:
+  --notify-open-id ID            Lark DM recipient; app credentials reference roster-lark.
   --namespace NAME              Kubernetes namespace. Default: apps
   --image IMAGE                 Jobs image. Default: ghcr.io/pingcap-qe/ee-apps/ci-dashboard-jobs:latest
   --cronjob-name NAME           CronJob name. Default: ci-dashboard-data-freshness-check
-  --schedule CRON               Cron expression. Default: "0 7 * * *"
+  --schedule CRON               Cron expression. Default: "10 9 * * *"
   --time-zone TZ                CronJob timeZone. Default: Asia/Shanghai
   --db-secret NAME              Secret for the shared CI Dashboard and Cost Insight DB.
                                 Default: ci-dashboard-db
@@ -52,7 +50,7 @@ Optional:
   --log-level LEVEL             CI_DASHBOARD_LOG_LEVEL override. Default: INFO
   --image-pull-policy P         Image pull policy. Default: IfNotPresent
   --service-account NAME        Optional service account name; required with --cost-bq-project.
-  --cost-bq-project ID           Enable account-scoped BigQuery cost watermark comparisons.
+  --cost-bq-project ID           Enable three-day account cost checkpoints (BQ + Tencent API).
   --cost-bq-location LOCATION    BigQuery location. Default: us-west1
   --cost-bq-excluded-sources CSV Explicit vendor/account exclusions (reported, not counted healthy).
   --ca-secret NAME              Optional secret containing CA file for TIDB SSL.
@@ -63,8 +61,8 @@ Optional:
   --memory-limit VALUE          Memory limit. Default: 1Gi
   --successful-history N        successfulJobsHistoryLimit. Default: 3
   --failed-history N            failedJobsHistoryLimit. Default: 3
-  --backoff-limit N             Job backoffLimit. Default: 1
-  --active-deadline N           activeDeadlineSeconds. Default: 600
+  --backoff-limit N             Job backoffLimit. Default: 0
+  --active-deadline N           activeDeadlineSeconds. Default: 3600
   --starting-deadline N         startingDeadlineSeconds. Default: 300
   --concurrency-policy VALUE    CronJob concurrencyPolicy. Default: Forbid
   --suspend true|false          Suspend CronJob. Default: false
@@ -86,8 +84,8 @@ while [[ $# -gt 0 ]]; do
       time_zone="${2:-}"; shift 2 ;;
     --db-secret)
       db_secret="${2:-}"; shift 2 ;;
-    --lark-webhook-url)
-      lark_webhook_url="${2:-}"; shift 2 ;;
+    --notify-open-id)
+      notify_open_id="${2:-}"; shift 2 ;;
     --dry-run)
       dry_run="${2:-}"; shift 2 ;;
     --log-level)
@@ -136,10 +134,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# --lark-webhook-url is strongly recommended but not enforced here — the job
-# will print results to stdout when the URL is missing.
-
 cost_bq_env_block=""
+
 if [[ "${cost_bq_enabled}" == "true" ]]; then
   if [[ ! "${cost_bq_project}" =~ ^[a-z][a-z0-9-]{4,61}[a-z0-9]$ ]] || \
      [[ ! "${service_account}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
@@ -160,6 +156,18 @@ if [[ "${cost_bq_enabled}" == "true" ]]; then
                   value: "${cost_bq_location}"
                 - name: FRESHNESS_COST_BQ_EXCLUDED_SOURCES
                   value: "${cost_bq_excluded_sources}"
+                - name: TENCENTCLOUD_SECRET_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: cost-insight-tencent-billing
+                      key: TENCENTCLOUD_SECRET_ID
+                      optional: true
+                - name: TENCENTCLOUD_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: cost-insight-tencent-billing
+                      key: TENCENTCLOUD_SECRET_KEY
+                      optional: true
 EOF
   )
 fi
@@ -209,10 +217,24 @@ EOF
 fi
 
 lark_env_block=""
-if [[ -n "${lark_webhook_url}" ]]; then
+if [[ -n "${notify_open_id}" ]]; then
+  if [[ ! "${notify_open_id}" =~ ^ou_[A-Za-z0-9]+$ ]]; then
+    echo "invalid --notify-open-id" >&2
+    exit 1
+  fi
   lark_env_block=$(cat <<EOF
-                - name: LARK_ALERT_WEBHOOK_URL
-                  value: "${lark_webhook_url}"
+                - name: LARK_APP_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: roster-lark
+                      key: ROSTER_LARK_APP_ID
+                - name: LARK_APP_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: roster-lark
+                      key: ROSTER_LARK_APP_SECRET
+                - name: FRESHNESS_NOTIFY_OPEN_ID
+                  value: "${notify_open_id}"
 EOF
   )
 fi

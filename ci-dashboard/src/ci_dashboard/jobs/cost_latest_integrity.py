@@ -1,26 +1,23 @@
-"""Latest imported account-day integrity, independent of the provider's API/BQ route."""
-
+"""Scheduled account/day presence and actual Dashboard current-detail checks (read only)."""
 from __future__ import annotations
 
-import json
-
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from decimal import Decimal
+import signal
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from threading import current_thread, main_thread
 
 from sqlalchemy import text
-from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import CostFreshnessSettings
-from ci_dashboard.jobs.cost_job_activity import active_jobs, processing_job
-from ci_dashboard.jobs.cost_source_freshness import (
-    _date, _LOCAL_USAGE_MAX_AGE_DAYS, _PUB_PROFILE, _public_registry_valid,
-)
+from ci_dashboard.common.cost_serving import ESSD_SOURCE, ESSD_TABLES
 
-_AMOUNTS = ("list_cost", "effective_cost", "credit_amount", "net_cost")
-_QUANTUM = Decimal("0.000000001")  # Same native-currency conservation tolerance as the publisher.
-_SCOPE = "vendor IN (:vendor,:upper_vendor) AND account_id=:account"
+PUBLIC_PROFILE = 'pub_ci_qa_usd_v1'
+SHANGHAI = timezone(timedelta(hours=8))
+TOLERANCE = Decimal('0.01')
+SCOPE = 'vendor IN (:vendor,:upper_vendor) AND account_id=:account'
 
 
 @dataclass
@@ -28,324 +25,206 @@ class LatestCostResult:
     vendor: str
     account_id: str
     latest_day: date | None = None
-    status: str = "query_error"
-    detail: str = ""
-    error: str | None = None  # Diagnostics stay in structured results/logs, never brief().
+    cp1: str = '无法确认：检查未完成'
+    cp2: str | None = None
+    cp3: str = '无法确认：检查未完成'
+    error: str | None = None
+    excluded: bool = False
+    overview: dict = field(default_factory=dict)
+    source: dict = field(default_factory=dict, repr=False)
 
     @property
     def passed(self) -> bool | None:
-        if self.status in {"excluded", "waiting_import_lag", "processing"}:
+        if self.excluded:
             return None
-        return self.status == "ok"
+        return all(value == '正常' for value in (self.cp1, self.cp2, self.cp3) if value is not None)
 
     def brief(self) -> str:
-        if self.status == "query_error":
-            return "最新账单日检查失败，详见任务日志"
-        return f"{self.latest_day or '无账单日'}：{self.detail}"
-
-
-def _utc(value: datetime | str) -> datetime:
-    parsed = (
-        value
-        if isinstance(value, datetime)
-        else datetime.fromisoformat(value.replace("Z", "+00:00"))
-    )
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-
-
-def _amount(value: object) -> Decimal:
-    result = Decimal(str(value or 0))
-    if not result.is_finite():
-        raise ValueError("Non-finite cost amount")
-    return result
-
-
-def _latest(c: Connection, table: str, params: dict) -> date | None:
-    # Both identifiers are code constants, never registry/input identifiers.
-    assert table in {"cost_bq_export_summary_daily", "cost_attribution_daily"}
-    return _date(
-        c.execute(
-            text(f"SELECT MAX(usage_date) FROM {table} WHERE {_SCOPE} AND usage_date<=:today"),
-            params,
-        ).scalar_one()
-    )
-
-
-def _ledger(c: Connection, table: str, params: dict) -> dict[str, dict]:
-    assert table in {"cost_bq_export_summary_daily", "cost_attribution_daily"}
-    extras = ""
-    if table == "cost_attribution_daily":
-        extras = """,
-          SUM(CASE WHEN LOWER(vendor)='gcp' AND sku_name LIKE 'Compute Flexible Committed Use Discounts%'
-                   THEN 0 ELSE list_cost END) AS native_list_cost,
-          SUM(CASE WHEN COALESCE(source_rows,0)=0 THEN 1 ELSE source_rows END) AS logical_rows"""
-    rows = c.execute(
-        text(f"""
-        SELECT currency,COUNT(*) AS row_count,MAX(updated_at) AS updated_at,
-          {",".join(f"COALESCE(SUM({name}),0) AS {name}" for name in _AMOUNTS)} {extras}
-        FROM {table} WHERE {_SCOPE} AND usage_date=:day GROUP BY currency
-    """),
-        params,
-    ).mappings()
-    result = {}
-    for raw in rows:
-        currency = str(raw["currency"] or "").strip().upper()
-        if len(currency) != 3 or not currency.isalpha() or currency in result:
-            raise ValueError("Missing, invalid or duplicate ledger currency")
-        result[currency] = dict(raw)
-    return result
-
-
-def _check_public(c: Connection, source: dict, now: datetime) -> LatestCostResult:
-    vendor, account = source['vendor'].lower(), source['account_id']
-    result = LatestCostResult(vendor, account)
-    params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, today=now.date())
-    day = result.latest_day = _latest(c, 'cost_bq_export_summary_daily', params)
-    if day is None or day < date(2026, 12, 1):
-        result.status, result.detail = 'no_data_unknown', 'observed_empty after cutover; not zero spend'
-        return result
-    params['day'] = day
-    problems = []
-    if (now.date() - day).days > _LOCAL_USAGE_MAX_AGE_DAYS:
-        problems.append('Public billing day is stale')
-    from ci_dashboard.common.cost_serving import current_enabled, verify_completion
-    name = f'pub_billing:{vendor}:{account}:{day.isoformat()}'
-    raw = c.execute(text('SELECT watermark_json,last_status FROM cost_job_state WHERE job_name=:name'),
-                    {'name': name}).mappings().one_or_none()
-    wm = json.loads(raw['watermark_json']) if raw and isinstance(raw['watermark_json'], str) else (raw['watermark_json'] if raw else {})
-    if current_enabled():
-        pointer = verify_completion(c, vendor, account, day, public_watermark=wm)
-        version = wm.get('materialization_version')
-        serving = 'cost_resource_serving_current_daily'
-    else:
-        if wm.get('serving_protocol', 'old') != 'old':
-            raise ValueError('Current public completion cannot be accepted in old mode')
-        pointer = c.execute(text(f'SELECT * FROM cost_resource_serving_publication WHERE {_SCOPE} '
-            "AND usage_date=:day AND basis_key='native'"), params).mappings().one_or_none()
-        version = pointer['active_materialization_version'] if pointer else None
-        serving = 'cost_resource_serving_daily'
-    params['version'] = version
-    totals = {}
-    for table in ('cost_bq_export_summary_daily', 'cost_attribution_daily', serving):
-        extra = " AND basis_key='native' AND materialization_version=:version" if table == 'cost_resource_serving_daily' else ''
-        checks = ''
-        if table == 'cost_bq_export_summary_daily':
-            checks = (",SUM(CASE WHEN source_schema_version IS NULL "
-                      "OR source_schema_version<>'pub_ci_qa_usd_v1' THEN 1 ELSE 0 END) AS mixed")
-        elif table == 'cost_attribution_daily':
-            checks = (',COUNT(DISTINCT source_summary_row_hash) AS source_count,'
-                      'SUM(source_rows) AS logical_rows,'
-                      'SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM cost_bq_export_summary_daily s '
-                      'WHERE s.vendor=a.vendor AND s.account_id=a.account_id AND s.usage_date=a.usage_date '
-                      "AND s.source_row_hash=a.source_summary_row_hash AND s.source_schema_version='pub_ci_qa_usd_v1') "
-                      'THEN 1 ELSE 0 END) AS orphan')
-        row = c.execute(text(f'SELECT COUNT(*) AS n,SUM(list_cost) AS usd,'
-            'SUM(CASE WHEN effective_cost IS NOT NULL OR credit_amount IS NOT NULL OR net_cost IS NOT NULL '
-            'THEN 1 ELSE 0 END) AS polluted, '
-            "SUM(CASE WHEN currency IS NULL OR currency<>'USD' OR list_cost IS NULL THEN 1 ELSE 0 END) AS bad_currency "
-            f'{checks} FROM {table} a WHERE {_SCOPE} AND usage_date=:day'+extra), params).mappings().one()
-        totals[table] = row
-        if not row['n'] or row['polluted'] or row['bad_currency']:
-            problems.append(table + ': missing USD list or non-NULL unavailable amount')
-    summary = totals['cost_bq_export_summary_daily']
-    for row in totals.values():
-        if abs(_amount(row['usd']) - _amount(summary['usd'])) > _QUANTUM:
-            problems.append('Public USD list is not conserved')
-    attribution = totals['cost_attribution_daily']
-    if summary['mixed'] or attribution['orphan']:
-        problems.append('Mixed public profile or broken summary lineage')
-    if attribution['source_count'] != summary['n'] or attribution['logical_rows'] != summary['n']:
-        problems.append('Public summary source-row coverage differs')
-    if (not pointer or pointer['currency'] != 'USD'
-            or int(pointer['source_row_count']) != summary['n']
-            or abs(_amount(pointer['total_list_cost']) - _amount(summary['usd'])) > _QUANTUM):
-        problems.append('Public publication count/currency/list metadata differs')
-    if (not raw or raw['last_status'] != 'succeeded' or wm.get('profile') != _PUB_PROFILE
-            or wm.get('stage') != 'complete' or not wm.get('binding_digest') or not wm.get('input_digest')
-            or wm.get('materialization_version') != version):
-        problems.append('Public import/run/digest/publication binding is incomplete')
-    queued = c.execute(text('SELECT 1 FROM cost_job_state WHERE job_name=:name'),
-        {'name': f'daily_attribution:{vendor}:{account}:{day.isoformat()}'}).first()
-    if queued:
-        problems.append('Public attribution remains pending')
-    if account == '380838443567':
-        for raw_tags, in c.execute(text(f'SELECT vendor_tags_json FROM cost_bq_export_summary_daily '
-                                       f'WHERE {_SCOPE} AND usage_date=:day'), params):
-            tags = json.loads(raw_tags) if isinstance(raw_tags, str) else raw_tags
-            values = [tags.get(k) for k in ('usedby','user_usedby','used_by','user:usedby','user_used_by')]
-            if 'prod-us-west-2-f04' not in values or any(v not in (None,'','prod-us-west-2-f04') for v in values):
-                problems.append('Mixed F04 account/tag scope')
-                break
-    result.status = 'inconsistent' if problems else 'ok'
-    result.detail = '; '.join(problems) if problems else 'Public USD list, strict NULLs, lineage and run publication agree'
-    return result
-
-
-def _check(c: Connection, source: dict, now: datetime) -> LatestCostResult:
-    if source.get('source_schema_version') == _PUB_PROFILE:
-        return _check_public(c, source, now)
-    vendor, account = source["vendor"].lower(), source["account_id"]
-    result = LatestCostResult(vendor, account)
-    params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, today=now.date())
-    day = result.latest_day = _latest(c, "cost_bq_export_summary_daily", params)
-    if day is None:
-        attr = _latest(c, "cost_attribution_daily", params)
-        available = _date(source["source_available_from"])
-        if (
-            attr is None
-            and available
-            and (now.date() - available).days <= _LOCAL_USAGE_MAX_AGE_DAYS
-        ):
-            result.status, result.detail = "waiting_import_lag", "新数据源尚待首次导入"
-        else:
-            result.status, result.detail = "inconsistent", "缺少已导入账单数据"
-        return result
-    params["day"] = day
-    summary = _ledger(c, "cost_bq_export_summary_daily", params)
-    attribution = _ledger(c, "cost_attribution_daily", params)
-    problems = []
-    if not summary:
-        raise ValueError("Latest imported day disappeared during observation")
-    if (now.date() - day).days > _LOCAL_USAGE_MAX_AGE_DAYS:
-        problems.append(f"最新账单超过 {_LOCAL_USAGE_MAX_AGE_DAYS} 天未更新")
-    if not attribution:
-        problems.append("缺少同日归因数据")
-    if summary.keys() != attribution.keys():
-        problems.append("账单与归因币种不一致")
-    for currency in summary.keys() & attribution.keys():
-        source_updated = summary[currency]["updated_at"]
-        attr_updated = attribution[currency]["updated_at"]
-        if not source_updated or not attr_updated:
-            problems.append("账单或归因更新时间缺失")
-        elif _utc(attr_updated) < _utc(source_updated):
-            problems.append("归因落后于账单更新")
-        for name in _AMOUNTS:
-            delta = _amount(summary[currency][name]) - _amount(attribution[currency][name])
-            if abs(delta) > _QUANTUM:
-                problems.append(f"{currency} {name} 差额 {delta}")
-    from ci_dashboard.common.cost_serving import current_enabled, verify_completion
-    if current_enabled():
-        publication = verify_completion(c,vendor,account,day)
-        currency = publication['currency']
-        if len(attribution)!=1 or currency not in attribution:
-            problems.append('Current completion currency differs from attribution')
-        else:
-            attr = attribution[currency]
-            if (abs(_amount(publication['total_list_cost'])-_amount(attr['native_list_cost']))>_QUANTUM
-                    or int(publication['source_row_count'])!=int(attr['logical_rows'])):
-                problems.append('Current completion amount/count differs from attribution')
-        result.status = 'inconsistent' if problems else 'ok'
-        result.detail = '；'.join(problems) if problems else '同日账单、归因及 current 完成证明一致'
-        return result
-    publication = (
-        c.execute(
-            text(f"""
-        SELECT active_materialization_version,currency,source_row_count,total_list_cost,published_at
-        FROM cost_resource_serving_publication
-        WHERE {_SCOPE} AND usage_date=:day AND basis_key='native'
-    """),
-            params,
+        return f"{self.latest_day or '日期未知'}：" + '；'.join(
+            f'CP{index} {value}' for index, value in enumerate((self.cp1, self.cp2, self.cp3), 1)
+            if value is not None and value != '正常'
         )
-        .mappings()
-        .one_or_none()
-    )
-    if not publication:
-        problems.append("明细未发布")
-    else:
-        currency = str(publication["currency"] or "").upper()
-        if len(attribution) != 1 or currency not in attribution:
-            problems.append("发布与归因币种不一致")
-        else:
-            attr = attribution[currency]
-            if (
-                abs(_amount(publication["total_list_cost"]) - _amount(attr["native_list_cost"]))
-                > _QUANTUM
-            ):
-                problems.append("发布金额元数据与归因不一致")
-            if int(publication["source_row_count"]) != int(attr["logical_rows"]):
-                problems.append("发布来源行数与归因不一致")
-            if not publication["published_at"] or not attr["updated_at"]:
-                problems.append("发布或归因时间缺失")
-            elif _utc(publication["published_at"]) < _utc(attr["updated_at"]):
-                problems.append("发布版本落后于归因更新")
-        present = c.execute(
-            text(f"""
-            SELECT 1 FROM cost_resource_serving_daily WHERE {_SCOPE} AND usage_date=:day
-              AND basis_key='native' AND materialization_version=:version LIMIT 1
-        """),
-            {**params, "version": publication["active_materialization_version"]},
-        ).first()
-        if not present:
-            problems.append("已发布版本没有明细数据")
-    result.status = "inconsistent" if problems else "ok"
-    result.detail = "；".join(problems) if problems else "同日账单、归因及明细发布一致"
+
+
+class CostDataUnknown(ValueError):
+    """Safe, user-facing reason why monetary comparison is unavailable."""
+
+
+def amount(value) -> Decimal:
+    if value is None:
+        raise CostDataUnknown('金额缺失(NULL)')
+    try:
+        if isinstance(value, bool):
+            raise ValueError('Boolean amount')
+        number = Decimal(str(value))
+        if not number.is_finite():
+            raise ValueError('Nonfinite amount')
+    except (ValueError, TypeError, InvalidOperation) as exc:
+        raise CostDataUnknown('金额无效') from exc
+    return number
+
+
+@contextmanager
+def time_budget(seconds):
+    """Bound SDK/SQL/credential waits too; the CronJob CLI runs on the main thread."""
+    if seconds <= 0:
+        raise TimeoutError('Check budget exhausted')
+    if current_thread() is not main_thread():
+        raise RuntimeError('Bounded freshness checks require the CLI main thread')
+    def expired(signum, frame):
+        raise TimeoutError('Check deadline exceeded')
+    handler = signal.getsignal(signal.SIGALRM)
+    old_seconds, old_interval = signal.getitimer(signal.ITIMER_REAL)
+    started = time.monotonic()
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, min(seconds, old_seconds) if old_seconds else seconds)
+    try:
+        yield
+        if time.monotonic() - started >= seconds:
+            raise TimeoutError('Check deadline exceeded')
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, handler)
+        if old_seconds:
+            signal.setitimer(signal.ITIMER_REAL, max(.001, old_seconds - (time.monotonic() - started)), old_interval)
+
+
+def target_days(source, today):
+    lag = 4 if source.get('source_schema_version') == PUBLIC_PROFILE or source['vendor'].lower() == 'tencent' else 2
+    return tuple(today - timedelta(days=lag + n) for n in range(3))
+
+
+def read_sources(engine):
+    with engine.connect() as c:
+        return [dict(row) for row in c.execute(text(
+            'SELECT * FROM cost_sources WHERE is_active=1 ORDER BY vendor,account_id'
+        )).mappings()]
+
+
+def metrics(source):
+    # Public has no net price. Resource details expose list price, and Tencent net price.
+    return ('list_cost',) if source.get('source_schema_version') == PUBLIC_PROFILE else ('list_cost', 'net_cost')
+
+
+def totals(c, relation, params, names, *, list_expression='list_cost'):
+    expressions = {name: list_expression if name == 'list_cost' else name for name in names}
+    rows = c.execute(text(f'''SELECT currency,COUNT(*) AS n,
+        {','.join(f'SUM({expr}) AS {name},COUNT({expr}) AS {name}_n' for name, expr in expressions.items())}
+        FROM {relation} WHERE {SCOPE} AND usage_date=:day GROUP BY currency'''), params).mappings()
+    result = {}
+    for row in rows:
+        currency = row['currency']
+        if (not isinstance(currency, str) or len(currency) != 3 or not currency.isalpha()
+                or currency != currency.upper() or currency in result):
+            raise CostDataUnknown('币种无效')
+        if any(row[name + '_n'] != row['n'] for name in names):
+            raise CostDataUnknown('金额缺失(NULL)')
+        result[currency] = {name: amount(row[name]) for name in names}
+    if not result:
+        raise CostDataUnknown('目标日无可比金额数据')
     return result
 
 
-def run_latest_cost_checks(
-    engine: Engine,
-    settings: CostFreshnessSettings,
-    *,
-    now: datetime | None = None,
-    jobs_reader: Callable[[], list[dict]] | None = None,
-) -> list[LatestCostResult]:
-    """Check one actual imported date per active account, with no historical audit."""
+def compare(expected, actual, *, expected_label='总览', actual_label='明细'):
+    if expected.keys() != actual.keys():
+        return '无法确认：币种不一致'
+    differences = []
+    for currency, values in expected.items():
+        for name, value in values.items():
+            if name not in actual[currency]:
+                return '无法确认：可比金额缺失'
+            delta = value - actual[currency][name]
+            if abs(delta) > TOLERANCE:
+                differences.append(
+                    f'{name} {expected_label}={value:f}，{actual_label}={actual[currency][name]:f}，'
+                    f'差额({expected_label}-{actual_label})={delta:+f} {currency}'
+                )
+    return '，'.join(differences) or '正常'
+
+
+def _current_totals(c, source, params, names):
+    result = {}
+    if (source['vendor'].lower(), source['account_id']) == ESSD_SOURCE:
+        # One vector total per fingerprint, then join disks: never disks x members.
+        columns = ','.join(f'SUM({name}) AS {name},COUNT({name}) AS {name}_n' for name in names)
+        # Preserve NULL members instead of letting SUM silently discard them.
+        member_amounts = ','.join(
+            f'CASE WHEN a.{name}_n=a.n THEN a.{name} ELSE NULL END AS {name}' for name in names)
+        relation = f'''(SELECT currency,{','.join(names)} FROM cost_resource_serving_current_daily
+            WHERE {SCOPE} AND usage_date=:day
+            UNION ALL
+            SELECT d.currency,{member_amounts}
+            FROM {ESSD_TABLES[0]} d LEFT JOIN (
+                SELECT vendor,account_id,usage_date,allocation_fingerprint,currency,COUNT(*) AS n,{columns}
+                FROM {ESSD_TABLES[1]} WHERE {SCOPE} AND usage_date=:day
+                GROUP BY vendor,account_id,usage_date,allocation_fingerprint,currency
+            ) a ON a.vendor=d.vendor AND a.account_id=d.account_id AND a.usage_date=d.usage_date
+                AND a.allocation_fingerprint=d.allocation_fingerprint AND a.currency=d.currency
+            WHERE d.vendor IN (:vendor,:upper_vendor) AND d.account_id=:account AND d.usage_date=:day
+        )'''
+        rows = c.execute(text(f'''SELECT currency,COUNT(*) AS n,
+            {','.join(f'SUM({name}) AS {name},COUNT({name}) AS {name}_n' for name in names)}
+            FROM {relation} detail GROUP BY currency'''), params).mappings()
+        for row in rows:
+            currency = row['currency']
+            if currency != 'CNY' or any(row[name + '_n'] != row['n'] for name in names):
+                raise CostDataUnknown('ESSD 币种无效或分配成员缺失(NULL)')
+            result[currency] = {name: amount(row[name]) for name in names}
+        if not result:
+            raise CostDataUnknown('目标日资源明细缺失')
+        return result
+    return totals(c, 'cost_resource_serving_current_daily', params, names)
+
+
+def run_latest_cost_checks(engine, settings: CostFreshnessSettings, *, now=None, deadline=None):
+    """CP1 target day exists; CP3 actual overview vs actual current resources, no run metadata."""
     if not settings.enabled:
         return []
-    fixed_clock = now is not None
-    now = _utc(now or datetime.now(UTC))
+    now = now or datetime.now(UTC)
+    today = now.astimezone(SHANGHAI).date()
+    deadline = deadline if deadline is not None else time.monotonic() + 900
     try:
-        with engine.connect() as c:
-            sources = [
-                dict(row)
-                for row in c.execute(
-                    text("""
-                SELECT * FROM cost_sources
-                WHERE is_active=1 ORDER BY vendor,account_id
-            """)
-                ).mappings()
-            ]
-    except Exception as exc:  # Registry errors are evaluated failures, never an empty success.
-        return [LatestCostResult("registry", "*", detail="数据源配置读取失败", error=str(exc))]
+        with time_budget(min(60, deadline - time.monotonic())):
+            sources = read_sources(engine)
+    except Exception as exc:
+        return [LatestCostResult('registry', '*', error=str(exc))]
     if not sources:
-        return [LatestCostResult("registry", "*", detail="No active cost sources")]
-    jobs, activity_error = None, None
+        return [LatestCostResult('registry', '*', cp1='无法确认：没有启用的数据源')]
     results = []
     for source in sources:
-        vendor, account = source["vendor"].lower(), source["account_id"]
-        if source.get('source_schema_version') == _PUB_PROFILE and not _public_registry_valid(source):
-            results.append(LatestCostResult(vendor, account, status='invalid_registry',
-                                           detail='Invalid public billing registry contract'))
+        vendor, account = source['vendor'].lower(), source['account_id']
+        if f'{vendor}/{account}' in settings.excluded_sources:
+            results.append(LatestCostResult(vendor, account, excluded=True, source=source))
             continue
-        if f"{vendor}/{account}" in settings.excluded_sources:
-            results.append(
-                LatestCostResult(vendor, account, status="excluded", detail="Explicit exclusion")
-            )
-            continue
-        try:
-            with engine.connect() as c:
-                result = _check(c, source, now)
-            if result.passed is False and result.status not in {'invalid_registry', 'no_data_unknown'}:
-                if jobs is None and activity_error is None:
-                    try:
-                        jobs = (jobs_reader or active_jobs)()
-                    except Exception as exc:
-                        activity_error = str(exc)
-                observed_at = now if fixed_clock else datetime.now(UTC)
-                writer = processing_job(jobs or [], vendor, account, observed_at,
-                    **({'usage_date': result.latest_day} if source.get('source_schema_version') == _PUB_PROFILE else {}))
-                if writer:
-                    result.status = "processing"
-                    result.detail += f"；暂缓：任务 {writer} 仍在其运行时限内"
-                else:
-                    # A writer may have finished between the first DB snapshot
-                    # and the Job observation. Recheck only this same latest-day seam.
-                    with engine.connect() as c:
-                        result = _check(c, source, now)
-                    if result.passed is False and activity_error:
-                        result.detail += "；无法确认写入任务状态"
-                        result.error = activity_error
+        for day in target_days(source, today):
+            result = LatestCostResult(vendor, account, day, source=source)
             results.append(result)
-        except Exception as exc:  # One account cannot hide checks for its siblings.
-            results.append(LatestCostResult(vendor, account, detail="检查查询失败", error=str(exc)))
+            params = dict(vendor=vendor, upper_vendor=vendor.upper(), account=account, day=day)
+            try:
+                with time_budget(min(60, deadline - time.monotonic())):
+                    with engine.connect() as c:
+                        exists = c.execute(text(f'''SELECT 1 FROM cost_attribution_daily
+                            WHERE {SCOPE} AND usage_date=:day LIMIT 1'''), params).first()
+                        result.cp1 = '正常' if exists else '目标日数据缺失'
+                        names = metrics(source)
+                        expr = 'c.list_cost'
+                        if vendor == 'gcp':
+                            from ci_dashboard.api.queries.cost import _billing_report_list_cost_expr
+                            expr = _billing_report_list_cost_expr('c')
+                        result.overview = totals(c, 'cost_attribution_daily c', params, names,
+                                                 list_expression=expr)
+                        if vendor == 'gcp' and set(result.overview) != {'USD'}:
+                            result.overview = {}
+                            raise CostDataUnknown('GCP 总览币种不是 USD，无法同币比较')
+                        detail = _current_totals(c, source, params, names)
+                        result.cp3 = compare(result.overview, detail)
+            except CostDataUnknown as exc:
+                result.cp3 = f'无法确认：{exc}'
+                result.error = str(exc)
+            except TimeoutError as exc:
+                result.cp3 = '无法确认：总览或资源明细查询超时'
+                result.error = str(exc)
+            except Exception as exc:
+                result.cp3 = '无法确认：总览或资源明细查询失败'
+                result.error = str(exc)
     return results

@@ -248,6 +248,8 @@ dependencies = [
     { name = "kafka-python-ng" },
     { name = "pymysql" },
     { name = "sqlalchemy" },
+    { name = "tencentcloud-sdk-python-billing" },
+    { name = "tencentcloud-sdk-python-common" },
     { name = "uvicorn" },
 ]
 
@@ -276,6 +278,8 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4.0" },
     { name = "sqlalchemy", specifier = ">=2.0.0" },
+    { name = "tencentcloud-sdk-python-billing", specifier = ">=3.1.169" },
+    { name = "tencentcloud-sdk-python-common", specifier = ">=3.1.169" },
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]
 provides-extras = ["dev"]
@@ -1200,6 +1204,30 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/eb/e3/7c1dc7381d9f8ab7d854328ebfa884e62cb3f3d8549ddfd37c7814f42afa/starlette-1.3.1.tar.gz", hash = "sha256:05d0213193f2fbaae60e2ecb593b4add4262ad4e46536b54abe36f11a71724e0", size = 2703240, upload-time = "2026-06-12T09:23:11.602Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/bb/2799cc2ede3ed41131f8975621e7213dfc7ef4acbbaadfa440f32500c370/starlette-1.3.1-py3-none-any.whl", hash = "sha256:c7372aae11c3c3f26a42df7bd626cec2f47d03483d261d369516a615a53714c6", size = 73632, upload-time = "2026-06-12T09:23:10.017Z" },
+]
+
+[[package]]
+name = "tencentcloud-sdk-python-billing"
+version = "3.1.216"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tencentcloud-sdk-python-common" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2e/c1/c2d4aaec47a7b7e7e26f5f8766b30a8988bac26f5d6faae7be362b1f9183/tencentcloud_sdk_python_billing-3.1.216.tar.gz", hash = "sha256:0bc84b80635995c8347fb8b9271106b9300ab270775fca92d489c3c32b7bade9", size = 127798, upload-time = "2026-11-27T02:54:46.749Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/e7/65aacc28d5109327d6f647257f80a5b4b6edc666561fa76110f609a26fc6/tencentcloud_sdk_python_billing-3.1.216-py2.py3-none-any.whl", hash = "sha256:2db0dd15670cefad6af88ea262afc8335cb3718f9688975bc974da41143fca2b", size = 130300, upload-time = "2026-11-27T02:54:44.372Z" },
+]
+
+[[package]]
+name = "tencentcloud-sdk-python-common"
+version = "3.1.217"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/90/1b/b34d29203626a684044f6aca7cf02ef515e15a31087ef8f88d0e18e75a2b/tencentcloud_sdk_python_common-3.1.217.tar.gz", hash = "sha256:93b433f2df51a0fa0d29df2851c8eb12d628a54817a92b023cc67ac123f970d9", size = 22653, upload-time = "2026-11-29T22:15:31.353Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6c/c1/a76c229e13c5cd875bd985124753b5a723a60b2a13f2991cb0b603a4cc89/tencentcloud_sdk_python_common-3.1.217-py2.py3-none-any.whl", hash = "sha256:ba4babb0023a5763674c4baefeba57e06d99529dec5beca373465482efcee789", size = 34275, upload-time = "2026-11-29T22:15:29.004Z" },
 ]
 
 [[package]]

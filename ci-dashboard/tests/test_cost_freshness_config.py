@@ -15,7 +15,6 @@ def test_disabled_by_default_without_bigquery_credentials():
     settings = load_settings(BASE).cost_freshness
     assert not settings.enabled
     assert settings.project is None
-    assert settings.lookback_days == 14
     assert settings.maximum_bytes_billed == 2 * 1024**3
 
 
@@ -34,9 +33,6 @@ def test_explicit_project_location_budget_and_exclusions():
     ("FRESHNESS_COST_BQ_PROJECT", ""),
     ("FRESHNESS_COST_BQ_PROJECT", "project` UNION SELECT 1"),
     ("FRESHNESS_COST_BQ_LOCATION", ""),
-    ("FRESHNESS_COST_BQ_LOOKBACK_DAYS", "7"),
-    ("FRESHNESS_COST_BQ_LOOKBACK_DAYS", "63"),
-    ("FRESHNESS_COST_BQ_LOOKBACK_DAYS", "not-an-int"),
     ("FRESHNESS_COST_BQ_MAXIMUM_BYTES_BILLED", "0"),
     ("FRESHNESS_COST_BQ_TIMEOUT_SECONDS", "-1"),
     ("FRESHNESS_COST_BQ_EXCLUDED_SOURCES", "missing-account"),
@@ -57,6 +53,9 @@ def test_default_renderer_does_not_enable_cloud_queries():
     result = render()
     assert result.returncode == 0, result.stderr
     assert "FRESHNESS_COST_BQ_ENABLED" not in result.stdout
+    assert 'schedule: "10 9 * * *"' in result.stdout
+    assert 'activeDeadlineSeconds: 3600' in result.stdout
+    assert 'backoffLimit: 0' in result.stdout
 
 
 def test_renderer_enables_only_explicit_project_and_workload_identity():
@@ -68,6 +67,17 @@ def test_renderer_enables_only_explicit_project_and_workload_identity():
     assert f'name: FRESHNESS_COST_BQ_PROJECT\n                  value: "{PROJECT}"' in result.stdout
     assert 'name: FRESHNESS_COST_BQ_LOCATION\n                  value: "us-west1"' in result.stdout
     assert "IMPERSONATE" not in result.stdout
+    assert result.stdout.count('name: cost-insight-tencent-billing') == 2
+    assert 'key: TENCENTCLOUD_SECRET_ID\n                      optional: true' in result.stdout
+    assert 'key: TENCENTCLOUD_SECRET_KEY\n                      optional: true' in result.stdout
+
+
+def test_renderer_uses_actual_dm_contract_not_unused_webhook():
+    result = render('--notify-open-id', 'ou_offlinetest')
+    assert result.returncode == 0
+    assert 'name: FRESHNESS_NOTIFY_OPEN_ID' in result.stdout
+    assert 'name: roster-lark' in result.stdout
+    assert 'LARK_ALERT_WEBHOOK_URL' not in result.stdout
 
 
 @pytest.mark.parametrize("args", [
