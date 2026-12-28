@@ -101,12 +101,17 @@ def test_replacement_rolls_back_all_batches_and_replays_frozen_input(mode, exhau
             if inserts % 2 == 0 and (exhaust or not errors):
                 error = disconnect()
                 errors.append(error)
-                # Close the actual DBAPI connection: server-side work rolls back,
-                # and replay must check out a different physical connection.
-                connection.invalidate()
                 raise error
 
+    def mark_disconnect(context):
+        if any(context.original_exception is error for error in errors):
+            # Let SQLAlchemy discard the DBAPI connection as it does on a
+            # disconnect, rather than closing it during cursor execution.
+            context.is_disconnect = True
+            context.invalidate_pool_on_disconnect = False
+
     event.listen(engine, "before_cursor_execute", fault)
+    event.listen(engine, "handle_error", mark_disconnect)
     # A one-shot generator must not be resumed halfway through on retry.
     rows = (row(name) for name in ("new-a", "new-b"))
     try:
