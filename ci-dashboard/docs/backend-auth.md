@@ -107,12 +107,24 @@ only hashes/expiry/permissions via `ee-gcp-sm` → ExternalSecret
 Secret/key can prevent new Pods starting: provision and verify it before rollout.
 Never inject these settings into jobs, OAuth Secrets, Git, logs, or browser code.
 
-Two exact-GET HTTPRoutes, `ci-dashboard-machine-api` (8 direct APIs) and
-`ci-dashboard-machine-flaky-pages` (9 JSON aggregate/section APIs), expose
-`/dashboard-api/v1/...` and rewrite to the existing `/api/v1/...` handlers on the
-same Service. Both have reviewed backend-auth boundary exceptions, not a Google
-auth bypass on the existing browser route. The backend independently verifies keys even on Service/Pod requests;
-`api_client_id` is audited, while `verified_company_email` remains unset. No raw
+The `ee-ops` source declares two exact-GET HTTPRoutes, `ci-dashboard-key-read`
+(8 direct APIs) and `ci-dashboard-key-pages` (9 JSON aggregate/section APIs), on
+`prow.pingcap.net`. They use the existing `/dashboard/api/v1/...` URLs and rewrite
+to the same `/api/v1/...` handlers with query parameters preserved; no separate
+`/dashboard-api/` prefix is used. Each match also requires the presence of
+`X-CI-Dashboard-API-Key` (RegularExpression `.*`, including an empty value).
+Without that header, requests retain the existing Google browser route. A present
+invalid/empty key selects machine authentication, never Google fallback. Paths or
+methods outside these matches may still follow the Google/CSRF browser route;
+the public ingress need not return the backend's direct-request denial status.
+
+Both Key routes have reviewed backend-auth boundary exceptions and no inherited
+Google/CSRF policy. They strip `Cookie` and `X-CI-Dashboard-ID-Token` before
+forwarding, and `Set-Cookie` from responses; browser ID-token forwarding and
+OIDC/CSRF remain unchanged. The backend independently verifies keys even on
+Service/Pod requests, where a present API-key header still takes precedence over
+any Google token. `api_client_id` is audited, while `verified_company_email`
+remains unset. No raw
 key, digest, token, query or unregistered path is included in authentication logs.
 The API also uses a standard logging filter to omit query strings from Uvicorn
 access records while retaining method/path/status. This is tested with default
@@ -129,8 +141,8 @@ Rotation is manual: publish a second hash, force-sync the ExternalSecret, confir
 the target Secret version, restart all app Pods and check real requests; switch
 the caller, then remove the old hash and repeat. Revocation is not complete until
 all serving Pods reject the old key. A Secret update does not refresh environment
-variables. Emergency containment/rollback must remove **both** `ci-dashboard-machine-api`
-and `ci-dashboard-machine-flaky-pages` through GitOps and verify neither exists
+variables. Emergency containment/rollback must remove **both** `ci-dashboard-key-read`
+and `ci-dashboard-key-pages` through GitOps and verify neither exists
 in the effective data plane after reconciliation. Removing just one leaves the
 other API group exposed; removing both still does not revoke internal direct
 access. Follow the [canonical ops runbook](https://github.com/PingCAP-QE/ee-ops/blob/main/docs/credential-rotation/dashboard-api-key.md)
