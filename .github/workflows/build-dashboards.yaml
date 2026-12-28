@@ -115,3 +115,17 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}-amd64
           # PRs only restore; keep their caches from evicting main's entries.
           cache-to: ${{ inputs.publish && format('type=gha,mode={0},scope={1}-amd64', matrix.cache_mode, matrix.image) || '' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: github.event_name == 'pull_request' && !inputs.publish && env.SELECTED == 'true' && matrix.project == 'cost-insight'
+        with:
+          python-version: '3.12'
+      - name: Run Cost Insight pytest regressions
+        if: github.event_name == 'pull_request' && !inputs.publish && env.SELECTED == 'true' && matrix.project == 'cost-insight'
+        working-directory: cost-insight
+        env:
+          COST_TEST_LOCAL_TIDB: '0'
+          COST_TEST_AWS8728_TIDB: '0'
+          COST_REFRESH_TIDB_URL: ''
+        run: |
+          python -m pip install '.[dev]'
+          python -m pytest
