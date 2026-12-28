@@ -50,9 +50,20 @@ type (
 	}
 )
 
-// A listener can acknowledge a filtered event without creating a PipelineRun.
-// Bound discovery, not execution time: large builds can run for hours.
-const refreshDiscoveryTimeout = 10 * time.Minute
+const (
+	// Allow dispatch and its bounded write retries to finish before discovery.
+	eventRecoveryDelay = 30 * time.Second
+	// A listener can acknowledge a filtered event without creating a PipelineRun.
+	// Bound discovery, not execution time: large builds can run for hours.
+	refreshDiscoveryTimeout = 10 * time.Minute
+)
+
+// Count dispatched events here. One "all" event can start four runs.
+func needsEventRecovery(b *ent.DevBuild) bool {
+	return b.PipelineEngine == tektonEngine && b.GithubRepo != "" && isHex(b.GitHash) &&
+		time.Since(b.CreatedAt) >= eventRecoveryDelay &&
+		len(b.TektonStatus.TriggersEventIds) < len(parsePlatforms(b.Platform))
+}
 
 func refreshDiscoveryExpired(build *ent.DevBuild) bool {
 	return build.Scenario != nil && *build.Scenario == entdevbuild.ScenarioRefresh && time.Since(build.CreatedAt) >= refreshDiscoveryTimeout
@@ -82,15 +93,13 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 		return
 	}
 
-	// Allow dispatch and its bounded write retries to finish before discovery.
 	candidates := make(map[string]*ent.DevBuild)
 	for _, b := range builds {
-		if b.PipelineEngine == tektonEngine && b.GithubRepo != "" && isHex(b.GitHash) &&
-			len(b.TektonStatus.TriggersEventIds) < len(parsePlatforms(b.Platform)) && time.Since(b.CreatedAt) >= 30*time.Second {
+		if needsEventRecovery(b) {
 			candidates[strconv.Itoa(b.ID)] = b
 		}
 	}
-	discovered, discoveryErr := s.discoverEventIDs(ctx, candidates)
+	index, discoveryErr := s.discoverEventIDs(ctx, candidates)
 	if discoveryErr != nil {
 		s.logger.Err(discoveryErr).Msg("failed to discover missing Tekton event IDs")
 	}
@@ -98,13 +107,9 @@ func (s *devbuildsrvc) Reconcile(ctx context.Context) {
 	// Phase 1: Fetch PipelineRuns without holding DB locks.
 	var pending []buildReconcileData
 	for _, build := range builds {
-		eventIDs := discovered[build.ID]
-		if len(eventIDs) == 0 {
-			eventIDs = build.TektonStatus.TriggersEventIds
-		}
 		var allRuns []tknv1.PipelineRun
 		queryFailed := discoveryErr != nil && candidates[strconv.Itoa(build.ID)] != nil
-		for _, eventID := range eventIDs {
+		for _, eventID := range index.forBuild(build) {
 			runs, err := s.queryPipelineRuns(ctx, eventID)
 			if err != nil {
 				queryFailed = true
@@ -136,9 +141,32 @@ const (
 	listenerLabel = "triggers.tekton.dev/eventlistener"
 )
 
+type runKey struct {
+	buildID  int
+	platform string
+}
+
+type eventIDIndex map[runKey]string
+
+func (index eventIDIndex) forBuild(b *ent.DevBuild) []string {
+	stored := b.TektonStatus.TriggersEventIds
+	if len(index) == 0 {
+		return stored
+	}
+	ids := slices.Clip(stored) // Appending must not modify the stored slice.
+	for _, platform := range expectedBuildPlatforms(b.Platform) {
+		if id := index[runKey{b.ID, platform}]; id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > len(parsePlatforms(b.Platform)) {
+		return stored // More receipts than dispatched events would be ambiguous.
+	}
+	return ids
+}
+
 // Fetch just metadata once per cycle, only when receipts are missing.
-// parsePlatforms counts dispatched events: one "all" event can start four runs.
-func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[string]*ent.DevBuild) (map[int][]string, error) {
+func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[string]*ent.DevBuild) (eventIDIndex, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -146,11 +174,7 @@ func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[stri
 	if err := s.listPipelineRuns(ctx, "namespaces/ee-cd/", listenerLabel+"=tibuild", &metadata); err != nil {
 		return nil, err
 	}
-	type runKey struct {
-		buildID  int
-		platform string
-	}
-	byPlatform := make(map[runKey]string)
+	byPlatform := make(eventIDIndex)
 	for i := range metadata.Items {
 		m := &metadata.Items[i].ObjectMeta
 		id := m.Labels[eventIDLabel]
@@ -164,19 +188,7 @@ func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[stri
 		}
 		byPlatform[key] = id
 	}
-	found := make(map[int][]string)
-	for _, b := range candidates {
-		ids := slices.Clone(b.TektonStatus.TriggersEventIds)
-		for _, platform := range expectedBuildPlatforms(b.Platform) {
-			if id := byPlatform[runKey{b.ID, platform}]; id != "" && !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) <= len(parsePlatforms(b.Platform)) {
-			found[b.ID] = ids
-		}
-	}
-	return found, nil
+	return byPlatform, nil
 }
 
 // CloudEvent headers are outside the body signature. Check the repository

@@ -118,6 +118,17 @@ func annotatedRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
 	return pr
 }
 
+func TestEventRecoveryEligibility(t *testing.T) {
+	b := &ent.DevBuild{PipelineEngine: tektonEngine, GithubRepo: "pingcap/tidb", GitHash: allowlistTestSHA, Platform: "linux", CreatedAt: time.Now()}
+	require.False(t, needsEventRecovery(b), "dispatch may still be saving receipts")
+	b.CreatedAt = time.Now().Add(-eventRecoveryDelay)
+	require.True(t, needsEventRecovery(b))
+	b.TektonStatus.TriggersEventIds = []string{"amd"}
+	require.True(t, needsEventRecovery(b), "the second event can arrive later")
+	b.Platform = "all"
+	require.False(t, needsEventRecovery(b), "one event covers all four platforms")
+}
+
 func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	db := serverlessTestDB(t)
@@ -236,9 +247,11 @@ func TestEventIDSharedAcrossPipelineRuns(t *testing.T) {
 	}))
 	defer server.Close()
 	s := devbuildsrvc{httpClient: server.Client(), dashboardAPIURL: server.URL}
-	ids, err := s.discoverEventIDs(t.Context(), map[string]*ent.DevBuild{"42": row})
+	index, err := s.discoverEventIDs(t.Context(), map[string]*ent.DevBuild{"42": row})
 	require.NoError(t, err)
-	require.Equal(t, []string{"shared"}, ids[row.ID])
+	require.Equal(t, []string{"shared"}, index.forBuild(row))
+	index[runKey{row.ID, DarwinArm64}] = "unexpected"
+	require.Empty(t, index.forBuild(row), "an all-platform build cannot have two event IDs")
 	require.Equal(t, "SUCCESS", determineBuildStatus(row, runs))
 	status := buildTektonStatus(runs, schema.TektonStatus{}, "")
 	require.Equal(t, []string{"shared"}, status.TriggersEventIds)
