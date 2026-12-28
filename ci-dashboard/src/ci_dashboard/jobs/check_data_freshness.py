@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -20,8 +21,8 @@ from sqlalchemy.engine import Connection, Engine
 
 from ci_dashboard.common.config import Settings
 from ci_dashboard.common.db import build_engine
-from ci_dashboard.jobs.cost_source_freshness import CostSourceResult, run_cost_source_checks
-from ci_dashboard.jobs.cost_latest_integrity import LatestCostResult, run_latest_cost_checks
+from ci_dashboard.jobs.cost_source_freshness import run_cost_source_checks
+from ci_dashboard.jobs.cost_latest_integrity import LatestCostResult, time_budget
 
 logger = logging.getLogger(__name__)
 
@@ -142,41 +143,7 @@ CHECKS: list[Check] = [
         ),
         db="ci",
     ),
-    # --- Cost-Insight tables ---
-    Check(
-        name="sync_aws_f04_warehouse_daily",
-        level="MEDIUM",
-        description="Latest AWS F04 (380838443567) warehouse import must not be failed",
-        threshold_description="0 pending",
-        sql=(
-            "SELECT COUNT(*) FROM cost_job_state"
-            " WHERE job_name = 'sync_aws_f04_warehouse_daily' AND last_status = 'failed'"
-        ),
-        db="cost",
-        is_count_check=True,
-        format_failure=lambda _: "F04 账单导入任务失败，请检查导入任务日志",
-    ),
-    Check(
-        name="cost_bq_export_summary_daily",
-        level="MEDIUM",
-        description="Latest GCP usage_date in cost_bq_export_summary_daily",
-        threshold_description="4 days",
-        is_date_check=True,
-        sql=(
-            "SELECT MAX(usage_date) FROM cost_bq_export_summary_daily"
-            " WHERE vendor = 'GCP'"
-        ),
-        db="cost",
-    ),
-    Check(
-        name="cost_attribution_daily",
-        level="MEDIUM",
-        description="Latest usage_date in cost_attribution_daily",
-        threshold_description="4 days",
-        is_date_check=True,
-        sql="SELECT MAX(usage_date) FROM cost_attribution_daily",
-        db="cost",
-    ),
+    # --- Retain the independently scheduled weekly Cost-Insight check. ---
     Check(
         name="cost_unmatched_resource_daily",
         level="LOW",
@@ -270,8 +237,7 @@ class CheckResult:
 class Report:
     timestamp: datetime
     results: list[CheckResult] = field(default_factory=list)
-    cost_sources: list[CostSourceResult] = field(default_factory=list)
-    cost_latest: list[LatestCostResult] = field(default_factory=list)
+    cost_sources: list[LatestCostResult] = field(default_factory=list)
 
     @property
     def failed(self) -> list[CheckResult]:
@@ -379,9 +345,18 @@ def run_check(connection: Connection, check: Check) -> CheckResult:
 
 def run_all_checks(engine: Engine) -> Report:
     """Run all freshness checks against the shared CI and Cost Insight database."""
-    with engine.begin() as connection:
-        results = [run_check(connection, check) for check in CHECKS]
-
+    results = []
+    deadline = time.monotonic() + 300
+    for check in CHECKS:
+        try:
+            with time_budget(min(45, deadline - time.monotonic())):
+                with engine.connect() as connection:
+                    result = run_check(connection, check)
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Legacy check budget exhausted')
+        except Exception as exc:
+            result = CheckResult(check, False, None, '检查查询失败或超时', error=str(exc))
+        results.append(result)
     return Report(timestamp=datetime.now(timezone.utc), results=results)
 
 
@@ -403,7 +378,7 @@ def _format_lark_message(report: Report) -> str:
         for r in failed:
             if r.check.level != level:
                 continue
-            name = r.check.name.removeprefix("cost_source_diff:").removeprefix("cost_latest:")
+            name = r.check.name.removeprefix("cost_source_diff:")
             detail = r.lag_description
             if r.excess_description is not None:
                 allowance = r.check.threshold_description
@@ -509,29 +484,35 @@ def run_check_data_freshness(settings: Settings) -> Report:
 
     Builds engines, runs all checks, and sends a Lark alert if configured.
     """
+    deadline = time.monotonic() + 3300
     engine = build_engine(settings)
     try:
         report = run_all_checks(engine)
         if settings.cost_freshness.enabled:
             try:
-                report.cost_sources = run_cost_source_checks(engine, settings.cost_freshness)
+                report.cost_sources = run_cost_source_checks(
+                    engine, settings.cost_freshness, deadline=deadline
+                )
+                accounts = {}
                 for result in report.cost_sources:
-                    logger.info("Cost source freshness: %s", result.describe())
-                    if result.passed is None:
-                        continue
+                    logger.info("Cost checkpoints: %s", asdict(result))
+                    if result.passed is not None:
+                        accounts.setdefault((result.vendor, result.account_id), []).append(result)
+                for (vendor, account), rows in accounts.items():
+                    failed = [row for row in rows if not row.passed]
                     report.results.append(CheckResult(
                         check=Check(
-                            name=f"cost_source_diff:{result.vendor}/{result.account_id}",
-                            level=result.level,
-                            description="Bounded BigQuery availability vs account-scoped imported dates",
-                            threshold_description=result.threshold_description,
+                            name=f"cost_source_diff:{vendor}/{account}",
+                            level="MEDIUM",
+                            description="Scheduled account/day CP1 presence, CP2 source/overview, CP3 current resources",
+                            threshold_description="same currency absolute difference <=0.01",
                             sql="",
                             db="cost",
                         ),
-                        passed=result.passed,
-                        value=asdict(result),
-                        lag_description=result.brief(),
-                        error=None if result.passed else result.detail,
+                        passed=not failed,
+                        value=[asdict(row) for row in rows],
+                        lag_description="；".join(row.brief() for row in failed),
+                        error="；".join(row.error for row in failed if row.error) or None,
                     ))
             except Exception as exc:
                 logger.exception("Cost source freshness runner failed")
@@ -549,42 +530,6 @@ def run_check_data_freshness(settings: Settings) -> Report:
                     lag_description="成本检查执行失败，详见任务日志",
                     error=str(exc),
                 ))
-            # Local alignment is independent of upstream BQ support (notably Tencent).
-            try:
-                report.cost_latest = run_latest_cost_checks(engine, settings.cost_freshness)
-            except Exception as exc:
-                logger.exception("Latest cost integrity runner failed")
-                report.cost_latest = [
-                    LatestCostResult("runner", "*", detail="本地检查执行失败", error=str(exc))
-                ]
-            for result in report.cost_latest:
-                logger.info(
-                    "Latest cost integrity: %s/%s: %s; day=%s; %s; error=%s",
-                    result.vendor,
-                    result.account_id,
-                    result.status,
-                    result.latest_day,
-                    result.detail,
-                    result.error,
-                )
-                if result.passed is None:
-                    continue
-                report.results.append(
-                    CheckResult(
-                        check=Check(
-                            name=f"cost_latest:{result.vendor}/{result.account_id}",
-                            level="MEDIUM",
-                            description="Latest imported account-day amounts and native publication",
-                            threshold_description="same-day amounts and current native publication",
-                            sql="",
-                            db="cost",
-                        ),
-                        passed=result.passed,
-                        value=asdict(result),
-                        lag_description=result.brief(),
-                        error=None if result.passed else result.error or result.detail,
-                    )
-                )
     finally:
         engine.dispose()
 

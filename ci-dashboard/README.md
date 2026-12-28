@@ -386,24 +386,31 @@ maintenance/Pod fields are required. Deploying the read path does not configure
 Azure collection or grant production access; default-off collection, the account
 column-width migration, production identity and source validation remain separate.
 
-## Daily cost source freshness
+## Daily cost checkpoints
 
-The existing `check-data-freshness` job can also compare each active cost account's
-BigQuery availability against imported summary and attribution dates. It is opt-in:
-set `FRESHNESS_COST_BQ_ENABLED=true`, an explicit `FRESHNESS_COST_BQ_PROJECT`, and
-`FRESHNESS_COST_BQ_LOCATION=us-west1`. Use the existing dedicated warehouse Workload
-Identity, not shared-account impersonation. Lark messages contain only failures
-and concise delay/allowance details; healthy runs send nothing. Full signed date
-diffs and scope diagnostics stay in logs. Cost DATE checks use UTC calendar-day
-allowances; `FRESHNESS_DRY_RUN=true` reads and prints without sending.
+The existing `check-data-freshness` job runs at 09:10 Asia/Shanghai. Its opt-in Cost
+checks evaluate each active account on three scheduled usage days: Public/Tencent
+T−4..T−6, ordinary AWS T−2..T−4. CP1 checks actual Dashboard overview presence;
+CP2 compares authoritative source amounts with that overview; CP3 compares it
+with actual current resources, including compact Tencent ESSD. Same-currency
+Decimal differences ≤0.01 pass. Missing/NULL/unknown values and query timeouts
+are never treated as zero or a proven monetary difference.
 
-See [the design and rollout contract](docs/cost-source-freshness-design.md) for
-bounded query budgets, importer eligibility, explicit dormant-source exceptions,
-and AWS split/F04 scope limitations. Even when upstream scope is unverified,
-per-account local summary data older than seven UTC days or missing from the
-observation window raises an alert (with a bounded initial grace for explicitly
-dated new sources). This is not a claim that account-wide source dates verify
-the F04 tenant boundary. The checker does not import or repair data.
+Enable with `FRESHNESS_COST_BQ_ENABLED=true`, an explicit
+`FRESHNESS_COST_BQ_PROJECT`, and `FRESHNESS_COST_BQ_LOCATION=us-west1`. Keep the
+existing dedicated identity and verify both public warehouse and AWS 7266 `US`
+project permissions. Tencent references only the existing Secret's two credential
+keys (optional at Pod startup, so missing credentials fail only Tencent).
+Non-Cost checks, the explicit Azure Prod exclusion and unmatched weekly check
+remain. The legacy F04 task-state, global Cost watermarks, old serving metadata
+and writer-localization checks are removed.
+
+Lark sends only failures, merged by account/day/checkpoint; amount differences
+include both values, currency and signed direction. Healthy runs send nothing.
+`FRESHNESS_DRY_RUN=true` reads and prints without sending. See
+[the source, date-window and runtime contract](docs/cost-source-freshness-design.md),
+including Tencent's bounded BillDay-vs-usage-day completeness limit. The checker
+never imports, repairs or changes source data.
 
 ## Container Builds
 

@@ -251,30 +251,6 @@ class TestRunCheckTimestamp:
         assert result.error is not None
         assert result.lag_description == "query error"
 
-    def test_handles_date_column_as_fresh(self, fresh_engine: Engine) -> None:
-        today = date.today()
-        _exec(fresh_engine,
-              "INSERT INTO cost_attribution_daily"
-              " (usage_date, vendor, account_id, attribution_key,"
-              "  attribution_source, attribution_status, dimension_hash)"
-              " VALUES (:d, 'GCP', 'acct', 'k', 'src', 'ok', 'h')",
-              {"d": today.isoformat()})
-        with fresh_engine.begin() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["cost_attribution_daily"])
-        assert result.passed is True
-
-    def test_handles_date_column_as_stale(self, fresh_engine: Engine) -> None:
-        old_date = date.today() - timedelta(days=10)
-        _exec(fresh_engine,
-              "INSERT INTO cost_attribution_daily"
-              " (usage_date, vendor, account_id, attribution_key,"
-              "  attribution_source, attribution_status, dimension_hash)"
-              " VALUES (:d, 'GCP', 'acct', 'k', 'src', 'ok', 'h')",
-              {"d": old_date.isoformat()})
-        with fresh_engine.begin() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["cost_attribution_daily"])
-        assert result.passed is False
-
 
 # ---------------------------------------------------------------------------
 # run_check — count
@@ -342,10 +318,7 @@ class TestRunAllChecks:
         cost_results = [result for result in report.results if result.check.db == "cost"]
 
         assert {result.check.name for result in cost_results} == {
-            "cost_bq_export_summary_daily",
-            "cost_attribution_daily",
             "cost_unmatched_resource_daily",
-            "sync_aws_f04_warehouse_daily",
         }
         assert all(result.passed for result in cost_results)
 
@@ -617,7 +590,7 @@ class TestCheckDefinitions:
         assert "archive_error_logs" in count_names
 
     def test_expected_count(self) -> None:
-        assert len(CHECKS) == 14, f"Expected 14, got {len(CHECKS)}"
+        assert len(CHECKS) == 11, f"Expected 11, got {len(CHECKS)}"
 
     def test_every_check_has_parsable_threshold(self) -> None:
         for c in CHECKS:
@@ -669,57 +642,6 @@ class TestLagDescription:
 
 
 class TestRunCheckJobState:
-    def test_f04_failure_alerts_even_when_billing_is_fresh(self, fresh_engine: Engine) -> None:
-        _seed_all_checks(fresh_engine)
-        today = _utcnow().date().isoformat()
-        _exec(fresh_engine,
-              "INSERT INTO cost_bq_export_summary_daily"
-              " (vendor, account_id, export_partition_date, usage_date, source_row_hash)"
-              " VALUES ('aws', '380838443567', :day, :day, 'f04')", {"day": today})
-        _exec(fresh_engine,
-              "INSERT INTO cost_attribution_daily"
-              " (vendor, account_id, usage_date, attribution_key, attribution_source,"
-              " attribution_status, dimension_hash)"
-              " VALUES ('aws', '380838443567', :day, 'f04', 'summary', 'ok', 'f04')",
-              {"day": today})
-        _exec(fresh_engine,
-              "INSERT INTO cost_job_state"
-              " (job_name, last_status, last_succeeded_at, last_error)"
-              " VALUES ('sync_aws_f04_warehouse_daily', 'failed', :ts, :error)",
-              {"ts": _utcnow().isoformat(), "error": "Unknown/over-budget estimate"})
-        report = run_all_checks(fresh_engine)
-        results = [r for r in report.failed if r.check.name == "sync_aws_f04_warehouse_daily"]
-        assert len(results) == 1
-        assert results[0].check.level == "MEDIUM"
-        message = _format_lark_message(Report(timestamp=_utcnow(), results=results))
-        assert "F04 账单导入任务失败" in message
-        assert "7 天" not in message
-        with fresh_engine.connect() as conn:
-            assert conn.execute(text(
-                "SELECT last_status FROM cost_job_state"
-                " WHERE job_name = 'sync_aws_f04_warehouse_daily'"
-            )).scalar_one() == "failed"
-
-    @pytest.mark.parametrize("status", ["succeeded", "running", "never", "ready"])
-    def test_f04_nonfailed_state_does_not_alert(self, fresh_engine: Engine, status: str) -> None:
-        _exec(fresh_engine,
-              "INSERT INTO cost_job_state (job_name, last_status, last_error)"
-              " VALUES ('sync_aws_f04_warehouse_daily', :status, 'old failure')",
-              {"status": status})
-        with fresh_engine.connect() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["sync_aws_f04_warehouse_daily"])
-        assert result.passed is True
-        assert "失败" not in result.lag_description
-
-    def test_f04_check_ignores_missing_state_and_other_jobs(self, fresh_engine: Engine) -> None:
-        _exec(fresh_engine,
-              "INSERT INTO cost_job_state (job_name, last_status)"
-              " VALUES ('sync_aws_warehouse_daily', 'failed')")
-        with fresh_engine.connect() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["sync_aws_f04_warehouse_daily"])
-        assert result.passed is True
-        assert result.value == 0
-
     def test_passes_when_job_recent(self, fresh_engine: Engine) -> None:
         recent = _utcnow() - timedelta(hours=5)
         _exec(fresh_engine,
@@ -811,7 +733,7 @@ class TestRunCheckExternalTables:
 
 class TestRunCheckCostAndRoster:
     @pytest.mark.parametrize("name", [
-        "cost_bq_export_summary_daily", "cost_attribution_daily", "cost_unmatched_resource_daily",
+        "cost_unmatched_resource_daily",
     ])
     @pytest.mark.parametrize("hour,minute,extra_days", [(1, 10, 0), (23, 59, 0), (1, 10, 1)])
     def test_cost_dates_use_utc_calendar_days(
@@ -849,16 +771,6 @@ class TestRunCheckCostAndRoster:
                 result = run_check(conn, check)
         assert result.passed is False
         assert result.excess_description == "0h 10m"
-
-    def test_bq_export_summary_passes(self, fresh_engine: Engine) -> None:
-        _exec(fresh_engine,
-              "INSERT INTO cost_bq_export_summary_daily"
-              " (vendor, account_id, export_partition_date, usage_date, source_row_hash)"
-              " VALUES ('GCP', 'acct', :ep, :ud, 'h')",
-              {"ep": date.today().isoformat(), "ud": date.today().isoformat()})
-        with fresh_engine.begin() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["cost_bq_export_summary_daily"])
-        assert result.passed is True
 
     def test_unmatched_resource_passes(self, fresh_engine: Engine) -> None:
         _exec(fresh_engine,
@@ -926,23 +838,6 @@ class TestEdgeCases:
               {"ts2": (now - timedelta(hours=1)).isoformat()})
         with fresh_engine.begin() as conn:
             result = run_check(conn, CHECKS_BY_NAME["ci_l1_builds"])
-        assert result.passed is True
-
-    def test_gcp_vendor_filter(self, fresh_engine: Engine) -> None:
-        today = date.today()
-        _exec(fresh_engine,
-              "INSERT INTO cost_bq_export_summary_daily"
-              " (vendor, account_id, export_partition_date, usage_date, source_row_hash)"
-              " VALUES ('AWS', 'acct', :ep, :ud, 'h')",
-              {"ep": (today - timedelta(days=30)).isoformat(),
-               "ud": (today - timedelta(days=30)).isoformat()})
-        _exec(fresh_engine,
-              "INSERT INTO cost_bq_export_summary_daily"
-              " (vendor, account_id, export_partition_date, usage_date, source_row_hash)"
-              " VALUES ('GCP', 'acct', :ep, :ud, 'h')",
-              {"ep": today.isoformat(), "ud": today.isoformat()})
-        with fresh_engine.begin() as conn:
-            result = run_check(conn, CHECKS_BY_NAME["cost_bq_export_summary_daily"])
         assert result.passed is True
 
     def test_parse_timestamp_fromisoformat_fallback(self) -> None:
