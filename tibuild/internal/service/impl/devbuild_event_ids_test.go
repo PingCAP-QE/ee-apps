@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,13 +97,19 @@ func TestEventIDWritersPreserveNewerState(t *testing.T) {
 	saved, err := s.saveEventIDs(ctx, row.ID, []string{"late"}, false)
 	require.NoError(t, err)
 	require.Equal(t, current, saved.TektonStatus)
-	require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{labeledRun(row, "amd64", "late")}))
+	require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{annotatedRun(row, "amd64", "late")}))
 	require.Equal(t, current, db.DevBuild.GetX(ctx, row.ID).TektonStatus)
 }
 
-func labeledRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
+func annotatedRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
 	pr := reconcileTestPipelineRun(arch, row.CreatedAt)
-	pr.Labels = map[string]string{buildIDLabel: fmt.Sprint(row.ID), eventIDLabel: id, "triggers.tekton.dev/eventlistener": "tibuild"}
+	pr.Labels = map[string]string{"triggers.tekton.dev/triggers-eventid": id, "triggers.tekton.dev/eventlistener": "tibuild"}
+	pr.Annotations = map[string]string{
+		"tekton.dev/ce-context":            fmt.Sprintf(`{"source":"tibuild.pingcap.net/api/v2/devbuilds/%d","subject":"%d"}`, row.ID, row.ID),
+		"tibuild.pingcap.net/git-repo":     "https://github.com/" + row.GithubRepo + ".git",
+		"tibuild.pingcap.net/git-revision": row.GitHash,
+		"tibuild.pingcap.net/platform":     "linux/" + arch,
+	}
 	pr.Spec.Params = append(pr.Spec.Params, tknv1.Param{Name: "git-revision", Value: *tknv1.NewStructuredValues(row.GitHash)})
 	pr.Status.Conditions[0].Status = "True"
 	pr.Status.Conditions[0].Reason = "Completed"
@@ -114,22 +121,46 @@ func labeledRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
 func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	db := serverlessTestDB(t)
-	row := db.DevBuild.Create().SetPlatform("linux").SetGitHash(allowlistTestSHA).SaveX(ctx)
-	var calls atomic.Int32
+	create := func(platform string) *ent.DevBuild {
+		return db.DevBuild.Create().SetPlatform(platform).SetGithubRepo("pingcap/tidb").
+			SetGitHash(allowlistTestSHA).SetCreatedAt(time.Now().Add(-time.Minute)).SaveX(ctx)
+	}
+	row, other := create("linux"), create(LinuxAmd64)
+	amd, arm := annotatedRun(row, "amd64", "amd"), annotatedRun(row, "arm64", "arm")
+	sibling := annotatedRun(other, "amd64", "other")
+	unrequested := annotatedRun(other, "arm64", "wrong-platform")
+	sibling.Status.Conditions[0].Status = "Unknown"
+	sibling.Status.Conditions[0].Reason = "Running"
+	sibling.Status.CompletionTime = nil
+	var scans atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		want := fmt.Sprintf("tibuild.pingcap.net/build-id=%d,triggers.tekton.dev/eventlistener=tibuild", row.ID)
-		if r.URL.Path != "/apis/tekton.dev/v1/namespaces/ee-cd/pipelineruns/" || r.URL.Query().Get("labelSelector") != want {
-			t.Errorf("unexpected query: %s", r.URL)
-		}
-		runs := []tknv1.PipelineRun{labeledRun(row, "amd64", "amd")}
-		switch calls.Add(1) {
-		case 1:
-			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		selector := r.URL.Query().Get("labelSelector")
+		if selector == "triggers.tekton.dev/eventlistener=tibuild" {
+			if r.URL.Path != "/apis/tekton.dev/v1/namespaces/ee-cd/pipelineruns/" || r.Header.Get("Accept") != "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1" {
+				t.Errorf("unexpected metadata request: %s %s", r.URL, r.Header.Get("Accept"))
+			}
+			items := []metav1.PartialObjectMetadata{{ObjectMeta: amd.ObjectMeta}, {ObjectMeta: sibling.ObjectMeta}, {ObjectMeta: unrequested.ObjectMeta}}
+			switch scans.Add(1) {
+			case 1:
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			case 2:
+				for _, id := range []string{"conflict-a", "conflict-b"} {
+					items = append(items, metav1.PartialObjectMetadata{ObjectMeta: annotatedRun(row, "arm64", id).ObjectMeta})
+				}
+			case 3:
+				items = append(items, metav1.PartialObjectMetadata{ObjectMeta: arm.ObjectMeta})
+			}
+			_ = json.NewEncoder(w).Encode(metav1.PartialObjectMetadataList{Items: items})
 			return
-		case 3:
-			runs = append(runs, labeledRun(row, "arm64", "arm"))
 		}
-		_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{Items: runs})
+		for _, run := range []tknv1.PipelineRun{amd, arm, sibling} {
+			if selector == "triggers.tekton.dev/triggers-eventid="+run.Labels["triggers.tekton.dev/triggers-eventid"] {
+				_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{Items: []tknv1.PipelineRun{run}})
+				return
+			}
+		}
+		t.Errorf("unexpected query: %s", r.URL)
 	}))
 	defer server.Close()
 	logger := zerolog.Nop()
@@ -140,6 +171,7 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	partial := db.DevBuild.GetX(ctx, row.ID)
 	require.Equal(t, "PROCESSING", partial.Status)
 	require.Equal(t, []string{"amd"}, partial.TektonStatus.TriggersEventIds)
+	require.Equal(t, []string{"other"}, db.DevBuild.GetX(ctx, other.ID).TektonStatus.TriggersEventIds)
 	s.Reconcile(ctx)
 	saved := db.DevBuild.GetX(ctx, row.ID)
 	require.Equal(t, "SUCCESS", saved.Status)
@@ -148,48 +180,59 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	require.Equal(t, allowlistTestSHA, saved.BuildReport.GitHash)
 	require.False(t, saved.PipelineEndAt.IsZero())
 	s.Reconcile(ctx)
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 3, scans.Load(), "one metadata request per cycle, none after all receipts are known")
 }
 
-func TestReconcileMixedTemplateVersions(t *testing.T) {
-	ctx := t.Context()
-	db := serverlessTestDB(t)
-	row := db.DevBuild.Create().SetPlatform("linux").SetGitHash(allowlistTestSHA).
-		SetTektonStatus(schema.TektonStatus{TriggersEventIds: []string{"old", "new"}}).SaveX(ctx)
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		var runs []tknv1.PipelineRun
-		switch r.URL.Query().Get("labelSelector") {
-		case fmt.Sprintf("%s=%d,triggers.tekton.dev/eventlistener=tibuild", buildIDLabel, row.ID):
-			runs = append(runs, labeledRun(row, "amd64", "new"))
-		case eventIDLabel + "=old":
-			old := labeledRun(row, "arm64", "old")
-			old.Labels[buildIDLabel] = ""
-			other := labeledRun(row, "other", "old")
-			other.Labels[buildIDLabel] = fmt.Sprint(row.ID + 1)
-			runs = append(runs, old, other)
-		default:
-			t.Errorf("unexpected query: %s", r.URL)
-		}
-		_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{Items: runs})
-	}))
-	defer server.Close()
-	logger := zerolog.Nop()
-	s := devbuildsrvc{dbClient: db, logger: &logger, httpClient: server.Client(), dashboardAPIURL: server.URL, reconcilerSince: time.Hour}
-	s.Reconcile(ctx)
-	require.EqualValues(t, 2, calls.Load())
-	saved := db.DevBuild.GetX(ctx, row.ID)
-	require.Equal(t, "SUCCESS", saved.Status)
-	require.Len(t, saved.TektonStatus.Pipelines, 2)
-	require.Equal(t, row.TektonStatus.TriggersEventIds, saved.TektonStatus.TriggersEventIds)
+func TestEventRecoveryMatchesContext(t *testing.T) {
+	row := &ent.DevBuild{ID: 42, GithubRepo: "pingcap/tidb", GitHash: allowlistTestSHA, Platform: LinuxAmd64}
+	candidates := map[string]*ent.DevBuild{"42": row}
+	run := annotatedRun(row, "amd64", "event")
+	require.Same(t, row, matchBuildContext(&run.ObjectMeta, candidates))
+	for _, change := range []func(*metav1.ObjectMeta){
+		func(m *metav1.ObjectMeta) { m.Namespace = "other" },
+		func(m *metav1.ObjectMeta) { m.Labels["triggers.tekton.dev/eventlistener"] = "github" },
+		func(m *metav1.ObjectMeta) { delete(m.Annotations, "tekton.dev/ce-context") },
+		func(m *metav1.ObjectMeta) {
+			m.Annotations["tekton.dev/ce-context"] = `{"source":"unrelated","subject":"42"}`
+		},
+		func(m *metav1.ObjectMeta) { m.Annotations["tibuild.pingcap.net/git-revision"] = "other" },
+		func(m *metav1.ObjectMeta) {
+			m.Annotations["tibuild.pingcap.net/git-repo"] = "https://github.com/other/repo.git"
+		},
+	} {
+		m := run.ObjectMeta.DeepCopy()
+		change(m)
+		require.Nil(t, matchBuildContext(m, candidates))
+	}
+	row.GitRef = "tag/v1.0.0"
+	run.Annotations["tibuild.pingcap.net/git-revision"] = "v1.0.0"
+	require.Same(t, row, matchBuildContext(&run.ObjectMeta, candidates))
 }
 
 func TestEventIDSharedAcrossPipelineRuns(t *testing.T) {
-	row := &ent.DevBuild{ID: 42, CreatedAt: time.Now(), GitHash: allowlistTestSHA}
-	runs := []tknv1.PipelineRun{labeledRun(row, "amd64", "shared"), labeledRun(row, "arm64", "shared")}
+	row := &ent.DevBuild{ID: 42, CreatedAt: time.Now(), GithubRepo: "pingcap/tidb", GitHash: allowlistTestSHA, Platform: "all"}
+	var runs []tknv1.PipelineRun
+	var metadata metav1.PartialObjectMetadataList
+	for _, platform := range []string{LinuxAmd64, LinuxArm64, DarwinAmd64, DarwinArm64} {
+		os, arch, _ := strings.Cut(platform, "/")
+		run := annotatedRun(row, arch, "shared")
+		run.Name = os + "-" + arch
+		run.Spec.Params[0].Value = *tknv1.NewStructuredValues(os)
+		run.Annotations["tibuild.pingcap.net/platform"] = platform
+		metadata.Items = append(metadata.Items, metav1.PartialObjectMetadata{ObjectMeta: run.ObjectMeta})
+		runs = append(runs, run)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(metadata)
+	}))
+	defer server.Close()
+	s := devbuildsrvc{httpClient: server.Client(), dashboardAPIURL: server.URL}
+	ids, err := s.discoverEventIDs(t.Context(), map[string]*ent.DevBuild{"42": row})
+	require.NoError(t, err)
+	require.Equal(t, []string{"shared"}, ids[row.ID])
+	require.Equal(t, "SUCCESS", determineBuildStatus(row, runs))
 	status := buildTektonStatus(runs, schema.TektonStatus{}, "")
 	require.Equal(t, []string{"shared"}, status.TriggersEventIds)
-	require.Len(t, status.Pipelines, 2)
+	require.Len(t, status.Pipelines, 4)
 	require.Equal(t, status, buildTektonStatus(runs, status, ""))
 }

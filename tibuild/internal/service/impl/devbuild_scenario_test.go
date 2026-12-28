@@ -90,7 +90,7 @@ func TestScenarioCreatePinsSceneAndRejectsInvalidGSA(t *testing.T) {
 	require.Equal(t, stored.Scenario, copy.Scenario)
 }
 
-func TestScenarioCloudEventUsesStoredEnumAndBuildID(t *testing.T) {
+func TestScenarioCloudEventOnlySendsSceneAndUsesStoredEnum(t *testing.T) {
 	s := &devbuildsrvc{}
 	record := &ent.DevBuild{ID: 1, Scenario: new(entdevbuild.ScenarioHotfix), IsHotfix: false, GitRef: "branch/master", GithubRepo: "pingcap/tidb"}
 	event, err := s.newDevBuildCloudEvent(record, LinuxAmd64, gitRefInfo{Ref: "refs/heads/master", SHA: allowlistTestSHA})
@@ -100,7 +100,7 @@ func TestScenarioCloudEventUsesStoredEnumAndBuildID(t *testing.T) {
 		Tibuild map[string]string
 	}
 	require.NoError(t, json.Unmarshal(event.Data(), &payload))
-	require.Equal(t, map[string]string{"scenario": "hotfix", "buildId": "1"}, payload.Tibuild)
+	require.Equal(t, map[string]string{"scenario": "hotfix"}, payload.Tibuild)
 	require.Equal(t, "hotfix", event.Extensions()["paramscenario"])
 }
 

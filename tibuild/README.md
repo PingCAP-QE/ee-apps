@@ -198,21 +198,21 @@ up to three attempts within eight seconds. Each attempt can write only to a
 pending row with no Tekton status. TiBuild never resends a CloudEvent to
 recover a missing receipt.
 
-TiBuild signs the decimal build ID in `tibuild.buildId` with the rest of the
-event body. The reconciler queries the `tibuild` listener's PipelineRuns in
-`ee-cd` by the `tibuild.pingcap.net/build-id` label. It saves newly observed
-event IDs with the usual status and artifact updates, even when platforms
-appear in different reconciliation cycles.
+The reconciler normally looks up PipelineRuns by stored event ID. If any
+build is still missing receipts after 30 seconds, it makes one additional
+metadata request for the `tibuild` listener in `ee-cd` that cycle. It reads
+the build ID from `tekton.dev/ce-context`, checks the source, repository,
+revision and requested platforms, and skips conflicting IDs. The regular
+event ID lookup then updates the IDs, status and artifacts together.
+Platforms can appear in different cycles.
 
-Deploy the [Tekton trigger changes](https://github.com/PingCAP-QE/ci/pull/5778)
-before rolling out TiBuild. For older runs and mixed deployments, the
-reconciler also looks up saved event IDs missing from the label results.
-A historical run with neither a build label nor a saved event ID cannot
-be linked automatically.
+Older runs with saved IDs continue to work without annotations. Recovery
+of missing IDs requires retained runs with context. The [six additional
+bindings](https://github.com/PingCAP-QE/ci/pull/5778) provide that context
+for new Darwin and all-platform runs once synced.
 
-Recovery requires the runs to remain available in Tekton and the build to be
-within `tekton.reconciler_since`. If a build stays pending, search the API
-logs for `failed to store event IDs` and `recovered Tekton event IDs` by
+Recovery stops outside `tekton.reconciler_since`. If a build stays pending,
+search the API logs for `failed to store event IDs` and `recovered Tekton event IDs` by
 `build_id`. The `event_ids` field lets operators trace accepted events after
 the runs have been pruned.
 
