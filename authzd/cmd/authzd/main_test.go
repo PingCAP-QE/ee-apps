@@ -42,7 +42,8 @@ func (w *startupWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
+func startAuthzd(t *testing.T, overrides map[string]string) (plain, secure string) {
+	t.Helper()
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +68,7 @@ func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(keys)
 	}))
-	defer jwksServer.Close()
+	t.Cleanup(jwksServer.Close)
 	registryFile := t.TempDir() + "/registry.json"
 	registryJSON := `{"version":"test","routes":[{"id":"r","host":"example.test","route":"r","method":"GET","path":"/","priority":1,"mode":"observe","checks":[{"object":"capability:test","relation":"read"}]}]}`
 	if err := os.WriteFile(registryFile, []byte(registryJSON), 0o600); err != nil {
@@ -82,13 +83,18 @@ func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
 		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		"AUTHZD_CREDENTIAL_MODES": `{"machine":{"header":"authorization","jwks_url":"` + jwksServer.URL + `","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	for k, v := range overrides {
+		values[k] = v
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
 	writer := &startupWriter{started: make(chan struct{})}
 	logger := slog.New(slog.NewJSONHandler(writer, nil))
 	result := make(chan error, 1)
 	go func() { result <- runContext(ctx, logger, func(name string) string { return values[name] }) }()
 	select {
+	case err := <-result:
+		t.Fatalf("start authzd: %v", err)
 	case <-writer.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("authzd listeners did not start")
@@ -96,15 +102,33 @@ func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
 	if !strings.Contains(writer.String(), `"decision_mode":"enforce"`) {
 		t.Fatalf("startup log does not report the decision mode: %s", writer.String())
 	}
-	cancel()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("runContext() shutdown error = %v", err)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatalf("runContext() shutdown error = %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("authzd did not shut down after context cancellation")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("authzd did not shut down after context cancellation")
+	})
+	var log struct {
+		Plain  string `json:"grpc_address"`
+		Secure string `json:"grpc_mtls_address"`
 	}
+	if err := json.NewDecoder(strings.NewReader(writer.String())).Decode(&log); err != nil {
+		t.Fatal(err)
+	}
+	return log.Plain, log.Secure
+}
+
+func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
+	plain, secure := startAuthzd(t, nil)
+	if secure != "" {
+		t.Fatal("mTLS listener should be opt-in")
+	}
+	checkRPC(t, plain, nil, true)
 }
 
 func TestRunContextRejectsUnknownDecisionMode(t *testing.T) {

@@ -102,6 +102,35 @@ Envoy route can only be reached through the verified Gateway.
 An optional `ContextPolicyEvaluator` hook accepts normalized, verified
 attributes for future ABAC rules; no OPA implementation is installed.
 
+### Optional gRPC mTLS listener
+
+Leave all five settings unset for the existing plaintext deployment. During a
+staged rollout, set them together to serve the same authorization checks on
+a separate mTLS port. For the GKE deployment use the following values.
+
+```sh
+AUTHZD_GRPC_MTLS_ADDR=:9004
+AUTHZD_GRPC_MTLS_CERT_FILE=/etc/authzd/server/tls.crt
+AUTHZD_GRPC_MTLS_KEY_FILE=/etc/authzd/server/tls.key
+AUTHZD_GRPC_MTLS_CLIENT_CA_FILE=/etc/authzd/trust/ca.crt
+AUTHZD_GRPC_MTLS_CLIENT_DNS=eg-internal-authzd-client.infra.svc
+```
+
+Mount the `authzd-server-tls` Secret and `authzd-ca` ConfigMap as read-only
+directories at the paths above. Keep the `eg-internal-authzd-client` key
+with Envoy. Point the dedicated Service port `9002` at container port
+`9004` and have Envoy verify `authzd-mtls.ee-authz.svc`. Restrict both
+listeners to the intended gateway pods. The original plaintext port stays
+active and should be removed from network access after migration.
+
+The server requires a trusted client chain, a single exact DNS SAN and
+explicit client-only EKU. Wildcards and common names cannot supply the
+identity. Incomplete settings or unusable key files prevent startup.
+Each new TLS handshake reloads the key pair and trust bundle. Avoid
+`subPath` mounts so projected updates propagate. An invalid reload rejects
+the new connection. Existing gRPC connections keep their original handshake
+until reconnect, so drain them when retiring trust.
+
 ## Relationship sync
 
 `cmd/tuple-sync` reconciles one reviewed snapshot into OpenFGA. It owns only the

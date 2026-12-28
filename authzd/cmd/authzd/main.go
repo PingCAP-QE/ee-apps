@@ -24,6 +24,7 @@ import (
 	"github.com/PingCAP-QE/ee-apps/authzd/internal/resolver"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 func main() {
@@ -103,39 +104,67 @@ func runContext(ctx context.Context, logger *slog.Logger, getenv func(string) st
 	audit := observability.NewRecorder(logger)
 	authorizer := decision.NewAuthorizer(policyRegistry, verifiers, resourceResolver, checker, audit).
 		WithDecisionMode(cfg.DecisionMode)
+	service := extauth.NewServer(authorizer)
+	var secureServer *grpc.Server
+	var secureListener net.Listener
+	var secureAddress string
+	if cfg.MTLS.Address != "" {
+		tlsConfig, err := serverTLS(cfg.MTLS)
+		if err != nil {
+			return fmt.Errorf("configure ext_authz mTLS: %w", err)
+		}
+		secureListener, err = net.Listen("tcp", cfg.MTLS.Address)
+		if err != nil {
+			return fmt.Errorf("listen for ext_authz mTLS: %w", err)
+		}
+		defer secureListener.Close()
+		secureAddress = secureListener.Addr().String()
+		secureServer = grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig)))
+		authv3.RegisterAuthorizationServer(secureServer, service)
+	}
 	grpcListener, err := net.Listen("tcp", cfg.GRPCAddress)
 	if err != nil {
 		return fmt.Errorf("listen for ext_authz: %w", err)
 	}
+	defer grpcListener.Close()
 	privateListener, err := net.Listen("tcp", cfg.PrivateAddress)
 	if err != nil {
-		_ = grpcListener.Close()
 		return fmt.Errorf("listen for private health and metrics: %w", err)
 	}
+	defer privateListener.Close()
 	grpcServer := grpc.NewServer()
-	authv3.RegisterAuthorizationServer(grpcServer, extauth.NewServer(authorizer))
+	authv3.RegisterAuthorizationServer(grpcServer, service)
 	var ready atomic.Bool
 	ready.Store(true)
 	privateServer := &http.Server{
 		Handler: audit.Handler(ready.Load), ReadHeaderTimeout: 5 * time.Second,
 	}
-	errorsFromServers := make(chan error, 2)
+	errorsFromServers := make(chan error, 3)
+	if secureServer != nil {
+		go func() { errorsFromServers <- secureServer.Serve(secureListener) }()
+	}
 	go func() { errorsFromServers <- grpcServer.Serve(grpcListener) }()
 	go func() { errorsFromServers <- privateServer.Serve(privateListener) }()
 	logger.Info("authzd listeners started",
-		"grpc_address", cfg.GRPCAddress, "private_address", cfg.PrivateAddress,
-		"decision_mode", cfg.DecisionMode)
+		"grpc_address", grpcListener.Addr().String(), "grpc_mtls_address", secureAddress,
+		"private_address", privateListener.Addr().String(), "decision_mode", cfg.DecisionMode)
 	select {
 	case <-ctx.Done():
 	case err := <-errorsFromServers:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			ready.Store(false)
+			if secureServer != nil {
+				secureServer.Stop()
+			}
 			grpcServer.Stop()
 			_ = privateServer.Close()
 			return err
 		}
 	}
 	ready.Store(false)
+	if secureServer != nil {
+		secureServer.GracefulStop()
+	}
 	grpcServer.GracefulStop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
