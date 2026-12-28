@@ -11,15 +11,32 @@ from ci_dashboard.common.db import install_sqlite_functions
 
 @pytest.fixture(autouse=True)
 def local_api_auth(monkeypatch):
-    # Query tests use explicit local-development mode; auth tests re-enable the gate.
-    from ci_dashboard.api.auth import _warn_configuration, get_api_clients, get_identity_verifier
+    # Query tests explicitly substitute the separate, non-shipping development middleware.
+    from scripts.dev_api import LocalDevelopmentIdentityMiddleware
+    from starlette.middleware import Middleware
 
-    monkeypatch.setenv("CI_DASHBOARD_AUTH_DISABLED", "true")
+    from ci_dashboard.api import main
+    from ci_dashboard.api.auth import (
+        CompanyIdentityMiddleware, _warn_configuration, get_api_clients, get_identity_verifier,
+    )
+
+    monkeypatch.setattr(main, "CompanyIdentityMiddleware", LocalDevelopmentIdentityMiddleware)
+    monkeypatch.setattr(main.app, "user_middleware", [Middleware(LocalDevelopmentIdentityMiddleware)])
+    monkeypatch.setattr(main.app, "middleware_stack", None)
+    monkeypatch.setenv("CI_DASHBOARD_OIDC_CLIENT_ID", "dashboard-test.apps.googleusercontent.com")
+    monkeypatch.setenv("CI_DASHBOARD_OIDC_HOSTED_DOMAINS", "pingcap.com")
+    monkeypatch.delenv("CI_DASHBOARD_AUTH_DISABLED", raising=False)
     monkeypatch.delenv("CI_DASHBOARD_API_CLIENTS_JSON", raising=False)
     get_identity_verifier.cache_clear()
     get_api_clients.cache_clear()
     _warn_configuration.cache_clear()
-    yield
+
+    def enable_production_auth():
+        monkeypatch.setattr(main, "CompanyIdentityMiddleware", CompanyIdentityMiddleware)
+        monkeypatch.setattr(main.app, "user_middleware", [Middleware(CompanyIdentityMiddleware)])
+        monkeypatch.setattr(main.app, "middleware_stack", None)
+
+    yield enable_production_auth
     get_identity_verifier.cache_clear()
     get_api_clients.cache_clear()
     _warn_configuration.cache_clear()

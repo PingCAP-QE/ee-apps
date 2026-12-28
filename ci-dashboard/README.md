@@ -54,7 +54,10 @@ configured. Keys/expiry/permissions come from the app-only Secret-backed
 The separate `/dashboard-api/v1/...` machine routes and real keys must be prepared
 in a separately authorized deployment—merging app code does not enable access.
 Google browser authentication and Utilization's email restriction stay unchanged.
-`make api` / `make api-tidb` opt out only for loopback local development.
+`make api` / `make api-tidb` use a separate loopback-only development entrypoint
+that is not included in the app image. Production authentication has no environment
+opt-out; `CI_DASHBOARD_AUTH_DISABLED` is ignored. Explicit API keys are still
+validated in development.
 
 **Resource Utilization** additionally requires the verified Google login email
 in the API deployment's `CI_DASHBOARD_UTILIZATION_ALLOWED_EMAILS` (comma-separated

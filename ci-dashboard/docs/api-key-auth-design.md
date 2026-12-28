@@ -93,7 +93,7 @@ Key 可用于批准的内部 `/api/v1/...` 路径；后端不依赖请求是否�
 - 在进程内一次解析缓存，不逐请求访问 Secret Manager/文件/数据库；每次请求重新检查到期时间。请求头大小严格限制为上述固定格式。
 - 配置不在环境中时，API Key 功能关闭，收到 Key 返回 401；空数组表示撤销所有应用。配置存在却为空字符串、JSON 损坏、字段类型/必填项/UTC 时间不合法、重复 client/hash、空权限或禁用路径均 fail closed；未知字段也拒绝，不能静默放宽。
 - **不改共享 `readyz()`**：仍只检查原有 Google 配置和 DB。API Key 配置损坏仅使 Key 分支返回 503，并每进程记录一次不含值的配置错误，不把机器凭据错误扩散成浏览器 Dashboard 的 readiness 故障。配置解析结果/错误在进程内缓存，Google 分支不读取它；发布及每次轮换必须用实际 Key 请求检查配置，不能只看 readiness。原有 liveness 不变。
-- 本地 `CI_DASHBOARD_AUTH_DISABLED=true` 仍仅供 loopback 开发，不得用于机器入口、探测或生产修复；安全回归测试必须关闭该开发豁免。
+- 生产入口不读取 `CI_DASHBOARD_AUTH_DISABLED`，不存在环境开关豁免。本地 `make api` 使用不打入镜像的独立 loopback 开发入口，仅省略浏览器身份；显式 API Key 请求仍校验原有权限。安全回归测试使用生产中间件。
 
 ### 4.2 Secret Manager 分工
 

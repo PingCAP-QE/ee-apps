@@ -1688,10 +1688,10 @@ def test_direct_query_validation(engine, monkeypatch, params):
         queries.get_daily(engine, **params)
 
 
-def test_utilization_keeps_existing_company_auth_gate(monkeypatch):
+def test_utilization_keeps_existing_company_auth_gate(monkeypatch, local_api_auth):
     from ci_dashboard.api.auth import get_identity_verifier
 
-    monkeypatch.delenv("CI_DASHBOARD_AUTH_DISABLED", raising=False)
+    local_api_auth()
     monkeypatch.delenv("CI_DASHBOARD_OIDC_CLIENT_ID", raising=False)
     get_identity_verifier.cache_clear()
     with TestClient(create_app()) as client:
