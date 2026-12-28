@@ -14,11 +14,11 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/schema"
+	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
 const (
-	devBuildEventSource        = "tibuild.pingcap.net/api/v2/devbuilds/"
 	ceTypeFakeGHPushDevBuild   = "net.pingcap.tibuild.devbuild.push"
 	ceTypeFakeGHPrDevBuild     = "net.pingcap.tibuild.devbuild.pull_request"
 	ceTypeFakeGHCreateDevBuild = "net.pingcap.tibuild.devbuild.create"
@@ -30,6 +30,10 @@ const (
 	DarwinAmd64 = "darwin/amd64"
 	DarwinArm64 = "darwin/arm64"
 )
+
+func buildEventSource(scenario string, id int) string {
+	return "tibuild.pingcap.net" + devbuildsvr.GetByScenarioDevbuildPath(scenario, id)
+}
 
 func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild, refInfo gitRefInfo) (*ent.DevBuild, error) {
 	// 1. Compose a cloud event from the record.
@@ -190,7 +194,7 @@ func (s *devbuildsrvc) newDevBuildCloudEvent(record *ent.DevBuild, platform stri
 		return nil, err
 	}
 	event.SetSubject(fmt.Sprint(record.ID))
-	event.SetSource(devBuildEventSource + fmt.Sprint(record.ID))
+	event.SetSource(buildEventSource(scenario, record.ID))
 	event.SetExtension("user", record.CreatedBy)
 	event.SetExtension("paramProduct", record.Product)
 	if isHex(refInfo.SHA) {

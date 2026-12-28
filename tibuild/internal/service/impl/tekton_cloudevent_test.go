@@ -273,7 +273,7 @@ func newTestCloudEvent(t *testing.T) cloudevents.Event {
 	event := cloudevents.NewEvent()
 	event.SetID("test-event-id")
 	event.SetType("net.pingcap.tibuild.devbuild.push")
-	event.SetSource("tibuild.pingcap.net/api/v2/devbuilds/42")
+	event.SetSource("tibuild.pingcap.net/api/v2/builds/dev/42")
 	event.SetSubject("42")
 	event.SetExtension("paramProduct", "pd")
 	require.NoError(t, event.SetData(cloudevents.ApplicationJSON, map[string]any{

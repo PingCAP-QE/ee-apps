@@ -50,6 +50,8 @@ func TestUnifiedBuildEventTypesAndSignedScene(t *testing.T) {
 				require.NoError(t, json.Unmarshal(wire.body, &body))
 				require.Equal(t, map[string]string{"scenario": scene.want}, body.Tibuild)
 				require.Equal(t, event.Type(), wire.header.Get("ce-type"))
+				require.Equal(t, "tibuild.pingcap.net/api/v2/builds/"+scene.want+"/42", wire.header.Get("ce-source"))
+				require.Equal(t, "42", wire.header.Get("ce-subject"))
 				require.Equal(t, scene.want, event.Extensions()["paramscenario"])
 				require.Equal(t, allowlistTestSHA, event.Extensions()["paramgitrevision"])
 				require.NoError(t, gh.ValidateSignature(wire.header.Get(hubSignature256Header), wire.body, []byte(signingKey)))

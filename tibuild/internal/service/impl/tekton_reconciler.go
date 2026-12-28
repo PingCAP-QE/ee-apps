@@ -184,11 +184,15 @@ func (s *devbuildsrvc) discoverEventIDs(ctx context.Context, candidates map[stri
 func matchBuildContext(m *metav1.ObjectMeta, candidates map[string]*ent.DevBuild) *ent.DevBuild {
 	var ce struct{ Source, Subject string }
 	if m.Namespace != "ee-cd" || m.Labels[listenerLabel] != "tibuild" ||
-		json.Unmarshal([]byte(m.Annotations["tekton.dev/ce-context"]), &ce) != nil || ce.Source != devBuildEventSource+ce.Subject {
+		json.Unmarshal([]byte(m.Annotations["tekton.dev/ce-context"]), &ce) != nil {
 		return nil
 	}
 	b := candidates[ce.Subject]
 	if b == nil || m.Annotations["tibuild.pingcap.net/git-repo"] != "https://github.com/"+b.GithubRepo+".git" {
+		return nil
+	}
+	// Runs created before the scenario routes used the same source for every scenario.
+	if ce.Source != buildEventSource(recordBuildScenario(b), b.ID) && ce.Source != "tibuild.pingcap.net/api/v2/devbuilds/"+ce.Subject {
 		return nil
 	}
 	revision := b.GitHash

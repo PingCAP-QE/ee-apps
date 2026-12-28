@@ -72,6 +72,12 @@ func TestIsDevbuildSource(t *testing.T) {
 	}{
 		{name: "tibuild v1 source", source: "tibuild.pingcap.net/api/devbuilds/2820036", want: true},
 		{name: "tibuild v2 source", source: "tibuild.pingcap.net/api/v2/devbuilds/2820036", want: true},
+		{name: "dev build", source: "tibuild.pingcap.net/api/v2/builds/dev/42", want: true},
+		{name: "hotfix build", source: "tibuild.pingcap.net/api/v2/builds/hotfix/42", want: true},
+		{name: "gsa build", source: "tibuild.pingcap.net/api/v2/builds/gsa/42", want: true},
+		{name: "refresh build", source: "tibuild.pingcap.net/api/v2/builds/refresh/42", want: true},
+		{name: "missing scenario", source: "tibuild.pingcap.net/api/v2/builds/42", want: false},
+		{name: "rerun endpoint", source: "tibuild.pingcap.net/api/v2/builds/dev/42/rerun", want: false},
 		{name: "with scheme prefix", source: "https://tibuild.pingcap.net/api/v2/devbuilds/2820036", want: false},
 		{name: "near miss devbuilds-other", source: "tibuild.pingcap.net/api/devbuilds-other/2820036", want: false},
 		{name: "unrelated tibuild source", source: "tibuild.pingcap.net/api/notify/something", want: false},
@@ -138,8 +144,8 @@ func TestResolveReceivers(t *testing.T) {
 			want:        []string{"oc_bp_failed", "oc_builds"},
 		},
 		{
-			name:        "devbuild with no matching config",
-			annotations: newEventContextJSON(t, "tibuild.pingcap.net/api/v2/devbuilds/2820036", "2820036", "ou_devbuild_creator"),
+			name:        "scenario build skips trigger user with no matching config",
+			annotations: newEventContextJSON(t, "tibuild.pingcap.net/api/v2/builds/dev/2820036", "2820036", "ou_devbuild_creator"),
 			eventType:   failedType,
 			subject:     "bp-tikv",
 			configs:     noMatchConfigs,

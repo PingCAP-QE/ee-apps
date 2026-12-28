@@ -105,7 +105,7 @@ func annotatedRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
 	pr := reconcileTestPipelineRun(arch, row.CreatedAt)
 	pr.Labels = map[string]string{"triggers.tekton.dev/triggers-eventid": id, "triggers.tekton.dev/eventlistener": "tibuild"}
 	pr.Annotations = map[string]string{
-		"tekton.dev/ce-context":            fmt.Sprintf(`{"source":"tibuild.pingcap.net/api/v2/devbuilds/%d","subject":"%d"}`, row.ID, row.ID),
+		"tekton.dev/ce-context":            fmt.Sprintf(`{"source":"tibuild.pingcap.net/api/v2/builds/dev/%d","subject":"%d"}`, row.ID, row.ID),
 		"tibuild.pingcap.net/git-repo":     "https://github.com/" + row.GithubRepo + ".git",
 		"tibuild.pingcap.net/git-revision": row.GitHash,
 		"tibuild.pingcap.net/platform":     "linux/" + arch,
@@ -128,6 +128,8 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	row, other := create("linux"), create(LinuxAmd64)
 	amd, arm := annotatedRun(row, "amd64", "amd"), annotatedRun(row, "arm64", "arm")
 	sibling := annotatedRun(other, "amd64", "other")
+	// Runs already in flight during rollout retain their original source.
+	sibling.Annotations["tekton.dev/ce-context"] = fmt.Sprintf(`{"source":"tibuild.pingcap.net/api/v2/devbuilds/%d","subject":"%d"}`, other.ID, other.ID)
 	unrequested := annotatedRun(other, "arm64", "wrong-platform")
 	sibling.Status.Conditions[0].Status = "Unknown"
 	sibling.Status.Conditions[0].Reason = "Running"
@@ -194,6 +196,15 @@ func TestEventRecoveryMatchesContext(t *testing.T) {
 		func(m *metav1.ObjectMeta) { delete(m.Annotations, "tekton.dev/ce-context") },
 		func(m *metav1.ObjectMeta) {
 			m.Annotations["tekton.dev/ce-context"] = `{"source":"unrelated","subject":"42"}`
+		},
+		func(m *metav1.ObjectMeta) {
+			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/builds/hotfix/42","subject":"42"}`
+		},
+		func(m *metav1.ObjectMeta) {
+			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/builds/dev/43","subject":"42"}`
+		},
+		func(m *metav1.ObjectMeta) {
+			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/devbuilds/43","subject":"42"}`
 		},
 		func(m *metav1.ObjectMeta) { m.Annotations["tibuild.pingcap.net/git-revision"] = "other" },
 		func(m *metav1.ObjectMeta) {
