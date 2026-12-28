@@ -198,10 +198,10 @@ up to three attempts within eight seconds. Each attempt can write only to a
 pending row with no Tekton status. TiBuild never resends a CloudEvent to
 recover a missing receipt.
 
-New CloudEvents use `tibuild.pingcap.net/api/v2/builds/{scenario}/{id}`
-as their source. Recovery also accepts `tibuild.pingcap.net/api/v2/devbuilds/{id}`
-for earlier runs. Deploy the compatible `cloudevents-server` first so that
-both source formats keep the same Lark notification routing.
+Recovery requires the CloudEvent source to match the stored scenario and
+build ID exactly at `tibuild.pingcap.net/api/v2/builds/{scenario}/{id}`.
+Deploy the compatible `cloudevents-server` first to preserve Lark notification
+routing during rollout.
 
 The reconciler normally looks up PipelineRuns by stored event ID. If any
 build is still missing receipts after 30 seconds, it makes one additional

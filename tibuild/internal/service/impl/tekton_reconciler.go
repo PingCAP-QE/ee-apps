@@ -191,8 +191,7 @@ func matchBuildContext(m *metav1.ObjectMeta, candidates map[string]*ent.DevBuild
 	if b == nil || m.Annotations["tibuild.pingcap.net/git-repo"] != "https://github.com/"+b.GithubRepo+".git" {
 		return nil
 	}
-	// Runs created before the scenario routes used the same source for every scenario.
-	if ce.Source != buildEventSource(recordBuildScenario(b), b.ID) && ce.Source != "tibuild.pingcap.net/api/v2/devbuilds/"+ce.Subject {
+	if ce.Source != buildEventSource(recordBuildScenario(b), b.ID) {
 		return nil
 	}
 	revision := b.GitHash

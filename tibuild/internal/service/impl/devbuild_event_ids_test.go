@@ -128,8 +128,6 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	row, other := create("linux"), create(LinuxAmd64)
 	amd, arm := annotatedRun(row, "amd64", "amd"), annotatedRun(row, "arm64", "arm")
 	sibling := annotatedRun(other, "amd64", "other")
-	// Runs already in flight during rollout retain their original source.
-	sibling.Annotations["tekton.dev/ce-context"] = fmt.Sprintf(`{"source":"tibuild.pingcap.net/api/v2/devbuilds/%d","subject":"%d"}`, other.ID, other.ID)
 	unrequested := annotatedRun(other, "arm64", "wrong-platform")
 	sibling.Status.Conditions[0].Status = "Unknown"
 	sibling.Status.Conditions[0].Reason = "Running"
@@ -204,7 +202,7 @@ func TestEventRecoveryMatchesContext(t *testing.T) {
 			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/builds/dev/43","subject":"42"}`
 		},
 		func(m *metav1.ObjectMeta) {
-			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/devbuilds/43","subject":"42"}`
+			m.Annotations["tekton.dev/ce-context"] = `{"source":"tibuild.pingcap.net/api/v2/devbuilds/42","subject":"42"}`
 		},
 		func(m *metav1.ObjectMeta) { m.Annotations["tibuild.pingcap.net/git-revision"] = "other" },
 		func(m *metav1.ObjectMeta) {
