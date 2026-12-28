@@ -249,6 +249,7 @@ def run_sync_aws_unmatched_resources(
                 vendor="aws",
                 account_id=account_id,
                 defer_until_attribution=True,
+                **({'transaction_guard': transaction_guard} if transaction_guard else {}),
             )
 
         return SyncAwsUnmatchedResourcesSummary(

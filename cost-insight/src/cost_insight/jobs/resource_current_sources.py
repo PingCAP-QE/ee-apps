@@ -242,7 +242,8 @@ class SourceEngine:
                     slot = state['inputs'][self.kind]
                     if self.replay is not None:
                         slot['replay'] = self.replay
-                    if self.kind == 'D' and self.transaction_guard:
+                    # A replay guard may fence only one W, not prove S for its whole manifest.
+                    if self.kind == 'D' and reprove_detail:
                         slot['summary_generation'] = state['inputs']['S']['generation']
                     if self.followup is not None:
                         slot['followup'] = self.followup
@@ -562,6 +563,8 @@ def attribution(function):
         vendor = source_arg.vendor if source_arg else 'tencent'
         account = source_arg.account_id if source_arg else sys.modules[function.__module__].ACCOUNT_ID
         source = SourceEngine(engine,'A')
+        if source_arg and source_arg.vendor == 'aws' and source_arg.schema_version == 'aws_split_cost_v1':
+            source.transaction_guard = values.get('transaction_guard')
         source.register([protocol.window(vendor,account,d) for d in dates(values['start_date'],values['end_date'])],
                         scope={'job':function.__name__,'start':str(values['start_date']),'end':str(values['end_date'])},
                         transaction_guard=values.get('transaction_guard'))

@@ -555,11 +555,13 @@ def acknowledge_connection(c, w, request, *, state=None):
     save(c, state)
 
 
-def acknowledge(engine, w, request):
+def acknowledge(engine, w, request, *, transaction_guard=None):
     """Exact historical receipt confirms only this ACK, including after q2 arrives."""
     try:
         with engine.begin() as c:
             state = lock(c,w)
+            if state['ack_receipt'] != request and transaction_guard:
+                transaction_guard(c)
             acknowledge_connection(c, w, request, state=state)
     except CurrentConflict:
         raise
