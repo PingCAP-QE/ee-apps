@@ -14,6 +14,7 @@ import (
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/publish"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/delivery"
@@ -171,6 +172,9 @@ func (s *publishsrvc) RequestToPublish(ctx context.Context, p *publish.RequestTo
 	for _, step := range steps {
 		ids = append(ids, step.ID)
 	}
+	user, _ := identity.FromContext(ctx)
+	s.logger.Info().Str("principal", user.Email).Str("artifact", src).Str("digest", digest).
+		Str("mirror", mirror).Str("version", version).Strs("step_ids", ids).Msg("explicit tiup publication accepted")
 	return ids, nil
 }
 
@@ -230,11 +234,11 @@ func (s *publishsrvc) RequestToPublishSingle(ctx context.Context, p *publish.TiU
 		// `tiup mirror publish` with the signing key mounted, so the caller may
 		// not pick an arbitrary registry. Marking the step `oci` also makes the
 		// worker re-check the policy when it executes.
-		if err := validateTiUPOCIPublishSource(s.publishConfig().OCISourceAllowedHosts, *p.From.Oci.Repo); err != nil {
+		payload.ArtifactURL = *p.From.Oci.Repo + ":" + *p.From.Oci.Tag
+		if err := validateTiUPOCIPublishSource(s.publishConfig().OCISourceAllowedHosts, payload.ArtifactURL); err != nil {
 			return "", badRequest(err.Error())
 		}
 		payload.SourceType = "oci"
-		payload.ArtifactURL = *p.From.Oci.Repo + ":" + *p.From.Oci.Tag
 		payload.Digest = *p.From.Oci.Tag
 		pkg.File = *p.From.Oci.File
 		payload.Packages = []delivery.TiUPPackage{pkg}
@@ -252,7 +256,8 @@ func (s *publishsrvc) RequestToPublishSingle(ctx context.Context, p *publish.TiU
 	if err != nil {
 		return "", publishFault(err)
 	}
-	s.logger.Info().
+	user, _ := identity.FromContext(ctx)
+	s.logger.Info().Str("principal", user.Email).Str("artifact", payload.ArtifactURL).Str("version", pkg.Version).
 		Str("unit_id", unit.ID).
 		Str("step_id", step.ID).
 		Str("mirror", mirror).

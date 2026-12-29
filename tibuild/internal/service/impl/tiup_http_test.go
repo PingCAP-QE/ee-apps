@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,4 +140,59 @@ func TestTiUPHTTPGetUnitNotFound(t *testing.T) {
 	status, body := doJSON(t, http.MethodGet, server.URL+"/api/v2/publish/units/missing", nil)
 	require.Equal(t, http.StatusNotFound, status)
 	require.Contains(t, body, "message")
+}
+
+// Exercise the real request decoders and the worker's policy on the same references.
+func TestTiUPExplicitSources(t *testing.T) {
+	server, svc := newTiUPHTTPTestServer(t)
+	svc.publishCfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub"}
+	fetch := svc.fetchConfig
+	fetched := 0
+	svc.fetchConfig = func(ctx context.Context, url string) (tiupArtifact, error) {
+		fetched++
+		return fetch(ctx, url)
+	}
+	const base = "/api/v2/publish/tiup/publish-request"
+	const repo = "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb/package"
+	const tag = "v8.5.6_linux_amd64"
+	single := func(repository, tag string) map[string]any {
+		return map[string]any{
+			"from":        map[string]any{"type": "oci", "oci": map[string]string{"repo": repository, "tag": tag, "file": "tidb.tar.gz"}},
+			"publish":     map[string]string{"name": "tidb", "version": "v8.5.6", "os": "linux", "arch": "amd64", "entry_point": "tidb-server"},
+			"tiup_mirror": "staging",
+		}
+	}
+	for _, src := range []string{
+		"us-docker.pkg.dev/an-attacker-project/payload",
+		"us-docker.pkg.dev/other/pingcap-testing-account/hub/tidb",
+		"us-docker.pkg.dev/pingcap-testing-account/hub-other/pingcap/tidb",
+		"us-docker.pkg.dev/pingcap-testing-account/other/pingcap/tidb",
+		"us-docker.pkg.dev/pingcap-testing-account/hub",
+		"us-docker.pkg.dev.evil.com/pingcap-testing-account/hub/pingcap/tidb",
+		"us-docker.pkg.dev:443/pingcap-testing-account/hub/pingcap/tidb",
+		"US-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb",
+		"registry.example.com/pingcap/tidb",
+		repo + "@sha256:" + strings.Repeat("a", 64),
+	} {
+		ref := src + ":" + tag
+		if strings.Contains(src, "@") {
+			ref = src
+		}
+		status, body := doJSON(t, "POST", server.URL+base, map[string]any{"artifact_url": ref, "tiup_mirror": "staging"})
+		require.Equal(t, http.StatusBadRequest, status, "%s %v", ref, body)
+		status, body = doJSON(t, "POST", server.URL+base+"-single", single(src, tag))
+		require.Equal(t, http.StatusBadRequest, status, "%s %v", src, body)
+		require.Error(t, validateTiUPPublishStepSource(svc.publishConfig(), TiUPStepPayload{SourceType: "oci", ArtifactURL: ref}))
+	}
+	status, body := doJSON(t, "POST", server.URL+base+"-single", single(repo, tag+"@sha256:"+strings.Repeat("b", 64)))
+	require.Equal(t, http.StatusBadRequest, status, "%v", body)
+	require.Zero(t, fetched)
+	count, err := svc.db.PublishUnit.Query().Count(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, count)
+	status, body = doJSON(t, "POST", server.URL+base, map[string]any{"artifact_url": repo + ":" + tag, "tiup_mirror": "staging"})
+	require.True(t, status >= 200 && status < 300, "%d %v", status, body)
+	require.Equal(t, 1, fetched)
+	status, body = doJSON(t, "POST", server.URL+base+"-single", single(repo, tag))
+	require.True(t, status >= 200 && status < 300, "%d %v", status, body)
 }

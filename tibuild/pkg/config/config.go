@@ -209,7 +209,7 @@ type DevBuild struct {
 type Tidbcloud struct {
 	// KernelImageAllowedRepositories lists the repositories a kernel-image sync
 	// may name, as "host/path" with an optional "/*" suffix (for example
-	// "hub.pingcap.net/pingcap/*"). The ops platform pulls whatever repository
+	// "registry.example.com/pingcap/*"). The ops platform pulls whatever repository
 	// it is given, so an unset list rejects every sync rather than allowing any
 	// registry. Hot-reloadable.
 	KernelImageAllowedRepositories []string `yaml:"kernel_image_allowed_repositories,omitempty" json:"kernel_image_allowed_repositories,omitempty"`
@@ -252,18 +252,9 @@ type Publish struct {
 	// PingCAP-QE/artifacts), mounted by the deployment. The rules are reloaded
 	// when the file changes, so a Flux sync takes effect without a restart.
 	DeliveryConfigPath string `yaml:"delivery_config_path,omitempty" json:"delivery_config_path,omitempty"`
-	// OCISourceAllowedHosts is the registry-host allowlist for a TiUP publish
-	// source that is an OCI reference (`artifact_url` of
-	// POST /publish/tiup/publish-request).
-	//
-	// Pinning a tag or digest fixes *what* is published, not *where it is read
-	// from*: the worker pulls the artifact with its own registry credentials, so
-	// an unvalidated host is a fetch primitive against any registry the process
-	// can reach. The list therefore fails closed — unset rejects every OCI
-	// source.
-	//
-	// Entries are registry hosts ("hub.pingcap.net"); a leading "*." also allows
-	// subdomains. Matching is case-insensitive.
+	// OCISourceAllowedHosts lists registry hosts or repository roots.
+	// Match whole path segments. Google Artifact Registry requires a
+	// literal host/project/repository. Empty disables explicit OCI sources.
 	OCISourceAllowedHosts []string `yaml:"oci_source_allowed_hosts,omitempty" json:"oci_source_allowed_hosts,omitempty"`
 
 	// Targets restricts which publish targets this worker claims, for example

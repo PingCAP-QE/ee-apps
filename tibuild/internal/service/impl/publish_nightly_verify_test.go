@@ -220,7 +220,7 @@ func nightlyRowWithFileDigest(t *testing.T, svc *publishsrvc, key desiredKey, ve
 	payload := TiUPStepPayload{
 		Mirror:         strings.TrimPrefix(key.Target, "tiup-"),
 		MirrorURL:      "http://tiup.pingcap.net:8987",
-		ArtifactURL:    "hub.pingcap.net/pingcap/pd/package:master_linux_amd64",
+		ArtifactURL:    "registry.example.com/pingcap/pd/package:master_linux_amd64",
 		Digest:         "sha256:manifest",
 		FileDigest:     fileDigest,
 		Nightly:        true,

@@ -43,7 +43,7 @@ func newTidbcloudTestService(t *testing.T, ops *OpsConfig, tps *TestPlatformsCon
 	// to name the repositories its cases use.
 	cfg.Tidbcloud.KernelImageAllowedRepositories = []string{
 		"us.gcr.io/pingcap-public/tidbx/*",
-		"hub.pingcap.net/*",
+		"registry.example.com/*",
 		"example.com/*",
 	}
 

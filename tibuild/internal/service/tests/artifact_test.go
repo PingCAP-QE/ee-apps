@@ -177,7 +177,7 @@ func TestSyncImage_Validation(t *testing.T) {
 
 	t.Run("rules enforced from config", func(t *testing.T) {
 		svc, _ := newArtifact(t, func(cfg *config.Service) {
-			cfg.ImageSync.SourceRegx = `^hub\.pingcap\.net/(pingcap|tikv)/[\w-/]+:v\d+\.\d+\.\d+-\d{8,}.*$`
+			cfg.ImageSync.SourceRegx = `^registry\.example\.com/(pingcap|tikv)/[\w-/]+:v\d+\.\d+\.\d+-\d{8,}.*$`
 			cfg.ImageSync.TargetRegx = `^((docker\.io/)?pingcap/[\w-]+|gcr\.io/pingcap-public/dbaas/[\w-]+):v\d+\.\d+\.\d+-\d{8,}.*$`
 		})
 
@@ -192,7 +192,7 @@ func TestSyncImage_Validation(t *testing.T) {
 		assert.Contains(t, httpErr.Message, "source image not valid")
 
 		_, err = svc.SyncImage(context.Background(), &artifact.ImageSyncRequest{
-			Source: "hub.pingcap.net/pingcap/tidb:v6.5.0-20240101000000",
+			Source: "registry.example.com/pingcap/tidb:v6.5.0-20240101000000",
 			Target: "docker.io/library/alpine:latest",
 		})
 		require.Error(t, err)
@@ -202,7 +202,7 @@ func TestSyncImage_Validation(t *testing.T) {
 		assert.Contains(t, httpErr.Message, "target image not valid")
 
 		resp, err := svc.SyncImage(context.Background(), &artifact.ImageSyncRequest{
-			Source: "hub.pingcap.net/pingcap/tidb:v6.5.0-20240101000000",
+			Source: "registry.example.com/pingcap/tidb:v6.5.0-20240101000000",
 			Target: "pingcap/tidb:v6.5.0-20240101000000",
 		})
 		assert.NoError(t, err)
@@ -244,7 +244,7 @@ func TestSyncImage_ConfigHotReload(t *testing.T) {
 	assert.Contains(t, disabled.Message, "image sync is disabled")
 
 	// Update the config file on disk and trigger a reload.
-	writeConfig(storeBlock + "image_sync:\n  source_regx: \"^hub\\\\.pingcap\\\\.net/\"\n  target_regx: \"^pingcap/\"\n")
+	writeConfig(storeBlock + "image_sync:\n  source_regx: \"^registry\\\\.example\\\\.com/\"\n  target_regx: \"^pingcap/\"\n")
 	require.Equal(t, config.ReloadSuccess, cfg.Reload().Result)
 
 	// New rules are enforced after reload.
