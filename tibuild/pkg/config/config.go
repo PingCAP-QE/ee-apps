@@ -123,6 +123,9 @@ type Authorization struct {
 	// "*@domain" patterns. An empty list allows nobody, so the check is
 	// fail-closed.
 	AllowPrincipals []string `yaml:"allow_principals,omitempty" json:"allow_principals,omitempty"`
+	// AllowRoutes restricts verified service accounts to exact mutation patterns.
+	// A scoped account takes precedence over any broad AllowPrincipals match.
+	AllowRoutes map[string][]string `yaml:"allow_routes,omitempty" json:"allow_routes,omitempty"`
 }
 
 // Validate refuses an authorization block that cannot be enforced.
@@ -143,6 +146,20 @@ func (a Authorization) Validate() error {
 		}
 		if strings.Trim(trimmed, "*") == "" {
 			return fmt.Errorf("authorization.allow_principals[%d] = %q matches every principal; list the addresses, or scope a pattern such as \"*@pingcap.com\"", i, pattern)
+		}
+	}
+	for account, routes := range a.AllowRoutes {
+		parts := strings.Split(account, ":")
+		if len(parts) != 3 || parts[0] != "serviceaccount" || parts[1] == "" || parts[2] == "" ||
+			strings.ToLower(account) != account || strings.ContainsAny(account, " *\t\r\n") || len(routes) == 0 {
+			return fmt.Errorf("authorization.allow_routes: invalid service account or empty routes for %q", account)
+		}
+		for _, route := range routes {
+			method, path, _ := strings.Cut(route, " ")
+			if (method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE") ||
+				!strings.HasPrefix(path, "/api/v2/") || strings.ContainsAny(path, " *?#{}%\t\r\n") {
+				return fmt.Errorf("authorization.allow_routes: expected exact mutation route, got %q", route)
+			}
 		}
 	}
 	return nil
