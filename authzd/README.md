@@ -7,7 +7,7 @@ own the production registry, which describes their Gateway routes and checks.
 ## Service
 
 `cmd/authzd` serves Envoy's `envoy.service.auth.v3.Authorization/Check` gRPC
-API on port `9002`. It takes the route ID and credential mode from Envoy
+API over mutual TLS only. It takes the route ID and credential mode from Envoy
 context extensions named `route_id` and `identity_mode`; it does not infer
 route identity from client headers. Each credential mode selects its own
 configured token header, JWKS endpoint, issuer, audience, and canonical
@@ -18,12 +18,12 @@ route configuration may provide a trusted `upstream_path` context extension as
 the rewritten candidate. The Gateway configuration that provides these values
 still requires versioned render and runtime verification before use.
 
-The health and metrics HTTP listener defaults to `127.0.0.1:9003` and serves
+The private HTTP listener (`AUTHZD_PRIVATE_ADDR`) defaults to `127.0.0.1:9003` and serves
 `/healthz`, `/readyz`, and `/metrics`. Keep this listener private when changing
 its address. Audit output is structured JSON on stdout and contains decision
 metadata only; raw authorization headers and tokens are not recorded.
 
-The service requires these environment variables:
+Set the following environment variables and the five [gRPC mTLS settings](#grpc-mtls).
 
 ```sh
 AUTHZD_REGISTRY_PATH=/etc/authzd/registry.json
@@ -49,8 +49,6 @@ never get guessed. Do not enforce dynamic resource rules until a read-only,
 authoritative ownership resolver is implemented and verified. This service
 version resolves path and query IDs only; it does not parse request bodies, so
 body-based rules such as the sample create policy remain observe-only.
-`AUTHZD_GRPC_ADDR` defaults to `:9002`; `AUTHZD_PRIVATE_ADDR` defaults to
-`127.0.0.1:9003`.
 
 Principal prefixes must be OpenFGA-safe: an identifier may not contain `:` after
 the type prefix, so issuers appear as a short token (`user:google/sub/<sub>`,
@@ -102,26 +100,24 @@ Envoy route can only be reached through the verified Gateway.
 An optional `ContextPolicyEvaluator` hook accepts normalized, verified
 attributes for future ABAC rules; no OPA implementation is installed.
 
-### Optional gRPC mTLS listener
+### gRPC mTLS
 
-Leave all five settings unset for the existing plaintext deployment. During a
-staged rollout, set them together to serve the same authorization checks on
-a separate mTLS port. For the GKE deployment use the following values.
+All five settings are required. The service ignores the retired
+`AUTHZD_GRPC_ADDR` variable. GKE uses the following values.
 
 ```sh
 AUTHZD_GRPC_MTLS_ADDR=:9004
-AUTHZD_GRPC_MTLS_CERT_FILE=/etc/authzd/server/tls.crt
-AUTHZD_GRPC_MTLS_KEY_FILE=/etc/authzd/server/tls.key
-AUTHZD_GRPC_MTLS_CLIENT_CA_FILE=/etc/authzd/trust/ca.crt
+AUTHZD_GRPC_MTLS_CERT_FILE=/var/run/authzd/server/tls.crt
+AUTHZD_GRPC_MTLS_KEY_FILE=/var/run/authzd/server/tls.key
+AUTHZD_GRPC_MTLS_CLIENT_CA_FILE=/var/run/authzd/trust/ca.crt
 AUTHZD_GRPC_MTLS_CLIENT_DNS=eg-internal-authzd-client.infra.svc
 ```
 
 Mount the `authzd-server-tls` Secret and `authzd-ca` ConfigMap as read-only
 directories at the paths above. Keep the `eg-internal-authzd-client` key
 with Envoy. Point the dedicated Service port `9002` at container port
-`9004` and have Envoy verify `authzd-mtls.ee-authz.svc`. Restrict both
-listeners to the intended gateway pods. The original plaintext port stays
-active and should be removed from network access after migration.
+`9004` and have Envoy verify `authzd-mtls.ee-authz.svc`. Restrict gRPC
+ingress to the intended gateway pods.
 
 The server requires a trusted client chain, a single exact DNS SAN and
 explicit client-only EKU. Wildcards and common names cannot supply the
