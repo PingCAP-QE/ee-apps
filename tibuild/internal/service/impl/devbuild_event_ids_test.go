@@ -18,7 +18,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
+	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/schema"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 )
 
 func TestEventIDWriteRetry(t *testing.T) {
@@ -79,7 +81,7 @@ func TestSaveEventIDsAfterLostCommitResponse(t *testing.T) {
 	db.DevBuild.Use(loseStoreMutationResponse)
 	request, cancel := context.WithCancel(ctx)
 	cancel() // The listener already accepted the event.
-	got, err := s.saveEventIDs(request, row.ID, []string{"accepted"}, false)
+	got, err := s.saveEventIDs(request, row, []string{"accepted"}, false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"accepted"}, got.TektonStatus.TriggersEventIds)
 }
@@ -91,14 +93,109 @@ func TestEventIDWritersPreserveNewerState(t *testing.T) {
 		SetCreatedAt(time.Now().Add(-time.Minute)).SaveX(ctx)
 	logger := zerolog.Nop()
 	s := devbuildsrvc{dbClient: db, logger: &logger}
-	current := schema.TektonStatus{TriggersEventIds: []string{"original"}, Pipelines: []schema.TektonPipeline{{Name: "running"}}}
+	current := schema.TektonStatus{TriggersEventIds: []string{"original"}, Pipelines: []schema.TektonPipelineRun{{Name: "running"}}}
 	// Keep the timestamp identical to exercise the extra guard on a stale read.
 	row.Update().SetUpdatedAt(row.UpdatedAt).SetTektonStatus(current).ExecX(ctx)
-	saved, err := s.saveEventIDs(ctx, row.ID, []string{"late"}, false)
+	saved, err := s.saveEventIDs(ctx, row, []string{"late"}, false)
 	require.NoError(t, err)
 	require.Equal(t, current, saved.TektonStatus)
 	require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{annotatedRun(row, "amd64", "late")}))
 	require.Equal(t, current, db.DevBuild.GetX(ctx, row.ID).TektonStatus)
+}
+
+func TestSaveEventIDsAfterPartialRecovery(t *testing.T) {
+	ctx := t.Context()
+	db := serverlessTestDB(t)
+	logger := zerolog.Nop()
+	s := devbuildsrvc{dbClient: db, logger: &logger}
+	for _, tc := range []struct {
+		name   string
+		ids    []string
+		failed bool
+		want   string
+	}{
+		{"both accepted", []string{"amd", "arm"}, false, "PROCESSING"},
+		{"second rejected", []string{"amd"}, true, "FAILURE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := db.DevBuild.Create().SetPlatform("linux").SetScenario(entdevbuild.ScenarioRefresh).SaveX(ctx)
+			// Recovery discovers the first run while dispatch waits for the second receipt.
+			require.NoError(t, s.updateBuildFromPipelineRuns(ctx, db.DevBuild.GetX(ctx, row.ID), []tknv1.PipelineRun{annotatedRun(row, "amd64", "amd")}))
+			_, err := s.saveEventIDs(ctx, row, tc.ids, tc.failed)
+			require.NoError(t, err)
+			got := db.DevBuild.GetX(ctx, row.ID)
+			require.Equal(t, tc.want, got.Status)
+			require.Equal(t, tc.ids, got.TektonStatus.TriggersEventIds)
+			require.Len(t, got.TektonStatus.Pipelines, 1)
+			if tc.failed {
+				require.Contains(t, got.ErrMsg, "did not accept")
+			}
+		})
+	}
+}
+
+func TestReconcileUnchangedRunSkipsWrite(t *testing.T) {
+	ctx := t.Context()
+	db := serverlessTestDB(t)
+	logger := zerolog.Nop()
+	s := devbuildsrvc{dbClient: db, logger: &logger}
+	// Kubernetes decodes timestamps in time.Local. A zero-offset local time
+	// round-trips through the stored JSON as UTC, even on a non-UTC test host.
+	start := time.Now().Truncate(time.Second).In(time.FixedZone("local", 0))
+	row := db.DevBuild.Create().SetPlatform("linux").SaveX(ctx)
+	run := annotatedRun(&ent.DevBuild{CreatedAt: start}, "amd64", "amd")
+	for range 3 {
+		require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{run}))
+		row = db.DevBuild.GetX(ctx, row.ID)
+		require.Equal(t, 1, row.TektonStatus.Revision)
+	}
+	require.Equal(t, "PROCESSING", row.Status)
+}
+
+func TestReconcileRejectsStaleProgress(t *testing.T) {
+	ctx := t.Context()
+	db := serverlessTestDB(t)
+	logger := zerolog.Nop()
+	s := devbuildsrvc{dbClient: db, logger: &logger}
+	row := db.DevBuild.Create().SetPlatform("linux").SetStatus("PROCESSING").
+		SetTektonStatus(schema.TektonStatus{TriggersEventIds: []string{"amd"}}).SaveX(ctx)
+	row = db.DevBuild.GetX(ctx, row.ID)
+	amd := annotatedRun(row, "amd64", "amd")
+	arm := annotatedRun(row, "arm64", "arm")
+	running := reconcileTestPipelineRun("arm64", row.CreatedAt)
+	running.Labels = arm.Labels
+	for _, runs := range [][]tknv1.PipelineRun{{amd}, {running}, {arm}} {
+		require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, runs))
+		// Both replicas see the same second, even when the status is still PROCESSING.
+		current := row.Update().SetUpdatedAt(row.UpdatedAt).SaveX(ctx)
+		require.Greater(t, current.TektonStatus.Revision, row.TektonStatus.Revision)
+		stale := reconcileTestPipelineRun("amd64", row.CreatedAt)
+		require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{stale}))
+		got := db.DevBuild.GetX(ctx, row.ID)
+		require.Equal(t, current.TektonStatus, got.TektonStatus)
+		require.Equal(t, current.Status, got.Status)
+		row = current
+	}
+	require.Equal(t, "SUCCESS", row.Status)
+}
+
+func TestReconcileSkipsDryRun(t *testing.T) {
+	ctx := t.Context()
+	env := newAllowlistTestEnv(t, []string{"pingcap/tidb"}, nil)
+	_, err := env.service.Create(ctx, &devbuild.CreatePayload{
+		Dryrun: true, CreatedBy: new("test@example.com"),
+		Request: &devbuild.DevBuildSpec{Product: "tidb", GitRef: "branch/master", Platform: LinuxAmd64},
+	})
+	require.NoError(t, err)
+	env.db.DevBuild.Query().OnlyX(ctx).Update().SetCreatedAt(time.Now().Add(-time.Minute)).ExecX(ctx)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Tekton request: %s", r.URL)
+	}))
+	defer server.Close()
+	env.service.dashboardAPIURL = server.URL
+	env.service.reconcilerSince = time.Hour
+	env.service.Reconcile(ctx)
+	require.Zero(t, env.events())
 }
 
 func annotatedRun(row *ent.DevBuild, arch, id string) tknv1.PipelineRun {
@@ -138,6 +235,14 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	}
 	row, other := create("linux"), create(LinuxAmd64)
 	amd, arm := annotatedRun(row, "amd64", "amd"), annotatedRun(row, "arm64", "arm")
+	amd.Status.Conditions[0].Reason = "CustomSuccess" // Only the condition determines success.
+	amd.Status.Results = []tknv1.PipelineRunResult{
+		{Name: "printed-version", Value: *tknv1.NewStructuredValues("v1")},
+		{Name: "pushed-binaries", Value: *tknv1.NewStructuredValues("oci: {repo: test/package, tag: amd}")},
+	}
+	arm.Status.Results = []tknv1.PipelineRunResult{
+		{Name: "pushed-images", Value: *tknv1.NewStructuredValues("images: [{repo: test/image, tag: arm}]")},
+	}
 	sibling := annotatedRun(other, "amd64", "other")
 	unrequested := annotatedRun(other, "arm64", "wrong-platform")
 	sibling.Status.Conditions[0].Status = "Unknown"
@@ -165,6 +270,11 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(metav1.PartialObjectMetadataList{Items: items})
 			return
 		}
+		// Tekton has pruned the first run by the time the second is visible.
+		if scans.Load() >= 3 && selector == eventIDLabel+"=amd" {
+			_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{})
+			return
+		}
 		for _, run := range []tknv1.PipelineRun{amd, arm, sibling} {
 			if selector == "triggers.tekton.dev/triggers-eventid="+run.Labels["triggers.tekton.dev/triggers-eventid"] {
 				_ = json.NewEncoder(w).Encode(tknv1.PipelineRunList{Items: []tknv1.PipelineRun{run}})
@@ -182,6 +292,8 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	partial := db.DevBuild.GetX(ctx, row.ID)
 	require.Equal(t, "PROCESSING", partial.Status)
 	require.Equal(t, []string{"amd"}, partial.TektonStatus.TriggersEventIds)
+	require.True(t, partial.TektonStatus.Pipelines[0].Condition.IsTrue())
+	require.Equal(t, "CustomSuccess", partial.TektonStatus.Pipelines[0].Condition.Reason)
 	require.Equal(t, []string{"other"}, db.DevBuild.GetX(ctx, other.ID).TektonStatus.TriggersEventIds)
 	s.Reconcile(ctx)
 	saved := db.DevBuild.GetX(ctx, row.ID)
@@ -189,9 +301,39 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	require.Equal(t, []string{"amd", "arm"}, saved.TektonStatus.TriggersEventIds)
 	require.Len(t, saved.TektonStatus.Pipelines, 2)
 	require.Equal(t, allowlistTestSHA, saved.BuildReport.GitHash)
+	require.Equal(t, "v1", saved.BuildReport.PrintedVersion)
+	require.Len(t, saved.BuildReport.Binaries, 1)
+	require.Equal(t, "amd", saved.BuildReport.Binaries[0].Tag)
+	require.Equal(t, []schema.ImageArtifact{{Platform: LinuxArm64, URL: "test/image:arm"}}, saved.BuildReport.Images)
 	require.False(t, saved.PipelineEndAt.IsZero())
 	s.Reconcile(ctx)
 	require.EqualValues(t, 3, scans.Load(), "one metadata request per cycle, none after all receipts are known")
+}
+
+func TestReconcileHistoricalPipelineStatus(t *testing.T) {
+	// The first run has already been pruned and only its old JSON remains.
+	for _, tc := range []struct{ status, want string }{
+		{"Succeeded", "SUCCESS"}, {"Completed", "SUCCESS"}, {"True", "SUCCESS"},
+		{"Failed", "FAILURE"}, {"PipelineRunTimeout", "FAILURE"}, {"False", "FAILURE"},
+		{"Running", "PROCESSING"}, {"Unrecognized", "PROCESSING"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			row := &ent.DevBuild{Platform: "linux"}
+			old := fmt.Sprintf(`{"pipelines":[{"name":"old","platform":"linux/amd64","status":%q}]}`, tc.status)
+			require.NoError(t, json.Unmarshal([]byte(old), &row.TektonStatus))
+			arm := annotatedRun(row, "arm64", "arm")
+			arm.Status.Conditions[0].Reason = "Succeeded"
+			row.TektonStatus = buildTektonStatus([]tknv1.PipelineRun{arm}, row.TektonStatus, "")
+			require.Equal(t, tc.want, determineBuildStatus(row, row.TektonStatus.Pipelines))
+
+			api := transformTektonStatus(row.TektonStatus)
+			card := buildNotificationInfo(row)
+			for i, display := range []string{tc.status, "Succeeded"} {
+				require.Equal(t, display, string(api.Pipelines[i].Status))
+				require.Equal(t, display, card.PipelineRuns[i].Status)
+			}
+		})
+	}
 }
 
 func TestEventRecoveryMatchesContext(t *testing.T) {
@@ -252,8 +394,8 @@ func TestEventIDSharedAcrossPipelineRuns(t *testing.T) {
 	require.Equal(t, []string{"shared"}, index.forBuild(row))
 	index[runKey{row.ID, DarwinArm64}] = "unexpected"
 	require.Empty(t, index.forBuild(row), "an all-platform build cannot have two event IDs")
-	require.Equal(t, "SUCCESS", determineBuildStatus(row, runs))
 	status := buildTektonStatus(runs, schema.TektonStatus{}, "")
+	require.Equal(t, "SUCCESS", determineBuildStatus(row, status.Pipelines))
 	require.Equal(t, []string{"shared"}, status.TriggersEventIds)
 	require.Len(t, status.Pipelines, 4)
 	require.Equal(t, status, buildTektonStatus(runs, status, ""))

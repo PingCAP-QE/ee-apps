@@ -107,9 +107,13 @@ func TestCompletionWaitsForAllRequestedPlatforms(t *testing.T) {
 	run := func(platform string) tknv1.PipelineRun {
 		os, arch, _ := strings.Cut(platform, "/")
 		var pr tknv1.PipelineRun
+		pr.Name = os + "-" + arch
 		pr.Spec.Params = tknv1.Params{{Name: "os", Value: *tknv1.NewStructuredValues(os)}, {Name: "arch", Value: *tknv1.NewStructuredValues(arch)}}
 		pr.Status.Conditions = append(pr.Status.Conditions, knative.Condition{Type: knative.ConditionSucceeded, Status: "True"})
 		return pr
+	}
+	pipelines := func(runs ...tknv1.PipelineRun) []schema.TektonPipelineRun {
+		return buildTektonStatus(runs, schema.TektonStatus{}, "").Pipelines
 	}
 	am, ar, dm, dr := run(LinuxAmd64), run(LinuxArm64), run(DarwinAmd64), run(DarwinArm64)
 	for _, product := range []string{"tidb-cse", "pd", "tidb"} {
@@ -129,7 +133,7 @@ func TestCompletionWaitsForAllRequestedPlatforms(t *testing.T) {
 			{"all complete", "all", "SUCCESS", []tknv1.PipelineRun{am, ar, dm, dr}},
 		} {
 			t.Run(product+"/"+tc.name, func(t *testing.T) {
-				require.Equal(t, tc.want, determineBuildStatus(&ent.DevBuild{Product: product, Platform: tc.platform}, tc.runs))
+				require.Equal(t, tc.want, determineBuildStatus(&ent.DevBuild{Product: product, Platform: tc.platform}, pipelines(tc.runs...)))
 			})
 		}
 	}
@@ -140,10 +144,10 @@ func TestCompletionWaitsForAllRequestedPlatforms(t *testing.T) {
 		{{Name: "pushed-binaries", Value: *tknv1.NewStructuredValues(`"{}"`)}},
 	} {
 		am.Status.Results = results
-		require.Equal(t, "SUCCESS", determineBuildStatus(&ent.DevBuild{Platform: LinuxAmd64}, []tknv1.PipelineRun{am}))
+		require.Equal(t, "SUCCESS", determineBuildStatus(&ent.DevBuild{Platform: LinuxAmd64}, pipelines(am)))
 	}
 	am.Status.Conditions[0].Status = "False"
-	require.Equal(t, "FAILURE", determineBuildStatus(&ent.DevBuild{Platform: "linux"}, []tknv1.PipelineRun{am}))
+	require.Equal(t, "FAILURE", determineBuildStatus(&ent.DevBuild{Platform: "linux"}, pipelines(am)))
 }
 
 func serverlessTestDB(t *testing.T) *ent.Client {

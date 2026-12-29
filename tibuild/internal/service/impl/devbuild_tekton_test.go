@@ -101,6 +101,12 @@ func TestExtractArtifactsFromResults_MultiArch(t *testing.T) {
 	require.Equal(t, "us-docker.pkg.dev/pingcap-testing-account/hotfix/pingcap/tidb/images/br:v8.5.7-20260819-5bc0f93", images[3].URL)
 }
 
+func buildBuildReport(runs []tknv1.PipelineRun) *schema.BuildReport {
+	status := buildTektonStatus(runs, schema.TektonStatus{}, "")
+	report := buildReportFromPipelines(schema.BuildReport{}, status.Pipelines, runs)
+	return &report
+}
+
 func TestBuildBuildReport_MultiArch(t *testing.T) {
 	pr := tknv1.PipelineRun{
 		ObjectMeta: metav1.ObjectMeta{Name: "bp-tidb-release-linux-amd64-4hkrr"},
@@ -354,7 +360,7 @@ func TestTransformBuildReportPriorities(t *testing.T) {
 			Platform: e.platform, URL: repo + ":" + e.tag,
 		})
 	}
-	record.TektonStatus.Pipelines = []schema.TektonPipeline{{URL: "https://example.org/a"}, {}, {URL: "https://example.org/b"}}
+	record.TektonStatus.Pipelines = []schema.TektonPipelineRun{{URL: "https://example.org/a"}, {}, {URL: "https://example.org/b"}}
 	status := transformDevBuild(record).Status
 	require.Equal(t, []string{"https://example.org/a", "https://example.org/b"}, status.PipelineViewURLs)
 	require.Len(t, status.BuildReport.Images, len(want))
