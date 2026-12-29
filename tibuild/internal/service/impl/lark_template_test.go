@@ -136,12 +136,12 @@ func TestNewLarkCardJSON(t *testing.T) {
 				GithubRepo: "pingcap/tidb",
 				GitSha:     "a1b2c3d4e5f6g7h8i9j0",
 				Images: []ImageInfo{
-					{Platform: "linux/amd64", URL: "hub.pingcap.net/tidb/v8.5.0:amd64"},
-					{Platform: "linux/arm64", URL: "hub.pingcap.net/tidb/v8.5.0:arm64"},
+					{Platform: "linux/amd64", URL: "registry.example.com/tidb/v8.5.0:amd64"},
+					{Platform: "linux/arm64", URL: "registry.example.com/tidb/v8.5.0:arm64"},
 				},
 				Binaries: []BinaryInfo{
-					{OciReference: "hub.pingcap.net/devbuild/tidb:v8.5.0-a1b2c3d4/tidb-server-linux-amd64.tar.gz"},
-					{OciReference: "hub.pingcap.net/devbuild/tidb:v8.5.0-a1b2c3d4/tidb-server-linux-arm64.tar.gz"},
+					{OciReference: "registry.example.com/devbuild/tidb:v8.5.0-a1b2c3d4/tidb-server-linux-amd64.tar.gz"},
+					{OciReference: "registry.example.com/devbuild/tidb:v8.5.0-a1b2c3d4/tidb-server-linux-arm64.tar.gz"},
 				},
 			},
 		},

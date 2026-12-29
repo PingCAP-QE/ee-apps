@@ -145,7 +145,7 @@ func TestTiUPHTTPGetUnitNotFound(t *testing.T) {
 // Exercise the real request decoders and the worker's policy on the same references.
 func TestTiUPExplicitSources(t *testing.T) {
 	server, svc := newTiUPHTTPTestServer(t)
-	svc.publishCfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "hub.pingcap.net/pingcap"}
+	svc.publishCfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub"}
 	fetch := svc.fetchConfig
 	fetched := 0
 	svc.fetchConfig = func(ctx context.Context, url string) (tiupArtifact, error) {
@@ -171,7 +171,7 @@ func TestTiUPExplicitSources(t *testing.T) {
 		"us-docker.pkg.dev.evil.com/pingcap-testing-account/hub/pingcap/tidb",
 		"us-docker.pkg.dev:443/pingcap-testing-account/hub/pingcap/tidb",
 		"US-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb",
-		"hub.pingcap.net/pingcap-other/tidb",
+		"registry.example.com/pingcap/tidb",
 		repo + "@sha256:" + strings.Repeat("a", 64),
 	} {
 		ref := src + ":" + tag
@@ -193,6 +193,6 @@ func TestTiUPExplicitSources(t *testing.T) {
 	status, body = doJSON(t, "POST", server.URL+base, map[string]any{"artifact_url": repo + ":" + tag, "tiup_mirror": "staging"})
 	require.True(t, status >= 200 && status < 300, "%d %v", status, body)
 	require.Equal(t, 1, fetched)
-	status, body = doJSON(t, "POST", server.URL+base+"-single", single("hub.pingcap.net/pingcap/tidb", tag))
+	status, body = doJSON(t, "POST", server.URL+base+"-single", single(repo, tag))
 	require.True(t, status >= 200 && status < 300, "%d %v", status, body)
 }

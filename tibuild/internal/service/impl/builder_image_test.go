@@ -11,7 +11,7 @@ import (
 func TestValidateBuilderImage(t *testing.T) {
 	configured := []string{
 		"ghcr.io/pingcap-qe",
-		"hub.pingcap.net/pingcap/",
+		"registry.example.com/pingcap/",
 		"us-docker.pkg.dev/pingcap-testing-account",
 	}
 
@@ -73,7 +73,7 @@ func TestValidateBuilderImage(t *testing.T) {
 			"ghcr.io/pingcap-qe/cd/utils/release:anything",
 			"ghcr.io/pingcap-qe/cd/utils/release@sha256:0a8970b3866031092bc9dcf5ff14e0101c6cc204b624ca4cddaafdda31807985",
 			// The configured entry may carry a trailing slash.
-			"hub.pingcap.net/pingcap/pingcap-base:v1",
+			"registry.example.com/pingcap/pingcap-base:v1",
 			"us-docker.pkg.dev/pingcap-testing-account/ghcr-remote/tektoncd/pipeline/sidecarlogresults@sha256:4e2567d980cf1768423f51d053fdaeb2656ab8a07fad769ce3311f8e20f1ecab",
 		} {
 			require.NoError(t, validateBuilderImage(configured, image), "image %q should be accepted", image)

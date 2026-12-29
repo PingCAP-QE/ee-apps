@@ -30,7 +30,7 @@ func newLeaseTestService(t *testing.T, db *ent.Client, workerCfg config.Worker) 
 func createLeaseTestTask(t *testing.T, db *ent.Client, targetKey, status string) *ent.ImageSyncTask {
 	t.Helper()
 	create := db.ImageSyncTask.Create().
-		SetSource("hub.pingcap.net/pingcap/tidb:v1.0.0-20260101").
+		SetSource("registry.example.com/pingcap/tidb:v1.0.0-20260101").
 		SetTarget("docker.io/pingcap/tidb:v1.0.0-20260101").
 		SetStatus(status)
 	if targetKey != "" {

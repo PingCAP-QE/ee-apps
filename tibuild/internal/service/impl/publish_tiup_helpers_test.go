@@ -28,7 +28,7 @@ func newFlowTestService(t *testing.T) (*publishsrvc, *time.Time) {
 	// its cases read from.
 	svc := newPublishService(&logger, serverlessTestDB(t), &config.Service{
 		Publish: config.Publish{
-			OCISourceAllowedHosts: []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "hub.pingcap.net", "docker.io"},
+			OCISourceAllowedHosts: []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "docker.io"},
 		},
 	})
 	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)

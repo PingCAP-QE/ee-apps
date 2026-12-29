@@ -21,7 +21,7 @@ func newTiUPServiceForTest(t *testing.T, cfg config.Publish) *publishsrvc {
 	// The OCI publish source fails closed; cases here are about the planner, so
 	// the fixture allows the registries its golden artifacts live in.
 	if len(cfg.OCISourceAllowedHosts) == 0 {
-		cfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "hub.pingcap.net", "docker.io"}
+		cfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "docker.io"}
 	}
 	svc.publishCfg = cfg
 	cases := loadGoldenCases(t)
@@ -142,7 +142,7 @@ func TestRequestToPublishSingleMirrorWithVersionOverride(t *testing.T) {
 // pulls the reference with its own credentials and publishes the bytes under
 // the mirror signing key, so the caller must not pick an arbitrary registry.
 func TestRequestToPublishSingleRefusesUnlistedOCIRegistry(t *testing.T) {
-	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"hub.pingcap.net"}})
+	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"registry.example.com"}})
 
 	repo, tag, file := "evil.example.com/pingcap/tidb", "v8.5.6", "tidb-v8.5.6-linux-amd64.tar.gz"
 	_, err := svc.RequestToPublishSingle(context.Background(), &publish.TiUPPublishRequest{
@@ -175,9 +175,9 @@ func TestRequestToPublishSingleRefusesUnlistedOCIRegistry(t *testing.T) {
 }
 
 func TestRequestToPublishSingleAcceptsListedOCIRegistry(t *testing.T) {
-	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"hub.pingcap.net"}})
+	svc := newTiUPServiceForTest(t, config.Publish{OCISourceAllowedHosts: []string{"registry.example.com"}})
 
-	repo, tag, file := "hub.pingcap.net/pingcap/tidb", "v8.5.6", "tidb-v8.5.6-linux-amd64.tar.gz"
+	repo, tag, file := "registry.example.com/pingcap/tidb", "v8.5.6", "tidb-v8.5.6-linux-amd64.tar.gz"
 	stepID, err := svc.RequestToPublishSingle(context.Background(), &publish.TiUPPublishRequest{
 		From: &publish.TiUPFrom{
 			Type: "oci",
@@ -198,7 +198,7 @@ func TestRequestToPublishSingleAcceptsListedOCIRegistry(t *testing.T) {
 	payload, err := decodeTiUPStepPayload(step.Payload)
 	require.NoError(t, err)
 	require.Equal(t, "oci", payload.SourceType)
-	require.Equal(t, "hub.pingcap.net/pingcap/tidb:v8.5.6", payload.ArtifactURL)
+	require.Equal(t, "registry.example.com/pingcap/tidb:v8.5.6", payload.ArtifactURL)
 	require.Len(t, payload.Packages, 1)
 	require.Equal(t, file, payload.Packages[0].File)
 }

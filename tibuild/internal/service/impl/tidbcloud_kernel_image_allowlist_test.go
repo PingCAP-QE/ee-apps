@@ -16,14 +16,14 @@ func TestRepositoryAllowed(t *testing.T) {
 		repository string
 		expected   bool
 	}{
-		{"exact match", []string{"hub.pingcap.net/pingcap/tidb"}, "hub.pingcap.net/pingcap/tidb", true},
-		{"exact match is case insensitive", []string{"HUB.pingcap.net/pingcap/tidb"}, "hub.pingcap.net/pingcap/tidb", true},
-		{"prefix glob", []string{"hub.pingcap.net/pingcap/*"}, "hub.pingcap.net/pingcap/tikv", true},
-		{"prefix glob matches the bare prefix", []string{"hub.pingcap.net/pingcap/*"}, "hub.pingcap.net/pingcap", true},
-		{"prefix glob does not cross the separator", []string{"hub.pingcap.net/pingcap/*"}, "hub.pingcap.net/pingcapx/tidb", false},
-		{"other host is refused", []string{"hub.pingcap.net/pingcap/*"}, "evil.example.com/pingcap/tidb", false},
-		{"empty list allows nothing", nil, "hub.pingcap.net/pingcap/tidb", false},
-		{"blank pattern is ignored", []string{"  "}, "hub.pingcap.net/pingcap/tidb", false},
+		{"exact match", []string{"registry.example.com/pingcap/tidb"}, "registry.example.com/pingcap/tidb", true},
+		{"exact match is case insensitive", []string{"REGISTRY.example.com/pingcap/tidb"}, "registry.example.com/pingcap/tidb", true},
+		{"prefix glob", []string{"registry.example.com/pingcap/*"}, "registry.example.com/pingcap/tikv", true},
+		{"prefix glob matches the bare prefix", []string{"registry.example.com/pingcap/*"}, "registry.example.com/pingcap", true},
+		{"prefix glob does not cross the separator", []string{"registry.example.com/pingcap/*"}, "registry.example.com/pingcapx/tidb", false},
+		{"other host is refused", []string{"registry.example.com/pingcap/*"}, "evil.example.com/pingcap/tidb", false},
+		{"empty list allows nothing", nil, "registry.example.com/pingcap/tidb", false},
+		{"blank pattern is ignored", []string{"  "}, "registry.example.com/pingcap/tidb", false},
 		{"empty repository is refused", []string{"*"}, "", false},
 	}
 	for _, tc := range tests {
@@ -42,7 +42,7 @@ func TestRequestSyncKernelImageRefusesRepositoryOutsideAllowlist(t *testing.T) {
 			"dev": {APIBaseURL: "http://127.0.0.1:1", APIKey: "dev-key"},
 		},
 	}, nil)
-	svc.kernelImageAllowedRepositories = []string{"hub.pingcap.net/pingcap/*"}
+	svc.kernelImageAllowedRepositories = []string{"registry.example.com/pingcap/*"}
 	svc.kernelImageMetaReader = func(_ context.Context, _ string) kernelImageMeta {
 		return kernelImageMeta{
 			Repo:      "pingcap/tidb",
@@ -64,7 +64,7 @@ func TestRequestSyncKernelImageAcceptsAllowlistedRepository(t *testing.T) {
 			"dev": {APIBaseURL: "http://127.0.0.1:1", APIKey: "dev-key"},
 		},
 	}, nil)
-	svc.kernelImageAllowedRepositories = []string{"hub.pingcap.net/pingcap/*"}
+	svc.kernelImageAllowedRepositories = []string{"registry.example.com/pingcap/*"}
 	svc.kernelImageMetaReader = func(_ context.Context, _ string) kernelImageMeta {
 		return kernelImageMeta{
 			Repo:      "pingcap/tidb",
@@ -77,7 +77,7 @@ func TestRequestSyncKernelImageAcceptsAllowlistedRepository(t *testing.T) {
 	// ops endpoint instead of the policy check.
 	_, err := svc.RequestSyncKernelImage(context.Background(), &tidbcloud.RequestSyncKernelImagePayload{
 		Stage:  "dev",
-		Images: []string{"hub.pingcap.net/pingcap/tidb:v8.5.4"},
+		Images: []string{"registry.example.com/pingcap/tidb:v8.5.4"},
 	})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "is not allowed")

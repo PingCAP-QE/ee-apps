@@ -209,7 +209,7 @@ type DevBuild struct {
 type Tidbcloud struct {
 	// KernelImageAllowedRepositories lists the repositories a kernel-image sync
 	// may name, as "host/path" with an optional "/*" suffix (for example
-	// "hub.pingcap.net/pingcap/*"). The ops platform pulls whatever repository
+	// "registry.example.com/pingcap/*"). The ops platform pulls whatever repository
 	// it is given, so an unset list rejects every sync rather than allowing any
 	// registry. Hot-reloadable.
 	KernelImageAllowedRepositories []string `yaml:"kernel_image_allowed_repositories,omitempty" json:"kernel_image_allowed_repositories,omitempty"`

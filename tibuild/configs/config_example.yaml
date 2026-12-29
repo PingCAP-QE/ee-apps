@@ -158,7 +158,7 @@ image_sync:
   # Validation regexes for source/target image references of a sync request.
   # Empty values disable validation for the corresponding field.
   # Hot-reloadable: changes take effect without a restart.
-  source_regx: '^(hub\.pingcap\.net|us-docker.pkg.dev/pingcap-testing-account/(hotfix|hub))/(pingcap|tikv)/[\w-/]+:v\d+\.\d+\.\d+-\d{8,}.*$'
+  source_regx: '^us-docker\.pkg\.dev/pingcap-testing-account/(hotfix|hub)/(pingcap|tikv)/[\w-/]+:v\d+\.\d+\.\d+-\d{8,}.*$'
   target_regx: '^((docker\.io/)?pingcap/[\w-]+|gcr\.io/pingcap-public/dbaas/[\w-]+):v\d+\.\d+\.\d+-\d{8,}.*$'
   # Worker polling interval for the async task queue (default: 10s).
   polling_rate: "10s"
@@ -250,7 +250,7 @@ publish:
 #   # "host/path/*". The ops platform pulls whatever it is handed, so an unset
 #   # list rejects every sync rather than allowing any registry.
 #   kernel_image_allowed_repositories:
-#     - "hub.pingcap.net/pingcap/*"
+#     - "registry.example.com/pingcap/*"
 
 # hotfix gates the hot-fix tag endpoints. Creating a tag writes into a
 # repository consumers release from, and the repository comes from the request,
@@ -264,6 +264,4 @@ publish:
 # repository root. A host alone cannot authorize a shared GAR registry.
 # publish:
 #   oci_source_allowed_hosts:
-#     - "hub.pingcap.net/pingcap"
-#     - "hub.pingcap.net/tikv"
 #     - "us-docker.pkg.dev/pingcap-testing-account/hub"

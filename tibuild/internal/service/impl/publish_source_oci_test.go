@@ -19,18 +19,18 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 	}{
 		{
 			name:    "an empty allowlist disables the source",
-			source:  "hub.pingcap.net/pingcap/tidb:v8.5.0",
+			source:  "registry.example.com/pingcap/tidb:v8.5.0",
 			wantErr: "oci publish sources are disabled",
 		},
 		{
 			name:    "an exact host passes",
-			allowed: []string{"hub.pingcap.net"},
-			source:  "hub.pingcap.net/pingcap/tidb:v8.5.0",
+			allowed: []string{"registry.example.com"},
+			source:  "registry.example.com/pingcap/tidb:v8.5.0",
 		},
 		{
 			name:    "caller digests cannot replace a tag",
-			allowed: []string{"HUB.pingcap.net"},
-			source:  "hub.pingcap.net/pingcap/tidb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			allowed: []string{"REGISTRY.example.com"},
+			source:  "registry.example.com/pingcap/tidb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			wantErr: "must use a tag",
 		},
 		{
@@ -58,7 +58,7 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 		},
 		{
 			name:    "another registry is refused",
-			allowed: []string{"hub.pingcap.net"},
+			allowed: []string{"registry.example.com"},
 			source:  "evil.example.com/pingcap/tidb:v8.5.0",
 			wantErr: "is not in publish.oci_source_allowed_hosts",
 		},
@@ -69,13 +69,13 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 		},
 		{
 			name:    "a URL is not an OCI reference",
-			allowed: []string{"hub.pingcap.net"},
-			source:  "https://hub.pingcap.net/pingcap/tidb:v8.5.0",
+			allowed: []string{"registry.example.com"},
+			source:  "https://registry.example.com/pingcap/tidb:v8.5.0",
 			wantErr: "must be an OCI reference",
 		},
 		{
 			name:    "an empty source is refused",
-			allowed: []string{"hub.pingcap.net"},
+			allowed: []string{"registry.example.com"},
 			source:  "  ",
 			wantErr: "artifact_url is required",
 		},
@@ -97,7 +97,7 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 // judged by the same policy its route applied when the request arrived.
 func TestValidateTiUPPublishStepSource(t *testing.T) {
 	cfg := config.Publish{
-		OCISourceAllowedHosts: []string{"hub.pingcap.net"},
+		OCISourceAllowedHosts: []string{"registry.example.com"},
 		HTTPSourceAllowedHosts: []string{
 			"builds.pingcap.net",
 		},
@@ -118,7 +118,7 @@ func TestValidateTiUPPublishStepSource(t *testing.T) {
 			name: "an allowed oci source passes",
 			payload: TiUPStepPayload{
 				SourceType:  "oci",
-				ArtifactURL: "hub.pingcap.net/pingcap/tidb:v8.5.6",
+				ArtifactURL: "registry.example.com/pingcap/tidb:v8.5.6",
 			},
 		},
 		{

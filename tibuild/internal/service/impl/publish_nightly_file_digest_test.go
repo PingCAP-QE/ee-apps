@@ -55,7 +55,7 @@ func TestLayerSHA256IndexesFilesByTitle(t *testing.T) {
 // the (constant) nightly version string.
 func TestEnqueueNightlyPlansRecordsFileDigest(t *testing.T) {
 	const (
-		artifact = "hub.pingcap.net/pingcap/pd/package:master_linux_amd64"
+		artifact = "registry.example.com/pingcap/pd/package:master_linux_amd64"
 		version  = "v9.0.0-beta.2.pre-nightly"
 		file     = "pd-v9.0.0-beta.2.pre-318-g96033a26b-linux-amd64.tar.gz"
 	)
