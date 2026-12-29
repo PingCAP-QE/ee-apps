@@ -93,7 +93,7 @@ func TestEventIDWritersPreserveNewerState(t *testing.T) {
 		SetCreatedAt(time.Now().Add(-time.Minute)).SaveX(ctx)
 	logger := zerolog.Nop()
 	s := devbuildsrvc{dbClient: db, logger: &logger}
-	current := schema.TektonStatus{TriggersEventIds: []string{"original"}, Pipelines: []schema.TektonPipeline{{Name: "running"}}}
+	current := schema.TektonStatus{TriggersEventIds: []string{"original"}, Pipelines: []schema.TektonPipelineRun{{Name: "running"}}}
 	// Keep the timestamp identical to exercise the extra guard on a stale read.
 	row.Update().SetUpdatedAt(row.UpdatedAt).SetTektonStatus(current).ExecX(ctx)
 	saved, err := s.saveEventIDs(ctx, row, []string{"late"}, false)
@@ -274,6 +274,8 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	partial := db.DevBuild.GetX(ctx, row.ID)
 	require.Equal(t, "PROCESSING", partial.Status)
 	require.Equal(t, []string{"amd"}, partial.TektonStatus.TriggersEventIds)
+	require.True(t, partial.TektonStatus.Pipelines[0].Condition.IsTrue())
+	require.Equal(t, "CustomSuccess", partial.TektonStatus.Pipelines[0].Condition.Reason)
 	require.Equal(t, []string{"other"}, db.DevBuild.GetX(ctx, other.ID).TektonStatus.TriggersEventIds)
 	s.Reconcile(ctx)
 	saved := db.DevBuild.GetX(ctx, row.ID)
@@ -288,6 +290,32 @@ func TestReconcileRecoversEventIDsAfterRestart(t *testing.T) {
 	require.False(t, saved.PipelineEndAt.IsZero())
 	s.Reconcile(ctx)
 	require.EqualValues(t, 3, scans.Load(), "one metadata request per cycle, none after all receipts are known")
+}
+
+func TestReconcileHistoricalPipelineStatus(t *testing.T) {
+	// The first run has already been pruned and only its old JSON remains.
+	for _, tc := range []struct{ status, want string }{
+		{"Succeeded", "SUCCESS"}, {"Completed", "SUCCESS"}, {"True", "SUCCESS"},
+		{"Failed", "FAILURE"}, {"PipelineRunTimeout", "FAILURE"}, {"False", "FAILURE"},
+		{"Running", "PROCESSING"}, {"Unrecognized", "PROCESSING"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			row := &ent.DevBuild{Platform: "linux"}
+			old := fmt.Sprintf(`{"pipelines":[{"name":"old","platform":"linux/amd64","status":%q}]}`, tc.status)
+			require.NoError(t, json.Unmarshal([]byte(old), &row.TektonStatus))
+			arm := annotatedRun(row, "arm64", "arm")
+			arm.Status.Conditions[0].Reason = "Succeeded"
+			row.TektonStatus = buildTektonStatus([]tknv1.PipelineRun{arm}, row.TektonStatus, "")
+			require.Equal(t, tc.want, determineBuildStatus(row, row.TektonStatus.Pipelines))
+
+			api := transformTektonStatus(row.TektonStatus)
+			card := buildNotificationInfo(row)
+			for i, display := range []string{tc.status, "Succeeded"} {
+				require.Equal(t, display, string(api.Pipelines[i].Status))
+				require.Equal(t, display, card.PipelineRuns[i].Status)
+			}
+		})
+	}
 }
 
 func TestEventRecoveryMatchesContext(t *testing.T) {

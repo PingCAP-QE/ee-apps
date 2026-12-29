@@ -360,7 +360,7 @@ func TestTransformBuildReportPriorities(t *testing.T) {
 			Platform: e.platform, URL: repo + ":" + e.tag,
 		})
 	}
-	record.TektonStatus.Pipelines = []schema.TektonPipeline{{URL: "https://example.org/a"}, {}, {URL: "https://example.org/b"}}
+	record.TektonStatus.Pipelines = []schema.TektonPipelineRun{{URL: "https://example.org/a"}, {}, {URL: "https://example.org/b"}}
 	status := transformDevBuild(record).Status
 	require.Equal(t, []string{"https://example.org/a", "https://example.org/b"}, status.PipelineViewURLs)
 	require.Len(t, status.BuildReport.Images, len(want))

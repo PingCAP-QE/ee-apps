@@ -112,7 +112,7 @@ func TestCompletionWaitsForAllRequestedPlatforms(t *testing.T) {
 		pr.Status.Conditions = append(pr.Status.Conditions, knative.Condition{Type: knative.ConditionSucceeded, Status: "True"})
 		return pr
 	}
-	pipelines := func(runs ...tknv1.PipelineRun) []schema.TektonPipeline {
+	pipelines := func(runs ...tknv1.PipelineRun) []schema.TektonPipelineRun {
 		return buildTektonStatus(runs, schema.TektonStatus{}, "").Pipelines
 	}
 	am, ar, dm, dr := run(LinuxAmd64), run(LinuxArm64), run(DarwinAmd64), run(DarwinArm64)
