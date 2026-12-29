@@ -46,8 +46,7 @@ func main() {
 		dbgF             = flag.Bool("debug", false, "Log request and response bodies")
 		configFile       = flag.String("config", "config.yaml", "Path to config file")
 		metricsAddr      = flag.String("metrics-addr", "", "Address for the /metrics endpoint, empty disables it")
-		clusterOnly      = flag.Bool("cluster-only", false, "Require TokenReview and allow_routes on the main HTTP listener")
-		gatewayBuildAddr = flag.String("gateway-build-addr", "", "Address for the Gateway listener behind authzd")
+		gatewayBuildAddr = flag.String("gateway-build-addr", "", "Gateway listener address behind authzd. When set, the main listener requires TokenReview and allow_routes for API requests")
 	)
 	flag.Parse()
 
@@ -300,7 +299,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, *gatewayBuildAddr, *clusterOnly, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, *gatewayBuildAddr, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	case "product":
@@ -325,7 +324,7 @@ func main() {
 			} else if u.Port() == "" {
 				u.Host = net.JoinHostPort(u.Host, "80")
 			}
-			handleHTTPServer(ctx, u, *gatewayBuildAddr, *clusterOnly, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
+			handleHTTPServer(ctx, u, *gatewayBuildAddr, artifactEndpoints, devbuildEndpoints, hotfixEndpoints, publishEndpoints, tidbcloudEndpoints, cfg.Get().IdentityHeaders, cfg.Get().Identity, func() config.Authorization { return cfg.Get().Authorization }, &wg, errc, *dbgF)
 		}
 
 	default:

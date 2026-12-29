@@ -114,3 +114,40 @@ func TestSplitListeners(t *testing.T) {
 		require.Equal(t, tc.want, res.StatusCode, "%s gateway=%t caller=%s", tc.route, tc.server == gateway, tc.bearer)
 	}
 }
+
+// A deployment with a Gateway address must fail closed even before the
+// first allow_routes revision arrives. Single-listener deployments can
+// continue to use their existing principal grants.
+func TestListenerPolicyWithoutRouteGrants(t *testing.T) {
+	const account = "serviceaccount:ci:builder"
+	credentials := identity.Credentials{ServiceAccount: callerCredentialFunc(func(context.Context, string) (identity.User, error) {
+		return identity.User{Email: account, Service: true}, nil
+	})}
+	policy := func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{account}} }
+	for _, tc := range []struct {
+		name  string
+		split bool
+		want  int
+	}{
+		{"single listener", false, http.StatusNoContent},
+		{"separate Gateway listener", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := goahttp.NewMuxer()
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, tc.split, credentials))
+			mux.Use(AuthorizeCaller(tc.split, policy))
+			ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			publishsvr.MountGetUnitHandler(mux, ok)
+			publishsvr.MountPublishImagesHandler(mux, ok)
+			devbuildsvr.MountCreateByScenarioHandler(mux, ok)
+			for _, route := range []string{"GET /api/v2/publish/units/42", "POST /api/v2/publish/images", "POST /api/v2/builds/dev"} {
+				method, path, _ := strings.Cut(route, " ")
+				req := httptest.NewRequest(method, path, nil)
+				req.Header.Set("Authorization", "Bearer workload")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				require.Equal(t, tc.want, rec.Code, route)
+			}
+		})
+	}
+}

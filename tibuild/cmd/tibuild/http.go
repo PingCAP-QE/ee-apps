@@ -33,7 +33,7 @@ import (
 )
 
 // handleHTTPServer mounts the API and health routes on the service listener.
-func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, clusterOnly bool, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
+func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, artifactEndpoints *artifact.Endpoints, devbuildEndpoints *devbuild.Endpoints, hotfixEndpoints *hotfix.Endpoints, publishEndpoints *publish.Endpoints, tidbcloudEndpoints *tidbcloud.Endpoints, identityHeaders config.IdentityHeaders, identityCfg config.Identity, authorization func() config.Authorization, wg *sync.WaitGroup, errc chan error, dbg bool) {
 
 	// Provide the transport specific request decoder and response encoder.
 	// The goa http package has built-in support for JSON, XML and gob.
@@ -52,14 +52,16 @@ func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, 
 		mux.Use(debug.HTTP())
 	}
 
-	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg, clusterOnly)
+	// Opening the Gateway listener always isolates the main listener.
+	splitListeners := gatewayBuildAddr != ""
+	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg, splitListeners)
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
 	mux.Use(callerIdentity)
 
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	mux.Use(httpmiddleware.AuthorizeCaller(clusterOnly, func() authz.Policy {
+	mux.Use(httpmiddleware.AuthorizeCaller(splitListeners, func() authz.Policy {
 		current := authorization()
 		return authz.Policy{
 			Mode:            authz.Mode(current.Mode),
@@ -126,7 +128,7 @@ func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, 
 	}
 
 	serveHTTP(ctx, u.Host, mux, wg, errc)
-	if gatewayBuildAddr != "" {
+	if splitListeners {
 		serveHTTP(ctx, gatewayBuildAddr, httpmiddleware.GatewayHandler(mux), wg, errc)
 	}
 }

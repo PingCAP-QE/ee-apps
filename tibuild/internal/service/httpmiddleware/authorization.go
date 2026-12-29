@@ -37,7 +37,7 @@ func legacyBuild(r *http.Request) bool {
 
 // AuthorizeCaller delegates Gateway permissions to authzd. TiBuild verifies
 // the forwarded credential and keeps browser credentials off machine APIs.
-func AuthorizeCaller(clusterOnly bool, policy func() authz.Policy) func(http.Handler) http.Handler {
+func AuthorizeCaller(splitListeners bool, policy func() authz.Policy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		legacy := authz.LiveMiddleware(policy, next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,10 +62,9 @@ func AuthorizeCaller(clusterOnly bool, policy func() authz.Policy) func(http.Han
 				return
 			}
 			current := policy()
-			// A new policy may arrive before the Deployment rolls. Honor scoped
-			// accounts immediately, even on a replica still serving mixed traffic.
+			// Single-listener deployments keep the legacy policy for unscoped accounts.
 			_, scoped := current.AllowRoutes[user.Email]
-			if !clusterOnly && !scoped && !scenarioBuild(r) && !legacyBuild(r) {
+			if !splitListeners && !scoped && !scenarioBuild(r) && !legacyBuild(r) {
 				legacy.ServeHTTP(w, r)
 				return
 			}
@@ -74,7 +73,7 @@ func AuthorizeCaller(clusterOnly bool, policy func() authz.Policy) func(http.Han
 				return
 			}
 			allowed := current.RouteAllowed(user.Email, r)
-			if !clusterOnly && !scoped {
+			if !splitListeners && !scoped {
 				allowed = current.PrincipalAllowed(user)
 			}
 			if !allowed {

@@ -65,7 +65,7 @@ authorization:
   # There is no default that allows mutations: an unset mode is enforce, and a
   # value that is not one of the three above fails configuration validation.
   mode: "enforce"
-  # With -cluster-only the main listener requires TokenReview and a
+  # With -gateway-build-addr set, the main listener requires TokenReview and a
   # matching grant for every API request. Enable credentials.service_account.
   # allow_routes:
   #   "serviceaccount:ci:builder":

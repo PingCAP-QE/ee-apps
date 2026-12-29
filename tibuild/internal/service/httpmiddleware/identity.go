@@ -15,7 +15,7 @@ import (
 const browserIDTokenHeader = "X-Authzd-Id-Token"
 
 // NewCallerIdentity configures the shared verifiers and the TiBuild fallback.
-func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity, clusterOnly bool) (func(http.Handler) http.Handler, error) {
+func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg config.Identity, splitListeners bool) (func(http.Handler) http.Handler, error) {
 	var credentials identity.Credentials
 	if oidc := cfg.Credentials.OIDC; oidc.Issuer != "" || oidc.BrowserClientID != "" {
 		var err error
@@ -35,10 +35,10 @@ func NewCallerIdentity(ctx context.Context, headers config.IdentityHeaders, cfg 
 		}
 		credentials.ServiceAccount = identity.NewServiceAccountVerifier(client.AuthenticationV1().TokenReviews(), cfg.Credentials.ServiceAccount.Audiences)
 	}
-	return newCallerIdentity(headers, cfg, clusterOnly, credentials), nil
+	return newCallerIdentity(headers, cfg, splitListeners, credentials), nil
 }
 
-func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, clusterOnly bool, credentials identity.Credentials) func(http.Handler) http.Handler {
+func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, splitListeners bool, credentials identity.Credentials) func(http.Handler) http.Handler {
 	fallback := tibuildidentity.NewFallbackMiddleware(tibuildidentity.Headers{
 		UserID: headers.UserID, UserEmail: headers.UserEmail, UserName: headers.UserName,
 	}, tibuildidentity.Policy{
@@ -68,7 +68,7 @@ func newCallerIdentity(headers config.IdentityHeaders, cfg config.Identity, clus
 			switch {
 			case tibuildidentity.FromGatewayBuildListener(r.Context()):
 				gatewayHandler.ServeHTTP(w, r)
-			case clusterOnly || scenarioBuild(r) || legacyBuild(r):
+			case splitListeners || scenarioBuild(r) || legacyBuild(r):
 				localHandler.ServeHTTP(w, r)
 			default:
 				standardHandler.ServeHTTP(w, r)
