@@ -101,6 +101,12 @@ func TestExtractArtifactsFromResults_MultiArch(t *testing.T) {
 	require.Equal(t, "us-docker.pkg.dev/pingcap-testing-account/hotfix/pingcap/tidb/images/br:v8.5.7-20260819-5bc0f93", images[3].URL)
 }
 
+func buildBuildReport(runs []tknv1.PipelineRun) *schema.BuildReport {
+	status := buildTektonStatus(runs, schema.TektonStatus{}, "")
+	report := buildReportFromPipelines(schema.BuildReport{}, status.Pipelines, runs)
+	return &report
+}
+
 func TestBuildBuildReport_MultiArch(t *testing.T) {
 	pr := tknv1.PipelineRun{
 		ObjectMeta: metav1.ObjectMeta{Name: "bp-tidb-release-linux-amd64-4hkrr"},

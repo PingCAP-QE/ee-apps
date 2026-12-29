@@ -11,6 +11,7 @@ import (
 
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent"
 	entdevbuild "github.com/PingCAP-QE/ee-apps/tibuild/internal/database/ent/devbuild"
+	"github.com/PingCAP-QE/ee-apps/tibuild/internal/database/schema"
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/devbuild"
 )
 
@@ -102,6 +103,9 @@ func (s *devbuildsrvc) newBuildEntity(ctx context.Context, p *devbuild.CreatePay
 		SetNillableBuilderImg(p.Request.BuilderImg).
 		SetStatus("PENDING")
 
+	if p.Dryrun {
+		create.SetTektonStatus(schema.TektonStatus{DryRun: true})
+	}
 	record, err := create.Save(ctx)
 	if err != nil {
 		return nil, gitRefInfo{}, err

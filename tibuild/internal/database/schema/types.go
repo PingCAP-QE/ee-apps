@@ -13,15 +13,18 @@ type BuildReport struct {
 }
 
 // TektonStatus represents the status of Tekton pipelines for a devbuild.
-// This mirrors the Goa-generated devbuild.TektonStatus struct.
+// Revision and DryRun are internal to reconciliation.
 type TektonStatus struct {
+	Revision         int              `json:"revision,omitempty"`
+	DryRun           bool             `json:"dryRun,omitempty"`
 	Pipelines        []TektonPipeline `json:"pipelines,omitempty"`
 	TriggersEventIds []string         `json:"triggersEventIDs,omitempty"`
 }
 
 // TektonPipeline represents a single Tekton pipeline run.
-// This mirrors the Goa-generated devbuild.TektonPipeline struct.
+// Keep the Succeeded condition separate from the human-readable status reason.
 type TektonPipeline struct {
+	Succeeded    string          `json:"succeeded,omitempty"`
 	Name         string          `json:"name"`
 	Namespace    string          `json:"namespace"`
 	Status       string          `json:"status"`

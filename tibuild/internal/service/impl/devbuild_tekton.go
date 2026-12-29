@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/cloudevents/sdk-go/v2/protocol"
 
@@ -72,7 +75,7 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 	// Preserve accepted event IDs even when another platform fails to dispatch.
 	failedRefresh := dispatchErr != nil && recordBuildScenario(record) == config.ScenarioRefresh
 	if len(eventIDs) > 0 || failedRefresh {
-		saved, err := s.saveEventIDs(ctx, record.ID, eventIDs, failedRefresh)
+		saved, err := s.saveEventIDs(ctx, record, eventIDs, failedRefresh)
 		if err != nil {
 			// The listener already accepted these events. Preserve the receipt for
 			// the caller and for operators even if Tekton later prunes the runs.
@@ -88,26 +91,71 @@ func (s *devbuildsrvc) triggerTknBuild(ctx context.Context, record *ent.DevBuild
 	return record, nil
 }
 
+// Dispatch and reconciliation can race within the same updated_at second.
+// Compare the revision in the existing JSON column, including pre-revision rows.
+func (s *devbuildsrvc) tektonUpdate(build *ent.DevBuild, next schema.TektonStatus) *ent.DevBuildUpdateOne {
+	prev := build.TektonStatus
+	next.Revision = prev.Revision + 1
+	update := s.dbClient.DevBuild.UpdateOneID(build.ID).
+		Where(entdevbuild.StatusEQ(build.Status)).
+		SetTektonStatus(next)
+	if build.Status == "PENDING" && prev.Revision == 0 && len(prev.TriggersEventIds) == 0 && len(prev.Pipelines) == 0 {
+		return update.Where(entdevbuild.TektonStatusIsNil())
+	}
+	return update.Where(func(sel *sql.Selector) {
+		column := sel.C(entdevbuild.FieldTektonStatus)
+		path := sqljson.Path("revision")
+		if prev.Revision == 0 {
+			sel.Where(sql.Not(sqljson.HasKey(column, path)))
+		} else {
+			sel.Where(sqljson.ValueEQ(column, prev.Revision, path))
+		}
+	})
+}
+
+func mergeEventIDs(build *ent.DevBuild, incoming []string) []string {
+	stored := build.TektonStatus.TriggersEventIds
+	ids := slices.Clip(stored)
+	for _, id := range incoming {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > len(parsePlatforms(build.Platform)) {
+		return stored // More receipts than dispatched events would be ambiguous.
+	}
+	return ids
+}
+
 // Only retry persistence. Retrying the CloudEvent would start a second build.
-func (s *devbuildsrvc) saveEventIDs(ctx context.Context, id int, ids []string, failedRefresh bool) (*ent.DevBuild, error) {
+func (s *devbuildsrvc) saveEventIDs(ctx context.Context, build *ent.DevBuild, ids []string, failedRefresh bool) (*ent.DevBuild, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeOperationTimeout)
 	defer cancel()
-	return retryStoreOperation(ctx, storeRetryAttempts, isStoreConnectionError, func(ctx context.Context) (*ent.DevBuild, error) {
+	retryable := func(err error) bool { return ent.IsNotFound(err) || isStoreConnectionError(err) }
+	reload := false
+	return retryStoreOperation(ctx, storeRetryAttempts, retryable, func(ctx context.Context) (*ent.DevBuild, error) {
 		attempt, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		update := s.dbClient.DevBuild.UpdateOneID(id).
-			Where(entdevbuild.StatusEQ("PENDING"), entdevbuild.TektonStatusIsNil()).
-			SetTektonStatus(schema.TektonStatus{TriggersEventIds: ids})
-		if failedRefresh {
+		// Recovery or a previous write with a lost response may have made progress.
+		if reload {
+			current, err := s.dbClient.DevBuild.Get(attempt, build.ID)
+			if err != nil {
+				return nil, err
+			}
+			build = current
+		}
+		reload = true
+		next := build.TektonStatus
+		next.TriggersEventIds = mergeEventIDs(build, ids)
+		markFailed := failedRefresh && !isTerminalStatus(build.Status)
+		if !markFailed && len(next.TriggersEventIds) == len(build.TektonStatus.TriggersEventIds) {
+			return build, nil
+		}
+		update := s.tektonUpdate(build, next)
+		if markFailed {
 			update.SetStatus("FAILURE").SetErrMsg("Tekton did not accept all requested refresh events. Check individual platform runs before retrying.")
 		}
-		saved, err := update.Save(attempt)
-		if ent.IsNotFound(err) {
-			// An earlier attempt may have committed despite a lost response.
-			// Return the current state without overwriting reconciler progress.
-			return s.dbClient.DevBuild.Get(attempt, id)
-		}
-		return saved, err
+		return update.Save(attempt)
 	})
 }
 
