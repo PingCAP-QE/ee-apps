@@ -348,11 +348,12 @@ func buildTektonStatus(pipelineRuns []tknv1.PipelineRun, existing schema.TektonS
 			pipeline.Status = cmp.Or(c.Reason, string(c.Status))
 		}
 
+		// Match the UTC timestamps read back from JSON before comparing snapshots.
 		if pr.Status.StartTime != nil {
-			pipeline.StartAt = &pr.Status.StartTime.Time
+			pipeline.StartAt = new(pr.Status.StartTime.UTC())
 		}
 		if pr.Status.CompletionTime != nil {
-			pipeline.EndAt = &pr.Status.CompletionTime.Time
+			pipeline.EndAt = new(pr.Status.CompletionTime.UTC())
 		}
 
 		// Extract platform from params (os + arch)

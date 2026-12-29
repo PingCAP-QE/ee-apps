@@ -134,6 +134,24 @@ func TestSaveEventIDsAfterPartialRecovery(t *testing.T) {
 	}
 }
 
+func TestReconcileUnchangedRunSkipsWrite(t *testing.T) {
+	ctx := t.Context()
+	db := serverlessTestDB(t)
+	logger := zerolog.Nop()
+	s := devbuildsrvc{dbClient: db, logger: &logger}
+	// Kubernetes decodes timestamps in time.Local. A zero-offset local time
+	// round-trips through the stored JSON as UTC, even on a non-UTC test host.
+	start := time.Now().Truncate(time.Second).In(time.FixedZone("local", 0))
+	row := db.DevBuild.Create().SetPlatform("linux").SaveX(ctx)
+	run := annotatedRun(&ent.DevBuild{CreatedAt: start}, "amd64", "amd")
+	for range 3 {
+		require.NoError(t, s.updateBuildFromPipelineRuns(ctx, row, []tknv1.PipelineRun{run}))
+		row = db.DevBuild.GetX(ctx, row.ID)
+		require.Equal(t, 1, row.TektonStatus.Revision)
+	}
+	require.Equal(t, "PROCESSING", row.Status)
+}
+
 func TestReconcileRejectsStaleProgress(t *testing.T) {
 	ctx := t.Context()
 	db := serverlessTestDB(t)
