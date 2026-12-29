@@ -190,7 +190,7 @@ tests:
         assertions:
           access: false
 
-  - name: TiRelease and TCMS have separate scenario grants and shared legacy access
+  - name: TCMS has Dev access only while TiRelease retains legacy access
     tuples:
       - user: workload:tirelease
         relation: machine_builder
@@ -204,9 +204,6 @@ tests:
       - user: workload:tcms
         relation: machine_builder
         object: tibuild_scenario:dev
-      - user: workload:tcms
-        relation: machine_builder
-        object: tibuild_legacy:devbuilds
       - user: workload:legacy-only
         relation: machine_builder
         object: tibuild_legacy:devbuilds
@@ -253,7 +250,7 @@ tests:
       - user: workload:tcms
         object: tibuild_legacy:devbuilds
         assertions:
-          access: true
+          access: false
       - user: workload:legacy-only
         object: tibuild_scenario:dev
         assertions:
