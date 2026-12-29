@@ -3,54 +3,71 @@ package config
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestLoadRequiresPinnedOpenFGAAndCredentialConfiguration(t *testing.T) {
-	base := map[string]string{
-		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
-		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
-		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_CREDENTIAL_MODES": `{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`,
+func validEnv() map[string]string {
+	return map[string]string{
+		"AUTHZD_REGISTRY_PATH":            "/etc/authzd/registry.json",
+		"AUTHZD_OPENFGA_URL":              "http://openfga:8080",
+		"AUTHZD_OPENFGA_STORE_ID":         "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"AUTHZD_OPENFGA_MODEL_ID":         "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"AUTHZD_CREDENTIAL_MODES":         `{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`,
+		"AUTHZD_GRPC_MTLS_ADDR":           ":9004",
+		"AUTHZD_GRPC_MTLS_CERT_FILE":      "tls.crt",
+		"AUTHZD_GRPC_MTLS_KEY_FILE":       "tls.key",
+		"AUTHZD_GRPC_MTLS_CLIENT_CA_FILE": "ca.crt",
+		"AUTHZD_GRPC_MTLS_CLIENT_DNS":     "eg-internal-authzd-client.infra.svc",
 	}
+}
+
+func TestLoadRequiresMTLS(t *testing.T) {
+	base := validEnv()
 	get := func(name string) string { return base[name] }
 	cfg, err := Load(get)
 	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+		t.Fatal(err)
 	}
-	if cfg.GRPCAddress != ":9002" || cfg.PrivateAddress != "127.0.0.1:9003" {
-		t.Fatalf("default listener addresses = %q/%q", cfg.GRPCAddress, cfg.PrivateAddress)
+	if cfg.MTLS.Address != ":9004" || cfg.PrivateAddress != "127.0.0.1:9003" {
+		t.Fatalf("listener addresses = %q/%q", cfg.MTLS.Address, cfg.PrivateAddress)
 	}
-	base["AUTHZD_GRPC_MTLS_ADDR"] = ":9004"
-	if _, err := Load(get); err == nil {
-		t.Fatal("accepted incomplete mTLS configuration")
+	for name, value := range base {
+		if !strings.HasPrefix(name, "AUTHZD_GRPC_MTLS_") {
+			continue
+		}
+		base[name] = ""
+		if _, err := Load(get); err == nil {
+			t.Errorf("accepted missing %s", name)
+		}
+		base[name] = value
 	}
-	base["AUTHZD_GRPC_MTLS_CERT_FILE"] = "tls.crt"
-	base["AUTHZD_GRPC_MTLS_KEY_FILE"] = "tls.key"
-	base["AUTHZD_GRPC_MTLS_CLIENT_CA_FILE"] = "ca.crt"
 	base["AUTHZD_GRPC_MTLS_CLIENT_DNS"] = "*.infra.svc"
 	if _, err := Load(get); err == nil {
 		t.Fatal("accepted a wildcard client identity")
 	}
-	base["AUTHZD_GRPC_MTLS_CLIENT_DNS"] = "eg-internal-authzd-client.infra.svc"
-	if _, err := Load(get); err != nil {
-		t.Fatal(err)
+	for name := range base {
+		if strings.HasPrefix(name, "AUTHZD_GRPC_MTLS_") {
+			delete(base, name)
+		}
 	}
-	delete(base, "AUTHZD_OPENFGA_MODEL_ID")
+	base["AUTHZD_GRPC_ADDR"] = ":9002"
 	if _, err := Load(get); err == nil {
+		t.Fatal("accepted plaintext-only configuration")
+	}
+}
+
+func TestLoadRequiresPinnedOpenFGAModel(t *testing.T) {
+	base := validEnv()
+	delete(base, "AUTHZD_OPENFGA_MODEL_ID")
+	if _, err := Load(func(name string) string { return base[name] }); err == nil {
 		t.Fatal("Load() accepted an unpinned OpenFGA model")
 	}
 }
 
 func TestLoadRejectsMalformedCredentialModes(t *testing.T) {
-	values := map[string]string{
-		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
-		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
-		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_CREDENTIAL_MODES": `{"machine":{"header":"bad header","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`,
-	}
+	values := validEnv()
+	values["AUTHZD_CREDENTIAL_MODES"] = `{"machine":{"header":"bad header","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`
 	if _, err := Load(func(name string) string { return values[name] }); err == nil {
 		t.Fatal("Load() accepted invalid credential header")
 	}
@@ -61,13 +78,8 @@ func TestLoadRejectsMalformedCredentialModes(t *testing.T) {
 }
 
 func TestLoadRejectsUnknownCredentialConfigurationFields(t *testing.T) {
-	values := map[string]string{
-		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
-		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
-		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_CREDENTIAL_MODES": `{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/","allow_unverified":true}}`,
-	}
+	values := validEnv()
+	values["AUTHZD_CREDENTIAL_MODES"] = `{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/","allow_unverified":true}}`
 	if _, err := Load(func(name string) string { return values[name] }); err == nil {
 		t.Fatal("Load() accepted an unknown credential security field")
 	}
@@ -130,13 +142,7 @@ func TestBrowserAndMachineTrustDomains(t *testing.T) {
 }
 
 func TestLoadDecisionMode(t *testing.T) {
-	base := map[string]string{
-		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
-		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
-		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_CREDENTIAL_MODES": `{"machine":{"header":"authorization","jwks_url":"https://issuer.example/jwks","issuer":"https://issuer.example","audience":"authzd","principal_prefix":"workload:gcp/project/"}}`,
-	}
+	base := validEnv()
 	get := func(name string) string { return base[name] }
 
 	cfg, err := Load(get)
@@ -165,13 +171,8 @@ func TestLoadDecisionMode(t *testing.T) {
 }
 
 func TestLoadAcceptsAKubernetesCredentialMode(t *testing.T) {
-	base := map[string]string{
-		"AUTHZD_REGISTRY_PATH":    "/etc/authzd/registry.json",
-		"AUTHZD_OPENFGA_URL":      "http://openfga:8080",
-		"AUTHZD_OPENFGA_STORE_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_OPENFGA_MODEL_ID": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"AUTHZD_CREDENTIAL_MODES": `{"kubernetes":{"kind":"kubernetes","header":"authorization","principal_prefix":"workload:kubernetes/"}}`,
-	}
+	base := validEnv()
+	base["AUTHZD_CREDENTIAL_MODES"] = `{"kubernetes":{"kind":"kubernetes","header":"authorization","principal_prefix":"workload:kubernetes/"}}`
 	load := func() (Config, error) { return Load(func(name string) string { return base[name] }) }
 
 	cfg, err := load()

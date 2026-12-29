@@ -42,7 +42,6 @@ type GRPCMTLS struct {
 
 type Config struct {
 	MTLS            GRPCMTLS
-	GRPCAddress     string
 	PrivateAddress  string
 	RegistryPath    string
 	ResourceCatalog string
@@ -67,7 +66,6 @@ func Load(getenv func(string) string) (Config, error) {
 			ClientCAFile: getenv("AUTHZD_GRPC_MTLS_CLIENT_CA_FILE"),
 			ClientDNS:    getenv("AUTHZD_GRPC_MTLS_CLIENT_DNS"),
 		},
-		GRPCAddress:         defaultValue(getenv("AUTHZD_GRPC_ADDR"), ":9002"),
 		PrivateAddress:      defaultValue(getenv("AUTHZD_PRIVATE_ADDR"), "127.0.0.1:9003"),
 		RegistryPath:        getenv("AUTHZD_REGISTRY_PATH"),
 		ResourceCatalog:     getenv("AUTHZD_RESOURCE_CATALOG"),
@@ -79,14 +77,6 @@ func Load(getenv func(string) string) (Config, error) {
 		KubernetesAPIURL:    defaultValue(getenv("AUTHZD_KUBERNETES_API_URL"), "https://kubernetes.default.svc"),
 		KubernetesTokenFile: defaultValue(getenv("AUTHZD_KUBERNETES_TOKEN_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/token"),
 		KubernetesCAFile:    defaultValue(getenv("AUTHZD_KUBERNETES_CA_FILE"), "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
-	}
-	if m := cfg.MTLS; m != (GRPCMTLS{}) {
-		if m.Address == "" || m.CertFile == "" || m.KeyFile == "" || m.ClientCAFile == "" || m.ClientDNS == "" {
-			return Config{}, errors.New("AUTHZD_GRPC_MTLS requires ADDR, CERT_FILE, KEY_FILE, CLIENT_CA_FILE and CLIENT_DNS together")
-		}
-		if strings.ContainsAny(m.ClientDNS, "*, /\\\t\r\n") {
-			return Config{}, errors.New("AUTHZD_GRPC_MTLS_CLIENT_DNS must be one exact DNS name")
-		}
 	}
 	credentialsJSON := getenv("AUTHZD_CREDENTIAL_MODES")
 	if strings.TrimSpace(credentialsJSON) != "" {
@@ -103,6 +93,13 @@ func Load(getenv func(string) string) (Config, error) {
 	case "off", "observe", "shadow", "enforce":
 	default:
 		return Config{}, errors.New("AUTHZD_DECISION_MODE must be off, observe, shadow, or enforce")
+	}
+	m := cfg.MTLS
+	if m.Address == "" || m.CertFile == "" || m.KeyFile == "" || m.ClientCAFile == "" || m.ClientDNS == "" {
+		return Config{}, errors.New("AUTHZD_GRPC_MTLS requires ADDR, CERT_FILE, KEY_FILE, CLIENT_CA_FILE and CLIENT_DNS together")
+	}
+	if strings.ContainsAny(m.ClientDNS, "*, /\\\t\r\n") {
+		return Config{}, errors.New("AUTHZD_GRPC_MTLS_CLIENT_DNS must be one exact DNS name")
 	}
 	if cfg.RegistryPath == "" || cfg.OpenFGAURL == "" || cfg.OpenFGAStoreID == "" || cfg.OpenFGAModelID == "" || len(cfg.Credentials) == 0 {
 		return Config{}, errors.New("registry, OpenFGA endpoint/store/model, and credential modes are required")
