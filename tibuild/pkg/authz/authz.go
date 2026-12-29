@@ -80,7 +80,7 @@ type Policy struct {
 	// allows nobody: the check is fail-closed, so a missing configuration
 	// denies rather than opens.
 	AllowPrincipals []string
-	// AllowRoutes maps verified service accounts to exact method and path pairs.
+	// AllowRoutes is the per-Kubernetes-service-account policy for direct calls.
 	AllowRoutes map[string][]string
 	// Logger records denied and would-be-denied decisions. Nil disables
 	// logging.
@@ -106,10 +106,6 @@ func (d Decision) Denied() bool {
 //
 // Reads and mutations share the configured mode. Only mutations use the allowlist.
 func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action) Decision {
-	return p.decide(principal, hasPrincipal, action, "", false)
-}
-
-func (p Policy) decide(principal identity.User, hasPrincipal bool, action Action, pattern string, verified bool) Decision {
 	// Unset and unrecognised modes resolve to enforce. Configuration
 	// validation refuses such a revision before it is served; this is the
 	// second line, for a policy built in code and for the window before the
@@ -123,10 +119,24 @@ func (p Policy) decide(principal identity.User, hasPrincipal bool, action Action
 	if !hasPrincipal || (principal.Email == "" && principal.ID == "") {
 		return Decision{Allowed: false, Reason: "no authenticated principal", Enforced: enforced}
 	}
-	if action != ActionRead && !p.allowed(principal, pattern, verified) {
+	if action != ActionRead && !p.PrincipalAllowed(principal) {
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
+}
+
+// RouteAllowed matches a verified account to the method and path selected by
+// the router. Only the publish unit ID may vary. In particular, a grant for
+// builds/dev cannot authorize another scenario on the same Goa handler.
+func (p Policy) RouteAllowed(account string, r *http.Request) bool {
+	if !strings.HasPrefix(account, "serviceaccount:") || !strings.HasPrefix(r.Pattern, r.Method+" ") {
+		return false
+	}
+	route := r.Method + " " + r.URL.EscapedPath()
+	if r.Pattern == "GET /api/v2/publish/units/{id}" {
+		route = r.Pattern
+	}
+	return slices.Contains(p.AllowRoutes[account], route)
 }
 
 // PrincipalAllowed matches the principal against AllowPrincipals.
@@ -136,10 +146,6 @@ func (p Policy) decide(principal identity.User, hasPrincipal bool, action Action
 // that domain. Matching is case-insensitive and never falls back to "allow all"
 // on an empty list.
 func (p Policy) PrincipalAllowed(principal identity.User) bool {
-	return p.allowed(principal, "", false)
-}
-
-func (p Policy) allowed(principal identity.User, pattern string, verified bool) bool {
 	email := strings.ToLower(strings.TrimSpace(principal.Email))
 	if email == "" {
 		// A principal without an email cannot be matched by an email pattern,
@@ -148,11 +154,6 @@ func (p Policy) allowed(principal identity.User, pattern string, verified bool) 
 	}
 	if email == "" {
 		return false
-	}
-	// The separate build listener and callers without a matched route must
-	// never promote a scoped grant into an unrestricted mutation grant.
-	if routes, scoped := p.AllowRoutes[email]; scoped {
-		return verified && principal.Service && pattern != "" && slices.Contains(routes, pattern)
 	}
 	for _, pattern := range p.AllowPrincipals {
 		pattern = strings.ToLower(strings.TrimSpace(pattern))
@@ -224,7 +225,7 @@ func LiveMiddleware(policy func() Policy, next http.Handler) http.Handler {
 			// Legacy header and service fallbacks cannot authenticate a read.
 			principal, has = identity.User{}, false
 		}
-		decision := p.decide(principal, has, action, r.Pattern, identity.CredentialPresented(r.Context()))
+		decision := p.Decide(principal, has, action)
 		if !decision.Allowed {
 			logger := p.logger().With().
 				Str("method", r.Method).

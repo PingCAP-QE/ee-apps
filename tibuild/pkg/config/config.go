@@ -123,8 +123,7 @@ type Authorization struct {
 	// "*@domain" patterns. An empty list allows nobody, so the check is
 	// fail-closed.
 	AllowPrincipals []string `yaml:"allow_principals,omitempty" json:"allow_principals,omitempty"`
-	// AllowRoutes restricts verified service accounts to exact mutation patterns.
-	// A scoped account takes precedence over any broad AllowPrincipals match.
+	// AllowRoutes scopes direct service account reads and writes.
 	AllowRoutes map[string][]string `yaml:"allow_routes,omitempty" json:"allow_routes,omitempty"`
 }
 
@@ -156,9 +155,12 @@ func (a Authorization) Validate() error {
 		}
 		for _, route := range routes {
 			method, path, _ := strings.Cut(route, " ")
-			if (method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE") ||
+			if route == "GET /api/v2/publish/units/{id}" {
+				continue
+			}
+			if (method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE") ||
 				!strings.HasPrefix(path, "/api/v2/") || strings.ContainsAny(path, " *?#{}%\t\r\n") {
-				return fmt.Errorf("authorization.allow_routes: expected exact mutation route, got %q", route)
+				return fmt.Errorf("authorization.allow_routes: expected exact method and API path, got %q", route)
 			}
 		}
 	}

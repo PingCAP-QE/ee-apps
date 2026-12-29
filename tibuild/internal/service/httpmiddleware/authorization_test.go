@@ -83,8 +83,8 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			mux := goahttp.NewMuxer()
-			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
-			mux.Use(AuthorizeCaller(func() authz.Policy {
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+			mux.Use(AuthorizeCaller(false, func() authz.Policy {
 				return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{chatops, publisher}}
 			}))
 			devbuildsvr.MountCreateHandler(mux, create)
@@ -118,8 +118,8 @@ func TestGatewayBuildListener(t *testing.T) {
 		return identity.User{Email: "reader@example.com"}, nil
 	})}
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -170,8 +170,8 @@ func TestReadAuthentication(t *testing.T) {
 	mux := goahttp.NewMuxer()
 	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 		TrustedHeaders: true, ServiceIdentity: "fallback@example.com",
-	}, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	}, false, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	const path = "/api/v2/me"
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
@@ -216,7 +216,7 @@ func TestBuildIngressMatrix(t *testing.T) {
 	}
 	const ksa = "serviceaccount:ci:builder"
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, identity.Credentials{
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, identity.Credentials{
 		OIDCIssuer: "https://accounts.google.com", OIDC: verify(google, "builder@example.com", true),
 		BrowserOIDC: verify("browser", "reader@example.com", false),
 		ServiceAccount: callerCredentialFunc(func(ctx context.Context, token string) (identity.User, error) {
@@ -226,7 +226,7 @@ func TestBuildIngressMatrix(t *testing.T) {
 			return verify("ksa", ksa, true)(ctx, token)
 		}),
 	}))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{ksa}} }))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{ksa}} }))
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	devbuildsvr.MountListByScenarioHandler(mux, ok)
 	devbuildsvr.MountGetByScenarioHandler(mux, ok)
@@ -296,8 +296,8 @@ func TestDeliveryMutationRoutes(t *testing.T) {
 		return identity.User{Email: account, Service: true}, nil
 	})}
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return policy }))
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return policy }))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	check := func(route string, want int) {
 		method, path, _ := strings.Cut(route, " ")

@@ -99,7 +99,11 @@ func TestAllowRoutes(t *testing.T) {
 		{publisher, route, true},
 		{"serviceaccount:ee-cd:*", route, false},
 		{publisher, "POST /api/v2/publish/*", false},
-		{publisher, "GET /api/v2/publish/images", false},
+		{publisher, "GET /api/v2/publish/images", true},
+		{publisher, "GET /api/v2/publish/units/{id}", true},
+		{publisher, "POST /api/v2/builds/{scenario}", false},
+		{publisher, "GET /api/v2/publish/units/{id}/retry", false},
+		{publisher, "HEAD /api/v2/publish/images", false},
 		{publisher, "", false},
 	} {
 		a := Authorization{AllowRoutes: map[string][]string{tc.principal: {tc.pattern}}}
