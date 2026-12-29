@@ -42,7 +42,7 @@ func (w *startupWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func startAuthzd(t *testing.T, overrides map[string]string) (plain, secure string) {
+func startAuthzd(t *testing.T, overrides map[string]string) string {
 	t.Helper()
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -75,7 +75,7 @@ func startAuthzd(t *testing.T, overrides map[string]string) (plain, secure strin
 		t.Fatal(err)
 	}
 	values := map[string]string{
-		"AUTHZD_GRPC_ADDR":        "127.0.0.1:0",
+		"AUTHZD_GRPC_ADDR":        "invalid-legacy-address", // Must be ignored.
 		"AUTHZD_PRIVATE_ADDR":     "127.0.0.1:0",
 		"AUTHZD_REGISTRY_PATH":    registryFile,
 		"AUTHZD_OPENFGA_URL":      "http://127.0.0.1:8080",
@@ -114,28 +114,29 @@ func startAuthzd(t *testing.T, overrides map[string]string) (plain, secure strin
 		}
 	})
 	var log struct {
-		Plain  string `json:"grpc_address"`
-		Secure string `json:"grpc_mtls_address"`
+		Private string `json:"private_address"`
+		Secure  string `json:"grpc_mtls_address"`
 	}
 	if err := json.NewDecoder(strings.NewReader(writer.String())).Decode(&log); err != nil {
 		t.Fatal(err)
 	}
-	return log.Plain, log.Secure
-}
-
-func TestRunContextStartsPrivateListenersAndShutsDown(t *testing.T) {
-	plain, secure := startAuthzd(t, nil)
-	if secure != "" {
-		t.Fatal("mTLS listener should be opt-in")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + log.Private + "/readyz")
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkRPC(t, plain, nil, true)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readiness status = %d", resp.StatusCode)
+	}
+	return log.Secure
 }
 
 func TestRunContextRejectsUnknownDecisionMode(t *testing.T) {
 	values := map[string]string{"AUTHZD_DECISION_MODE": "allow"}
 	logger := slog.New(slog.NewJSONHandler(new(bytes.Buffer), nil))
-	if err := runContext(context.Background(), logger, func(name string) string { return values[name] }); err == nil {
-		t.Fatal("runContext() accepted an unknown decision mode")
+	if err := runContext(context.Background(), logger, func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), "AUTHZD_DECISION_MODE") {
+		t.Fatalf("expected invalid decision mode, got %v", err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
@@ -79,6 +80,8 @@ type Policy struct {
 	// allows nobody: the check is fail-closed, so a missing configuration
 	// denies rather than opens.
 	AllowPrincipals []string
+	// AllowRoutes is the per-Kubernetes-service-account policy for direct calls.
+	AllowRoutes map[string][]string
 	// Logger records denied and would-be-denied decisions. Nil disables
 	// logging.
 	Logger *zerolog.Logger
@@ -120,6 +123,20 @@ func (p Policy) Decide(principal identity.User, hasPrincipal bool, action Action
 		return Decision{Allowed: false, Reason: "principal is not allowed to mutate", Enforced: enforced}
 	}
 	return Decision{Allowed: true, Enforced: enforced}
+}
+
+// RouteAllowed matches a verified account to the method and path selected by
+// the router. Only the publish unit ID may vary. In particular, a grant for
+// builds/dev cannot authorize another scenario on the same Goa handler.
+func (p Policy) RouteAllowed(account string, r *http.Request) bool {
+	if !strings.HasPrefix(account, "serviceaccount:") || !strings.HasPrefix(r.Pattern, r.Method+" ") {
+		return false
+	}
+	route := r.Method + " " + r.URL.EscapedPath()
+	if r.Pattern == "GET /api/v2/publish/units/{id}" {
+		route = r.Pattern
+	}
+	return slices.Contains(p.AllowRoutes[account], route)
 }
 
 // PrincipalAllowed matches the principal against AllowPrincipals.

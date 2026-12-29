@@ -117,7 +117,7 @@ func TestGRPCMTLS(t *testing.T) {
 		t.Fatal("accepted invalid client CA at startup")
 	}
 	writePEM(t, caFile, "CERTIFICATE", ca.cert.Raw)
-	plain, secure := startAuthzd(t, map[string]string{
+	secure := startAuthzd(t, map[string]string{
 		"AUTHZD_GRPC_MTLS_ADDR":           "127.0.0.1:0",
 		"AUTHZD_GRPC_MTLS_CERT_FILE":      certFile,
 		"AUTHZD_GRPC_MTLS_KEY_FILE":       keyFile,
@@ -134,7 +134,6 @@ func TestGRPCMTLS(t *testing.T) {
 		return cfg
 	}
 	valid := client(issue(t, ca, []string{envoyDNS}, x509.ExtKeyUsageClientAuth))
-	checkRPC(t, plain, nil, true)
 	checkRPC(t, secure, valid, true)
 	checkRPC(t, secure, nil, false)
 	for name, id := range map[string]*testIdentity{
@@ -166,5 +165,5 @@ func TestGRPCMTLS(t *testing.T) {
 		t.Fatal("accepted missing server key at startup")
 	}
 	checkRPC(t, secure, rotated, false)
-	checkRPC(t, plain, nil, true)
+	checkRPC(t, secure, nil, false)
 }

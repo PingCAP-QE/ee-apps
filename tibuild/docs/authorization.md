@@ -3,6 +3,34 @@
 TiBuild verifies forwarded ID tokens and Kubernetes service account tokens.
 The Gateway handles browser sessions and Workspace policy.
 
+## Separate Gateway and cluster listeners
+
+With `-gateway-build-addr=:8081`, the Gateway forwards all
+TiBuild API requests to 8081 after authzd authorization. Restrict that port
+to the Gateway data plane with NetworkPolicy. TiBuild verifies Google ID
+tokens and accepts browser sessions on scenario and account metadata routes.
+The socket establishes the trust boundary. A request header cannot select it.
+
+The main HTTP listener accepts only TokenReview-authenticated Kubernetes
+service accounts. Each read or write requires an entry in
+`authorization.allow_routes` for that account. Use an exact method and API
+path, including a concrete build scenario. The publish status route accepts
+the router's `{id}` parameter. Missing credentials return 401 and missing
+grants return 403. Only GET probes at `/healthz` and `/livez` are anonymous.
+Legacy mode, email grants and identity fallbacks cannot override these checks.
+
+Setting the Gateway address enables both listeners and their isolation
+together. For an upgrade that already sets this address, coordinate the API
+image, Gateway routes, NetworkPolicy and service account grants in one cutover.
+An image-only upgrade would reject Gateway calls still routed to the main
+listener and deny service accounts without route grants.
+
+## Single listener
+
+Omit `-gateway-build-addr` or leave its value empty to serve one listener.
+The main listener retains the behavior below for unscoped accounts.
+An account in `allow_routes` always requires a verified scoped grant.
+
 | Block | Question it answers |
 | --- | --- |
 | `identity` | May this process believe the `X-User-*` headers, and who is the principal when it may not? |

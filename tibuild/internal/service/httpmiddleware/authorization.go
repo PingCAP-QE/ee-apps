@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
+	accountsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/account/server"
 	devbuildsvr "github.com/PingCAP-QE/ee-apps/tibuild/internal/service/gen/http/devbuild/server"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
@@ -34,32 +35,23 @@ func legacyBuild(r *http.Request) bool {
 	return false
 }
 
-// Gateway traffic has already passed authzd. Direct build calls require a
-// TokenReview identity on the deployment allowlist, including for reads.
-func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler {
+// AuthorizeCaller delegates Gateway permissions to authzd. TiBuild verifies
+// the forwarded credential and keeps browser credentials off machine APIs.
+func AuthorizeCaller(splitListeners bool, policy func() authz.Policy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		authorize := authz.LiveMiddleware(policy, next)
+		legacy := authz.LiveMiddleware(policy, next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, ok := identity.FromContext(r.Context())
+			verified := ok && identity.CredentialPresented(r.Context())
 			if tibuildidentity.FromGatewayBuildListener(r.Context()) {
-				if !scenarioBuild(r) && !legacyBuild(r) && r.Pattern != "GET "+devbuildsvr.CapabilitiesDevbuildPath() {
+				browserRoute := scenarioBuild(r) || r.Pattern == "GET "+accountsvr.MeAccountPath() ||
+					r.Pattern == "GET "+devbuildsvr.CapabilitiesDevbuildPath()
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/") {
 					http.NotFound(w, r)
 					return
 				}
-				if !ok || !identity.CredentialPresented(r.Context()) || !(user.Service || (user.Browser && scenarioBuild(r))) {
+				if !verified || !(user.Service || (user.Browser && browserRoute)) {
 					http.Error(w, "Verified Gateway identity required.", http.StatusUnauthorized)
-					return
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
-			if scenarioBuild(r) || legacyBuild(r) {
-				if !ok || !user.Service || !identity.CredentialPresented(r.Context()) {
-					http.Error(w, "Service account required.", http.StatusUnauthorized)
-					return
-				}
-				if !policy().PrincipalAllowed(user) {
-					http.Error(w, "Service account is not allowed.", http.StatusForbidden)
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -69,7 +61,26 @@ func AuthorizeCaller(policy func() authz.Policy) func(http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
-			authorize.ServeHTTP(w, r)
+			current := policy()
+			// Single-listener deployments keep the legacy policy for unscoped accounts.
+			_, scoped := current.AllowRoutes[user.Email]
+			if !splitListeners && !scoped && !scenarioBuild(r) && !legacyBuild(r) {
+				legacy.ServeHTTP(w, r)
+				return
+			}
+			if !verified || !user.Service {
+				http.Error(w, "Service account required.", http.StatusUnauthorized)
+				return
+			}
+			allowed := current.RouteAllowed(user.Email, r)
+			if !splitListeners && !scoped {
+				allowed = current.PrincipalAllowed(user)
+			}
+			if !allowed {
+				http.Error(w, "Service account route is not allowed.", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }
