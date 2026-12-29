@@ -29,7 +29,6 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/internal/service/impl"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/authz"
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
-	tibuildidentity "github.com/PingCAP-QE/ee-apps/tibuild/pkg/identity"
 	"github.com/rs/zerolog"
 )
 
@@ -53,18 +52,21 @@ func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, 
 		mux.Use(debug.HTTP())
 	}
 
-	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg)
+	// Opening the Gateway listener always isolates the main listener.
+	splitListeners := gatewayBuildAddr != ""
+	callerIdentity, err := httpmiddleware.NewCallerIdentity(ctx, identityHeaders, identityCfg, splitListeners)
 	if err != nil {
 		log.Fatalf(ctx, err, "cannot configure caller authentication")
 	}
 	mux.Use(callerIdentity)
 
 	authzLogger := zerolog.New(os.Stderr).With().Timestamp().Str("component", "authz").Logger()
-	mux.Use(httpmiddleware.AuthorizeCaller(func() authz.Policy {
+	mux.Use(httpmiddleware.AuthorizeCaller(splitListeners, func() authz.Policy {
 		current := authorization()
 		return authz.Policy{
 			Mode:            authz.Mode(current.Mode),
 			AllowPrincipals: current.AllowPrincipals,
+			AllowRoutes:     current.AllowRoutes,
 			Logger:          &authzLogger,
 		}
 	}))
@@ -126,11 +128,8 @@ func handleHTTPServer(ctx context.Context, u *url.URL, gatewayBuildAddr string, 
 	}
 
 	serveHTTP(ctx, u.Host, mux, wg, errc)
-	if gatewayBuildAddr != "" {
-		serveHTTP(ctx, gatewayBuildAddr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "private, no-store")
-			mux.ServeHTTP(w, r.WithContext(tibuildidentity.WithGatewayBuildListener(r.Context())))
-		}), wg, errc)
+	if splitListeners {
+		serveHTTP(ctx, gatewayBuildAddr, httpmiddleware.GatewayHandler(mux), wg, errc)
 	}
 }
 

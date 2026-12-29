@@ -88,3 +88,27 @@ func TestServiceValidateCoversAuthorization(t *testing.T) {
 		t.Fatal("Validate() = nil for an unreadable authorization mode, want an error")
 	}
 }
+
+func TestAllowRoutes(t *testing.T) {
+	const publisher = "serviceaccount:ee-cd:tibuild-publisher"
+	const route = "POST /api/v2/publish/images"
+	for _, tc := range []struct {
+		principal, pattern string
+		valid              bool
+	}{
+		{publisher, route, true},
+		{"serviceaccount:ee-cd:*", route, false},
+		{publisher, "POST /api/v2/publish/*", false},
+		{publisher, "GET /api/v2/publish/images", true},
+		{publisher, "GET /api/v2/publish/units/{id}", true},
+		{publisher, "POST /api/v2/builds/{scenario}", false},
+		{publisher, "GET /api/v2/publish/units/{id}/retry", false},
+		{publisher, "HEAD /api/v2/publish/images", false},
+		{publisher, "", false},
+	} {
+		a := Authorization{AllowRoutes: map[string][]string{tc.principal: {tc.pattern}}}
+		if err := a.Validate(); (err == nil) != tc.valid {
+			t.Errorf("%v: %v", tc, err)
+		}
+	}
+}

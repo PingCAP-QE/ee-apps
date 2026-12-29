@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/PingCAP-QE/ee-apps/shared/go/identity"
@@ -82,8 +83,8 @@ func TestSingleListenerDevBuildAuthorization(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			})
 			mux := goahttp.NewMuxer()
-			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
-			mux.Use(AuthorizeCaller(func() authz.Policy {
+			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+			mux.Use(AuthorizeCaller(false, func() authz.Policy {
 				return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{chatops, publisher}}
 			}))
 			devbuildsvr.MountCreateHandler(mux, create)
@@ -117,8 +118,8 @@ func TestGatewayBuildListener(t *testing.T) {
 		return identity.User{Email: "reader@example.com"}, nil
 	})}
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, credentials))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -169,8 +170,8 @@ func TestReadAuthentication(t *testing.T) {
 	mux := goahttp.NewMuxer()
 	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 		TrustedHeaders: true, ServiceIdentity: "fallback@example.com",
-	}, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
+	}, false, identity.Credentials{BrowserOIDC: verify, ServiceAccount: verify}))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce} }))
 	const path = "/api/v2/me"
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
@@ -215,7 +216,7 @@ func TestBuildIngressMatrix(t *testing.T) {
 	}
 	const ksa = "serviceaccount:ci:builder"
 	mux := goahttp.NewMuxer()
-	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, identity.Credentials{
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, identity.Credentials{
 		OIDCIssuer: "https://accounts.google.com", OIDC: verify(google, "builder@example.com", true),
 		BrowserOIDC: verify("browser", "reader@example.com", false),
 		ServiceAccount: callerCredentialFunc(func(ctx context.Context, token string) (identity.User, error) {
@@ -225,7 +226,7 @@ func TestBuildIngressMatrix(t *testing.T) {
 			return verify("ksa", ksa, true)(ctx, token)
 		}),
 	}))
-	mux.Use(AuthorizeCaller(func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{ksa}} }))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return authz.Policy{Mode: authz.ModeEnforce, AllowPrincipals: []string{ksa}} }))
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	devbuildsvr.MountListByScenarioHandler(mux, ok)
 	devbuildsvr.MountGetByScenarioHandler(mux, ok)
@@ -275,4 +276,50 @@ func TestBuildIngressMatrix(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDeliveryMutationRoutes(t *testing.T) {
+	const account = "serviceaccount:ee-cd:tibuild-publisher"
+	allowed := []string{
+		"POST /api/v2/publish/tiup/delivery-by-rules",
+		"POST /api/v2/publish/images",
+		"POST /api/v2/tidbcloud/sync-kernel-images",
+		"POST /api/v2/tidbcloud/tidbx-component-image-builds",
+	}
+	policy := authz.Policy{Mode: authz.ModeEnforce, AllowRoutes: map[string][]string{account: allowed},
+		// Even an overlapping broad grant must not undo a scoped restriction.
+		AllowPrincipals: []string{account}}
+	credentials := identity.Credentials{ServiceAccount: callerCredentialFunc(func(_ context.Context, token string) (identity.User, error) {
+		if token != "delivery" {
+			return identity.User{}, identity.ErrNotAuthenticated
+		}
+		return identity.User{Email: account, Service: true}, nil
+	})}
+	mux := goahttp.NewMuxer()
+	mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{}, false, credentials))
+	mux.Use(AuthorizeCaller(false, func() authz.Policy { return policy }))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	check := func(route string, want int) {
+		method, path, _ := strings.Cut(route, " ")
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer delivery")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, route)
+	}
+	blocked := []string{"POST /api/v2/publish/tiup/publish-request", "POST /api/v2/publish/tiup/publish-request-single",
+		"POST /api/v2/hotfix", "POST /api/v2/artifact", "POST /api/v2/tidbcloud/other",
+		"POST " + devbuildsvr.CreateDevbuildPath(), "PUT /api/v2/publish/images", "POST /api/v2/publish/images/other"}
+	for _, route := range append(allowed, blocked...) {
+		method, path, _ := strings.Cut(route, " ")
+		mux.Handle(method, path, handler)
+	}
+	for _, route := range allowed {
+		check(route, http.StatusNoContent)
+	}
+	for _, route := range blocked {
+		check(route, http.StatusForbidden)
+	}
+	policy.AllowRoutes[account] = allowed[1:]
+	check(allowed[0], http.StatusForbidden)
 }

@@ -51,7 +51,7 @@ func TestAPICallerIdentityKeepsLocalFallbackAndBrowserReads(t *testing.T) {
 			mux := goahttp.NewMuxer()
 			mux.Use(newCallerIdentity(config.IdentityHeaders{}, config.Identity{
 				ServiceIdentity: "local@example.com",
-			}, credentials))
+			}, false, credentials))
 			mux.Handle(tc.method, tc.path, func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				actor, ok := identity.FromContext(r.Context())
