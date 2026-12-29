@@ -194,6 +194,9 @@ tests:
     tuples:
       - user: workload:tirelease
         relation: machine_builder
+        object: tibuild_scenario:dev
+      - user: workload:tirelease
+        relation: machine_builder
         object: tibuild_scenario:hotfix
       - user: workload:tirelease
         relation: machine_builder
@@ -214,7 +217,7 @@ tests:
       - user: workload:tirelease
         object: tibuild_scenario:dev
         assertions:
-          access: false
+          access: true
       - user: workload:tirelease
         object: tibuild_scenario:hotfix
         assertions:
