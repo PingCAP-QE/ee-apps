@@ -21,7 +21,7 @@ func newTiUPServiceForTest(t *testing.T, cfg config.Publish) *publishsrvc {
 	// The OCI publish source fails closed; cases here are about the planner, so
 	// the fixture allows the registries its golden artifacts live in.
 	if len(cfg.OCISourceAllowedHosts) == 0 {
-		cfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev", "hub.pingcap.net", "docker.io"}
+		cfg.OCISourceAllowedHosts = []string{"us-docker.pkg.dev/pingcap-testing-account/hub", "hub.pingcap.net", "docker.io"}
 	}
 	svc.publishCfg = cfg
 	cases := loadGoldenCases(t)

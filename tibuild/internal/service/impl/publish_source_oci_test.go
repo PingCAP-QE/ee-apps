@@ -8,8 +8,8 @@ import (
 	"github.com/PingCAP-QE/ee-apps/tibuild/pkg/config"
 )
 
-// An OCI publish source pins what is published but not where it is read from,
-// so the registry host needs the same fail-closed allowlist as an http source.
+// Explicit publish requests must select a permitted repository, including on
+// registries that host multiple tenants.
 func TestValidateTiUPOCIPublishSource(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -28,9 +28,16 @@ func TestValidateTiUPOCIPublishSource(t *testing.T) {
 			source:  "hub.pingcap.net/pingcap/tidb:v8.5.0",
 		},
 		{
-			name:    "matching ignores case and the tag",
+			name:    "caller digests cannot replace a tag",
 			allowed: []string{"HUB.pingcap.net"},
 			source:  "hub.pingcap.net/pingcap/tidb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			wantErr: "must use a tag",
+		},
+		{
+			name:    "a bare GAR host cannot grant every tenant",
+			allowed: []string{"us-docker.pkg.dev", "*.pkg.dev", "us-docker.pkg.dev/pingcap-testing-account"},
+			source:  "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb:v8.5.0",
+			wantErr: "is not in publish.oci_source_allowed_hosts",
 		},
 		{
 			name:    "a wildcard covers subdomains",

@@ -112,49 +112,53 @@ func normalizePublishSourceHost(entry string) (string, bool) {
 // validateTiUPOCIPublishSource enforces the source policy for an OCI TiUP
 // publish source (`artifact_url` of POST /publish/tiup/publish-request).
 //
-// Pinning a tag or digest fixes what gets published, not where it is read from:
-// the worker pulls the artifact with its own registry credentials, so a caller
-// naming an arbitrary host turns the worker into a fetch primitive against any
-// registry it can reach. The host allowlist therefore fails closed.
+// Compare path components after parsing, never the raw reference. A GAR
+// hostname spans tenants, so even a legacy host grant or wildcard must
+// specify a project and repository before this worker can use it.
 func validateTiUPOCIPublishSource(allowedHosts []string, artifactURL string) error {
-	trimmed := strings.TrimSpace(artifactURL)
-	if trimmed == "" {
+	if strings.TrimSpace(artifactURL) == "" {
 		return fmt.Errorf("artifact_url is required for an oci source")
 	}
-	if strings.Contains(trimmed, "://") {
+	if strings.Contains(artifactURL, "://") {
 		return fmt.Errorf("artifact_url must be an OCI reference, not a URL")
 	}
-
-	named, err := reference.ParseNormalizedNamed(trimmed)
+	named, err := reference.ParseNormalizedNamed(artifactURL)
 	if err != nil {
 		return fmt.Errorf("artifact_url is not a valid OCI reference: %v", err)
 	}
-	host := strings.ToLower(reference.Domain(named))
-
-	normalized := make([]string, 0, len(allowedHosts))
+	host, path := reference.Domain(named), reference.Path(named)
+	if host != strings.ToLower(host) || strings.Contains(host, ":") {
+		return fmt.Errorf("artifact_url must use a lowercase registry without a port")
+	}
+	if _, digested := named.(reference.Digested); digested {
+		return fmt.Errorf("artifact_url must use a tag, not a digest")
+	}
+	if _, tagged := named.(reference.Tagged); !tagged {
+		return fmt.Errorf("artifact_url requires an explicit tag")
+	}
+	if len(allowedHosts) == 0 {
+		return fmt.Errorf("oci publish sources are disabled: publish.oci_source_allowed_hosts is empty (registry %q rejected)", host)
+	}
 	for _, entry := range allowedHosts {
-		if candidate, ok := normalizePublishSourceHost(entry); ok {
-			normalized = append(normalized, candidate)
-		}
-	}
-	if len(normalized) == 0 {
-		return fmt.Errorf(
-			"oci publish sources are disabled: publish.oci_source_allowed_hosts is empty (registry %q rejected)",
-			host)
-	}
-
-	for _, entry := range normalized {
-		if entry == host {
-			return nil
-		}
-		if suffix, wildcard := strings.CutPrefix(entry, "*."); wildcard {
-			if suffix != "" && strings.HasSuffix(host, "."+suffix) {
-				return nil
+		domain, scope, scoped := strings.Cut(strings.TrimSpace(entry), "/")
+		domain = strings.ToLower(domain)
+		if strings.HasSuffix(host, ".pkg.dev") {
+			project, repo, ok := strings.Cut(scope, "/")
+			if !ok || project == "" || repo == "" || domain != host {
+				continue
 			}
 		}
+		if scoped && (scope == "" || !strings.HasPrefix(path, scope+"/")) {
+			continue
+		}
+		if domain == host {
+			return nil
+		}
+		if suffix, wildcard := strings.CutPrefix(domain, "*."); wildcard && suffix != "" && strings.HasSuffix(host, "."+suffix) {
+			return nil
+		}
 	}
-	return fmt.Errorf("artifact_url registry %q is not in publish.oci_source_allowed_hosts (%s)",
-		host, strings.Join(normalized, ", "))
+	return fmt.Errorf("artifact_url repository %q is not in publish.oci_source_allowed_hosts", named.Name())
 }
 
 // validateTiUPPublishStepSource re-applies the caller-facing source policy to a

@@ -161,7 +161,7 @@ func TestExecuteTiUPStepRefusesUnlistedOCISource(t *testing.T) {
 		Mirror:      delivery.TiUPMirrorStaging,
 		MirrorURL:   server.URL,
 		SourceType:  "oci",
-		ArtifactURL: "evil.example.com/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
+		ArtifactURL: "us-docker.pkg.dev/other-project/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
 		Packages:    []delivery.TiUPPackage{tiupTestPackage},
 	})
 
@@ -346,7 +346,8 @@ echo "curl-exit=$? remote=$remote" >> %s
 	_, step := createTiUPStep(t, svc, delivery.TiUPTargetStaging, TiUPStepPayload{
 		Mirror:      delivery.TiUPMirrorStaging,
 		MirrorURL:   server.URL,
-		ArtifactURL: "example.com/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
+		SourceType:  "oci",
+		ArtifactURL: "us-docker.pkg.dev/pingcap-testing-account/hub/pingcap/tidb/package:v8.5.6_linux_amd64",
 		Packages:    []delivery.TiUPPackage{tiupTestPackage},
 	})
 
