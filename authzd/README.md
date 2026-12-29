@@ -182,8 +182,12 @@ grants include both read and build access. Keep production tuples in the
 private deployment snapshot. The machine-only compatibility API has a separate
 `tibuild_legacy:devbuilds#access` check through `machine_builder`. It covers
 legacy reads and creation across Dev, Hotfix and GSA. It grants no access
-to scenario URLs. TiRelease needs Hotfix and GSA, TCMS needs Dev, and both
-need the legacy grant. TiBuild still checks record ownership for human reruns.
+to scenario URLs. The [TiBuild grant matrix](https://github.com/PingCAP-QE/ee-ops/pull/3371)
+gives TiRelease Dev, Hotfix and GSA while retaining legacy access during migration.
+TCMS uses only `tibuild_scenario:dev` after
+[test-infra #6857](https://github.com/PingCAP-QE/test-infra/pull/6857).
+Revoke its legacy grant to prevent access to Hotfix and GSA through the old API.
+TiBuild still checks record ownership for human reruns.
 
 Run the registry suite with:
 
