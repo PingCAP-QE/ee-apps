@@ -39,7 +39,7 @@ from ci_dashboard.jobs.state_store import (
 LOG = logging.getLogger(__name__)
 
 JOB_NAME = "ci-sync-flaky-issues"
-CSE_REPO = "tidbcloud/cloud-storage-engine"
+CSE_REPO = "pingcap/ticse"
 DEFAULT_FLAKY_ISSUE_REPOS = ("pingcap/tidb", "tikv/pd", CSE_REPO)
 BODY_PR_FALLBACK_REPOS = {"tikv/pd"}
 FLAKY_ISSUE_LABEL = "flaky-test"

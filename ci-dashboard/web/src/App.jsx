@@ -45,7 +45,7 @@ const REPO_OPTIONS = [
   { value: "pingcap/tidb", label: "pingcap/tidb" },
   { value: "pingcap/tiflash", label: "pingcap/tiflash" },
   { value: "pingcap/tiflow", label: "pingcap/tiflow" },
-  { value: "tidbcloud/cloud-storage-engine", label: "tidbcloud/cloud-storage-engine" },
+  { value: "pingcap/ticse", label: "pingcap/ticse" },
   { value: "tikv/pd", label: "tikv/pd" },
   { value: "tikv/tikv", label: "tikv/tikv" },
 ];

@@ -679,7 +679,7 @@ def test_sync_flaky_issues_skips_stale_cleanup_when_label_source_is_empty(
 
 
 def test_sync_cse_uses_imported_metadata_only(sqlite_engine, monkeypatch) -> None:
-    repo = "tidbcloud/cloud-storage-engine"
+    repo = "pingcap/ticse"
     _insert_issue_ticket(
         sqlite_engine, ticket_id=42, repo=repo, number=42, title="Flaky test: TestExample",
         state="open", created_at="2026-04-10T08:00:00Z", updated_at="2026-04-15T09:00:00Z",
@@ -699,15 +699,24 @@ def test_sync_cse_uses_imported_metadata_only(sqlite_engine, monkeypatch) -> Non
         "ci_dashboard.jobs.sync_flaky_issues.fetch_pull_details_via_github_api",
         unexpected_github_request,
     )
+    monkeypatch.setattr(
+        "ci_dashboard.jobs.sync_flaky_issues.fetch_issue_details_via_github_api",
+        unexpected_github_request,
+    )
     summary = run_sync_flaky_issues(sqlite_engine, _settings())
     assert summary.rows_written == 1
     assert summary.issue_pr_links_written == 1
     assert summary.linked_pr_fetch_attempted == 0
     assert summary.linked_pr_rows_written == 0
+    assert summary.branch_fetch_attempted == 0
+    with sqlite_engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT repo, issue_branch, branch_source FROM ci_l1_flaky_issues"
+        )).one() == (repo, "cloud-engine", "default_cloud_engine")
 
 
 def test_sync_does_not_clean_cse_when_only_other_repos_have_source_rows(sqlite_engine) -> None:
-    repo = "tidbcloud/cloud-storage-engine"
+    repo = "pingcap/ticse"
     with sqlite_engine.begin() as connection:
         _insert_derived_flaky_issue(connection, repo=repo, number=42)
     _insert_issue_ticket(
@@ -723,6 +732,33 @@ def test_sync_does_not_clean_cse_when_only_other_repos_have_source_rows(sqlite_e
     with sqlite_engine.connect() as connection:
         assert connection.scalar(text("SELECT issue_number FROM ci_l1_flaky_issues WHERE repo=:repo"),
                                  {"repo": repo}) == 42
+
+
+def test_sync_cse_keeps_legacy_repository_separate(sqlite_engine) -> None:
+    legacy_repo = "tidbcloud/cloud-storage-engine"
+    repo = "pingcap/ticse"
+    with sqlite_engine.begin() as connection:
+        _insert_derived_flaky_issue(connection, repo=legacy_repo, number=42)
+    for ticket_id, source_repo, state in ((1, legacy_repo, "closed"), (2, repo, "open")):
+        _insert_issue_ticket(
+            sqlite_engine, ticket_id=ticket_id, repo=source_repo, number=42,
+            title="Flaky test: TestSeparate", state=state,
+            created_at="2026-04-10T08:00:00Z", updated_at="2026-04-15T09:00:00Z",
+            timeline=[],
+        )
+
+    summary = run_sync_flaky_issues(sqlite_engine, _settings(force_flaky_stale_cleanup=True))
+
+    assert summary.source_rows_scanned == 1
+    assert summary.rows_written == 1
+    assert summary.stale_issue_rows_deleted == 0
+    with sqlite_engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT repo, source_ticket_id FROM ci_l1_flaky_issues ORDER BY repo"
+        )).all() == [(repo, 2), (legacy_repo, 42)]
+        assert connection.execute(text(
+            "SELECT repo, state FROM github_tickets ORDER BY repo"
+        )).all() == [(repo, "open"), (legacy_repo, "closed")]
 
 
 def test_sync_flaky_issues_skips_stale_cleanup_when_source_ratio_is_low(

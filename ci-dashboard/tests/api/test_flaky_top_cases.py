@@ -211,7 +211,7 @@ def test_flaky_views_use_legacy_pd_issue_case_after_resync(sqlite_engine, client
 
 
 def test_cse_top_cases_link_issues_from_the_normal_sync(sqlite_engine, client):
-    repo = "tidbcloud/cloud-storage-engine"
+    repo = "pingcap/ticse"
     branch = "release-nextgen-202603"
     _report(sqlite_engine, repo=repo, branch=branch,
             build_url=f"https://github.com/{repo}/actions/runs/8000/attempts/2")
