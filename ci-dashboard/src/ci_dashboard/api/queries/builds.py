@@ -48,7 +48,7 @@ REPO_PERFORMANCE_RANKING_REPOS = (
     "pingcap/tidb",
     "pingcap/tiflash",
     "pingcap/tiflow",
-    "tidbcloud/cloud-storage-engine",
+    "pingcap/ticse",
     "tikv/pd",
     "tikv/tikv",
 )

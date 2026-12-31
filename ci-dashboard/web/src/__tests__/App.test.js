@@ -128,6 +128,14 @@ test("CI filters use the historical date window and ignore clearing either date"
     }
     assert.equal(requests.length, requestCount);
     assert.match(JSON.stringify(renderer.toJSON()), /CI queries require both dates and at most 12 calendar months/);
+    const repoSelect = renderer.root.findAllByType("select").find((select) =>
+      select.findAllByType("option").some((option) => option.props.value === "pingcap/ticse"));
+    assert.ok(repoSelect);
+    assert.ok(repoSelect.findAllByType("option").every((option) =>
+      option.props.value !== "tidbcloud/cloud-storage-engine"));
+    await act(async () => repoSelect.props.onChange({ target: { value: "pingcap/ticse" } }));
+    assert.equal(requests.findLast((url) => url.pathname === "/api/v1/filters/branches")
+      .searchParams.get("repo"), "pingcap/ticse");
   } finally {
     await act(async () => renderer?.unmount());
     globalThis.fetch = originalFetch;

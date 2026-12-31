@@ -3546,6 +3546,24 @@ def test_repo_performance_rankings_only_include_configured_repos(
         run_seconds=99_999,
         total_seconds=99_999,
     )
+    for index, repo in enumerate(("pingcap/ticse", "tidbcloud/cloud-storage-engine")):
+        _insert_build(
+            sqlite_engine,
+            source_prow_row_id=10_000 + index,
+            source_prow_job_id=f"cse-repo-job-{index}",
+            repo_full_name=repo,
+            target_branch="cloud-engine",
+            base_ref="cloud-engine",
+            job_name=f"{repo}/unit-test",
+            state="success",
+            cloud_phase="GCP",
+            is_flaky=0,
+            is_retry_loop=0,
+            failure_category=None,
+            start_time="2026-04-11 12:00:00",
+            run_seconds=100,
+            total_seconds=100,
+        )
 
     response = api_client.get(
         "/api/v1/pages/ci-status",
@@ -3560,13 +3578,18 @@ def test_repo_performance_rankings_only_include_configured_repos(
     }
 
     assert "pingcap/other" not in ranking_repos
+    assert "tidbcloud/cloud-storage-engine" not in ranking_repos
+    assert "pingcap/ticse" in ranking_repos
+    for ranking in rankings.values():
+        cse = next(item for item in ranking["items"] if item["name"] == "pingcap/ticse")
+        assert cse["total_build_count"] == 1
     assert ranking_repos <= {
         "pingcap/docs",
         "pingcap/ticdc",
         "pingcap/tidb",
         "pingcap/tiflash",
         "pingcap/tiflow",
-        "tidbcloud/cloud-storage-engine",
+        "pingcap/ticse",
         "tikv/pd",
         "tikv/tikv",
     }
