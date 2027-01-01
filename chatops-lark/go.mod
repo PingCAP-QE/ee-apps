@@ -1,6 +1,6 @@
 module github.com/PingCAP-QE/ee-apps/chatops-lark
 
-go 1.23.4
+go 1.25.0
 
 require (
 	github.com/Masterminds/sprig/v3 v3.3.0
@@ -42,7 +42,7 @@ require (
 	golang.org/x/crypto v0.32.0 // indirect
 	golang.org/x/net v0.34.0 // indirect
 	golang.org/x/sys v0.29.0 // indirect
-	golang.org/x/text v0.21.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 )
 
 replace github.com/PingCAP-QE/ee-apps/github-token-broker/client => ../github-token-broker/client
