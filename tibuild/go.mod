@@ -35,7 +35,7 @@ require (
 	k8s.io/apimachinery v0.36.7
 	k8s.io/client-go v0.36.7
 	knative.dev/pkg v0.0.0-20261130212613-b55b570322fe
-	oras.land/oras-go/v2 v2.5.0
+	oras.land/oras-go/v2 v2.6.2
 )
 
 require (
